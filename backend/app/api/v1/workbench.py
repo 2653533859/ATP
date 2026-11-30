@@ -1522,6 +1522,13 @@ async def _unsnooze_todo_item(db: AsyncSession, current_user: User, todo_id: str
     return {"status": "ok", "todo_id": todo_id, "unsnoozed": True}
 
 
+def _snapshot_user(user: User) -> User:
+    """Detach user scalar fields from db session so per-item rollback cannot expire current_user."""
+    if not isinstance(user, User):
+        return user
+    return User(**{column.key: getattr(user, column.key) for column in User.__table__.columns})
+
+
 async def _safe_rollback(db: AsyncSession) -> None:
     if hasattr(db, "rollback"):
         try:
@@ -1539,12 +1546,13 @@ async def batch_snooze_workbench_todos(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    actor = _snapshot_user(current_user)
     processed_ids: list[str] = []
     failures: list[WorkbenchTodoBatchFailure] = []
     single_body = WorkbenchTodoSnoozeIn(duration_hours=body.duration_hours, reason=body.reason)
     for todo_id in body.todo_ids:
         try:
-            await _snooze_todo_item(db, current_user, todo_id, single_body)
+            await _snooze_todo_item(db, actor, todo_id, single_body)
             processed_ids.append(todo_id)
         except HTTPException as exc:
             await _safe_rollback(db)
@@ -1567,11 +1575,12 @@ async def batch_unsnooze_workbench_todos(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    actor = _snapshot_user(current_user)
     processed_ids: list[str] = []
     failures: list[WorkbenchTodoBatchFailure] = []
     for todo_id in body.todo_ids:
         try:
-            await _unsnooze_todo_item(db, current_user, todo_id)
+            await _unsnooze_todo_item(db, actor, todo_id)
             processed_ids.append(todo_id)
         except HTTPException as exc:
             await _safe_rollback(db)
@@ -1594,11 +1603,22 @@ async def batch_delete_workbench_todos(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    actor = _snapshot_user(current_user)
     deleted_ids: list[str] = []
+    cascade_deleted_todos: set[str] = set()
     failures: list[WorkbenchTodoBatchFailure] = []
     for todo_id in body.todo_ids:
+        if todo_id in cascade_deleted_todos:
+            deleted_ids.append(todo_id)
+            continue
         try:
-            await _delete_todo_item(db, current_user, todo_id, invalidate_cache=False)
+            await _delete_todo_item(
+                db,
+                actor,
+                todo_id,
+                invalidate_cache=False,
+                cascade_deleted_todos=cascade_deleted_todos,
+            )
             deleted_ids.append(todo_id)
         except HTTPException as exc:
             await _safe_rollback(db)
@@ -1660,6 +1680,7 @@ async def _delete_failed_run_todo(
     run_id: int,
     *,
     invalidate_cache: bool = True,
+    cascade_deleted_todos: set[str] | None = None,
 ) -> dict[str, Any]:
     if task_type_str not in _TASK_TYPES:
         raise HTTPException(status_code=400, detail="任务类型不支持")
@@ -1687,12 +1708,17 @@ async def _delete_failed_run_todo(
         raise HTTPException(status_code=409, detail="运行中或排队中的任务不能直接删除，请先停止执行")
 
     local_run_ids: list[int] = []
+    cascaded_todo_ids: list[str] = []
+    archived_run_ids: list[int] = [run_id]
     if task_type == "case":
         child_rows = (await db.execute(select(TestRun.id, TestRun.status).where(TestRun.parent_run_id == run_id))).all()
         if any(_enum_value(row[1]) in _ACTIVE_STATUSES for row in child_rows):
             raise HTTPException(status_code=409, detail="子执行任务仍在运行或排队中，请先停止执行")
+        child_ids = [int(row[0]) for row in child_rows]
+        archived_run_ids.extend(child_ids)
+        cascaded_todo_ids.extend(f"failed-run:case:{cid}" for cid in child_ids)
         if settings.ATP_LOCAL_MODE:
-            local_run_ids = [run.id, *(int(row[0]) for row in child_rows)]
+            local_run_ids = [run.id, *child_ids]
     elif task_type == "performance":
         shard_rows = (
             await db.execute(
@@ -1701,17 +1727,22 @@ async def _delete_failed_run_todo(
         ).all()
         if any(_enum_value(row[1]) in _ACTIVE_STATUSES for row in shard_rows):
             raise HTTPException(status_code=409, detail="压测任务下仍有分片在执行中，请先停止执行")
+        shard_ids = [int(row[0]) for row in shard_rows]
+        archived_run_ids.extend(shard_ids)
+        cascaded_todo_ids.extend(f"failed-run:performance:{sid}" for sid in shard_ids)
         test = await db.get(PerformanceTest, run.performance_test_id)
         if test is not None and test.baseline_run_id == run.id:
             test.baseline_run_id = None
             await db.flush()
 
     await db.delete(run)
-    await db.execute(sql_delete(WorkbenchTodoSnooze).where(WorkbenchTodoSnooze.todo_id == todo_id))
+    await db.execute(
+        sql_delete(WorkbenchTodoSnooze).where(WorkbenchTodoSnooze.todo_id.in_([todo_id, *cascaded_todo_ids]))
+    )
     await db.execute(
         sql_delete(WorkbenchArchivedTask).where(
             WorkbenchArchivedTask.task_type == task_type,
-            WorkbenchArchivedTask.run_id == run_id,
+            WorkbenchArchivedTask.run_id.in_(archived_run_ids),
         )
     )
     await write_audit_log(
@@ -1725,6 +1756,8 @@ async def _delete_failed_run_todo(
         detail=f"通过工作台待办删除失败运行记录 {todo_id}",
     )
     await db.commit()
+    if cascade_deleted_todos is not None and cascaded_todo_ids:
+        cascade_deleted_todos.update(cascaded_todo_ids)
     if local_run_ids:
         await asyncio.to_thread(delete_run_artifacts, local_run_ids)
     if invalidate_cache and task_type == "case":
@@ -1741,6 +1774,7 @@ async def _delete_review_todo(
     case_id: int,
     *,
     invalidate_cache: bool = True,
+    cascade_deleted_todos: set[str] | None = None,
 ) -> dict[str, Any]:
     case = await db.get(TestCase, case_id)
     if case is None:
@@ -1763,8 +1797,11 @@ async def _delete_review_todo(
 
     case_name = case.name
     run_ids = await case_run_ids(db, [case_id])
+    cascaded_todo_ids = [f"failed-run:case:{rid}" for rid in run_ids]
     await db.delete(case)
-    await db.execute(sql_delete(WorkbenchTodoSnooze).where(WorkbenchTodoSnooze.todo_id == todo_id))
+    await db.execute(
+        sql_delete(WorkbenchTodoSnooze).where(WorkbenchTodoSnooze.todo_id.in_([todo_id, *cascaded_todo_ids]))
+    )
     if run_ids:
         await db.execute(
             sql_delete(WorkbenchArchivedTask).where(
@@ -1783,6 +1820,8 @@ async def _delete_review_todo(
         detail=f"通过工作台待办删除待评审用例 #{case_id}：{case_name}",
     )
     await db.commit()
+    if cascade_deleted_todos is not None and cascaded_todo_ids:
+        cascade_deleted_todos.update(cascaded_todo_ids)
     if settings.ATP_LOCAL_MODE and run_ids:
         await asyncio.to_thread(delete_run_artifacts, run_ids)
     if invalidate_cache:
@@ -1798,15 +1837,29 @@ async def _delete_todo_item(
     todo_id: str,
     *,
     invalidate_cache: bool = True,
+    cascade_deleted_todos: set[str] | None = None,
 ) -> dict[str, Any]:
     parts = todo_id.split(":")
     prefix = parts[0]
     if prefix == "failed-run" and len(parts) == 3 and parts[2].isdigit():
         return await _delete_failed_run_todo(
-            db, current_user, todo_id, parts[1], int(parts[2]), invalidate_cache=invalidate_cache
+            db,
+            current_user,
+            todo_id,
+            parts[1],
+            int(parts[2]),
+            invalidate_cache=invalidate_cache,
+            cascade_deleted_todos=cascade_deleted_todos,
         )
     if prefix == "review" and len(parts) == 2 and parts[1].isdigit():
-        return await _delete_review_todo(db, current_user, todo_id, int(parts[1]), invalidate_cache=invalidate_cache)
+        return await _delete_review_todo(
+            db,
+            current_user,
+            todo_id,
+            int(parts[1]),
+            invalidate_cache=invalidate_cache,
+            cascade_deleted_todos=cascade_deleted_todos,
+        )
     if prefix == "overdue-plan" and len(parts) == 2 and parts[1].isdigit():
         plan = await db.get(TestPlan, int(parts[1]))
         if plan is None:

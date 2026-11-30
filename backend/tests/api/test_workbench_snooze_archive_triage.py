@@ -766,3 +766,288 @@ def test_batch_delete_snooze_and_unsnooze_workbench_todos_e2e(monkeypatch):
             await engine.dispose()
 
     asyncio.run(_run())
+
+
+def test_batch_workbench_todos_survives_mid_batch_rollback_and_cascade_children(monkeypatch):
+    """Session-bound current_user must not expire across rollbacks, and cascade-deleted children succeed."""
+    from fastapi import Depends as FastAPIDepends, FastAPI, Header as FastAPIHeader
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import event, select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sqlalchemy.orm import object_session
+
+    from app.api.deps import get_current_user
+    from app.core.database import get_db
+    from app.models.base import Base
+    from app.models.bootstrap import load_all_models
+    from app.models.case import CaseStatus, CaseType, RunStatus, TestCase, TestRun
+    from app.models.device import Device, DeviceStatus
+    from app.models.project import Module, Project
+    from app.models.user import User
+    from app.models.user_project import UserProject
+    from app.models.workbench import WorkbenchArchivedTask, WorkbenchTodoSnooze
+
+    async def _run() -> None:
+        load_all_models()
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _fk_on(dbapi_conn, _rec) -> None:
+            cursor = dbapi_conn.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+        try:
+            async with sessions() as db:
+                admin = User(username="sess_adm", email="sadm@example.com", hashed_password="x", role=UserRole.admin)
+                member = User(username="sess_mem", email="smem@example.com", hashed_password="x", role=UserRole.tester)
+                db.add_all([admin, member])
+                await db.flush()
+                proj = Project(name="CascadeProj", owner_id=admin.id)
+                priv_proj = Project(name="PrivateCascadeProj", owner_id=admin.id)
+                db.add_all([proj, priv_proj])
+                await db.flush()
+                db.add(UserProject(user_id=member.id, project_id=proj.id, role=ProjectRole.viewer))
+                mod = Module(name="M1", project_id=proj.id)
+                db.add(mod)
+                await db.flush()
+
+                base_case = TestCase(
+                    name="已评审用例",
+                    case_code="API-BASE-2",
+                    summary="摘要",
+                    case_type=CaseType.api,
+                    status=CaseStatus.active,
+                    review_status="approved",
+                    module_id=mod.id,
+                    creator_id=admin.id,
+                    owner_id=admin.id,
+                )
+                pending_case = TestCase(
+                    name="待评审且含失败运行用例",
+                    case_code="API-REV-2",
+                    summary="摘要",
+                    case_type=CaseType.api,
+                    status=CaseStatus.draft,
+                    review_status="pending",
+                    module_id=mod.id,
+                    creator_id=admin.id,
+                    owner_id=admin.id,
+                )
+                dev = Device(serial="DEV-BAT-2", status=DeviceStatus.offline)
+                db.add_all([base_case, pending_case, dev])
+                await db.flush()
+
+                parent_run = TestRun(case_id=base_case.id, triggered_by=admin.id, status=RunStatus.failed)
+                tail_run = TestRun(case_id=base_case.id, triggered_by=admin.id, status=RunStatus.error)
+                pending_case_run = TestRun(case_id=pending_case.id, triggered_by=admin.id, status=RunStatus.failed)
+                db.add_all([parent_run, tail_run, pending_case_run])
+                await db.flush()
+                child_run = TestRun(
+                    case_id=base_case.id,
+                    triggered_by=admin.id,
+                    status=RunStatus.failed,
+                    parent_run_id=parent_run.id,
+                    iteration_index=1,
+                )
+                db.add(child_run)
+                await db.flush()
+
+                # Add snooze + archive rows on child run and member snoozes to verify cascade cleanup & rollback recovery.
+                db.add_all(
+                    [
+                        WorkbenchTodoSnooze(
+                            todo_id=f"failed-run:case:{child_run.id}",
+                            user_id=admin.id,
+                            project_id=proj.id,
+                            snoozed_until=None,
+                        ),
+                        WorkbenchTodoSnooze(
+                            todo_id="failed-run:case:9001",
+                            user_id=member.id,
+                            project_id=priv_proj.id,
+                            snoozed_until=None,
+                        ),
+                        WorkbenchTodoSnooze(
+                            todo_id="failed-run:case:9002",
+                            user_id=member.id,
+                            project_id=proj.id,
+                            snoozed_until=None,
+                        ),
+                        WorkbenchArchivedTask(
+                            task_type="case",
+                            run_id=child_run.id,
+                            project_id=proj.id,
+                            archived_by=admin.id,
+                        ),
+                    ]
+                )
+                await db.commit()
+                parent_id = parent_run.id
+                child_id = child_run.id
+                tail_id = tail_run.id
+                rev_id = pending_case.id
+                rev_run_id = pending_case_run.id
+                dev_id = dev.id
+                admin_id = admin.id
+                member_id = member.id
+
+            app = FastAPI()
+            app.include_router(workbench.router, prefix="/api/v1")
+
+            async def _override_db():
+                async with sessions() as session:
+                    yield session
+
+            route_db_dep = next(
+                (
+                    dep.call
+                    for r in workbench.router.routes
+                    for dep in (getattr(getattr(r, "dependant", None), "dependencies", []) or [])
+                    if dep.name == "db" and dep.call is not None
+                ),
+                get_db,
+            )
+
+            # Bind returned User directly to the request session `db` just like cookie auth in prod.
+            async def _override_session_user(
+                db: AsyncSession = FastAPIDepends(route_db_dep),
+                x_test_user: str = FastAPIHeader(default="admin"),
+            ) -> User:
+                uid = member_id if x_test_user == "member" else admin_id
+                user = (await db.execute(select(User).where(User.id == uid))).scalar_one()
+                assert object_session(user) is db.sync_session
+                return user
+
+            app.dependency_overrides[get_db] = _override_db
+            app.dependency_overrides[route_db_dep] = _override_db
+            app.dependency_overrides[get_current_user] = _override_session_user
+            for r in workbench.router.routes:
+                dependant = getattr(r, "dependant", None)
+                if dependant is None:
+                    continue
+                for dep in getattr(dependant, "dependencies", []) or []:
+                    if dep.call is not None:
+                        if dep.name == "db":
+                            app.dependency_overrides[dep.call] = _override_db
+                        elif dep.name in {"current_user", "user", "_user"}:
+                            app.dependency_overrides[dep.call] = _override_session_user
+
+            async def _realish_project_access(
+                db_session: AsyncSession, user: User, pid: int, _min_role: ProjectRole
+            ) -> None:
+                if user.role == UserRole.admin:
+                    return
+                role = (
+                    await db_session.execute(
+                        select(UserProject.role).where(UserProject.user_id == user.id, UserProject.project_id == pid)
+                    )
+                ).scalar_one_or_none()
+                if role is None:
+                    raise HTTPException(status_code=403, detail="No access to this project")
+
+            monkeypatch.setattr(workbench, "assert_project_access", _realish_project_access)
+            monkeypatch.setattr("app.core.config.settings.ATP_LOCAL_MODE", False)
+
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                # 1. Batch snooze with failure in the middle; trailing item must still succeed.
+                snooze_res = await client.post(
+                    "/api/v1/workbench/todos/batch-snooze",
+                    json={
+                        "todo_ids": [f"failed-run:case:{parent_id}", "bad:id", f"failed-run:case:{tail_id}"],
+                        "duration_hours": -1,
+                    },
+                )
+                assert snooze_res.status_code == 200
+                snooze_data = snooze_res.json()
+                assert snooze_data["requested"] == 3
+                assert snooze_data["processed"] == 2
+                assert snooze_data["processed_ids"] == [f"failed-run:case:{parent_id}", f"failed-run:case:{tail_id}"]
+                assert snooze_data["failures"] == [{"todo_id": "bad:id", "detail": "待办 ID 格式无效"}]
+
+                # 2. Batch unsnooze as non-admin where mid-batch 403 triggers db.rollback(); trailing item must still succeed.
+                unsnooze_res = await client.post(
+                    "/api/v1/workbench/todos/batch-unsnooze",
+                    headers={"X-Test-User": "member"},
+                    json={"todo_ids": ["failed-run:case:9001", "failed-run:case:9002"]},
+                )
+                assert unsnooze_res.status_code == 200
+                unsnooze_data = unsnooze_res.json()
+                assert unsnooze_data["requested"] == 2
+                assert unsnooze_data["processed"] == 1
+                assert unsnooze_data["processed_ids"] == ["failed-run:case:9002"]
+                assert len(unsnooze_data["failures"]) == 1
+                assert unsnooze_data["failures"][0]["todo_id"] == "failed-run:case:9001"
+
+                # 3. Batch delete with cascade-deleted child BEFORE mid-batch rollbacks (missing run + device),
+                # followed by review case + its own failed run AND tail run.
+                del_res = await client.post(
+                    "/api/v1/workbench/todos/batch-delete",
+                    json={
+                        "todo_ids": [
+                            f"failed-run:case:{parent_id}",
+                            f"failed-run:case:{child_id}",
+                            "failed-run:case:999999",
+                            f"device:{dev_id}",
+                            f"review:{rev_id}",
+                            f"failed-run:case:{rev_run_id}",
+                            f"failed-run:case:{tail_id}",
+                        ]
+                    },
+                )
+                assert del_res.status_code == 200
+                del_data = del_res.json()
+                assert del_data["requested"] == 7
+                assert del_data["deleted"] == 5
+                assert del_data["deleted_ids"] == [
+                    f"failed-run:case:{parent_id}",
+                    f"failed-run:case:{child_id}",
+                    f"review:{rev_id}",
+                    f"failed-run:case:{rev_run_id}",
+                    f"failed-run:case:{tail_id}",
+                ]
+                assert [f["todo_id"] for f in del_data["failures"]] == ["failed-run:case:999999", f"device:{dev_id}"]
+
+            async with sessions() as db:
+                assert await db.get(TestRun, parent_id) is None
+                assert await db.get(TestRun, child_id) is None
+                assert await db.get(TestRun, tail_id) is None
+                assert await db.get(TestCase, rev_id) is None
+                assert await db.get(TestRun, rev_run_id) is None
+                assert await db.get(Device, dev_id) is not None
+                remaining_snoozes = (await db.scalars(select(WorkbenchTodoSnooze))).all()
+                assert [s.todo_id for s in remaining_snoozes] == ["failed-run:case:9001"]
+                assert (await db.scalars(select(WorkbenchArchivedTask))).all() == []
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+
+
+def test_dev_formatter_includes_exception_traceback():
+    import logging
+    import sys
+
+    from app.core.logging import DevFormatter
+
+    formatter = DevFormatter()
+    try:
+        raise RuntimeError("boom traceback check")
+    except RuntimeError:
+        record = logging.LogRecord(
+            name="app.api.v1.workbench",
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg="Failed to batch delete todo %s",
+            args=("failed-run:case:262",),
+            exc_info=sys.exc_info(),
+        )
+    formatted = formatter.format(record)
+    assert "Failed to batch delete todo failed-run:case:262" in formatted
+    assert "RuntimeError: boom traceback check" in formatted
+    assert "Traceback (most recent call last):" in formatted

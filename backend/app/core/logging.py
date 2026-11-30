@@ -43,7 +43,12 @@ class DevFormatter(logging.Formatter):
         tid = get_trace_id()
         tid_part = f" [{tid}]" if tid else ""
         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        return f"{ts} {record.levelname:<8s} [{record.name}]{tid_part} {record.getMessage()}"
+        line = f"{ts} {record.levelname:<8s} [{record.name}]{tid_part} {record.getMessage()}"
+        if record.exc_info and record.exc_info[0] is not None:
+            line = f"{line}\n{self.formatException(record.exc_info)}"
+        if record.stack_info:
+            line = f"{line}\n{self.formatStack(record.stack_info)}"
+        return line
 
 
 def _resolve_level() -> int:
