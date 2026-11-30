@@ -600,31 +600,51 @@
 
             <!-- 极简启动方式 -->
             <div class="quick-launch-section">
-              <div class="quick-step-title">方式 1：一键下载启动脚本（推荐，双击即跑）</div>
-              <p class="quick-step-desc">直接下载针对当前系统的批处理文件，下载后在本地 ATP 项目根目录下<strong>直接双击运行</strong>即可自动拉起 Worker：</p>
+              <div class="quick-action-row" style="margin-bottom: 12px">
+                <a-radio-group v-model:value="workerScriptPlatform" size="small" data-test="worker-platform-switch">
+                  <a-radio-button value="windows">Windows</a-radio-button>
+                  <a-radio-button value="unix">macOS / Linux</a-radio-button>
+                </a-radio-group>
+              </div>
+              <div class="quick-step-title">
+                {{ workerScriptPlatform === 'windows' ? '方式 1：一键下载启动脚本（推荐，双击即跑）' : '方式 1：一键下载 macOS / Linux 启动脚本' }}
+              </div>
+              <p v-if="workerScriptPlatform === 'windows'" class="quick-step-desc">
+                直接下载批处理文件，放置于本地 ATP 项目根目录后<strong>直接双击运行</strong>即可自动拉起 Worker：
+              </p>
+              <p v-else class="quick-step-desc">
+                下载启动脚本放置于本地 ATP 项目根目录后，在终端运行 <code>bash start-worker.command</code>（或在 macOS 执行 <code>chmod +x start-worker.command</code> 后双击运行）：
+              </p>
               <div class="quick-action-row">
-                <a-button type="primary" @click="downloadStartWorkerBat">
-                  <DownloadOutlined /> 下载 start-worker.bat (一键启动)
+                <a-button v-if="workerScriptPlatform === 'windows'" type="primary" data-test="download-start-worker-bat" @click="downloadStartWorkerBat">
+                  <DownloadOutlined /> 下载 start-worker.bat (Windows)
+                </a-button>
+                <a-button v-else type="primary" data-test="download-start-worker-command" @click="downloadStartWorkerCommand">
+                  <DownloadOutlined /> 下载 start-worker.command (macOS / Linux)
                 </a-button>
                 <a-button @click="refreshWorkers">
                   <ReloadOutlined /> 刷新心跳状态
                 </a-button>
               </div>
 
-              <div class="quick-step-title" style="margin-top: 18px;">方式 2：复制 PowerShell 启动命令</div>
-              <p class="quick-step-desc">如果您习惯使用命令行，可在项目根目录下的 PowerShell 中直接粘贴运行：</p>
+              <div class="quick-step-title" style="margin-top: 18px;">
+                {{ workerScriptPlatform === 'windows' ? '方式 2：复制 PowerShell 启动命令' : '方式 2：复制终端启动命令' }}
+              </div>
+              <p class="quick-step-desc">
+                {{ workerScriptPlatform === 'windows' ? '如果您习惯使用命令行，可在项目根目录下的 PowerShell 中直接粘贴运行：' : '可在项目根目录下的 macOS Terminal / Linux Shell 中直接粘贴运行：' }}
+              </p>
               <div class="code-box">
-                <code>powershell -ExecutionPolicy Bypass -File .\scripts\windows-android-worker.ps1 -Action up</code>
-                <a-button size="small" type="link" @click="copyWorkerCommand('powershell -ExecutionPolicy Bypass -File .\\scripts\\windows-android-worker.ps1 -Action up')">
+                <code>{{ workerStartCommand }}</code>
+                <a-button size="small" type="link" @click="copyWorkerCommand(workerStartCommand)">
                   <CopyOutlined /> 复制
                 </a-button>
               </div>
 
               <div class="worker-ops-row">
                 <span>管理与诊断命令：</span>
-                <a-button size="small" type="dashed" @click="copyWorkerCommand('.\\scripts\\windows-android-worker.ps1 -Action status')">复制状态查询</a-button>
-                <a-button size="small" type="dashed" @click="copyWorkerCommand('.\\scripts\\windows-android-worker.ps1 -Action doctor')">复制网络诊断</a-button>
-                <a-button size="small" type="dashed" danger @click="copyWorkerCommand('.\\scripts\\windows-android-worker.ps1 -Action down')">复制停止命令</a-button>
+                <a-button size="small" type="dashed" @click="copyWorkerCommand(workerStatusCommand)">复制状态查询</a-button>
+                <a-button size="small" type="dashed" @click="copyWorkerCommand(workerDoctorCommand)">复制网络诊断</a-button>
+                <a-button size="small" type="dashed" danger @click="copyWorkerCommand(workerDownCommand)">复制停止命令</a-button>
               </div>
             </div>
           </a-tab-pane>
@@ -847,6 +867,31 @@ const purgingOffline = ref(false)
 
 const nodeModalOpen = ref(false)
 const nodeModalTab = ref<'worker' | 'direct'>(localMode ? 'direct' : 'worker')
+const workerScriptPlatform = ref<'windows' | 'unix'>(
+  typeof navigator !== 'undefined' && /mac|linux/i.test(`${navigator.platform || ''} ${navigator.userAgent || ''}`) && !/windows/i.test(navigator.userAgent || '')
+    ? 'unix'
+    : 'windows',
+)
+const workerStartCommand = computed(() =>
+  workerScriptPlatform.value === 'windows'
+    ? 'powershell -ExecutionPolicy Bypass -File .\\scripts\\windows-android-worker.ps1 -Action up'
+    : 'bash ./scripts/unix-android-worker.sh up',
+)
+const workerStatusCommand = computed(() =>
+  workerScriptPlatform.value === 'windows'
+    ? '.\\scripts\\windows-android-worker.ps1 -Action status'
+    : 'bash ./scripts/unix-android-worker.sh status',
+)
+const workerDoctorCommand = computed(() =>
+  workerScriptPlatform.value === 'windows'
+    ? '.\\scripts\\windows-android-worker.ps1 -Action doctor'
+    : 'bash ./scripts/unix-android-worker.sh doctor',
+)
+const workerDownCommand = computed(() =>
+  workerScriptPlatform.value === 'windows'
+    ? '.\\scripts\\windows-android-worker.ps1 -Action down'
+    : 'bash ./scripts/unix-android-worker.sh down',
+)
 const wifiHostInput = ref('')
 const wifiWorkerId = ref<string | undefined>(undefined)
 const wifiPortInput = ref(5555)
@@ -857,39 +902,87 @@ function isWifiDevice(device: DeviceItem): boolean {
   return Boolean(device.ip_address || (device.serial && device.serial.includes(':')))
 }
 
-function downloadStartWorkerBat() {
-  const batContent = `@echo off
-chcp 65001 >nul
-title ATP - Windows Android Worker Launcher
-echo ========================================================
-echo       ATP Windows Android Worker 一键启动助手
-echo ========================================================
-echo.
-cd /d "%~dp0"
-if exist "scripts\\windows-android-worker.ps1" (
-    echo [OK] 找到 scripts\\windows-android-worker.ps1，正在启动 Worker...
-    powershell -ExecutionPolicy Bypass -File "scripts\\windows-android-worker.ps1" -Action up
-) else if exist "..\\scripts\\windows-android-worker.ps1" (
-    cd ..
-    echo [OK] 找到 scripts\\windows-android-worker.ps1，正在启动 Worker...
-    powershell -ExecutionPolicy Bypass -File "scripts\\windows-android-worker.ps1" -Action up
-) else (
-    echo [提示] 正在执行启动脚本...
-    powershell -ExecutionPolicy Bypass -Command "if (Test-Path 'scripts\\windows-android-worker.ps1') { .\\scripts\\windows-android-worker.ps1 -Action up } else { Write-Host '[错误] 请将本文件放置于 ATP 项目根目录运行。' -ForegroundColor Red; pause }"
-)
-echo.
-echo 启动指令已发送。请回到 ATP 网页工作台刷新查看节点在线状态。
-echo 如需关闭 Worker，可运行: powershell -File scripts\\windows-android-worker.ps1 -Action down
-pause
-`
-  const blob = new Blob([batContent], { type: 'application/x-bat;charset=utf-8' })
+function buildStartWorkerBatContent(): string {
+  const lines = [
+    '@echo off',
+    'setlocal',
+    'title ATP - Windows Android Worker Launcher',
+    'echo ========================================================',
+    'echo   ATP Windows Android Worker Launcher',
+    'echo ========================================================',
+    'echo.',
+    'cd /d "%~dp0"',
+    'if not exist "scripts\\windows-android-worker.ps1" (',
+    '  if exist "..\\scripts\\windows-android-worker.ps1" (',
+    '    cd ..',
+    '  )',
+    ')',
+    'if not exist "scripts\\windows-android-worker.ps1" (',
+    '  echo [ERROR] scripts\\windows-android-worker.ps1 not found.',
+    '  echo Please place start-worker.bat in the ATP project root directory and try again.',
+    '  pause',
+    '  exit /b 1',
+    ')',
+    'echo [OK] Found scripts\\windows-android-worker.ps1, starting Worker...',
+    'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\\windows-android-worker.ps1" -Action up',
+    'set "EXIT_CODE=%ERRORLEVEL%"',
+    'if %EXIT_CODE% NEQ 0 (',
+    '  echo.',
+    '  echo [ERROR] Worker failed to start ^(exit code %EXIT_CODE%^).',
+    '  pause',
+    '  exit /b %EXIT_CODE%',
+    ')',
+    'echo.',
+    'echo Worker start command finished. Refresh the ATP web workbench to check online node status.',
+    'echo To stop Worker later, run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\\windows-android-worker.ps1 -Action down',
+    'pause',
+    '',
+  ]
+  return lines.join('\r\n')
+}
+
+function buildStartWorkerCommandContent(): string {
+  const lines = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"',
+    'cd "$SCRIPT_DIR"',
+    'if [[ ! -f "scripts/unix-android-worker.sh" && -f "../scripts/unix-android-worker.sh" ]]; then',
+    '  cd ..',
+    'fi',
+    'if [[ ! -f "scripts/unix-android-worker.sh" ]]; then',
+    '  echo "[ERROR] scripts/unix-android-worker.sh not found."',
+    '  echo "Please place start-worker.command in the ATP project root directory and try again."',
+    '  exit 1',
+    'fi',
+    'chmod +x scripts/unix-android-worker.sh 2>/dev/null || true',
+    'bash "./scripts/unix-android-worker.sh" up',
+    'echo',
+    'echo "Worker start command finished. Refresh the ATP web workbench to check online node status."',
+    'echo "To stop Worker later, run: bash ./scripts/unix-android-worker.sh down"',
+    '',
+  ]
+  return lines.join('\n')
+}
+
+function triggerTextDownload(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = 'start-worker.bat'
+  a.download = filename
   a.click()
   URL.revokeObjectURL(url)
+}
+
+function downloadStartWorkerBat() {
+  triggerTextDownload('start-worker.bat', buildStartWorkerBatContent(), 'application/x-bat;charset=ascii')
   message.success('已下载 start-worker.bat，请放置在 ATP 项目根目录下双击运行')
+}
+
+function downloadStartWorkerCommand() {
+  triggerTextDownload('start-worker.command', buildStartWorkerCommandContent(), 'application/x-sh;charset=utf-8')
+  message.success('已下载 start-worker.command，请放置在 ATP 项目根目录下运行 bash start-worker.command（或 chmod +x 后双击）')
 }
 
 async function copyWorkerCommand(cmd: string) {
