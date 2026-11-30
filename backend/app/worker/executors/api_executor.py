@@ -5,6 +5,7 @@ import json
 import re
 import time
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from defusedxml import ElementTree as ET
 
 import httpx
@@ -343,6 +344,7 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                             cookies=cookies,
                             project_id=project_id,
                         )
+                        url = merge_url_query_params(url, request_kwargs)
                         if auth_type == "digest":
                             request_kwargs["auth"] = build_digest_auth(
                                 auth_cfg, lambda value: _render(value, request_context)
@@ -559,6 +561,28 @@ def _render_body_value(value: Any, context: dict[str, Any]) -> Any:
     return render_template_value(value, context, preserve_type=True)
 
 
+def merge_url_query_params(url: str, request_kwargs: dict[str, Any]) -> str:
+    """Merge non-empty query params into an URL that already contains query parameters.
+
+    httpx treats any non-None ``params`` mapping (including ``{}``) as replacing the
+    URL's existing query string, so empty params must be omitted and non-empty params
+    must be merged when the URL already carries query parameters.
+    """
+    raw_params = request_kwargs.get("params")
+    if not raw_params:
+        request_kwargs.pop("params", None)
+        return url
+    parsed = urlsplit(url)
+    if not parsed.query or not isinstance(raw_params, dict):
+        return url
+    param_items = [(str(k), str(v)) for k, v in raw_params.items()]
+    override_keys = {key for key, _ in param_items}
+    merged = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k not in override_keys]
+    merged.extend(param_items)
+    request_kwargs.pop("params", None)
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(merged), parsed.fragment))
+
+
 async def _build_request_kwargs(
     step: dict,
     context: dict,
@@ -571,7 +595,9 @@ async def _build_request_kwargs(
     """Build httpx request arguments while keeping file bytes out of run records."""
     body_type = step.get("body_type", "none")
     body = step.get("body")
-    kwargs: dict = {"headers": headers, "params": params}
+    kwargs: dict = {"headers": headers}
+    if params:
+        kwargs["params"] = params
     record_body = body
 
     if body_type == "json":

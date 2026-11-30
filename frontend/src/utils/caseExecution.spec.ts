@@ -21,5 +21,10 @@ describe('case execution helpers', () => {
 
   it('returns a named run-detail route location', () => {
     expect(buildRunDetailLocation(42)).toEqual({ name: 'run-detail', params: { runId: 42 } })
+    expect(buildRunDetailLocation(42, 111)).toEqual({
+      name: 'run-detail',
+      params: { runId: 42 },
+      query: { project_id: '111' },
+    })
   })
 })

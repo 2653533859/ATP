@@ -18,7 +18,7 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('ant-design-vue', () => ({ message: { error: messageError }, Modal: { confirm: vi.fn() } }))
+vi.mock('ant-design-vue', () => ({ message: { error: messageError, success: vi.fn() }, Modal: { confirm: vi.fn() } }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { role: 'admin' } }) }))
 vi.mock('@/components/common/ModuleTree.vue', () => ({ default: defineComponent({ name: 'ModuleTree', emits: ['select'], setup: (_p, { emit }) => () => h('button', { 'data-test': 'module-tree', onClick: () => emit('select', 5) }, 'module') }) }))
 vi.mock('@/components/common/CaseFormDrawer.vue', () => ({ default: defineComponent({ name: 'CaseFormDrawer', setup: () => () => h('div') }) }))
@@ -176,5 +176,29 @@ describe('CaseList mount', () => {
     expect(rows[1].find('[data-tag-color="green"]').text()).toBe('case.flaky.stable')
     expect(rows[2].find('[data-tag-color="volcano"]').text()).toBe('case.flaky.flaky')
     expect(rows[3].findAll('[data-tag-color="default"]').some((tag) => tag.text() === 'case.flaky.no_runs')).toBe(true)
+  })
+
+  it('formats latest run timestamp in local timezone and preserves project_id when running a case', async () => {
+    const apiMod = await import('@/api')
+    const { formatLocalDateTime } = await import('@/utils/dateTime')
+    vi.mocked(apiMod.caseApi.run).mockResolvedValueOnce({ id: 314 } as any)
+
+    const wrapper = mountCaseList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    const utcIso = '2026-11-27T07:11:29'
+    expect(vm.formatShortTime(utcIso)).toBe(formatLocalDateTime(utcIso, '').slice(5, 16))
+
+    vm.pendingRunCase = { id: 100, name: 'Login' }
+    await vm.confirmRun()
+    await flushPromises()
+
+    expect(routerPush).toHaveBeenCalledWith({
+      name: 'run-detail',
+      params: { runId: 314 },
+      query: { project_id: '10' },
+    })
+    wrapper.unmount()
   })
 })

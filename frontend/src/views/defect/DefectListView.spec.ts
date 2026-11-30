@@ -267,8 +267,16 @@ describe('DefectListView', () => {
     vm.openRun({ run_type: 'suite', run_id: 14 })
     vm.openRun({ run_type: 'plan', run_id: 15 })
 
-    expect(routerPush).toHaveBeenNthCalledWith(1, { name: 'run-detail', params: { runId: 11 } })
-    expect(routerPush).toHaveBeenNthCalledWith(2, { name: 'mobile-special-report-detail', params: { runId: 12 } })
+    expect(routerPush).toHaveBeenNthCalledWith(1, {
+      name: 'run-detail',
+      params: { runId: 11 },
+      query: { project_id: '1' },
+    })
+    expect(routerPush).toHaveBeenNthCalledWith(2, {
+      name: 'mobile-special-report-detail',
+      params: { runId: 12 },
+      query: { project_id: '1' },
+    })
     expect(routerPush).toHaveBeenNthCalledWith(3, {
       name: 'performance-workbench',
       query: { project_id: '1', run_id: '13' },

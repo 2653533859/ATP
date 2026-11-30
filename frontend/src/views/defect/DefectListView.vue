@@ -1050,19 +1050,29 @@ async function pushExternalLink(link: DefectExternalLinkItem) {
 }
 
 function openRun(link: DefectRunLinkItem) {
+  const targetProjectId = selectedDefect.value?.project_id || projectId.value
+  const projectQuery = targetProjectId ? { project_id: String(targetProjectId) } : undefined
   if (link.run_type === 'case') {
-    void router.push({ name: 'run-detail', params: { runId: link.run_id } })
+    void router.push({
+      name: 'run-detail',
+      params: { runId: link.run_id },
+      ...(projectQuery ? { query: projectQuery } : {}),
+    })
     return
   }
   if (link.run_type === 'android') {
-    void router.push({ name: 'mobile-special-report-detail', params: { runId: link.run_id } })
+    void router.push({
+      name: 'mobile-special-report-detail',
+      params: { runId: link.run_id },
+      ...(projectQuery ? { query: projectQuery } : {}),
+    })
     return
   }
   if (link.run_type === 'performance') {
     void router.push({
       name: 'performance-workbench',
       query: {
-        project_id: String(selectedDefect.value?.project_id || ''),
+        project_id: String(targetProjectId || ''),
         run_id: String(link.run_id),
       },
     })
@@ -1071,13 +1081,26 @@ function openRun(link: DefectRunLinkItem) {
   void router.push({
     path: link.run_type === 'suite' ? '/suites' : '/plans',
     query: {
-      project_id: String(selectedDefect.value?.project_id || ''),
+      project_id: String(targetProjectId || ''),
       run_id: String(link.run_id),
     },
   })
 }
 
 watch(() => route.query, (query) => {
+  const nextProjectId = positiveInt(query.project_id)
+  if (nextProjectId !== undefined && nextProjectId !== projectId.value) {
+    projectId.value = nextProjectId
+    page.value = 1
+    void loadMembers(nextProjectId)
+    void loadDefects()
+  }
+  const nextDefectId = positiveInt(query.defect_id)
+  if (nextDefectId) {
+    requestedDefectId.value = nextDefectId
+    void loadDefects()
+    return
+  }
   const nextRunType = validRunType(query.run_type)
   const nextRunId = positiveInt(query.run_id)
   if (nextRunType && nextRunId && (nextRunType !== contextRunType.value || nextRunId !== contextRunId.value)) {
@@ -1092,7 +1115,7 @@ onMounted(async () => {
   await loadProjects()
   await loadMembers()
   await loadDefects()
-  if (contextRunType.value && contextRunId.value && !linkedRunView.value) openCreate(true)
+  if (!requestedDefectId.value && contextRunType.value && contextRunId.value && !linkedRunView.value) openCreate(true)
 })
 </script>
 

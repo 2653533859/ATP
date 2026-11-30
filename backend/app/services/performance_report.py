@@ -153,12 +153,16 @@ def build_baseline_comparison(
         elif direction == "improvement":
             has_improvement = True
 
+    all_unknown = all(m["direction"] == "unknown" for m in metrics)
     if has_severe_regression:
         verdict = "regression"
         summary_verdict = "性能较基线发生显著劣化，未通过质量门禁"
     elif has_improvement:
         verdict = "improvement"
         summary_verdict = "性能较基线有显著提升"
+    elif all_unknown:
+        verdict = "insufficient_data"
+        summary_verdict = "核心性能指标缺失，数据不足，无法判定是否回归"
     else:
         verdict = "passed"
         summary_verdict = "性能处于基线容差范围内，判定通过"

@@ -666,7 +666,7 @@ async function confirmRun() {
     const run = await caseApi.run(caseId.value, buildRunPayload(runEnvId.value))
     runModalOpen.value = false
     message.success(t('case.msg.run_started'))
-    void router.push(buildRunDetailLocation(run.id))
+    void router.push(buildRunDetailLocation(run.id, resolvedProjectId.value))
   } catch (error: unknown) {
     message.error(errorMessage(error, t('case.msg.run_failed')))
   } finally {

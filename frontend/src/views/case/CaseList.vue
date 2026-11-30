@@ -732,6 +732,7 @@ import {
   readCaseRouteSelection,
 } from '@/utils/caseNavigation'
 import { buildEnvironmentOptions, buildRunDetailLocation, buildRunPayload } from '@/utils/caseExecution'
+import { formatLocalDateTime } from '@/utils/dateTime'
 import {
   caseWorkflowGuards,
   collectActiveFilters,
@@ -859,8 +860,8 @@ const columns = computed(() => [
 ])
 
 function formatShortTime(value?: string | null): string {
-  if (!value) return ''
-  return value.slice(5, 16).replace('T', ' ')
+  const formatted = formatLocalDateTime(value, '')
+  return formatted ? formatted.slice(5, 16) : ''
 }
 
 type CaseCategory = 'all' | 'api' | 'web' | 'mobile'
@@ -1568,7 +1569,7 @@ async function confirmRun() {
     const run = await caseApi.run(testCase.id, buildRunPayload(runEnvId.value))
     runModalOpen.value = false
     message.success(t('case.msg.run_started'))
-    void router.push(buildRunDetailLocation(run.id))
+    void router.push(buildRunDetailLocation(run.id, selectedProjectId.value))
   } catch (error: unknown) {
     message.error(errorMessage(error, t('case.msg.run_failed')))
   } finally {

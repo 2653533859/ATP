@@ -583,3 +583,32 @@ def test_preview_injects_global_project_and_env_variables_and_decodes_secrets(mo
     assert build_calls[0]["headers"] == {"X-Env": "staging", "Authorization": "Bearer env-tk"}
     _, called_url, _ = client_cls.stream_calls[0]
     assert called_url == "https://project.example/items"
+
+
+def test_preview_preserves_inline_url_query_params_when_params_empty(monkeypatch):
+    _patch_access(monkeypatch)
+    monkeypatch.setattr(pv.settings, "ATP_LOCAL_MODE", True)
+    client_cls = _install_client(monkeypatch, response=_FakeResponse(chunks=[b"ok"]))
+
+    out = _call(_preview_body(url="https://echo.example/get?page=1&sort=asc", params={}), _project_db())
+
+    assert out.status_code == 200
+    _, called_url, kwargs = client_cls.stream_calls[0]
+    assert called_url == "https://echo.example/get?page=1&sort=asc"
+    assert "params" not in kwargs
+
+
+def test_preview_merges_url_query_params_with_explicit_params(monkeypatch):
+    _patch_access(monkeypatch)
+    monkeypatch.setattr(pv.settings, "ATP_LOCAL_MODE", True)
+    client_cls = _install_client(monkeypatch, response=_FakeResponse(chunks=[b"ok"]))
+
+    out = _call(
+        _preview_body(url="https://echo.example/get?page=1&keep=yes", params={"page": "2", "size": "10"}),
+        _project_db(),
+    )
+
+    assert out.status_code == 200
+    _, called_url, kwargs = client_cls.stream_calls[0]
+    assert called_url == "https://echo.example/get?keep=yes&page=2&size=10"
+    assert "params" not in kwargs

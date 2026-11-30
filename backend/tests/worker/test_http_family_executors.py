@@ -293,7 +293,22 @@ def test_api_request_builder_renders_form_runtime_values():
     )
 
     assert kwargs["data"] == {"name": "prefix-ATP", "count": 3}
+    assert "params" not in kwargs
     assert record_body == kwargs["data"]
+
+
+def test_merge_url_query_params_preserves_and_merges_inline_query():
+    kwargs_empty = {"headers": {}, "params": {}}
+    assert api_executor.merge_url_query_params("https://api.example.com/items?page=1", kwargs_empty) == (
+        "https://api.example.com/items?page=1"
+    )
+    assert "params" not in kwargs_empty
+
+    kwargs_merge = {"headers": {}, "params": {"page": "2", "tag": "smoke"}}
+    assert api_executor.merge_url_query_params("https://api.example.com/items?page=1&keep=true", kwargs_merge) == (
+        "https://api.example.com/items?keep=true&page=2&tag=smoke"
+    )
+    assert "params" not in kwargs_merge
 
 
 def test_api_executor_applies_stop_failure_strategy_and_records_skipped_step(fake_http, monkeypatch, healing_recorder):

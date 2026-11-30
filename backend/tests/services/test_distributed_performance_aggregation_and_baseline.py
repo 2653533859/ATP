@@ -121,3 +121,12 @@ def test_baseline_comparison_verdict_passed_within_tolerance():
 
     parsed = PerformanceBaselineComparisonOut.model_validate(result)
     assert parsed.verdict == "passed"
+
+
+def test_baseline_comparison_verdict_insufficient_data_when_metrics_missing():
+    result = build_baseline_comparison(43, 45, {"rps": 100}, {})
+    assert result["verdict"] == "insufficient_data"
+    assert "数据不足" in str(result["summary_verdict"])
+
+    parsed = PerformanceBaselineComparisonOut.model_validate(result)
+    assert parsed.verdict == "insufficient_data"

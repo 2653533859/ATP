@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent } from 'vue'
+import { defineComponent, h } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import LoginView from './LoginView.vue'
@@ -35,9 +35,25 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }))
 
+const formValidateFields = vi.fn().mockResolvedValue(undefined)
+
 const FormStub = defineComponent({
-  emits: ['finish'],
-  template: '<form data-test="login-form" @submit.prevent="$emit(\'finish\')"><slot /></form>',
+  emits: ['finish', 'validate'],
+  setup(_props, { emit, expose, slots }) {
+    expose({ validateFields: formValidateFields })
+    return () =>
+      h(
+        'form',
+        {
+          'data-test': 'login-form',
+          onSubmit: (e: Event) => {
+            e.preventDefault()
+            emit('finish')
+          },
+        },
+        slots.default?.(),
+      )
+  },
 })
 
 const FormItemStub = defineComponent({
@@ -84,6 +100,7 @@ function mountPage() {
 
 describe('LoginView', () => {
   beforeEach(() => {
+    formValidateFields.mockClear()
     login.mockReset()
     messageError.mockReset()
     push.mockReset()
@@ -142,5 +159,24 @@ describe('LoginView', () => {
     expect(messageError).toHaveBeenCalledWith('invalid credentials')
     expect(push).not.toHaveBeenCalled()
     expect(wrapper.find('[data-test="submit"]').attributes('data-loading')).toBe('false')
+  })
+
+  it('revalidates only failed fields when switching locale after validation failure', async () => {
+    const wrapper = mountPage()
+    const vm = wrapper.vm as any
+
+    await vm.onLocaleChange('en-US')
+    expect(setLocale).toHaveBeenCalledWith('en-US')
+    expect(formValidateFields).not.toHaveBeenCalled()
+
+    wrapper.findComponent(FormStub).vm.$emit('validate', 'username', false)
+    await vm.onLocaleChange('zh-CN')
+    expect(setLocale).toHaveBeenLastCalledWith('zh-CN')
+    expect(formValidateFields).toHaveBeenCalledWith(['username'])
+
+    formValidateFields.mockClear()
+    wrapper.findComponent(FormStub).vm.$emit('validate', 'username', true)
+    await vm.onLocaleChange('en-US')
+    expect(formValidateFields).not.toHaveBeenCalled()
   })
 })

@@ -150,7 +150,17 @@
           <a-descriptions-item v-if="internalDefects.length" :label="t('run.labels.internal_defects')" :span="2">
             <a-space wrap>
               <a-tag v-for="defect in internalDefects" :key="defect.id" color="purple">
-                <router-link :to="{ name: 'bugs', query: { run_type: 'case', run_id: String(defect.run_links[0]?.run_id || runId) } }">
+                <router-link
+                  :to="{
+                    name: 'bugs',
+                    query: {
+                      ...(defect.project_id || run.project_id || route.query?.project_id
+                        ? { project_id: String(defect.project_id || run.project_id || route.query?.project_id) }
+                        : {}),
+                      defect_id: String(defect.id),
+                    },
+                  }"
+                >
                   #{{ defect.id }} · {{ defect.title }}
                 </router-link>
               </a-tag>
@@ -986,7 +996,15 @@
               <div class="trace-group-title">{{ t('defect.evidence.run_type.case') }}</div>
               <a-space wrap>
                 <a-tag v-for="cr in traceDetail.case_runs" :key="`c-${cr.id}`" :color="cr.status === 'passed' ? 'green' : cr.status === 'failed' ? 'red' : 'blue'">
-                  <router-link :to="{ name: 'run-detail', params: { runId: String(cr.id) } }">
+                  <router-link
+                    :to="{
+                      name: 'run-detail',
+                      params: { runId: String(cr.id) },
+                      ...(run?.project_id || route.query?.project_id
+                        ? { query: { project_id: String(run?.project_id || route.query?.project_id) } }
+                        : {}),
+                    }"
+                  >
                     #{{ cr.id }} (Case #{{ cr.case_id }}) · {{ cr.status }}
                   </router-link>
                 </a-tag>
@@ -1466,7 +1484,12 @@ async function confirmApplyHealingPatch() {
         : t('run.healing.patch_applied'),
     )
     if (result.regression_run_id) {
-      router.push({ name: 'run-detail', params: { runId: result.regression_run_id } })
+      const targetProjectId = run.value?.project_id || route.query?.project_id
+      router.push({
+        name: 'run-detail',
+        params: { runId: result.regression_run_id },
+        ...(targetProjectId ? { query: { project_id: String(targetProjectId) } } : {}),
+      })
     }
   } catch {
     // axios 拦截器已弹出错误

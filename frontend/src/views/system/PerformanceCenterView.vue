@@ -182,9 +182,23 @@
         </template>
         <template v-else-if="column.key === 'metrics'">
           <a-space wrap>
-            <a-statistic :title="t('performance.rps')" :value="metricValue(record.summary.rps)" :precision="2" />
-            <a-statistic :title="t('performance.p95')" :value="metricValue(record.summary.p95_ms)" :precision="0" suffix="ms" />
-            <a-statistic :title="t('performance.error_rate')" :value="percentValue(record.summary.error_rate)" :precision="2" suffix="%" />
+            <a-statistic
+              :title="t('performance.rps')"
+              :value="statisticMetric(record.summary.rps)"
+              :precision="isFiniteNumber(record.summary.rps) ? 2 : undefined"
+            />
+            <a-statistic
+              :title="t('performance.p95')"
+              :value="statisticMetric(record.summary.p95_ms)"
+              :precision="isFiniteNumber(record.summary.p95_ms) ? 0 : undefined"
+              :suffix="isFiniteNumber(record.summary.p95_ms) ? 'ms' : undefined"
+            />
+            <a-statistic
+              :title="t('performance.error_rate')"
+              :value="statisticPercent(record.summary.error_rate)"
+              :precision="isFiniteNumber(record.summary.error_rate) ? 2 : undefined"
+              :suffix="isFiniteNumber(record.summary.error_rate) ? '%' : undefined"
+            />
           </a-space>
         </template>
         <template v-else-if="column.key === 'duration'">
@@ -832,6 +846,13 @@
         </div>
         <div v-if="baselineComparison" class="detail-block">
           <div class="section-label">{{ t('performance.baseline_comparison') }}</div>
+          <a-alert
+            v-if="baselineComparisonSummary(baselineComparison)"
+            :type="baselineComparisonAlertType(baselineComparison)"
+            show-icon
+            :message="baselineComparisonSummary(baselineComparison)"
+            style="margin-bottom: 10px"
+          />
           <a-table
             :columns="baselineColumns"
             :data-source="baselineComparison.metrics"
@@ -2223,8 +2244,28 @@ function datasetName(id: number) {
   return datasets.value.find((dataset) => dataset.id === id)?.name || ''
 }
 
-function metricValue(value: unknown) {
-  return typeof value === 'number' ? value : 0
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function statisticMetric(value: unknown): number | string {
+  return isFiniteNumber(value) ? value : '-'
+}
+
+function statisticPercent(value: unknown): number | string {
+  return isFiniteNumber(value) ? value * 100 : '-'
+}
+
+function baselineComparisonAlertType(comparison: PerformanceBaselineComparisonItem): 'success' | 'warning' | 'error' {
+  if (comparison.verdict === 'regression') return 'error'
+  if (comparison.verdict === 'insufficient_data' || comparison.verdict === 'no_baseline') return 'warning'
+  return 'success'
+}
+
+function baselineComparisonSummary(comparison: PerformanceBaselineComparisonItem): string {
+  if (comparison.summary_verdict) return comparison.summary_verdict
+  const key = comparison.verdict || 'passed'
+  return t(`performance.baseline_verdict_${key}`)
 }
 
 function metricSourceLabel(source: string) {

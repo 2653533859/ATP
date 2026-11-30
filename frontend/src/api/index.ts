@@ -3884,6 +3884,8 @@ export interface PerformanceBaselineComparisonItem {
   baseline_run_id: number
   run_id: number
   metrics: PerformanceBaselineMetricItem[]
+  verdict?: 'passed' | 'regression' | 'improvement' | 'no_baseline' | 'insufficient_data'
+  summary_verdict?: string | null
 }
 
 export interface PerformanceMetricSampleItem {

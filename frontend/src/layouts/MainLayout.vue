@@ -1238,9 +1238,9 @@ function onLocaleChange(value: unknown) {
 
   .app-sider {
     position: fixed;
-    inset: 0 auto 0 0;
+    inset: 56px auto 0 0;
     z-index: 25;
-    height: 100vh;
+    height: calc(100vh - 56px);
     box-shadow: var(--shadow-lg);
   }
 
@@ -1252,9 +1252,10 @@ function onLocaleChange(value: unknown) {
   }
 
   .app-header {
-    height: auto;
+    height: 56px;
     min-height: 56px;
-    padding: 10px 12px;
+    z-index: 30;
+    padding: 8px 12px;
     gap: 8px;
   }
 

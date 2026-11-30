@@ -6,7 +6,7 @@
         <h1 class="brand-title">{{ t('login.title') }}</h1>
         <p class="brand-subtitle">{{ t('login.subtitle') }}</p>
       </div>
-      <a-form :model="form" @finish="onFinish" layout="vertical" class="login-form">
+      <a-form ref="formRef" :model="form" @finish="onFinish" @validate="onFieldValidate" layout="vertical" class="login-form">
         <a-form-item name="username" :rules="[{ required: true, message: t('login.required_username') }]">
           <a-input v-model:value="form.username" :placeholder="t('login.username')" size="large">
             <template #prefix><UserOutlined /></template>
@@ -39,7 +39,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, nextTick, reactive, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
@@ -54,11 +54,27 @@ const { t } = useI18n()
 
 const loading = ref(false)
 const form = reactive({ username: '', password: '' })
+const formRef = ref<{ validateFields?: (names?: string[]) => Promise<unknown> } | null>(null)
+const failedFields = new Set<'username' | 'password'>()
 
 const currentLocale = computed<SupportedLocale>(() => getLocale())
 
-function onLocaleChange(value: SupportedLocale) {
+function onFieldValidate(name: unknown, status: boolean) {
+  const field = Array.isArray(name) ? name[0] : name
+  if (field !== 'username' && field !== 'password') return
+  if (status) {
+    failedFields.delete(field)
+  } else {
+    failedFields.add(field)
+  }
+}
+
+async function onLocaleChange(value: SupportedLocale) {
   setLocale(value)
+  await nextTick()
+  if (failedFields.size > 0 && formRef.value?.validateFields) {
+    await formRef.value.validateFields(Array.from(failedFields)).catch(() => undefined)
+  }
 }
 
 function onLocaleRadioChange(event: { target?: { value?: unknown } }) {

@@ -461,4 +461,79 @@ describe('RunDetail mount', () => {
     expect(vm.flattenedTraceSpans[1]).toMatchObject({ depth: 1, span: { span_id: 'sp-2', service_name: 'auth-service' } })
     wrapper.unmount()
   })
+
+  it('links internal defects to their detail query instead of create-from-run form', async () => {
+    const apiMod = await import('@/api')
+    runGet.mockResolvedValueOnce({
+      id: 273,
+      project_id: 111,
+      case_id: 100,
+      status: 'failed',
+      created_at: '2026-11-27T07:11:29Z',
+      result_summary: {},
+      steps: [],
+    })
+    vi.mocked(apiMod.defectApi.list).mockResolvedValueOnce({
+      items: [{ id: 7, project_id: 111, title: 'Sample defect', run_links: [{ id: 1, run_type: 'case', run_id: 273 }] }],
+      total: 1,
+    } as any)
+
+    const routerLinkStub = defineComponent({
+      name: 'RouterLink',
+      props: ['to'],
+      setup(props, { slots }) {
+        return () => h('a', { 'data-to': JSON.stringify(props.to) }, slots.default?.())
+      },
+    })
+
+    const wrapper = mount(RunDetail, {
+      global: {
+        stubs: {
+          A: passthrough('A'),
+          RouterLink: routerLinkStub,
+          AButton: passthrough('AButton'),
+          ADescriptions: passthrough('ADescriptions'),
+          ADescriptionsItem: passthrough('ADescriptionsItem'),
+          ASpace: passthrough('ASpace'),
+          ASpin: passthrough('ASpin'),
+          ATag: passthrough('ATag'),
+          APageHeader: passthrough('APageHeader'),
+          APopconfirm: passthrough('APopconfirm'),
+          ARow: passthrough('ARow'),
+          ACol: passthrough('ACol'),
+          AEmpty: passthrough('AEmpty'),
+          AModal: passthrough('AModal'),
+          AForm: passthrough('AForm'),
+          AFormItem: passthrough('AFormItem'),
+          AInput: passthrough('AInput'),
+          ATextarea: passthrough('ATextarea'),
+          ASelect: passthrough('ASelect'),
+          ATable: passthrough('ATable'),
+          AImage: passthrough('AImage'),
+          ACard: passthrough('ACard'),
+          AStep: passthrough('AStep'),
+          ASteps: passthrough('ASteps'),
+          BugOutlined: true,
+          BulbOutlined: true,
+          CameraOutlined: true,
+          FilePdfOutlined: true,
+          FileTextOutlined: true,
+          LinkOutlined: true,
+          LoadingOutlined: true,
+          VideoCameraOutlined: true,
+          WarningOutlined: true,
+          StopOutlined: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const link = wrapper.findAll('a[data-to]').find((el) => el.text().includes('#7'))
+    expect(link).toBeTruthy()
+    expect(JSON.parse(link!.attributes('data-to')!)).toEqual({
+      name: 'bugs',
+      query: { project_id: '111', defect_id: '7' },
+    })
+    wrapper.unmount()
+  })
 })

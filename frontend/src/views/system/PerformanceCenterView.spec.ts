@@ -603,4 +603,26 @@ describe('PerformanceCenterView', () => {
     expect(deleteScript).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('renders dash instead of zero for missing run metrics and shows baseline verdict summary', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.statisticMetric(null)).toBe('-')
+    expect(vm.statisticMetric(undefined)).toBe('-')
+    expect(vm.statisticMetric(0)).toBe(0)
+    expect(vm.statisticPercent(null)).toBe('-')
+    expect(vm.statisticPercent(0)).toBe(0)
+
+    expect(vm.baselineComparisonAlertType({ baseline_run_id: 43, run_id: 45, metrics: [], verdict: 'insufficient_data' })).toBe('warning')
+    expect(vm.baselineComparisonSummary({
+      baseline_run_id: 43,
+      run_id: 45,
+      metrics: [],
+      verdict: 'insufficient_data',
+      summary_verdict: '核心性能指标缺失，数据不足，无法判定是否回归',
+    })).toBe('核心性能指标缺失，数据不足，无法判定是否回归')
+    wrapper.unmount()
+  })
 })

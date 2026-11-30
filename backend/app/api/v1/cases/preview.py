@@ -23,7 +23,7 @@ from app.models.user_project import ProjectRole
 from app.services.api_auth import build_digest_auth, resolve_oauth2_client_credentials_token
 from app.services.variable_loader import load_environment_variables_map, load_global_variables_map
 from app.worker.executors._assertion_helpers import render_recursive
-from app.worker.executors.api_executor import _build_request_kwargs, _render
+from app.worker.executors.api_executor import _build_request_kwargs, _render, merge_url_query_params
 
 router = APIRouter(tags=["用例管理"])
 MAX_PREVIEW_BYTES = 1024 * 1024
@@ -142,6 +142,7 @@ async def preview_api_request(
             cookies=cookies,
             project_id=project_id,
         )
+        url = merge_url_query_params(url, request_kwargs)
         if auth_type in {"basic", "digest"}:
             request_kwargs["auth"] = request_auth
         started = time.monotonic()
