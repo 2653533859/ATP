@@ -536,4 +536,46 @@ describe('RunDetail mount', () => {
     })
     wrapper.unmount()
   })
+
+  it('renders an empty error state when loading a deleted or missing run fails', async () => {
+    runGet.mockRejectedValueOnce({ response: { data: { detail: 'Run not found' } } })
+
+    const emptyStub = defineComponent({
+      name: 'AEmpty',
+      props: ['description'],
+      setup(props) {
+        return () => h('div', { 'data-test': 'empty-state' }, props.description)
+      },
+    })
+
+    const wrapper = mount(RunDetail, {
+      global: {
+        stubs: {
+          ...Object.fromEntries([
+            'A', 'AButton', 'ACard', 'ACol', 'ADescriptions', 'ADescriptionsItem',
+            'AForm', 'AFormItem', 'AImage', 'AInput', 'AModal', 'APopconfirm',
+            'APageHeader', 'ARow', 'ASelect', 'ASpace', 'ASpin', 'AStep', 'ASteps',
+            'ATable', 'ATag', 'ATextarea',
+          ].map((name) => [name, passthrough(name)])),
+          AEmpty: emptyStub,
+          BugOutlined: true,
+          BulbOutlined: true,
+          CameraOutlined: true,
+          FilePdfOutlined: true,
+          FileTextOutlined: true,
+          LinkOutlined: true,
+          LoadingOutlined: true,
+          VideoCameraOutlined: true,
+          WarningOutlined: true,
+          StopOutlined: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const errEmpty = wrapper.find('[data-test="run-load-error"]')
+    expect(errEmpty.exists()).toBe(true)
+    expect(errEmpty.text()).toBe('Run not found')
+    wrapper.unmount()
+  })
 })

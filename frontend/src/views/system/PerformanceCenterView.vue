@@ -186,18 +186,21 @@
               :title="t('performance.rps')"
               :value="statisticMetric(record.summary.rps)"
               :precision="isFiniteNumber(record.summary.rps) ? 2 : undefined"
+              :formatter="isFiniteNumber(record.summary.rps) ? undefined : formatMissingStatistic"
             />
             <a-statistic
               :title="t('performance.p95')"
               :value="statisticMetric(record.summary.p95_ms)"
               :precision="isFiniteNumber(record.summary.p95_ms) ? 0 : undefined"
               :suffix="isFiniteNumber(record.summary.p95_ms) ? 'ms' : undefined"
+              :formatter="isFiniteNumber(record.summary.p95_ms) ? undefined : formatMissingStatistic"
             />
             <a-statistic
               :title="t('performance.error_rate')"
               :value="statisticPercent(record.summary.error_rate)"
               :precision="isFiniteNumber(record.summary.error_rate) ? 2 : undefined"
               :suffix="isFiniteNumber(record.summary.error_rate) ? '%' : undefined"
+              :formatter="isFiniteNumber(record.summary.error_rate) ? undefined : formatMissingStatistic"
             />
           </a-space>
         </template>
@@ -2254,6 +2257,10 @@ function statisticMetric(value: unknown): number | string {
 
 function statisticPercent(value: unknown): number | string {
   return isFiniteNumber(value) ? value * 100 : '-'
+}
+
+function formatMissingStatistic() {
+  return '-'
 }
 
 function baselineComparisonAlertType(comparison: PerformanceBaselineComparisonItem): 'success' | 'warning' | 'error' {

@@ -2,6 +2,7 @@ import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { Statistic } from 'ant-design-vue'
 import PerformanceCenterView from './PerformanceCenterView.vue'
 
 const {
@@ -94,13 +95,17 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
-vi.mock('ant-design-vue', () => ({
-  message: {
-    error: messageError,
-    success: messageSuccess,
-    warning: messageWarning,
-  },
-}))
+vi.mock('ant-design-vue', async () => {
+  const actual = await vi.importActual<typeof import('ant-design-vue')>('ant-design-vue')
+  return {
+    ...actual,
+    message: {
+      error: messageError,
+      success: messageSuccess,
+      warning: messageWarning,
+    },
+  }
+})
 
 vi.mock('vue-echarts', () => ({
   default: defineComponent({
@@ -623,6 +628,83 @@ describe('PerformanceCenterView', () => {
       verdict: 'insufficient_data',
       summary_verdict: '核心性能指标缺失，数据不足，无法判定是否回归',
     })).toBe('核心性能指标缺失，数据不足，无法判定是否回归')
+    wrapper.unmount()
+  })
+
+  it('renders "-" instead of "-0" via real ant-design-vue Statistic when run metrics are null, and keeps zero values', async () => {
+    const { createPinia, setActivePinia } = await import('pinia')
+    const pinia = createPinia()
+    setActivePinia(pinia)
+
+    runList.mockResolvedValue([
+      {
+        id: 48,
+        project_id: 1,
+        performance_test_id: 13,
+        status: 'success',
+        progress_percent: 100,
+        duration_ms: 120,
+        summary: { rps: null, p95_ms: null, p99_ms: null, error_rate: null },
+      },
+      {
+        id: 49,
+        project_id: 1,
+        performance_test_id: 13,
+        status: 'success',
+        progress_percent: 100,
+        duration_ms: 200,
+        summary: { rps: 0, p95_ms: 0, p99_ms: 0, error_rate: 0 },
+      },
+    ])
+
+    const tableBodyRenderer = defineComponent({
+      props: {
+        dataSource: { type: Array, default: () => [] },
+        columns: { type: Array, default: () => [] },
+      },
+      setup(props, { slots }) {
+        return () => h(
+          'div',
+          { 'data-test': 'perf-runs-table' },
+          (props.dataSource as any[]).map((record) =>
+            h(
+              'div',
+              { 'data-run-id': String(record.id) },
+              (props.columns as any[]).map((column) => slots.bodyCell?.({ column, record })),
+            ),
+          ),
+        )
+      },
+    })
+
+    const wrapper = mount(PerformanceCenterView, {
+      global: {
+        plugins: [pinia],
+        stubs: {
+          ...Object.fromEntries([
+            'ABadge', 'AAlert', 'AButton', 'ACard', 'ACol', 'ADrawer', 'AEmpty', 'AForm', 'AFormItem',
+            'AInput', 'AInputNumber', 'AModal', 'APopconfirm', 'AProgress', 'ARadioButton', 'ARadioGroup',
+            'ARow', 'ASelect', 'ASpace', 'ASpaceCompact', 'ASpin', 'ASwitch', 'ATag',
+            'ATextarea', 'ATooltip', 'AUpload', 'ADescriptions', 'ADescriptionsItem', 'KvEditor',
+          ].map((name) => [name, passthrough])),
+          ATable: tableBodyRenderer,
+          AStatistic: Statistic,
+        },
+      },
+    })
+    await flushPromises()
+
+    const rowMissing = wrapper.find('[data-run-id="48"]')
+    expect(rowMissing.exists()).toBe(true)
+    const missingTexts = rowMissing.findAll('.ant-statistic-content').map((el) => el.text().trim())
+    expect(missingTexts).toEqual(['-', '-', '-'])
+    expect(rowMissing.text()).not.toContain('-0')
+
+    const rowZero = wrapper.find('[data-run-id="49"]')
+    expect(rowZero.exists()).toBe(true)
+    const zeroTexts = rowZero.findAll('.ant-statistic-content').map((el) => el.text().trim())
+    expect(zeroTexts).toEqual(['0.00', '0ms', '0.00%'])
+
     wrapper.unmount()
   })
 })

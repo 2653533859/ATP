@@ -3896,6 +3896,7 @@ export default {
     page_scope_hint: 'Status totals are based on the current page',
     empty: 'No executions match the current filters',
     empty_steps: 'No step data',
+    load_failed: 'Failed to load run details; the record may have been cleaned up',
     expand_all: 'Expand all',
     collapse: 'Collapse',
     no_video_support: 'Your browser does not support the video tag',

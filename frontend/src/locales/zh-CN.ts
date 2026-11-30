@@ -3901,6 +3901,7 @@ export default {
     page_scope_hint: '状态统计基于当前分页数据',
     empty: '当前筛选条件下暂无执行记录',
     empty_steps: '暂无步骤数据',
+    load_failed: '加载执行详情失败，记录可能已被清理',
     expand_all: '展开全部',
     collapse: '收起',
     no_video_support: '您的浏览器不支持 video 标签',

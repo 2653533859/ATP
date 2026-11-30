@@ -80,7 +80,11 @@
             <a-statistic title="告警数" :value="funnelStats.warning_count" />
           </a-col>
           <a-col :xs="12" :md="6">
-            <a-statistic title="漏斗刷新" :value="formatAggregateTime(funnelStats.latest_event_at)" />
+            <a-statistic
+              title="漏斗刷新"
+              :value="formatAggregateTime(funnelStats.latest_event_at)"
+              :formatter="() => formatAggregateTime(funnelStats.latest_event_at)"
+            />
           </a-col>
         </a-row>
       </a-card>

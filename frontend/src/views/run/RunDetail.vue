@@ -752,6 +752,12 @@
 
         <a-empty v-else :description="t('run.empty_steps')" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
       </template>
+      <a-empty
+        v-else-if="!loading && loadError"
+        data-test="run-load-error"
+        :description="loadError"
+        :image="Empty.PRESENTED_IMAGE_SIMPLE"
+      />
     </a-spin>
 
     <!-- 创建缺陷 Modal -->
@@ -1170,6 +1176,7 @@ type AndroidMatrixResult = {
   error: string | null
 }
 const loading = ref(false)
+const loadError = ref<string | null>(null)
 const expandedKeys = ref<number[]>([])
 const exportingHtml = ref(false)
 const jaegerUiUrl = ref('')
@@ -2099,6 +2106,7 @@ onMounted(async () => {
   }
 
   loading.value = true
+  loadError.value = null
   try {
     const data = await runApi.get(runId) as RunDetailItem
     run.value = data
@@ -2107,6 +2115,11 @@ onMounted(async () => {
     await loadProjectRole(data)
     await loadInternalDefects()
     void fetchSyncStatus()
+  } catch (err: unknown) {
+    run.value = null
+    loadError.value = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+      || (err instanceof Error && err.message ? err.message : '')
+      || t('run.load_failed')
   } finally {
     loading.value = false
   }
