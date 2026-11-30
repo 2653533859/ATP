@@ -35,6 +35,8 @@ BACKEND_ROOT = REPO_ROOT / "backend"
 # 测试模块 import 之前执行，放在这里让单文件运行与整套运行拿到同一个 sys.path。
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.append(str(REPO_ROOT))
 
 
 @pytest.fixture(scope="session")

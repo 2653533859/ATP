@@ -58,6 +58,11 @@ class Device(Base, TimestampMixin):
     serial: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
     worker_id: Mapped[str | None] = mapped_column(String(128), index=True, nullable=True)
     worker_hostname: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    client_id: Mapped[str | None] = mapped_column(String(128), index=True, nullable=True)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True)
+    connection_mode: Mapped[str] = mapped_column(
+        String(32), default="server_local", server_default="server_local", nullable=False
+    )
     name: Mapped[str | None] = mapped_column(String(128))
     model: Mapped[str | None] = mapped_column(String(128))
     brand: Mapped[str | None] = mapped_column(String(64))

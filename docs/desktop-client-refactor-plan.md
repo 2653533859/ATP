@@ -1,0 +1,89 @@
+# ATP 桌面端与纯 HTTPS 控制面改造计划（Phase 1 – Phase 5）
+
+本文件用于持久化追踪 ATP 从现有外置 Worker / WebSocket 反向隧道架构向 **「ATP-Desktop（`desktop/`）+ Linux 中心 HTTPS 控制面」** 架构演进的全过程、技术决策与验收记录。
+
+## 1. 已确认核心决策
+
+1. **桌面端工程归属**：直接放在 ATP Monorepo 根目录下的 `desktop/`（Electron + 嵌入式本地 Python 引擎网关，与服务端共享同一份 `frontend/dist` 及 `atp_device_engine/`）。
+2. **设备平台优先级**：优先全量打通 **Android（Windows + macOS 双端直连 USB Android 手机）**；iOS 真机支持安排在 Phase 4.5 / Phase 5 后续跟进。
+3. **演进目标与退场策略**：以最终产品体验、稳定性与可维护性为准，不做最小妥协。最终只保留 **「机房直连模式」** 与 **「ATP-Desktop 客户端模式」**（按 `devices.connection_mode` / `client_id` 路由）；待客户端模式全量上线稳定后，下线旧 `WS /ws/device-agent` 反向隧道、外置 Celery Worker 脚本（`windows-android-worker.ps1` / `unix-android-worker.sh`）、`ATP_LOCAL_MODE` 单机库分支、`cloud_sync` 单向摘要与内存态 `remote_nodes`。
+
+## 2. 目标架构与关键约束
+
+```mermaid
+flowchart LR
+  subgraph LocalPC["本地电脑 (Windows / macOS)"]
+    Electron["ATP-Desktop (Electron + frontend/dist)"] -->|"同源 127.0.0.1 + X-Local-Token"| Gateway["本地 Python 引擎网关"]
+    Gateway -->|"调用 atp_device_engine"| ADB["本机 ADB / scrcpy-server"]
+    ADB --> Phone["本地 USB Android 真机"]
+    Gateway <-->|"本地事件 & 断点缓存"| WAL["SQLite WAL Outbox + 产物缓存"]
+  end
+
+  subgraph LinuxServer["Linux 中心服务端 (仅开放 HTTPS)"]
+    Gateway -->|"HTTPS 业务反代 / 心跳 / claim / 回传 / 流式上传"| API["ATP FastAPI 中心控制面"]
+    API --> PG["(PostgreSQL)"]
+    API --> MinIO["(MinIO 对象存储)"]
+    Beat["Celery Beat (超时离线 & 租约回收)"] --> PG
+  end
+
+  WebUser["Web 浏览器用户"] -->|"HTTPS 发起执行 / 查看实时进度与报告"| API
+```
+
+### 2.1 客户端 HTTPS 协议接口清单
+
+| 协议分组 | 端点 | 用途 |
+|---|---|---|
+| 客户端身份 | `POST /api/v1/client/register`、`GET /api/v1/client/nodes` | 桌面端实例登记（`client_id` / `platform` / `capabilities`）与归属查询 |
+| 设备上报与心跳 | `POST /api/v1/client-devices/register`、`/heartbeat`、`/logout` | 扫描本机 ADB 后上报与接管设备归属；周期续活；退出时立即离线并释放租约 |
+| 任务调度与续租 | `GET /api/v1/client-dispatch/events`、`POST /jobs`、`/claim`、`/{id}/progress`、`/cancel`、`/recover` | 长轮询唤醒、原子防抢单 `claim`、90 秒 `DeviceLease` 续租、远程取消与断网重连幂等补传 |
+| UI 用例与模板 | `POST /api/v1/client-runs`、`/steps`、`/finish`、`POST /api/v1/client-templates` | 分阶段回传步骤详情与截图、完结生成报告与通知、上传录制控件模板图 |
+| 移动专项与产物 | `POST /api/v1/client-special`、`/finish`、`/artifacts`、`GET /api/v1/client-tasks` | 专项运行创建/完成/指标与异常事件入库、FastAPI 流式接收转存 MinIO、定时任务同步 |
+
+### 2.2 关键工程约束
+
+- **流式上传走 FastAPI 转存 MinIO**：ATP 现有 [minio_client.py](../backend/app/core/minio_client.py#L114-L124) 的 `presigned_url` 统一返回 `/api/v1/storage/media/...` 代理路径，外网桌面端无法直连 K3s 内网 `minio:9000`；大文件通过 FastAPI `UploadFile` 分块流式写入临时文件后再上传 MinIO 并返回访问 URL。
+- **双库兼容与时区规范**：Alembic 对已有 `devices` 表的改造使用 `op.batch_alter_table("devices")` 兼容 PostgreSQL 与 SQLite 迁移测试；所有服务层时间比较前统一转 UTC aware `datetime`。
+- **并发防抢单与幂等重放**：`claim` 通过单条条件 `UPDATE ... WHERE id=:id AND status='queued'` 保证同一任务仅被一个客户端领取；`steps`/`finish`/`artifacts`/`recover` 均校验 `client_id` 归属并通过 `client_idempotency_records` 表防止重传写入重复数据。
+
+---
+
+## 3. 分阶段里程碑与任务追踪
+
+### Phase 1：独立引擎抽离 & 中心 HTTPS 协议地基
+- [x] 创建独立零后端依赖包 `atp_device_engine/`（`pyproject.toml`、`models.py`、`sink.py` 含 `ExecutionSink`/`LocalWalOutboxSink`、`adb_driver.py`、`client_protocol.py`）
+- [x] 新增服务端模型 `client_nodes`、`client_dispatch_jobs`、`client_idempotency_records` 及扩展 `devices`（`client_id`、`owner_id`、`connection_mode`），注册到 `__init__.py` 与 `bootstrap.py`
+- [x] 新增可逆 Alembic 迁移 `backend/alembic/versions/20261130_0095_add_desktop_client_protocol.py` 并通过单头与零状态升级校验
+- [x] 实现 Pydantic Schemas（`desktop_client.py`）与服务层（`desktop_client_service.py`：长轮询唤醒、设备接管、原子 `claim`、90s 租约续租、取消信号、幂等 `recover`、超时巡检）
+- [x] 实现 FastAPI 路由（`desktop_clients.py`）并挂载至 `/api/v1`，注册 Celery Beat 任务 `reconcile_desktop_clients`
+- [x] 初始化 `desktop/README.md` 工程骨架说明
+- [x] 补齐迁移测试、独立引擎测试及并发/幂等/RBAC API 测试，确保 `ruff`、`mypy`、`pytest` 全通过
+
+### Phase 2：ATP-Desktop（Electron）+ 本地 60FPS H.264 投屏录制闭环
+- [ ] 搭建 `desktop/` Electron 工程（主进程生命周期、托盘常驻、服务端地址配置与切换、独立悬浮投屏窗）
+- [ ] 实现本地 Python 引擎网关（监听 `127.0.0.1` + `X-Local-Token`，拦截本地 `WS /ws/scrcpy/{serial}` 与镜像/元素审查，业务请求反代至远端服务端）
+- [ ] 前端落地 `GET /api/v1/client/info` 自动识别客户端模式（`useClientApp()`），移除对构建期 `VITE_ATP_LOCAL_MODE` 的强依赖
+- [ ] 验证 Windows + macOS（Intel/Apple Silicon）本地 USB Android 真机 60FPS H.264 投屏、触控与元素抓取零公网视频流量
+
+### Phase 3：UI 用例本地执行 + 秒级远程下发 + 实时取消
+- [ ] 将 `android_lowcode_executor` / `android_executor` 接入 `ExecutionSink` 抽象（服务端用 `DirectServerSink`，桌面端用 `LocalWalHttpSink`）
+- [ ] 桌面端启动长轮询唤醒 + 降级轮询器，`cases.run` / `suites.run` 按设备 `client_id` 自动分流至 `client_dispatch_jobs`
+- [ ] 打通 `client-runs` 分阶段步骤与截图回传、`client-templates` 上传及完结自动生成报告与通知
+- [ ] 打通 `cancel_requested` 信号联动，支持 Web 端秒级中止桌面端正在执行的本地真机任务
+
+### Phase 4：移动专项全能力 + 断网无损 `recover`
+- [ ] 冷热启动 / 流畅度（Perfetto Trace）/ 稳定性（Fastbot/Monkey）执行器接入 `atp_device_engine` 与 `LocalWalHttpSink`
+- [ ] 完善大视频 / Perfetto Trace 断点分阶段回传与本地 SQLite WAL Outbox 网络恢复自动 `recover`
+- [ ] 接入 `GET /api/v1/client-tasks` 实现本地客户端定时专项任务同步与结果回写
+
+### Phase 5：全平台安装包交付 & 旧接入方案退场（含 iOS 跟进）
+- [ ] 打通 Windows（`.exe` / `.msi`）与 macOS（`.dmg`）安装包自动构建，内嵌 Python 引擎与 `adb` / `scrcpy-server` 零依赖分发
+- [ ] 下线并清理旧 `WS /ws/device-agent` 反向隧道、外置 Celery Worker 脚本、`ATP_LOCAL_MODE` 单机分支及冗余同步逻辑
+- [ ] Phase 4.5 / Phase 5 扩展 macOS 真机 iOS（WDA / `pymobiledevice3`）客户端接入支持
+
+---
+
+## 4. 执行记录与验收日志
+
+| 日期 | 阶段 | 完成内容 | 测试与质量门禁证据 | 备注 |
+|---|---|---|---|---|
+| 2026-11-30 | Phase 1 | 完成 `atp_device_engine/` 独立包、模型与 `20261130_0095` 迁移、Schemas/Service、`desktop_clients` 纯 HTTPS 路由、Beat 巡检及 `desktop/README.md` 骨架 | `alembic heads` 单头 `20261130_0095`；迁移+引擎+API 组合 19 passed；3 个新测试文件 standalone 均通过；`ruff check`/`format` 通过；`mypy` 265 个文件 0 错误 | 仅留未提交改动于本地工作区；下一步进入 Phase 2 |

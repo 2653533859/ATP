@@ -1,0 +1,488 @@
+"""Pure HTTPS endpoints for ATP-Desktop clients (devices, dispatch, runs, artifacts)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+import tempfile
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import assert_project_access, get_current_user, require_engineer
+from app.core import minio_client
+from app.core.database import get_db
+from app.models.case import TestCase, TestRun
+from app.models.desktop_client import ClientDispatchJob
+from app.models.mobile_special import ArtifactType, MobileSpecialRun, MobileSpecialTask
+from app.models.project import Module
+from app.models.user import User
+from app.models.user_project import ProjectRole
+from app.schemas.desktop_client import (
+    ClientArtifactUploadOut,
+    ClientDeviceHeartbeatIn,
+    ClientDeviceHeartbeatOut,
+    ClientDeviceLogoutIn,
+    ClientDeviceLogoutOut,
+    ClientDeviceOut,
+    ClientDeviceRegisterIn,
+    ClientDeviceRegisterOut,
+    ClientDispatchClaimIn,
+    ClientDispatchEventsOut,
+    ClientDispatchJobCreateIn,
+    ClientDispatchJobOut,
+    ClientDispatchProgressIn,
+    ClientDispatchProgressOut,
+    ClientDispatchRecoverIn,
+    ClientDispatchRecoverOut,
+    ClientNodeOut,
+    ClientRegisterIn,
+    ClientRunCreateIn,
+    ClientRunFinishIn,
+    ClientRunOut,
+    ClientRunStepsIn,
+    ClientRunStepsOut,
+    ClientSpecialCreateIn,
+    ClientSpecialFinishIn,
+    ClientSpecialRunOut,
+    ClientTaskOut,
+    ClientTemplateUploadOut,
+)
+from app.services import desktop_client_service as svc
+
+router = APIRouter(tags=["桌面客户端协议"])
+
+_ALLOWED_TEMPLATE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+_MAX_TEMPLATE_BYTES = 10 * 1024 * 1024
+_MAX_ARTIFACT_BYTES = 500 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+def _translate_service_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, svc.ClientPermissionError):
+        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    if isinstance(exc, svc.ClientNotFoundError):
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    if isinstance(exc, svc.ClientConflictError):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+def _serialize_job(job: ClientDispatchJob) -> ClientDispatchJobOut:
+    return ClientDispatchJobOut(
+        id=job.id,
+        job_type=job.job_type,
+        project_id=job.project_id,
+        target_run_id=job.target_run_id,
+        target_client_id=job.target_client_id,
+        device_id=job.device_id,
+        device_serial=job.device_serial,
+        status=job.status,
+        cancel_requested=job.cancel_requested,
+        lease_token=job.lease_token,
+        lease_expires_at=job.lease_expires_at,
+        payload=dict(job.payload_json or {}),
+        progress=dict(job.progress_json or {}),
+        result=dict(job.result_json or {}),
+        error_message=job.error_message,
+        attempt_count=job.attempt_count,
+        claimed_at=job.claimed_at,
+        started_at=job.started_at,
+        finished_at=job.finished_at,
+    )
+
+
+@router.post("/client/register", response_model=ClientNodeOut)
+async def register_client(
+    body: ClientRegisterIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    try:
+        node = await svc.register_client_node(db, current_user, body)
+        return ClientNodeOut.model_validate(node)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.get("/client/nodes", response_model=list[ClientNodeOut])
+async def get_client_nodes(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    nodes = await svc.list_client_nodes(db, current_user)
+    return [ClientNodeOut.model_validate(node) for node in nodes]
+
+
+@router.post("/client-devices/register", response_model=ClientDeviceRegisterOut)
+async def register_client_devices(
+    body: ClientDeviceRegisterIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    try:
+        node, devices = await svc.register_client_devices(db, current_user, body)
+        return ClientDeviceRegisterOut(
+            node=ClientNodeOut.model_validate(node),
+            devices=[
+                ClientDeviceOut(
+                    id=dev.id,
+                    serial=dev.serial,
+                    client_id=dev.client_id,
+                    owner_id=dev.owner_id,
+                    connection_mode=dev.connection_mode,
+                    name=dev.name,
+                    model=dev.model,
+                    brand=dev.brand,
+                    os_version=dev.os_version,
+                    sdk_version=dev.sdk_version,
+                    resolution=dev.resolution,
+                    status=dev.status.value,
+                    last_seen_at=dev.last_seen_at,
+                )
+                for dev in devices
+            ],
+        )
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.post("/client-devices/heartbeat", response_model=ClientDeviceHeartbeatOut)
+async def heartbeat_client_devices(
+    body: ClientDeviceHeartbeatIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    try:
+        res = await svc.heartbeat_client_devices(db, current_user, body)
+        return ClientDeviceHeartbeatOut(**res)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.post("/client-devices/logout", response_model=ClientDeviceLogoutOut)
+async def logout_client_devices(
+    body: ClientDeviceLogoutIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    try:
+        res = await svc.logout_client_devices(db, current_user, body.client_id)
+        return ClientDeviceLogoutOut(**res)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.get("/client-dispatch/events", response_model=ClientDispatchEventsOut)
+async def wait_dispatch_events(
+    client_id: str = Query(..., min_length=1, max_length=128),
+    timeout: float = Query(default=15.0, ge=0.1, le=25.0),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    try:
+        await svc.verify_client_ownership(db, client_id, current_user)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError) as exc:
+        raise _translate_service_error(exc) from exc
+
+    queued_count, cancel_ids = await svc.get_client_dispatch_pending_summary(db, client_id)
+    if queued_count > 0 or cancel_ids:
+        return ClientDispatchEventsOut(woken=True, queued_job_count=queued_count, cancel_job_ids=cancel_ids)
+
+    woken = await svc.dispatch_notifier.wait_for_signal(client_id, timeout=timeout)
+    queued_count, cancel_ids = await svc.get_client_dispatch_pending_summary(db, client_id)
+    return ClientDispatchEventsOut(woken=woken, queued_job_count=queued_count, cancel_job_ids=cancel_ids)
+
+
+@router.post("/client-dispatch/jobs", response_model=ClientDispatchJobOut)
+async def create_dispatch_job(
+    body: ClientDispatchJobCreateIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    await assert_project_access(db, current_user, body.project_id, ProjectRole.editor)
+    try:
+        job = await svc.enqueue_client_dispatch_job(db, user=current_user, payload=body)
+        return _serialize_job(job)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.post("/client-dispatch/claim", response_model=ClientDispatchJobOut | None)
+async def claim_dispatch_job(
+    body: ClientDispatchClaimIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    try:
+        job = await svc.claim_next_dispatch_job(
+            db, current_user, body.client_id, supported_job_types=body.supported_job_types
+        )
+        return _serialize_job(job) if job is not None else None
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.post("/client-dispatch/{job_id}/progress", response_model=ClientDispatchProgressOut)
+async def report_dispatch_progress(
+    job_id: int,
+    body: ClientDispatchProgressIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    try:
+        job = await svc.report_dispatch_progress(db, current_user, job_id, body)
+        return ClientDispatchProgressOut(
+            job_id=job.id,
+            status=job.status,
+            cancel_requested=job.cancel_requested,
+            lease_expires_at=job.lease_expires_at,
+        )
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.post("/client-dispatch/{job_id}/cancel", response_model=ClientDispatchJobOut)
+async def cancel_dispatch_job(
+    job_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    job = await db.get(ClientDispatchJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="调度任务不存在")
+    await assert_project_access(db, current_user, job.project_id, ProjectRole.editor)
+    try:
+        updated = await svc.request_cancel_dispatch_job(db, job_id)
+        return _serialize_job(updated)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.post("/client-dispatch/{job_id}/recover", response_model=ClientDispatchRecoverOut)
+async def recover_dispatch_job(
+    job_id: int,
+    body: ClientDispatchRecoverIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    try:
+        res = await svc.recover_dispatch_job(db, current_user, job_id, body)
+        return ClientDispatchRecoverOut(**res)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.post("/client-runs", response_model=ClientRunOut)
+async def create_client_run(
+    body: ClientRunCreateIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    await assert_project_access(db, current_user, body.project_id, ProjectRole.editor)
+    try:
+        res = await svc.create_client_run(db, current_user, body)
+        return ClientRunOut(**res)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+async def _assert_run_project_editor(db: AsyncSession, current_user: User, run_id: int) -> None:
+    run = await db.get(TestRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="测试执行记录不存在")
+    case = await db.get(TestCase, run.case_id)
+    module = await db.get(Module, case.module_id) if case is not None else None
+    if case is None or module is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="关联测试用例不存在")
+    await assert_project_access(db, current_user, module.project_id, ProjectRole.editor)
+
+
+@router.post("/client-runs/{run_id}/steps", response_model=ClientRunStepsOut)
+async def report_client_run_steps(
+    run_id: int,
+    body: ClientRunStepsIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    await _assert_run_project_editor(db, current_user, run_id)
+    try:
+        res = await svc.upsert_client_run_steps(db, current_user, run_id, body)
+        return ClientRunStepsOut(**res)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.post("/client-runs/{run_id}/finish", response_model=ClientRunOut)
+async def finish_client_run(
+    run_id: int,
+    body: ClientRunFinishIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    await _assert_run_project_editor(db, current_user, run_id)
+    try:
+        res = await svc.finish_client_run(db, current_user, run_id, body)
+        return ClientRunOut(**res)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.post("/client-templates", response_model=ClientTemplateUploadOut)
+async def upload_client_template(
+    project_id: int = Form(..., ge=1),
+    client_id: str = Form(..., min_length=1, max_length=128),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    await assert_project_access(db, current_user, project_id, ProjectRole.editor)
+    try:
+        await svc.verify_client_ownership(db, client_id, current_user)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError) as exc:
+        raise _translate_service_error(exc) from exc
+
+    raw_name = Path(file.filename or "template.png").name
+    ext = Path(raw_name).suffix.lower()
+    if ext not in _ALLOWED_TEMPLATE_EXTENSIONS:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="仅支持 png/jpg/jpeg/webp 格式模板图片")
+
+    chunks: list[bytes] = []
+    total = 0
+    while chunk := await file.read(_UPLOAD_CHUNK_BYTES):
+        total += len(chunk)
+        if total > _MAX_TEMPLATE_BYTES:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="模板图片不能超过 10MB")
+        chunks.append(chunk)
+    data = b"".join(chunks)
+    if not data:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="模板文件内容不能为空")
+
+    object_name = f"client-templates/projects/{project_id}/{uuid4().hex}{ext}"
+    content_type = file.content_type or "image/png"
+    await asyncio.to_thread(minio_client.ensure_bucket)
+    await asyncio.to_thread(minio_client.upload_bytes, object_name, data, content_type)
+    url = await asyncio.to_thread(minio_client.presigned_url, object_name)
+    return ClientTemplateUploadOut(object_name=object_name, url=url, file_name=raw_name, file_size=len(data))
+
+
+@router.post("/client-special", response_model=ClientSpecialRunOut)
+async def create_client_special_run(
+    body: ClientSpecialCreateIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    task = await db.get(MobileSpecialTask, body.task_id)
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="移动专项任务不存在")
+    await assert_project_access(db, current_user, task.project_id, ProjectRole.editor)
+    try:
+        res = await svc.create_client_special_run(db, current_user, body)
+        return ClientSpecialRunOut(**res)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+async def _assert_special_run_project_editor(db: AsyncSession, current_user: User, run_id: int) -> MobileSpecialTask:
+    run = await db.get(MobileSpecialRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="专项执行记录不存在")
+    task = await db.get(MobileSpecialTask, run.task_id)
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="关联专项任务不存在")
+    await assert_project_access(db, current_user, task.project_id, ProjectRole.editor)
+    return task
+
+
+@router.post("/client-special/{run_id}/finish", response_model=ClientSpecialRunOut)
+async def finish_client_special_run(
+    run_id: int,
+    body: ClientSpecialFinishIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    await _assert_special_run_project_editor(db, current_user, run_id)
+    try:
+        res = await svc.finish_client_special_run(db, current_user, run_id, body)
+        return ClientSpecialRunOut(**res)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.post("/client-special/{run_id}/artifacts", response_model=ClientArtifactUploadOut)
+async def upload_client_special_artifact(
+    run_id: int,
+    client_id: str = Form(..., min_length=1, max_length=128),
+    artifact_type: ArtifactType = Form(...),
+    idempotency_key: str = Form(..., min_length=1, max_length=128),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    task = await _assert_special_run_project_editor(db, current_user, run_id)
+    try:
+        await svc.verify_client_ownership(db, client_id, current_user)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError) as exc:
+        raise _translate_service_error(exc) from exc
+
+    cached = await svc.get_idempotent_artifact_result(db, run_id, idempotency_key)
+    if cached is not None:
+        return ClientArtifactUploadOut(**cached)
+
+    safe_name = Path(file.filename or "artifact.bin").name
+    ext = Path(safe_name).suffix
+    object_name = f"mobile-special/projects/{task.project_id}/runs/{run_id}/{uuid4().hex}{ext}"
+    tmp_path: Path | None = None
+    total = 0
+    try:
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+            while chunk := await file.read(_UPLOAD_CHUNK_BYTES):
+                total += len(chunk)
+                if total > _MAX_ARTIFACT_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail="上传产物不能超过 500MB",
+                    )
+                tmp.write(chunk)
+        if total == 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="产物文件不能为空")
+
+        content_type = file.content_type or "application/octet-stream"
+        await asyncio.to_thread(minio_client.ensure_bucket)
+        await asyncio.to_thread(minio_client.upload_file, object_name, tmp_path, content_type)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+    url = await asyncio.to_thread(minio_client.presigned_url, object_name)
+    try:
+        res = await svc.record_client_special_artifact(
+            db,
+            user=current_user,
+            run_id=run_id,
+            client_id=client_id,
+            idempotency_key=idempotency_key,
+            artifact_type=artifact_type,
+            object_name=object_name,
+            file_name=safe_name,
+            file_size=total,
+            url=url,
+        )
+        return ClientArtifactUploadOut(**res)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.get("/client-tasks", response_model=list[ClientTaskOut])
+async def list_client_scheduled_tasks(
+    client_id: str = Query(..., min_length=1, max_length=128),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    try:
+        items = await svc.list_client_scheduled_tasks(db, current_user, client_id)
+        return [ClientTaskOut(**item) for item in items]
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc

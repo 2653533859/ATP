@@ -578,3 +578,16 @@ def run_android_device_operation(operation: str, serial: str, params: dict | Non
     except Exception as exc:
         logger.exception("Android device operation failed: %s %s", operation, serial)
         return {"ok": False, "error": str(exc)[:500]}
+
+
+@celery_app.task(name="reconcile_desktop_clients", ignore_result=True)
+def reconcile_desktop_clients():
+    """Converge stale desktop clients to offline and expire overdue client dispatch leases."""
+    from app.core.database import AsyncSessionLocal
+    from app.services.desktop_client_service import reconcile_desktop_clients_and_jobs
+
+    async def _run():
+        async with AsyncSessionLocal() as db:
+            return await reconcile_desktop_clients_and_jobs(db)
+
+    return run_async(_run())

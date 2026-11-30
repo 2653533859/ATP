@@ -54,6 +54,7 @@ celery_app.conf.update(
         "check_mobile_special_schedules": {"queue": "maintenance"},
         "cleanup_stale_mobile_special_runs": {"queue": "maintenance"},
         "reclaim_expired_device_leases": {"queue": "maintenance"},
+        "reconcile_desktop_clients": {"queue": "maintenance"},
         "dispatch_android_device_scan": {"queue": "maintenance"},
         "scan_adb_devices": {"queue": "android"},
         "heartbeat_android_worker": {"queue": "android"},
@@ -167,6 +168,10 @@ celery_app.conf.update(
         "reclaim-expired-device-leases": {
             "task": "reclaim_expired_device_leases",
             "schedule": 60.0,
+        },
+        "reconcile-desktop-clients": {
+            "task": "reconcile_desktop_clients",
+            "schedule": 30.0,
         },
         "backup-postgres-daily": {
             "task": "backup_postgres_daily",

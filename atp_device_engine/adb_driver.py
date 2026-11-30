@@ -1,0 +1,196 @@
+"""Cross-platform (Windows / macOS / Linux) ADB binary discovery and device scanning."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Mapping
+
+from atp_device_engine.models import DeviceInfo
+
+_ADB_SHELL_META_CHARS = frozenset("\\'\"$&;|<>()`~*?[]{}!^#")
+
+
+def sanitize_adb_input_text(text: str) -> str:
+    """Escape shell metacharacters and spaces for ``adb shell input text``."""
+    cleaned = "".join(ch for ch in text if ch.isprintable() or ch == "\t")
+    escaped: list[str] = []
+    for ch in cleaned:
+        if ch in (" ", "\t"):
+            escaped.append("%s")
+        elif ch in _ADB_SHELL_META_CHARS:
+            escaped.append(f"\\{ch}")
+        else:
+            escaped.append(ch)
+    return "".join(escaped)
+
+
+def resolve_adb_binary(
+    explicit_path: str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    platform_name: str | None = None,
+) -> str:
+    """Resolve the best available adb executable across Windows, macOS, and Linux."""
+    env_map = env if env is not None else os.environ
+    plat = (platform_name or sys.platform).lower()
+    is_windows = plat.startswith("win")
+    exe_name = "adb.exe" if is_windows else "adb"
+
+    candidates: list[Path] = []
+    if explicit_path:
+        candidates.append(Path(explicit_path))
+
+    for var in ("ATP_ADB_HOME",):
+        raw = (env_map.get(var) or "").strip()
+        if raw:
+            base = Path(raw)
+            candidates.append(base if base.name.lower() == exe_name else base / exe_name)
+            candidates.append(base / "platform-tools" / exe_name)
+
+    for var in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        raw = (env_map.get(var) or "").strip()
+        if raw:
+            candidates.append(Path(raw) / "platform-tools" / exe_name)
+
+    home = Path(env_map.get("HOME") or Path.home())
+    if is_windows:
+        local_app_data = (env_map.get("LOCALAPPDATA") or "").strip()
+        if local_app_data:
+            candidates.append(Path(local_app_data) / "Android" / "Sdk" / "platform-tools" / "adb.exe")
+            candidates.append(Path(local_app_data) / "ATP" / "tools" / "platform-tools" / "adb.exe")
+    else:
+        candidates.extend(
+            [
+                home / "Library" / "Android" / "sdk" / "platform-tools" / "adb",
+                Path("/opt/homebrew/bin/adb"),
+                Path("/usr/local/bin/adb"),
+                home / "Android" / "Sdk" / "platform-tools" / "adb",
+            ]
+        )
+
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return str(candidate)
+        except OSError:
+            continue
+
+    which_hit = shutil.which(exe_name, path=env_map.get("PATH"))
+    if which_hit:
+        return which_hit
+    return exe_name
+
+
+def parse_adb_devices_output(output: str) -> list[tuple[str, str]]:
+    """Parse ``adb devices`` stdout into ``(serial, status)`` tuples."""
+    parsed: list[tuple[str, str]] = []
+    for raw_line in (output or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("List of devices"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        serial, state = parts[0], parts[1]
+        if state in {"device", "offline", "unauthorized"}:
+            parsed.append((serial, state))
+    return parsed
+
+
+def parse_wm_size_output(output: str) -> str | None:
+    """Extract screen resolution ``WxH`` from ``adb shell wm size`` output."""
+    override_match = re.search(r"Override size:\s*(\d+x\d+)", output or "")
+    if override_match:
+        return override_match.group(1)
+    physical_match = re.search(r"(\d+x\d+)", output or "")
+    return physical_match.group(1) if physical_match else None
+
+
+def parse_dumpsys_battery(output: str) -> tuple[int | None, float | None]:
+    """Extract ``(battery_level, temperature_c)`` from ``adb shell dumpsys battery``."""
+    level_match = re.search(r"^\s*level:\s*(\d+)\s*$", output or "", flags=re.MULTILINE)
+    temp_match = re.search(r"^\s*temperature:\s*(-?\d+)\s*$", output or "", flags=re.MULTILINE)
+    level = int(level_match.group(1)) if level_match else None
+    temp_c = round(int(temp_match.group(1)) / 10.0, 1) if temp_match else None
+    return level, temp_c
+
+
+class AdbDriver:
+    """Lightweight cross-platform ADB wrapper without backend framework dependencies."""
+
+    def __init__(self, adb_binary: str | None = None, adb_server_socket: str | None = None) -> None:
+        self.adb_binary = resolve_adb_binary(adb_binary)
+        self.adb_server_socket = (adb_server_socket or "").strip() or None
+
+    def _subprocess_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        if self.adb_server_socket:
+            env["ADB_SERVER_SOCKET"] = self.adb_server_socket
+        return env
+
+    def run(self, *args: str, timeout: int = 10) -> str | None:
+        try:
+            proc = subprocess.run(
+                [self.adb_binary, *args],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=self._subprocess_env(),
+            )
+            if proc.returncode != 0:
+                return None
+            return proc.stdout.strip()
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+            return None
+
+    def get_device_props(self, serial: str) -> dict[str, Any]:
+        model = self.run("-s", serial, "shell", "getprop", "ro.product.model")
+        brand = self.run("-s", serial, "shell", "getprop", "ro.product.brand")
+        os_version = self.run("-s", serial, "shell", "getprop", "ro.build.version.release")
+        sdk_version = self.run("-s", serial, "shell", "getprop", "ro.build.version.sdk")
+        wm_out = self.run("-s", serial, "shell", "wm", "size") or ""
+        battery_out = self.run("-s", serial, "shell", "dumpsys", "battery") or ""
+        battery_level, temperature_c = parse_dumpsys_battery(battery_out)
+        return {
+            "model": model,
+            "brand": brand,
+            "os_version": os_version,
+            "sdk_version": sdk_version,
+            "resolution": parse_wm_size_output(wm_out),
+            "battery_level": battery_level,
+            "temperature_c": temperature_c,
+        }
+
+    def scan_devices(self) -> list[DeviceInfo]:
+        output = self.run("devices") or ""
+        devices: list[DeviceInfo] = []
+        for serial, state in parse_adb_devices_output(output):
+            ip_address: str | None = None
+            port: int | None = None
+            if ":" in serial:
+                host_part, port_part = serial.rsplit(":", 1)
+                if port_part.isdigit():
+                    ip_address = host_part
+                    port = int(port_part)
+            props = self.get_device_props(serial) if state == "device" else {}
+            devices.append(
+                DeviceInfo(
+                    serial=serial,
+                    status=state,
+                    model=props.get("model"),
+                    brand=props.get("brand"),
+                    os_version=props.get("os_version"),
+                    sdk_version=props.get("sdk_version"),
+                    resolution=props.get("resolution"),
+                    ip_address=ip_address,
+                    port=port,
+                    battery_level=props.get("battery_level"),
+                    temperature_c=props.get("temperature_c"),
+                )
+            )
+        return devices
