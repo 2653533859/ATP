@@ -65,27 +65,16 @@
             </a-descriptions-item>
           </a-descriptions>
           <div style="margin-top: 16px">
-            <a-popconfirm
-              :title="t(estimatedObjectsSampled
-                ? 'system_pages.run_retention.confirm_execute_sampled'
-                : 'system_pages.run_retention.confirm_execute', {
-                total: totalToDelete,
-                objects: estimatedObjectsToDelete,
-              })"
-              :ok-text="t('common.confirm')"
-              :cancel-text="t('common.cancel')"
-              :disabled="!preview || totalToDelete === 0"
-              @confirm="handleExecute"
+            <a-button
+              danger
+              type="primary"
+              data-test="run-retention-execute-btn"
+              :loading="executeLoading"
+              :disabled="!previewsReady || totalToDelete === 0"
+              @click="confirmExecute"
             >
-              <a-button
-                danger
-                type="primary"
-                :loading="executeLoading"
-                :disabled="!previewsReady || totalToDelete === 0"
-              >
-                {{ t('system_pages.run_retention.execute_cleanup') }}
-              </a-button>
-            </a-popconfirm>
+              {{ t('system_pages.run_retention.execute_cleanup') }}
+            </a-button>
             <span style="margin-left: 12px; color: var(--c-text-tertiary); font-size: 12px">
               {{ t('system_pages.run_retention.execute_hint') }}
             </span>
@@ -199,7 +188,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
-import { message } from 'ant-design-vue'
+import { message, Modal } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import {
@@ -320,6 +309,23 @@ async function loadPerProjectPreview() {
 
 async function loadAllPreviews() {
   await Promise.all([loadPreview(), loadPerProjectPreview()])
+}
+
+function confirmExecute() {
+  if (!previewsReady.value || totalToDelete.value === 0 || executeLoading.value) return
+  Modal.confirm({
+    title: t('system_pages.run_retention.execute_cleanup'),
+    content: t(estimatedObjectsSampled.value
+      ? 'system_pages.run_retention.confirm_execute_sampled'
+      : 'system_pages.run_retention.confirm_execute', {
+      total: totalToDelete.value,
+      objects: estimatedObjectsToDelete.value,
+    }),
+    okText: t('common.confirm'),
+    cancelText: t('common.cancel'),
+    okButtonProps: { danger: true },
+    onOk: handleExecute,
+  })
 }
 
 async function handleExecute() {

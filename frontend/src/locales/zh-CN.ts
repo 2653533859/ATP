@@ -1544,6 +1544,7 @@ export default {
     link_note_placeholder: '可填写覆盖范围、前置条件或评审备注',
     save_link: '保存关联',
     delete_confirm: '确定删除这条需求及其关联关系吗？',
+    unlink_confirm: '确定解除该用例与需求的关联吗？',
     save_success: '需求已保存',
     save_failed: '需求保存失败',
     delete_success: '需求已删除',
@@ -2602,6 +2603,8 @@ export default {
     archive: '归档',
     restore: '恢复',
     archive_confirm: '归档后项目将停止作为新执行入口，确认继续吗？',
+    delete_title: '确认删除项目',
+    delete_warning: '删除项目「{name}」将永久清除其下的用例、套件、计划与执行历史且不可恢复。',
     status: {
       active: '进行中',
       archived: '已归档',
@@ -4844,7 +4847,7 @@ export default {
     refresh_screenshot: '刷新截图',
     scan_hint: '扫描会刷新当前可用设备列表',
     empty: '当前筛选下暂无设备',
-    groups: { title: '设备组', new: '新建设备组', edit: '编辑设备组', name: '名称', members: '成员设备', name_required: '请输入设备组名称' },
+    groups: { title: '设备组', new: '新建设备组', edit: '编辑设备组', name: '名称', members: '成员设备', name_required: '请输入设备组名称', confirm_delete: '确定删除设备组「{name}」吗？' },
     worker: {
       title: 'Android Worker',
       online: '在线，可执行本机 ADB 任务',

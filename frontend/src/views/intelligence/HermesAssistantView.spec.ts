@@ -89,6 +89,14 @@ function mountView() {
     global: {
       stubs: {
         'a-button': ButtonStub,
+        'a-popconfirm': defineComponent({
+          name: 'APopconfirm',
+          emits: ['confirm'],
+          setup: (_props, { emit, slots }) => () => h('span', [
+            slots.default?.(),
+            h('button', { type: 'button', 'data-test': 'popconfirm-ok', onClick: () => emit('confirm') }, 'ok'),
+          ]),
+        }),
         'a-select': SelectStub,
         'a-tag': { template: '<span><slot /></span>' },
         'a-empty': { props: ['description'], template: '<div>{{ description }}</div>' },
@@ -172,5 +180,24 @@ describe('HermesAssistantView', () => {
       params: { case_id: 11 },
     })
     expect(wrapper.text()).toContain('已触发执行用例 #11')
+  })
+
+  it('requires popconfirm confirmation before deleting a Hermes session', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const { useAiChatStore } = await import('@/stores/aiChat')
+    const store = useAiChatStore()
+    store.createSession('Session 2')
+    ;(wrapper.vm as any).historyOpen = true
+    await flushPromises()
+    expect(store.sessions).toHaveLength(2)
+
+    await wrapper.find('.history-del').trigger('click')
+    expect(store.sessions).toHaveLength(2)
+
+    await wrapper.find('[data-test="popconfirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(store.sessions).toHaveLength(1)
+    wrapper.unmount()
   })
 })

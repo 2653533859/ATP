@@ -339,4 +339,19 @@ describe('SuiteList mount', () => {
 
     expect(messageError).toHaveBeenCalledWith('请改为串行执行')
   })
+
+  it('requires modal confirmation before batch deleting suites', async () => {
+    const wrapper = mountSuiteList()
+    await chooseProject(wrapper)
+    const vm = wrapper.vm as any
+
+    await wrapper.find('[data-test="select-first-row"]').trigger('click')
+    await wrapper.findAll('button').find((button) => button.text().includes('suite.batch_delete'))!.trigger('click')
+    expect(suiteBatchDelete).not.toHaveBeenCalled()
+    expect(modalConfirm).toHaveBeenCalledOnce()
+
+    await modalConfirm.mock.calls[0][0].onOk()
+    expect(suiteBatchDelete).toHaveBeenCalledWith([1])
+    expect(vm.selectedRowKeys).toEqual([])
+  })
 })

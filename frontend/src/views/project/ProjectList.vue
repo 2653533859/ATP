@@ -86,7 +86,15 @@
                 <a-button type="link" @click.stop>{{ t('project.archive') }}</a-button>
               </a-popconfirm>
               <a-button v-else-if="canManage(p)" type="link" @click.stop="handleRestore(p.id)">{{ t('project.restore') }}</a-button>
-              <a-button v-if="canManage(p)" type="link" danger @click.stop="handleDelete(p.id)">{{ t('common.delete') }}</a-button>
+              <a-button
+                v-if="canManage(p)"
+                type="link"
+                danger
+                data-test="project-delete-btn"
+                @click.stop="openDeleteConfirm(p)"
+              >
+                {{ t('common.delete') }}
+              </a-button>
             </div>
           </a-card>
         </a-col>
@@ -179,6 +187,26 @@
       />
     </a-modal>
 
+    <a-modal
+      v-model:open="deleteModalOpen"
+      :title="t('project.delete_title')"
+      :confirm-loading="deleting"
+      :mask-closable="!deleting"
+      :keyboard="!deleting"
+      :ok-text="t('common.delete')"
+      :cancel-text="t('common.cancel')"
+      ok-type="danger"
+      data-test="project-delete-modal"
+      @ok="confirmDelete"
+      @cancel="closeDeleteConfirm"
+    >
+      <a-alert
+        type="error"
+        show-icon
+        :message="t('project.delete_warning', { name: deleteTarget?.name || '' })"
+      />
+    </a-modal>
+
     <MemberManageDrawer
       :open="memberDrawerOpen"
       :project-id="memberProjectId"
@@ -242,6 +270,9 @@ const importPayload = ref<ProjectExportPayload | null>(null)
 const importPreview = ref<ProjectImportPreview | null>(null)
 const importPolicy = ref<'fail' | 'rename'>('fail')
 const importFileName = ref('')
+const deleteModalOpen = ref(false)
+const deleting = ref(false)
+const deleteTarget = ref<ProjectItem | null>(null)
 const editingId = ref<number | null>(null)
 const keyword = ref('')
 const form = reactive<{
@@ -471,13 +502,30 @@ async function handleImport() {
   }
 }
 
-async function handleDelete(id: number) {
+function openDeleteConfirm(project: ProjectItem) {
+  deleteTarget.value = project
+  deleteModalOpen.value = true
+}
+
+function closeDeleteConfirm() {
+  if (deleting.value) return
+  deleteModalOpen.value = false
+  deleteTarget.value = null
+}
+
+async function confirmDelete() {
+  if (deleting.value || !deleteTarget.value) return
+  deleting.value = true
   try {
-    await projectApi.delete(id)
+    await projectApi.delete(deleteTarget.value.id)
     message.success(t('project.msg.delete_success'))
+    deleting.value = false
+    closeDeleteConfirm()
     await loadProjects()
   } catch (error) {
     message.error(getProjectErrorMessage(error, t('project.msg.delete_failed')))
+  } finally {
+    deleting.value = false
   }
 }
 

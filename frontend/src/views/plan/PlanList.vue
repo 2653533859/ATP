@@ -46,14 +46,7 @@
     <BatchOperationBar :selected-count="selectedRowKeys.length" @cancel="selectedRowKeys = []">
       <a-button size="small" @click="handleBatchToggle(true)">{{ t('plan.batch_enable') }}</a-button>
       <a-button size="small" @click="handleBatchToggle(false)">{{ t('plan.batch_disable') }}</a-button>
-      <a-popconfirm
-        :title="t('plan.confirm_delete_batch', { count: selectedRowKeys.length })"
-        :ok-text="t('common.delete')"
-        :cancel-text="t('common.cancel')"
-        @confirm="handleBatchDelete"
-      >
-        <a-button size="small" danger>{{ t('plan.batch_delete') }}</a-button>
-      </a-popconfirm>
+      <a-button size="small" danger @click="confirmBatchDelete">{{ t('plan.batch_delete') }}</a-button>
     </BatchOperationBar>
 
     <div class="table-panel">
@@ -436,7 +429,7 @@
 import { getRuntimeMode } from '@/runtimeMode'
 const localMode = getRuntimeMode()?.mode === 'local'
 import { computed, onMounted, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { message, Modal } from 'ant-design-vue'
 import { CalendarOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
@@ -836,6 +829,17 @@ async function loadPlans() {
   } finally {
     loading.value = false
   }
+}
+
+function confirmBatchDelete() {
+  if (!selectedRowKeys.value.length) return
+  Modal.confirm({
+    title: t('plan.confirm_delete_batch', { count: selectedRowKeys.value.length }),
+    okText: t('common.delete'),
+    cancelText: t('common.cancel'),
+    okButtonProps: { danger: true },
+    onOk: handleBatchDelete,
+  })
 }
 
 async function handleBatchDelete() {

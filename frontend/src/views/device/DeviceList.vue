@@ -74,7 +74,7 @@
             :key="group.id"
             closable
             class="group-tag"
-            @close.prevent="deleteGroup(group.id)"
+            @close.prevent="confirmDeleteGroup(group)"
             @click="openGroup(group)"
           >
             {{ group.name }} ({{ group.devices.length }})
@@ -543,7 +543,7 @@
 
 <script setup lang="ts">
 import { computed, ref, onMounted, onUnmounted } from 'vue'
-import { message } from 'ant-design-vue'
+import { message, Modal } from 'ant-design-vue'
 import {
   ReloadOutlined,
   EyeOutlined,
@@ -1025,6 +1025,16 @@ async function saveGroup() {
     groupOpen.value = false
     await loadGroups()
   } finally { groupSaving.value = false }
+}
+
+function confirmDeleteGroup(group: DeviceGroupItem) {
+  Modal.confirm({
+    title: t('device.groups.confirm_delete', { name: group.name }),
+    okText: t('common.delete'),
+    cancelText: t('common.cancel'),
+    okButtonProps: { danger: true },
+    onOk: () => deleteGroup(group.id),
+  })
 }
 
 async function deleteGroup(id: number) { await deviceApi.deleteGroup(id); await loadGroups() }

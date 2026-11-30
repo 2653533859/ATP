@@ -4,10 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import CaseList from './CaseList.vue'
 
-const { caseList, getModules, messageError, projectList, routerPush, routerReplace } = vi.hoisted(() => ({
+const { caseList, getModules, messageError, modalConfirm, projectList, routerPush, routerReplace } = vi.hoisted(() => ({
   caseList: vi.fn(),
   getModules: vi.fn(),
   messageError: vi.fn(),
+  modalConfirm: vi.fn(),
   projectList: vi.fn(),
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
@@ -18,7 +19,7 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('ant-design-vue', () => ({ message: { error: messageError, success: vi.fn() }, Modal: { confirm: vi.fn() } }))
+vi.mock('ant-design-vue', () => ({ message: { error: messageError, success: vi.fn() }, Modal: { confirm: modalConfirm } }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { role: 'admin' } }) }))
 vi.mock('@/components/common/ModuleTree.vue', () => ({ default: defineComponent({ name: 'ModuleTree', emits: ['select'], setup: (_p, { emit }) => () => h('button', { 'data-test': 'module-tree', onClick: () => emit('select', 5) }, 'module') }) }))
 vi.mock('@/components/common/CaseFormDrawer.vue', () => ({ default: defineComponent({ name: 'CaseFormDrawer', setup: () => () => h('div') }) }))
@@ -27,7 +28,7 @@ vi.mock('@/views/case/AndroidCaseDrawer.vue', () => ({ default: defineComponent(
 vi.mock('@/views/case/CaseHistoryDrawer.vue', () => ({ default: defineComponent({ name: 'CaseHistoryDrawer', setup: () => () => h('div') }) }))
 vi.mock('@/views/case/AIGenerateDrawer.vue', () => ({ default: defineComponent({ name: 'AIGenerateDrawer', setup: () => () => h('div') }) }))
 vi.mock('@/api', () => ({
-  caseApi: { list: caseList, run: vi.fn(), copy: vi.fn(), workflow: vi.fn() },
+  caseApi: { list: caseList, batchDelete: vi.fn().mockResolvedValue({ processed: 1, requested: 1 }), run: vi.fn(), copy: vi.fn(), workflow: vi.fn() },
   environmentApi: { list: vi.fn().mockResolvedValue([]) },
   projectApi: { getModules, list: projectList },
 }))
@@ -199,6 +200,22 @@ describe('CaseList mount', () => {
       params: { runId: 314 },
       query: { project_id: '10' },
     })
+    wrapper.unmount()
+  })
+
+  it('requires modal confirmation before batch deleting cases', async () => {
+    const apiMod = await import('@/api')
+    const wrapper = mountCaseList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    vm.selectedRowKeys = [1, 2]
+    vm.confirmBatchDelete()
+    expect(apiMod.caseApi.batchDelete).not.toHaveBeenCalled()
+    expect(modalConfirm).toHaveBeenCalledOnce()
+
+    await modalConfirm.mock.calls[0][0].onOk()
+    expect(apiMod.caseApi.batchDelete).toHaveBeenCalledWith([1, 2])
     wrapper.unmount()
   })
 })

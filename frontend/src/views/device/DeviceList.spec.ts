@@ -13,9 +13,11 @@ const {
   deviceDelete,
   deviceConnect,
   deviceClaim,
+  deviceDeleteGroup,
   messageError,
   messageInfo,
   messageSuccess,
+  modalConfirm,
   probeLocalAndroidWorker,
   authState,
 } = vi.hoisted(() => ({
@@ -27,9 +29,11 @@ const {
   deviceDelete: vi.fn(),
   deviceConnect: vi.fn(),
   deviceClaim: vi.fn(),
+  deviceDeleteGroup: vi.fn(),
   messageError: vi.fn(),
   messageInfo: vi.fn(),
   messageSuccess: vi.fn(),
+  modalConfirm: vi.fn(),
   probeLocalAndroidWorker: vi.fn(),
   authState: { user: { role: 'admin' } },
 }))
@@ -37,7 +41,10 @@ const {
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => authState }))
 vi.mock('@/runtimeMode', () => ({ getRuntimeMode: () => ({ mode: 'server' }) }))
-vi.mock('ant-design-vue', () => ({ message: { error: messageError, info: messageInfo, success: messageSuccess } }))
+vi.mock('ant-design-vue', () => ({
+  message: { error: messageError, info: messageInfo, success: messageSuccess },
+  Modal: { confirm: modalConfirm },
+}))
 vi.mock('@/utils/localAndroidWorker', () => ({
   probeLocalAndroidWorker,
 }))
@@ -49,6 +56,7 @@ vi.mock('@/api', () => ({
     scanStatus: deviceScanStatus,
     update: deviceUpdate,
     delete: deviceDelete,
+    deleteGroup: deviceDeleteGroup,
     connect: deviceConnect,
     claim: deviceClaim,
     disconnectionRecovery: vi.fn().mockResolvedValue({}),
@@ -450,5 +458,21 @@ describe('DeviceList RBAC, table filter, and remote worker selection', () => {
     await testerVm.handleDisconnectionRecovery({ id: 1 })
     expect(apiMod.deviceApi.disconnectionRecovery).not.toHaveBeenCalled()
     testerWrapper.unmount()
+  })
+
+  it('requires modal confirmation before deleting a device group', async () => {
+    deviceDeleteGroup.mockResolvedValue(undefined)
+    const wrapper = mountDeviceList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    vm.confirmDeleteGroup({ id: 12, name: 'Pixel Lab', devices: [] })
+    expect(deviceDeleteGroup).not.toHaveBeenCalled()
+    expect(modalConfirm).toHaveBeenCalledOnce()
+
+    const confirmOpts = modalConfirm.mock.calls[0][0]
+    await confirmOpts.onOk()
+    expect(deviceDeleteGroup).toHaveBeenCalledWith(12)
+    wrapper.unmount()
   })
 })

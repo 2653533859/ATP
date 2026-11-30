@@ -64,15 +64,22 @@
               <span class="history-item-title">{{ session.title }}</span>
               <small class="history-item-time">{{ formatSessionTime(session.updatedAt) }}</small>
             </div>
-            <a-button
-              type="text"
-              size="small"
-              class="history-item-del"
-              title="删除此会话"
-              @click.stop="chatStore.deleteSession(session.id)"
+            <a-popconfirm
+              title="确定删除这条历史会话吗？"
+              ok-text="删除"
+              cancel-text="取消"
+              @confirm="chatStore.deleteSession(session.id)"
             >
-              <DeleteOutlined />
-            </a-button>
+              <a-button
+                type="text"
+                size="small"
+                class="history-item-del"
+                title="删除此会话"
+                @click.stop
+              >
+                <DeleteOutlined />
+              </a-button>
+            </a-popconfirm>
           </div>
         </div>
       </aside>

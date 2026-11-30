@@ -60,9 +60,17 @@ const passthrough = defineComponent({
 const globalStubs = {
   AButton: defineComponent({
     emits: ['click'],
-    setup: (_props, { emit, slots }) => () => h('button', { onClick: () => emit('click') }, slots.default?.()),
+    setup: (_props, { emit, slots }) => () => h('button', { onClick: (e: MouseEvent) => emit('click', e) }, slots.default?.()),
   }),
   ASelect: passthrough,
+  APopconfirm: defineComponent({
+    name: 'APopconfirm',
+    emits: ['confirm'],
+    setup: (_props, { emit, slots }) => () => h('span', [
+      slots.default?.(),
+      h('button', { type: 'button', 'data-test': 'popconfirm-ok', onClick: () => emit('confirm') }, 'ok'),
+    ]),
+  }),
   ATextarea: defineComponent({
     props: ['value'],
     emits: ['update:value'],
@@ -173,6 +181,23 @@ describe('AiChatView', () => {
     expect(assistantMessages[0].text).toBe('部分回答')
     expect(vm.currentMessages.some((m) => m.text.includes('发送失败'))).toBe(false)
 
+    wrapper.unmount()
+  })
+
+  it('requires popconfirm confirmation before deleting a chat session', async () => {
+    const wrapper = mount(AiChatView, {
+      global: { stubs: globalStubs },
+    })
+    await flushPromises()
+    const store = useAiChatStore()
+    expect(store.sessions).toHaveLength(1)
+
+    await wrapper.find('.history-item-del').trigger('click')
+    expect(store.sessions).toHaveLength(1)
+
+    await wrapper.find('[data-test="popconfirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(store.sessions).toHaveLength(1) // store recreates an empty default session after removing the only one
     wrapper.unmount()
   })
 })

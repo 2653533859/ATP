@@ -73,10 +73,20 @@ const passthrough = defineComponent({
   setup: (_props, { slots }) => () => h('div', slots.default?.()),
 })
 
-const globalStubs = Object.fromEntries(
-  ['AAlert', 'AButton', 'ACheckbox', 'ACheckboxGroup', 'ADrawer', 'AEmpty', 'AForm', 'AFormItem', 'AInput', 'APopconfirm', 'AProgress', 'ASelect', 'ASpin', 'ATag', 'ATextarea']
-    .map((name) => [name, passthrough]),
-)
+const globalStubs = {
+  ...Object.fromEntries(
+    ['AAlert', 'AButton', 'ACheckbox', 'ACheckboxGroup', 'ADrawer', 'AEmpty', 'AForm', 'AFormItem', 'AInput', 'AProgress', 'ASelect', 'ASpin', 'ATag', 'ATextarea']
+      .map((name) => [name, passthrough]),
+  ),
+  APopconfirm: defineComponent({
+    name: 'APopconfirm',
+    emits: ['confirm'],
+    setup: (_props, { emit, slots }) => () => h('span', [
+      slots.default?.(),
+      h('button', { type: 'button', 'data-test': 'popconfirm-ok', onClick: () => emit('confirm') }, 'ok'),
+    ]),
+  }),
+}
 
 const requirement = {
   id: 1,
@@ -201,6 +211,23 @@ describe('RequirementTraceabilityView', () => {
       title: '新的支付需求',
       acceptance_criteria: [{ id: 'AC-1', text: '支付成功', priority: 'P2', status: 'draft' }],
     }))
+    wrapper.unmount()
+  })
+
+  it('requires popconfirm confirmation before unlinking a case', async () => {
+    const apiMod = await import('@/api')
+    const wrapper = mountView()
+    await flushPromises()
+
+    const unlinkBtn = wrapper.find('[data-test="unlink-case-btn"]')
+    expect(unlinkBtn.exists()).toBe(true)
+    await unlinkBtn.trigger('click')
+    expect(apiMod.requirementsApi.unlinkCase).not.toHaveBeenCalled()
+
+    const popconfirms = wrapper.findAll('[data-test="popconfirm-ok"]')
+    await popconfirms[popconfirms.length - 1].trigger('click')
+    await flushPromises()
+    expect(apiMod.requirementsApi.unlinkCase).toHaveBeenCalledWith(1, 5)
     wrapper.unmount()
   })
 })

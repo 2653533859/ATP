@@ -316,14 +316,9 @@
               <a-button size="small" :disabled="!canModifyCases" @click="openBatchMove">
                 {{ t('case.batch_move') }}
               </a-button>
-              <a-popconfirm
-                :title="t('case.confirm_batch_delete', { count: selectedRowKeys.length })"
-                :ok-text="t('common.delete')"
-                :cancel-text="t('common.cancel')"
-                @confirm="handleBatchDelete"
-              >
-                <a-button size="small" danger :disabled="!canModifyCases">{{ t('case.batch_delete') }}</a-button>
-              </a-popconfirm>
+              <a-button size="small" danger :disabled="!canModifyCases" @click="confirmBatchDelete">
+                {{ t('case.batch_delete') }}
+              </a-button>
             </BatchOperationBar>
             <a-table
               :columns="columns"
@@ -1643,6 +1638,21 @@ function confirmDelete(testCase: CaseSummaryItem) {
       message.success(t('case.msg.deleted'))
       await loadCases()
     },
+  })
+}
+
+function confirmBatchDelete() {
+  if (!canModifyCases.value) {
+    message.warning(t('case.msg.read_only_role'))
+    return
+  }
+  if (!selectedRowKeys.value.length) return
+  Modal.confirm({
+    title: t('case.confirm_batch_delete', { count: selectedRowKeys.value.length }),
+    okText: t('common.delete'),
+    cancelText: t('common.cancel'),
+    okType: 'danger',
+    onOk: handleBatchDelete,
   })
 }
 

@@ -9,6 +9,7 @@ const {
   messageError,
   messageSuccess,
   messageWarning,
+  modalConfirm,
   planBatchDelete,
   planBatchToggle,
   planCreate,
@@ -28,6 +29,7 @@ const {
   messageError: vi.fn(),
   messageSuccess: vi.fn(),
   messageWarning: vi.fn(),
+  modalConfirm: vi.fn(),
   planBatchDelete: vi.fn(),
   planBatchToggle: vi.fn(),
   planCreate: vi.fn(),
@@ -51,6 +53,7 @@ vi.mock('vue-router', () => ({
 }))
 vi.mock('ant-design-vue', () => ({
   message: { error: messageError, success: messageSuccess, warning: messageWarning },
+  Modal: { confirm: modalConfirm },
 }))
 vi.mock('@/api', () => ({
   environmentApi: { list: environmentList },
@@ -342,5 +345,20 @@ describe('PlanList mount', () => {
 
     expect(messageError).toHaveBeenCalled()
     expect(wrapper.findAll('.plan-row')).toHaveLength(0)
+  })
+
+  it('requires modal confirmation before batch deleting plans', async () => {
+    const wrapper = mountPlanList()
+    await chooseProject(wrapper)
+    const vm = wrapper.vm as any
+
+    await wrapper.find('[data-test="select-first-row"]').trigger('click')
+    await wrapper.findAll('button').find((button) => button.text().includes('plan.batch_delete'))!.trigger('click')
+    expect(planBatchDelete).not.toHaveBeenCalled()
+    expect(modalConfirm).toHaveBeenCalledOnce()
+
+    await modalConfirm.mock.calls[0][0].onOk()
+    expect(planBatchDelete).toHaveBeenCalledWith([1])
+    expect(vm.selectedRowKeys).toEqual([])
   })
 })

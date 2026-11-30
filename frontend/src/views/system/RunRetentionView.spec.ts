@@ -4,17 +4,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import RunRetentionView from './RunRetentionView.vue'
 
-const { preview, perProjectPreview, run, messageError, messageSuccess } = vi.hoisted(() => ({
+const { preview, perProjectPreview, run, messageError, messageSuccess, modalConfirm } = vi.hoisted(() => ({
   preview: vi.fn(),
   perProjectPreview: vi.fn(),
   run: vi.fn(),
   messageError: vi.fn(),
   messageSuccess: vi.fn(),
+  modalConfirm: vi.fn(),
 }))
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('ant-design-vue', () => ({
   message: { error: messageError, success: messageSuccess },
+  Modal: { confirm: modalConfirm },
 }))
 vi.mock('@/api', () => ({
   adminRunRetentionApi: { preview, perProjectPreview, run },
@@ -141,5 +143,12 @@ describe('RunRetentionView', () => {
     expect(vm.estimatedObjectsToDelete).toBe(4)
     expect(vm.estimatedObjectsSampled).toBe(true)
     expect(vm.previewsReady).toBe(true)
+
+    vm.filter.days = 30
+    vm.confirmExecute()
+    expect(run).not.toHaveBeenCalled()
+    expect(modalConfirm).toHaveBeenCalledOnce()
+    await modalConfirm.mock.calls[0][0].onOk()
+    expect(run).toHaveBeenCalledWith(30)
   })
 })

@@ -62,7 +62,14 @@
           >
             <MessageOutlined class="history-icon" />
             <span class="history-title">{{ session.title }}</span>
-            <DeleteOutlined class="history-del" @click.stop="chatStore.deleteSession(session.id)" />
+            <a-popconfirm
+              title="确定删除这条历史会话吗？"
+              ok-text="删除"
+              cancel-text="取消"
+              @confirm="chatStore.deleteSession(session.id)"
+            >
+              <span class="history-del" @click.stop><DeleteOutlined /></span>
+            </a-popconfirm>
           </div>
         </div>
       </aside>

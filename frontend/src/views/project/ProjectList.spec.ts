@@ -84,6 +84,22 @@ const buttonStub = defineComponent({
   setup: (props, { slots }) => () => h('button', { disabled: props.disabled }, slots.default?.()),
 })
 
+const modalStub = defineComponent({
+  props: {
+    open: { type: Boolean, default: false },
+    okButtonProps: { type: Object as () => { disabled?: boolean }, default: undefined },
+  },
+  emits: ['ok', 'cancel', 'update:open'],
+  setup: (props, { slots }) => () => h(
+    'div',
+    {
+      'data-open': String(props.open),
+      'data-ok-disabled': String(Boolean(props.okButtonProps?.disabled)),
+    },
+    [slots.default?.(), slots.footer?.()],
+  ),
+})
+
 function mountPage() {
   const names = [
     'AAlert', 'AButton', 'ACard', 'ACol', 'AEmpty', 'AForm', 'AFormItem', 'AInput', 'AInputSearch',
@@ -96,6 +112,8 @@ function mountPage() {
         ...Object.fromEntries(names.map((name) => [name, passthrough])),
         AButton: buttonStub,
         'a-button': buttonStub,
+        AModal: modalStub,
+        'a-modal': modalStub,
       },
     },
   })
@@ -259,7 +277,8 @@ describe('ProjectList', () => {
 
     await vm.handleArchive(1)
     await vm.handleRestore(2)
-    await vm.handleDelete(1)
+    vm.openDeleteConfirm(PROJECTS[0])
+    await vm.confirmDelete()
     expect(projectArchive).toHaveBeenCalledWith(1)
     expect(projectRestore).toHaveBeenCalledWith(2)
     expect(projectDelete).toHaveBeenCalledWith(1)
@@ -275,7 +294,8 @@ describe('ProjectList', () => {
     projectRestore.mockRejectedValueOnce(new Error('restore failed'))
     await vm.handleRestore(2)
     projectDelete.mockRejectedValueOnce(new Error('delete failed'))
-    await vm.handleDelete(1)
+    vm.openDeleteConfirm(PROJECTS[0])
+    await vm.confirmDelete()
     expect(messageError).toHaveBeenCalled()
 
     projectList.mockRejectedValueOnce(new Error('load failed'))
@@ -333,5 +353,32 @@ describe('ProjectList', () => {
     vm.importing = false
     vm.resetImport()
     expect(vm.importModalOpen).toBe(false)
+  })
+
+  it('opens a secondary confirmation modal before deleting a project without requiring name input', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    const deleteButtons = wrapper.findAll('[data-test="project-delete-btn"]')
+    expect(deleteButtons.length).toBeGreaterThan(0)
+    await deleteButtons[0].trigger('click')
+
+    expect(projectDelete).not.toHaveBeenCalled()
+    expect(vm.deleteModalOpen).toBe(true)
+    expect(vm.deleteTarget?.id).toBe(1)
+
+    const modal = wrapper.find('[data-test="project-delete-modal"]')
+    expect(modal.attributes('data-open')).toBe('true')
+    expect(modal.attributes('data-ok-disabled')).toBe('false')
+    expect(wrapper.find('[data-test="project-delete-confirm-input"]').exists()).toBe(false)
+
+    await vm.confirmDelete()
+    await flushPromises()
+
+    expect(projectDelete).toHaveBeenCalledWith(1)
+    expect(messageSuccess).toHaveBeenCalledWith('project.msg.delete_success')
+    expect(vm.deleteModalOpen).toBe(false)
+    expect(vm.deleteTarget).toBe(null)
   })
 })

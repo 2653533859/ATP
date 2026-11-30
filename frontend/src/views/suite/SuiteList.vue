@@ -46,14 +46,7 @@
 
     <BatchOperationBar :selected-count="selectedRowKeys.length" @cancel="selectedRowKeys = []">
       <a-button size="small" @click="handleBatchCopy">{{ t('suite.batch_copy') }}</a-button>
-      <a-popconfirm
-        :title="t('suite.confirm_delete_batch', { count: selectedRowKeys.length })"
-        :ok-text="t('common.delete')"
-        :cancel-text="t('common.cancel')"
-        @confirm="handleBatchDelete"
-      >
-        <a-button size="small" danger>{{ t('suite.batch_delete') }}</a-button>
-      </a-popconfirm>
+      <a-button size="small" danger @click="confirmBatchDelete">{{ t('suite.batch_delete') }}</a-button>
     </BatchOperationBar>
 
     <div class="table-panel">
@@ -1051,6 +1044,17 @@ async function openRequestedRun() {
   } catch (error: unknown) {
     message.error(getErrorMessage(error, t('suite.msg.load_runs_failed')))
   }
+}
+
+function confirmBatchDelete() {
+  if (!selectedRowKeys.value.length) return
+  Modal.confirm({
+    title: t('suite.confirm_delete_batch', { count: selectedRowKeys.value.length }),
+    okText: t('common.delete'),
+    cancelText: t('common.cancel'),
+    okButtonProps: { danger: true },
+    onOk: handleBatchDelete,
+  })
 }
 
 async function handleBatchDelete() {

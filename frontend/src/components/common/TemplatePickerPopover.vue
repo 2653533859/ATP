@@ -69,16 +69,23 @@
                 >
                   {{ item.badge }}
                 </span>
-                <span
+                <a-popconfirm
                   v-if="item.deletable"
-                  role="button"
-                  tabindex="0"
-                  class="tpl-picker-del"
-                  @click.stop="handleDelete(item.id)"
-                  @keydown.enter.stop.prevent="handleDelete(item.id)"
+                  :title="t('common.confirm_delete')"
+                  :ok-text="t('common.delete')"
+                  :cancel-text="t('common.cancel')"
+                  @confirm="handleDelete(item.id)"
                 >
-                  ×
-                </span>
+                  <span
+                    role="button"
+                    tabindex="0"
+                    class="tpl-picker-del"
+                    @click.stop
+                    @keydown.enter.stop
+                  >
+                    ×
+                  </span>
+                </a-popconfirm>
               </span>
             </div>
             <div v-if="item.description" class="tpl-picker-desc" :title="item.description">

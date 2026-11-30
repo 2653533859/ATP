@@ -198,7 +198,15 @@
                     <small>{{ link.criterion_ids.length ? link.criterion_ids.join(' / ') : t('requirement_trace.all_criteria') }}</small>
                   </div>
                   <a-tag>{{ t(`requirement_trace.relations.${link.relation_type}`) }}</a-tag>
-                  <a-button v-if="canModify" type="text" danger size="small" @click="unlinkCase(link.id)"><DeleteOutlined /></a-button>
+                  <a-popconfirm
+                    v-if="canModify"
+                    :title="t('requirement_trace.unlink_confirm')"
+                    :ok-text="t('common.delete')"
+                    :cancel-text="t('common.cancel')"
+                    @confirm="unlinkCase(link.id)"
+                  >
+                    <a-button type="text" danger size="small" data-test="unlink-case-btn"><DeleteOutlined /></a-button>
+                  </a-popconfirm>
                 </div>
               </div>
               <div v-else class="link-empty"><LinkOutlined /><span>{{ t('requirement_trace.no_links') }}</span></div>

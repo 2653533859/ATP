@@ -1544,6 +1544,7 @@ export default {
     link_note_placeholder: 'Add scope, preconditions, or review notes',
     save_link: 'Save link',
     delete_confirm: 'Delete this requirement and all of its trace links?',
+    unlink_confirm: 'Remove the trace link for this case?',
     save_success: 'Requirement saved',
     save_failed: 'Failed to save requirement',
     delete_success: 'Requirement deleted',
@@ -2602,6 +2603,8 @@ export default {
     archive: 'Archive',
     restore: 'Restore',
     archive_confirm: 'Archived projects remain viewable but should not be used for new execution. Continue?',
+    delete_title: 'Confirm project deletion',
+    delete_warning: 'Deleting project "{name}" permanently removes all of its cases, suites, plans, and run history and cannot be undone.',
     status: {
       active: 'Active',
       archived: 'Archived',
@@ -4839,7 +4842,7 @@ export default {
     refresh_screenshot: 'Refresh screenshot',
     scan_hint: 'Scan refreshes the current available device list',
     empty: 'No devices match the current filters',
-    groups: { title: 'Device groups', new: 'New group', edit: 'Edit device group', name: 'Name', members: 'Member devices', name_required: 'Enter a group name' },
+    groups: { title: 'Device groups', new: 'New group', edit: 'Edit device group', name: 'Name', members: 'Member devices', name_required: 'Enter a group name', confirm_delete: 'Delete device group "{name}"?' },
     worker: {
       title: 'Android Worker',
       online: 'online and ready for local ADB tasks',

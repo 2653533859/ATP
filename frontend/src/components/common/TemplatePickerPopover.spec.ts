@@ -14,6 +14,15 @@ const popoverStub = defineComponent({
   setup: (_props, { slots }) => () => h('div', [slots.default?.(), h('div', { class: 'popover-content' }, slots.content?.())]),
 })
 
+const popconfirmStub = defineComponent({
+  name: 'APopconfirm',
+  emits: ['confirm'],
+  setup: (_props, { slots, emit }) => () => h('span', { onClick: (e: MouseEvent) => e.stopPropagation() }, [
+    slots.default?.(),
+    h('button', { type: 'button', 'data-test': 'popconfirm-ok', onClick: (e: MouseEvent) => { e.stopPropagation(); emit('confirm') } }, 'ok'),
+  ]),
+})
+
 const SAMPLE_ITEMS: TemplatePickerItem[] = [
   { id: 't1', label: '标准 REST GET', preview: 'GET /items', badge: 'GET', badgeTone: 'primary', group: '内置' },
   { id: 't2', label: '创建订单 POST', preview: '{"order_no": "123"}', badge: 'POST', badgeTone: 'success', group: '自定义', deletable: true },
@@ -34,6 +43,7 @@ function mountPicker(props: Record<string, unknown> = {}) {
     global: {
       stubs: {
         APopover: popoverStub,
+        APopconfirm: popconfirmStub,
       },
     },
   })
@@ -57,11 +67,15 @@ describe('TemplatePickerPopover', () => {
     expect(wrapper.find('.tpl-picker-title').text()).toBe('Webhook 回调')
   })
 
-  it('emits select, delete (without selecting row), and footer-action cleanly', async () => {
+  it('emits select, confirmed delete (without selecting row), and footer-action cleanly', async () => {
     const wrapper = mountPicker()
     const rows = wrapper.findAll('.tpl-picker-row')
 
     await rows[1].find('.tpl-picker-del').trigger('click')
+    expect(wrapper.emitted('delete')).toBeUndefined()
+    expect(wrapper.emitted('select')).toBeUndefined()
+
+    await rows[1].find('[data-test="popconfirm-ok"]').trigger('click')
     expect(wrapper.emitted('delete')).toEqual([['t2']])
     expect(wrapper.emitted('select')).toBeUndefined()
 
