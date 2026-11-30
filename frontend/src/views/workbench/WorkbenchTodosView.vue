@@ -48,6 +48,38 @@
             <span v-if="overview?.has_more_todos" class="list-hint">{{ t('workbench.todo_has_more') }}</span>
           </div>
           <div class="card-title-actions">
+            <span v-if="selectedRowKeys.length" class="selected-text">
+              {{ t('workbench.selected_count', { count: selectedRowKeys.length }) }}
+            </span>
+            <a-space size="small">
+              <a-button
+                v-if="snoozeFilter === 'exclude'"
+                size="small"
+                :disabled="!selectedRowKeys.length"
+                :loading="batchSubmitting"
+                @click="handleBatchIgnore"
+              >
+                {{ t('workbench.batch_ignore') }}
+              </a-button>
+              <a-button
+                v-else
+                size="small"
+                :disabled="!selectedRowKeys.length"
+                :loading="batchSubmitting"
+                @click="handleBatchUnsnooze"
+              >
+                {{ t('workbench.batch_unsnooze') }}
+              </a-button>
+              <a-button
+                size="small"
+                danger
+                :disabled="!selectedRowKeys.length"
+                :loading="batchSubmitting"
+                @click="handleBatchDelete"
+              >
+                {{ t('workbench.batch_delete') }}
+              </a-button>
+            </a-space>
             <a-radio-group v-model:value="snoozeFilter" size="small" @change="handleSnoozeFilterChange">
               <a-radio-button value="exclude">{{ t('workbench.filter_active') }} ({{ activeTodosCount }})</a-radio-button>
               <a-radio-button value="only">{{ t('workbench.filter_snoozed') }} ({{ snoozedTodosCount }})</a-radio-button>
@@ -60,6 +92,7 @@
         :columns="columns"
         :loading="loading"
         row-key="id"
+        :row-selection="rowSelection"
         :pagination="false"
         :locale="{ emptyText: t('workbench.todos_empty') }"
       >
@@ -274,9 +307,10 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { useRoute, useRouter } from 'vue-router'
-import { message } from 'ant-design-vue'
+import { message, Modal } from 'ant-design-vue'
 import { CheckSquareOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { caseApi, projectApi, workbenchApi, type CaseDetailItem, type ProjectItem, type WorkbenchOverviewItem, type WorkbenchTodoItem } from '@/api'
+import { extractApiError } from '@/utils/apiError'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 
 const { t } = useI18n()
@@ -299,6 +333,18 @@ const currentTotalTodos = computed(() => {
 const todoPaginationTotal = computed(() => Math.min(currentTotalTodos.value, maxTodoOffset + todoPageSize))
 const loading = ref(false)
 const deletingTodoId = ref<string | null>(null)
+const selectedRowKeys = ref<string[]>([])
+const batchSubmitting = ref(false)
+const selectedTodos = computed(() =>
+  (overview.value?.todos ?? []).filter((item) => selectedRowKeys.value.includes(item.id)),
+)
+const selectedDeletableTodos = computed(() => selectedTodos.value.filter(canDeleteTodo))
+const rowSelection = computed(() => ({
+  selectedRowKeys: selectedRowKeys.value,
+  onChange: (keys: (string | number)[]) => {
+    selectedRowKeys.value = keys.map(String)
+  },
+}))
 // 标签页隐藏时暂停，上一轮未结束时不叠加请求
 const overviewPolling = useVisiblePolling(() => loadOverview(), 30_000)
 let loadSequence = 0
@@ -409,7 +455,11 @@ async function loadOverview() {
       params.snooze_filter = snoozeFilter.value
     }
     const result = await workbenchApi.overview(params)
-    if (requestSequence === loadSequence) overview.value = result
+    if (requestSequence === loadSequence) {
+      overview.value = result
+      const visibleIds = new Set((result.todos ?? []).map((item) => item.id))
+      selectedRowKeys.value = selectedRowKeys.value.filter((id) => visibleIds.has(id))
+    }
   } catch {
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       overview.value = {
@@ -465,16 +515,19 @@ async function loadOverview() {
 
 function handleProjectChange() {
   todoPage.value = 1
+  selectedRowKeys.value = []
   loadOverview()
 }
 
 function handleTodoPageChange(nextPage: number) {
   todoPage.value = Math.min(Math.max(nextPage, 1), maxTodoPage)
+  selectedRowKeys.value = []
   loadOverview()
 }
 
 function handleSnoozeFilterChange() {
   todoPage.value = 1
+  selectedRowKeys.value = []
   loadOverview()
 }
 
@@ -545,21 +598,137 @@ function deleteConfirmText(todo: WorkbenchTodoItem): string {
   return t('workbench.delete_run_confirm')
 }
 
+async function refreshAfterMutation() {
+  await loadOverview()
+  if ((overview.value?.todos.length ?? 0) === 0 && todoPage.value > 1) {
+    todoPage.value -= 1
+    await loadOverview()
+  }
+}
+
 async function handleDeleteTodo(todo: WorkbenchTodoItem) {
   deletingTodoId.value = todo.id
   try {
     await workbenchApi.deleteTodo(todo.id)
     message.success(t('workbench.delete_success'))
-    await loadOverview()
-    if ((overview.value?.todos.length ?? 0) === 0 && todoPage.value > 1) {
-      todoPage.value -= 1
-      await loadOverview()
-    }
-  } catch {
-    message.error(t('workbench.action_failed', '操作失败'))
+    await refreshAfterMutation()
+  } catch (err: unknown) {
+    message.error(extractApiError(err, t('workbench.action_failed', '操作失败')))
   } finally {
     deletingTodoId.value = null
   }
+}
+
+function confirmBatchTodoAction(options: {
+  title: string
+  content: string
+  danger?: boolean
+  run: () => Promise<{ okCount: number; failureCount: number; firstError?: string; okMessage: string; partialMessage?: string }>
+}) {
+  Modal.confirm({
+    title: options.title,
+    content: options.content,
+    okText: t('common.confirm', '确定'),
+    cancelText: t('common.cancel', '取消'),
+    ...(options.danger ? { okType: 'danger' as const } : {}),
+    onOk: async () => {
+      batchSubmitting.value = true
+      try {
+        const summary = await options.run()
+        selectedRowKeys.value = []
+        if (summary.failureCount > 0) {
+          message.warning(
+            summary.partialMessage
+              || t('workbench.batch_partial_warn', {
+                processed: summary.okCount,
+                failed: summary.failureCount,
+                reason: summary.firstError || t('workbench.action_failed', '操作失败'),
+              }),
+          )
+        } else {
+          message.success(summary.okMessage)
+        }
+        await refreshAfterMutation()
+      } catch (err: unknown) {
+        message.error(extractApiError(err, t('workbench.action_failed', '操作失败')))
+      } finally {
+        batchSubmitting.value = false
+      }
+    },
+  })
+}
+
+function handleBatchDelete() {
+  if (!selectedTodos.value.length) return
+  const deletableIds = selectedDeletableTodos.value.map((item) => item.id)
+  if (!deletableIds.length) {
+    message.warning(t('workbench.batch_none_deletable'))
+    return
+  }
+  const skipped = selectedTodos.value.length - deletableIds.length
+  const content = skipped > 0
+    ? t('workbench.batch_delete_confirm_content', { deletable: deletableIds.length, skipped })
+    : t('workbench.batch_delete_confirm_pure', { count: deletableIds.length })
+  confirmBatchTodoAction({
+    title: t('workbench.batch_delete_confirm_title'),
+    content,
+    danger: true,
+    run: async () => {
+      const res = await workbenchApi.batchDeleteTodos(deletableIds)
+      return {
+        okCount: res.deleted,
+        failureCount: res.failures.length,
+        firstError: res.failures[0]?.detail,
+        okMessage: t('workbench.batch_delete_result', { deleted: res.deleted }),
+        partialMessage: res.failures.length
+          ? t('workbench.batch_delete_partial', {
+              deleted: res.deleted,
+              failed: res.failures.length,
+              reason: res.failures[0]?.detail || '',
+            })
+          : undefined,
+      }
+    },
+  })
+}
+
+function handleBatchIgnore() {
+  const ids = selectedTodos.value.map((item) => item.id)
+  if (!ids.length) return
+  confirmBatchTodoAction({
+    title: t('workbench.batch_ignore_confirm_title'),
+    content: t('workbench.batch_ignore_confirm_content', { count: ids.length }),
+    run: async () => {
+      const res = await workbenchApi.batchSnoozeTodos(ids, {
+        duration_hours: -1,
+        reason: t('workbench.ignore_reason_default'),
+      })
+      return {
+        okCount: res.processed,
+        failureCount: res.failures.length,
+        firstError: res.failures[0]?.detail,
+        okMessage: t('workbench.batch_ignore_result', { processed: res.processed }),
+      }
+    },
+  })
+}
+
+function handleBatchUnsnooze() {
+  const ids = selectedTodos.value.map((item) => item.id)
+  if (!ids.length) return
+  confirmBatchTodoAction({
+    title: t('workbench.batch_unsnooze_confirm_title'),
+    content: t('workbench.batch_unsnooze_confirm_content', { count: ids.length }),
+    run: async () => {
+      const res = await workbenchApi.batchUnsnoozeTodos(ids)
+      return {
+        okCount: res.processed,
+        failureCount: res.failures.length,
+        firstError: res.failures[0]?.detail,
+        okMessage: t('workbench.batch_unsnooze_result', { processed: res.processed }),
+      }
+    },
+  })
 }
 
 async function openQuickReview(todo: WorkbenchTodoItem) {
@@ -775,7 +944,16 @@ h1 {
 }
 
 .card-title-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
   margin-left: auto;
+}
+
+.selected-text {
+  color: var(--c-text-secondary);
+  font-size: 12px;
 }
 
 .todo-title-row {

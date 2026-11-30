@@ -1845,6 +1845,25 @@ export interface WorkbenchTaskArchiveOut {
   processed: number
   archived: boolean
 }
+
+export interface WorkbenchTodoBatchFailure {
+  todo_id: string
+  detail: string
+}
+
+export interface WorkbenchTodoBatchOut {
+  requested: number
+  processed: number
+  processed_ids: string[]
+  failures: WorkbenchTodoBatchFailure[]
+}
+
+export interface WorkbenchTodoBatchDeleteOut {
+  requested: number
+  deleted: number
+  deleted_ids: string[]
+  failures: WorkbenchTodoBatchFailure[]
+}
 export interface WorkbenchTaskItem {
   id: string
   task_type: WorkbenchTaskType
@@ -2551,10 +2570,16 @@ export const workbenchApi = {
     http.post<unknown, WorkbenchBatchActionResult>('/workbench/tasks/batch-action', { action, tasks }),
   snoozeTodo: (todoId: string, data: WorkbenchTodoSnoozeIn) =>
     http.post<unknown, WorkbenchTodoSnoozeOut>(`/workbench/todos/${encodeURIComponent(todoId)}/snooze`, data),
+  batchSnoozeTodos: (todoIds: string[], data: WorkbenchTodoSnoozeIn) =>
+    http.post<unknown, WorkbenchTodoBatchOut>('/workbench/todos/batch-snooze', { todo_ids: todoIds, ...data }),
   unsnoozeTodo: (todoId: string) =>
     http.post<unknown, { status: string; unsnoozed: boolean }>(`/workbench/todos/${encodeURIComponent(todoId)}/unsnooze`),
+  batchUnsnoozeTodos: (todoIds: string[]) =>
+    http.post<unknown, WorkbenchTodoBatchOut>('/workbench/todos/batch-unsnooze', { todo_ids: todoIds }),
   deleteTodo: (todoId: string) =>
     http.delete<unknown, { status: string; todo_id: string; deleted: boolean }>(`/workbench/todos/${encodeURIComponent(todoId)}`),
+  batchDeleteTodos: (todoIds: string[]) =>
+    http.post<unknown, WorkbenchTodoBatchDeleteOut>('/workbench/todos/batch-delete', { todo_ids: todoIds }),
   archiveTasks: (tasks: Array<{ task_type: WorkbenchTaskType; run_id: number }>) =>
     http.post<unknown, WorkbenchTaskArchiveOut>('/workbench/tasks/archive', { tasks }),
   unarchiveTasks: (tasks: Array<{ task_type: WorkbenchTaskType; run_id: number }>) =>

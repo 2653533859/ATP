@@ -439,6 +439,7 @@ def test_workbench_overview_snooze_count_excludes_stale_and_deletes_todos(tmp_pa
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from app.api.deps import get_current_user
+    from app.api.deps import get_current_user
     from app.core.database import get_db
     from app.models.base import Base
     from app.models.bootstrap import load_all_models
@@ -610,6 +611,157 @@ def test_workbench_overview_snooze_count_excludes_stale_and_deletes_todos(tmp_pa
                 remaining = (await db.scalars(select(WorkbenchTodoSnooze.todo_id))).all()
                 assert remaining == [f"review:{approved_cid}"]
                 assert (await db.scalars(select(WorkbenchArchivedTask))).all() == []
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+
+
+def test_batch_delete_snooze_and_unsnooze_workbench_todos_e2e(monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.api.deps import get_current_user
+    from app.core.database import get_db
+    from app.models.base import Base
+    from app.models.bootstrap import load_all_models
+    from app.models.case import CaseStatus, CaseType, RunStatus, TestCase, TestRun
+    from app.models.device import Device, DeviceStatus
+    from app.models.project import Module, Project
+    from app.models.user import User
+    from app.models.workbench import WorkbenchTodoSnooze
+    from app.schemas.workbench import WorkbenchTodoBatchIn
+
+    with pytest.raises(ValidationError):
+        WorkbenchTodoBatchIn(todo_ids=["   "])
+
+    async def _run() -> None:
+        load_all_models()
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+        try:
+            async with sessions() as db:
+                admin = User(username="batch_adm", email="badm@example.com", hashed_password="x", role=UserRole.admin)
+                db.add(admin)
+                await db.flush()
+                proj = Project(name="BatchTodoProj", owner_id=admin.id)
+                db.add(proj)
+                await db.flush()
+                mod = Module(name="M1", project_id=proj.id)
+                db.add(mod)
+                await db.flush()
+
+                base_case = TestCase(
+                    name="已评审用例",
+                    case_code="API-BASE",
+                    summary="摘要",
+                    case_type=CaseType.api,
+                    status=CaseStatus.active,
+                    review_status="approved",
+                    module_id=mod.id,
+                    creator_id=admin.id,
+                    owner_id=admin.id,
+                )
+                pending_case = TestCase(
+                    name="待删评审用例",
+                    case_code="API-REV",
+                    summary="摘要",
+                    case_type=CaseType.api,
+                    status=CaseStatus.draft,
+                    review_status="pending",
+                    module_id=mod.id,
+                    creator_id=admin.id,
+                    owner_id=admin.id,
+                )
+                dev = Device(serial="DEV-BAT-1", status=DeviceStatus.offline)
+                db.add_all([base_case, pending_case, dev])
+                await db.flush()
+
+                r1 = TestRun(case_id=base_case.id, triggered_by=admin.id, status=RunStatus.failed)
+                r2 = TestRun(case_id=base_case.id, triggered_by=admin.id, status=RunStatus.error)
+                db.add_all([r1, r2])
+                await db.commit()
+                r1_id, r2_id, rev_id, dev_id = r1.id, r2.id, pending_case.id, dev.id
+                actor = admin
+
+            app = FastAPI()
+            app.include_router(workbench.router, prefix="/api/v1")
+
+            async def _override_db():
+                async with sessions() as session:
+                    yield session
+
+            app.dependency_overrides[get_db] = _override_db
+            app.dependency_overrides[get_current_user] = lambda: actor
+            for r in workbench.router.routes:
+                dependant = getattr(r, "dependant", None)
+                if dependant is None:
+                    continue
+                for dep in getattr(dependant, "dependencies", []) or []:
+                    if dep.call is not None:
+                        if dep.name == "db":
+                            app.dependency_overrides[dep.call] = _override_db
+                        elif dep.name in {"current_user", "user", "_user"}:
+                            app.dependency_overrides[dep.call] = lambda: actor
+
+            monkeypatch.setattr("app.core.config.settings.ATP_LOCAL_MODE", False)
+
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                # 1. Batch ignore (snooze=-1) multiple items + partial bad todo_id
+                snooze_res = await client.post(
+                    "/api/v1/workbench/todos/batch-snooze",
+                    json={
+                        "todo_ids": [f"failed-run:case:{r1_id}", f"device:{dev_id}", "bad:id"],
+                        "duration_hours": -1,
+                        "reason": "批量忽略",
+                    },
+                )
+                assert snooze_res.status_code == 200
+                snooze_data = snooze_res.json()
+                assert snooze_data["requested"] == 3
+                assert snooze_data["processed"] == 2
+                assert len(snooze_data["failures"]) == 1
+                assert snooze_data["failures"][0]["todo_id"] == "bad:id"
+
+                # 2. Batch unsnooze
+                unsnooze_res = await client.post(
+                    "/api/v1/workbench/todos/batch-unsnooze",
+                    json={"todo_ids": [f"failed-run:case:{r1_id}", f"device:{dev_id}"]},
+                )
+                assert unsnooze_res.status_code == 200
+                assert unsnooze_res.json()["processed"] == 2
+
+                # 3. Batch delete isolates non-deletable device:{dev_id} while deleting r1, r2, pending review (with deduplication)
+                del_res = await client.post(
+                    "/api/v1/workbench/todos/batch-delete",
+                    json={
+                        "todo_ids": [
+                            f"failed-run:case:{r1_id}",
+                            f"failed-run:case:{r1_id}",
+                            f"failed-run:case:{r2_id}",
+                            f"review:{rev_id}",
+                            f"device:{dev_id}",
+                        ]
+                    },
+                )
+                assert del_res.status_code == 200
+                del_data = del_res.json()
+                assert del_data["requested"] == 4
+                assert del_data["deleted"] == 3
+                assert len(del_data["failures"]) == 1
+                assert del_data["failures"][0]["todo_id"] == f"device:{dev_id}"
+
+            async with sessions() as db:
+                assert await db.get(TestRun, r1_id) is None
+                assert await db.get(TestRun, r2_id) is None
+                assert await db.get(TestCase, rev_id) is None
+                assert await db.get(Device, dev_id) is not None
+                assert (await db.scalars(select(WorkbenchTodoSnooze))).all() == []
         finally:
             await engine.dispose()
 

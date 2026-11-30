@@ -20,6 +20,10 @@ const {
   snoozeTodo,
   unsnoozeTodo,
   deleteTodo,
+  batchSnoozeTodos,
+  batchUnsnoozeTodos,
+  batchDeleteTodos,
+  messageWarning,
 } = vi.hoisted(() => ({
   overview: vi.fn(),
   tasks: vi.fn(),
@@ -35,6 +39,10 @@ const {
   snoozeTodo: vi.fn(),
   unsnoozeTodo: vi.fn(),
   deleteTodo: vi.fn(),
+  batchSnoozeTodos: vi.fn(),
+  batchUnsnoozeTodos: vi.fn(),
+  batchDeleteTodos: vi.fn(),
+  messageWarning: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -45,7 +53,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({ locale: ref('zh-CN'), t: (key: string) => key }),
 }))
 vi.mock('ant-design-vue', () => ({
-  message: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
+  message: { error: vi.fn(), success: vi.fn(), warning: messageWarning },
   Modal: { confirm: modalConfirm },
 }))
 vi.mock('@ant-design/icons-vue', () => ({ ReloadOutlined: true, CheckSquareOutlined: true, ScheduleOutlined: true, PlusOutlined: true }))
@@ -62,6 +70,9 @@ vi.mock('@/api', () => ({
     snoozeTodo,
     unsnoozeTodo,
     deleteTodo,
+    batchSnoozeTodos,
+    batchUnsnoozeTodos,
+    batchDeleteTodos,
   },
 }))
 
@@ -398,6 +409,110 @@ describe('WorkbenchTodosView', () => {
     })
     expect(wrapper.text()).toContain('workbench.filter_active (3)')
     expect(wrapper.text()).toContain('workbench.filter_snoozed (1)')
+
+    wrapper.unmount()
+  })
+
+  it('supports batch deleting failed_run/case_review items, ignoring, and unsnoozing selected todos', async () => {
+    batchDeleteTodos.mockResolvedValue({ requested: 2, deleted: 2, deleted_ids: ['failed-run:case:88', 'review:19'], failures: [] })
+    batchSnoozeTodos.mockResolvedValue({ requested: 2, processed: 2, processed_ids: ['failed-run:case:88', 'device:5'], failures: [] })
+    batchUnsnoozeTodos.mockResolvedValue({ requested: 1, processed: 1, processed_ids: ['device:5'], failures: [] })
+
+    overview.mockResolvedValue({
+      generated_at: '2026-11-30T03:00:00Z',
+      project_id: null,
+      counts: { pending_reviews: 1, failed_runs: 1, overdue_plans: 0, device_anomalies: 1, total_todos: 3, active_todos: 3, snoozed_todos: 1 },
+      todos: [
+        {
+          id: 'failed-run:case:88',
+          kind: 'failed_run',
+          priority: 'high',
+          title: '失败运行 88',
+          description: '失败',
+          status: 'failed',
+          created_at: '2026-11-30T02:00:00Z',
+          path: '/runs/88',
+          metadata: {},
+        },
+        {
+          id: 'review:19',
+          kind: 'case_review',
+          priority: 'medium',
+          title: '待评审 19',
+          description: '待评审',
+          status: 'pending',
+          created_at: '2026-11-30T02:01:00Z',
+          path: '/cases/19',
+          metadata: { case_id: 19 },
+        },
+        {
+          id: 'device:5',
+          kind: 'device_anomaly',
+          priority: 'low',
+          title: '离线设备 5',
+          description: '离线',
+          status: 'offline',
+          created_at: '2026-11-30T02:02:00Z',
+          path: '/devices',
+          metadata: {},
+        },
+      ],
+      tasks: [],
+      has_more_todos: false,
+      has_more_tasks: false,
+    })
+
+    const wrapper = mount(WorkbenchTodosView, { global: { stubs: globalStubs } })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      selectedRowKeys: string[]
+      rowSelection: { onChange: (keys: (string | number)[]) => void }
+    }
+
+    // 1. Selecting only device_anomaly warns batch_none_deletable without opening confirm modal
+    vm.rowSelection.onChange(['device:5'])
+    await wrapper.vm.$nextTick()
+    const batchDelBtn = wrapper.findAll('button').find((b) => b.text() === 'workbench.batch_delete')
+    expect(batchDelBtn).toBeDefined()
+    await batchDelBtn!.trigger('click')
+    expect(messageWarning).toHaveBeenCalledWith('workbench.batch_none_deletable')
+    expect(modalConfirm).not.toHaveBeenCalled()
+
+    // 2. Selecting mixed deletable + non-deletable deletes only failed_run & case_review
+    vm.rowSelection.onChange(['failed-run:case:88', 'review:19', 'device:5'])
+    await wrapper.vm.$nextTick()
+    await batchDelBtn!.trigger('click')
+    expect(modalConfirm).toHaveBeenCalledOnce()
+    await modalConfirm.mock.calls[0][0].onOk()
+    await flushPromises()
+    expect(batchDeleteTodos).toHaveBeenCalledWith(['failed-run:case:88', 'review:19'])
+    expect(vm.selectedRowKeys).toEqual([])
+
+    // 3. Batch ignore active items
+    vm.rowSelection.onChange(['failed-run:case:88', 'device:5'])
+    await wrapper.vm.$nextTick()
+    const batchIgnoreBtn = wrapper.findAll('button').find((b) => b.text() === 'workbench.batch_ignore')
+    await batchIgnoreBtn!.trigger('click')
+    expect(modalConfirm).toHaveBeenCalledTimes(2)
+    await modalConfirm.mock.calls[1][0].onOk()
+    await flushPromises()
+    expect(batchSnoozeTodos).toHaveBeenCalledWith(['failed-run:case:88', 'device:5'], {
+      duration_hours: -1,
+      reason: 'workbench.ignore_reason_default',
+    })
+
+    // 4. Switch to snoozed tab -> batch unsnooze
+    await wrapper.find('.a-radio-group-stub').trigger('click')
+    await flushPromises()
+    vm.rowSelection.onChange(['device:5'])
+    await wrapper.vm.$nextTick()
+    const batchResumeBtn = wrapper.findAll('button').find((b) => b.text() === 'workbench.batch_unsnooze')
+    await batchResumeBtn!.trigger('click')
+    expect(modalConfirm).toHaveBeenCalledTimes(3)
+    await modalConfirm.mock.calls[2][0].onOk()
+    await flushPromises()
+    expect(batchUnsnoozeTodos).toHaveBeenCalledWith(['device:5'])
 
     wrapper.unmount()
   })

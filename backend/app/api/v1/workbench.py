@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import logging
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -46,6 +47,11 @@ from app.schemas.workbench import (
     WorkbenchTaskPageOut,
     WorkbenchTaskRef,
     WorkbenchTaskType,
+    WorkbenchTodoBatchDeleteOut,
+    WorkbenchTodoBatchFailure,
+    WorkbenchTodoBatchIn,
+    WorkbenchTodoBatchOut,
+    WorkbenchTodoBatchSnoozeIn,
     WorkbenchTodoItem,
     WorkbenchTodoSnoozeIn,
     WorkbenchTodoSnoozeOut,
@@ -1460,13 +1466,12 @@ async def _batch_resolve_task_projects_and_authorize(
     return task_project_map
 
 
-@router.post("/workbench/todos/{todo_id:path}/snooze", response_model=WorkbenchTodoSnoozeOut)
-async def snooze_workbench_todo(
+async def _snooze_todo_item(
+    db: AsyncSession,
+    current_user: User,
     todo_id: str,
-    body: WorkbenchTodoSnoozeIn = WorkbenchTodoSnoozeIn(),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
+    body: WorkbenchTodoSnoozeIn,
+) -> WorkbenchTodoSnoozeOut:
     project_id = await _resolve_todo_project_and_authorize(db, current_user, todo_id)
     now = datetime.now(timezone.utc)
     snoozed_until = now + timedelta(hours=body.duration_hours) if body.duration_hours > 0 else None
@@ -1503,13 +1508,7 @@ async def snooze_workbench_todo(
     )
 
 
-@router.delete("/workbench/todos/{todo_id:path}/snooze")
-@router.post("/workbench/todos/{todo_id:path}/unsnooze")
-async def unsnooze_workbench_todo(
-    todo_id: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
+async def _unsnooze_todo_item(db: AsyncSession, current_user: User, todo_id: str) -> dict[str, Any]:
     stmt = select(WorkbenchTodoSnooze).where(
         WorkbenchTodoSnooze.user_id == current_user.id,
         WorkbenchTodoSnooze.todo_id == todo_id,
@@ -1521,6 +1520,123 @@ async def unsnooze_workbench_todo(
         await db.delete(existing)
         await db.commit()
     return {"status": "ok", "todo_id": todo_id, "unsnoozed": True}
+
+
+async def _safe_rollback(db: AsyncSession) -> None:
+    if hasattr(db, "rollback"):
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+
+
+_logger = logging.getLogger(__name__)
+
+
+@router.post("/workbench/todos/batch-snooze", response_model=WorkbenchTodoBatchOut)
+async def batch_snooze_workbench_todos(
+    body: WorkbenchTodoBatchSnoozeIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    processed_ids: list[str] = []
+    failures: list[WorkbenchTodoBatchFailure] = []
+    single_body = WorkbenchTodoSnoozeIn(duration_hours=body.duration_hours, reason=body.reason)
+    for todo_id in body.todo_ids:
+        try:
+            await _snooze_todo_item(db, current_user, todo_id, single_body)
+            processed_ids.append(todo_id)
+        except HTTPException as exc:
+            await _safe_rollback(db)
+            failures.append(WorkbenchTodoBatchFailure(todo_id=todo_id, detail=str(exc.detail)))
+        except Exception:
+            await _safe_rollback(db)
+            _logger.exception("Failed to batch snooze todo %s", todo_id)
+            failures.append(WorkbenchTodoBatchFailure(todo_id=todo_id, detail="暂缓或忽略待办失败"))
+    return WorkbenchTodoBatchOut(
+        requested=len(body.todo_ids),
+        processed=len(processed_ids),
+        processed_ids=processed_ids,
+        failures=failures,
+    )
+
+
+@router.post("/workbench/todos/batch-unsnooze", response_model=WorkbenchTodoBatchOut)
+async def batch_unsnooze_workbench_todos(
+    body: WorkbenchTodoBatchIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    processed_ids: list[str] = []
+    failures: list[WorkbenchTodoBatchFailure] = []
+    for todo_id in body.todo_ids:
+        try:
+            await _unsnooze_todo_item(db, current_user, todo_id)
+            processed_ids.append(todo_id)
+        except HTTPException as exc:
+            await _safe_rollback(db)
+            failures.append(WorkbenchTodoBatchFailure(todo_id=todo_id, detail=str(exc.detail)))
+        except Exception:
+            await _safe_rollback(db)
+            _logger.exception("Failed to batch unsnooze todo %s", todo_id)
+            failures.append(WorkbenchTodoBatchFailure(todo_id=todo_id, detail="恢复待办失败"))
+    return WorkbenchTodoBatchOut(
+        requested=len(body.todo_ids),
+        processed=len(processed_ids),
+        processed_ids=processed_ids,
+        failures=failures,
+    )
+
+
+@router.post("/workbench/todos/batch-delete", response_model=WorkbenchTodoBatchDeleteOut)
+async def batch_delete_workbench_todos(
+    body: WorkbenchTodoBatchIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    deleted_ids: list[str] = []
+    failures: list[WorkbenchTodoBatchFailure] = []
+    for todo_id in body.todo_ids:
+        try:
+            await _delete_todo_item(db, current_user, todo_id, invalidate_cache=False)
+            deleted_ids.append(todo_id)
+        except HTTPException as exc:
+            await _safe_rollback(db)
+            failures.append(WorkbenchTodoBatchFailure(todo_id=todo_id, detail=str(exc.detail)))
+        except Exception:
+            await _safe_rollback(db)
+            _logger.exception("Failed to batch delete todo %s", todo_id)
+            failures.append(WorkbenchTodoBatchFailure(todo_id=todo_id, detail="删除待办失败"))
+    if any(tid.startswith("review:") or tid.startswith("failed-run:case:") for tid in deleted_ids):
+        from app.api.v1.statistics import invalidate_stats_cache
+
+        await invalidate_stats_cache()
+    return WorkbenchTodoBatchDeleteOut(
+        requested=len(body.todo_ids),
+        deleted=len(deleted_ids),
+        deleted_ids=deleted_ids,
+        failures=failures,
+    )
+
+
+@router.post("/workbench/todos/{todo_id:path}/snooze", response_model=WorkbenchTodoSnoozeOut)
+async def snooze_workbench_todo(
+    todo_id: str,
+    body: WorkbenchTodoSnoozeIn = WorkbenchTodoSnoozeIn(),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await _snooze_todo_item(db, current_user, todo_id, body)
+
+
+@router.delete("/workbench/todos/{todo_id:path}/snooze")
+@router.post("/workbench/todos/{todo_id:path}/unsnooze")
+async def unsnooze_workbench_todo(
+    todo_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await _unsnooze_todo_item(db, current_user, todo_id)
 
 
 async def _cleanup_orphaned_snooze(db: AsyncSession, user: User, todo_id: str) -> dict[str, Any]:
@@ -1542,6 +1658,8 @@ async def _delete_failed_run_todo(
     todo_id: str,
     task_type_str: str,
     run_id: int,
+    *,
+    invalidate_cache: bool = True,
 ) -> dict[str, Any]:
     if task_type_str not in _TASK_TYPES:
         raise HTTPException(status_code=400, detail="任务类型不支持")
@@ -1609,14 +1727,21 @@ async def _delete_failed_run_todo(
     await db.commit()
     if local_run_ids:
         await asyncio.to_thread(delete_run_artifacts, local_run_ids)
-    if task_type == "case":
+    if invalidate_cache and task_type == "case":
         from app.api.v1.statistics import invalidate_stats_cache
 
         await invalidate_stats_cache()
     return {"status": "ok", "todo_id": todo_id, "deleted": True}
 
 
-async def _delete_review_todo(db: AsyncSession, user: User, todo_id: str, case_id: int) -> dict[str, Any]:
+async def _delete_review_todo(
+    db: AsyncSession,
+    user: User,
+    todo_id: str,
+    case_id: int,
+    *,
+    invalidate_cache: bool = True,
+) -> dict[str, Any]:
     case = await db.get(TestCase, case_id)
     if case is None:
         return await _cleanup_orphaned_snooze(db, user, todo_id)
@@ -1660,25 +1785,28 @@ async def _delete_review_todo(db: AsyncSession, user: User, todo_id: str, case_i
     await db.commit()
     if settings.ATP_LOCAL_MODE and run_ids:
         await asyncio.to_thread(delete_run_artifacts, run_ids)
-    from app.api.v1.statistics import invalidate_stats_cache
+    if invalidate_cache:
+        from app.api.v1.statistics import invalidate_stats_cache
 
-    await invalidate_stats_cache()
+        await invalidate_stats_cache()
     return {"status": "ok", "todo_id": todo_id, "deleted": True}
 
 
-@router.delete("/workbench/todos/{todo_id:path}")
-async def delete_workbench_todo(
+async def _delete_todo_item(
+    db: AsyncSession,
+    current_user: User,
     todo_id: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """删除可清理的待办实体（失败运行记录 / 待评审用例）或孤立的已失效暂缓记录。"""
+    *,
+    invalidate_cache: bool = True,
+) -> dict[str, Any]:
     parts = todo_id.split(":")
     prefix = parts[0]
     if prefix == "failed-run" and len(parts) == 3 and parts[2].isdigit():
-        return await _delete_failed_run_todo(db, current_user, todo_id, parts[1], int(parts[2]))
+        return await _delete_failed_run_todo(
+            db, current_user, todo_id, parts[1], int(parts[2]), invalidate_cache=invalidate_cache
+        )
     if prefix == "review" and len(parts) == 2 and parts[1].isdigit():
-        return await _delete_review_todo(db, current_user, todo_id, int(parts[1]))
+        return await _delete_review_todo(db, current_user, todo_id, int(parts[1]), invalidate_cache=invalidate_cache)
     if prefix == "overdue-plan" and len(parts) == 2 and parts[1].isdigit():
         plan = await db.get(TestPlan, int(parts[1]))
         if plan is None:
@@ -1696,6 +1824,16 @@ async def delete_workbench_todo(
             detail="物理设备不支持从待办列表直接删除，请使用忽略或前往设备管理页处理",
         )
     raise HTTPException(status_code=400, detail="待办 ID 格式无效")
+
+
+@router.delete("/workbench/todos/{todo_id:path}")
+async def delete_workbench_todo(
+    todo_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """删除可清理的待办实体（失败运行记录 / 待评审用例）或孤立的已失效暂缓记录。"""
+    return await _delete_todo_item(db, current_user, todo_id, invalidate_cache=True)
 
 
 @router.post("/workbench/tasks/archive", response_model=WorkbenchTaskArchiveOut)

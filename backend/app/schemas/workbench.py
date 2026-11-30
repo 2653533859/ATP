@@ -127,3 +127,55 @@ class WorkbenchTaskArchiveIn(BaseModel):
 class WorkbenchTaskArchiveOut(BaseModel):
     processed: int
     archived: bool
+
+
+def _dedupe_todo_ids(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for raw in values:
+        tid = str(raw or "").strip()
+        if not tid:
+            raise ValueError("todo_id 不能为空")
+        if tid not in seen:
+            seen.add(tid)
+            cleaned.append(tid)
+    if not cleaned:
+        raise ValueError("todo_ids 不能为空")
+    return cleaned
+
+
+class WorkbenchTodoBatchIn(BaseModel):
+    todo_ids: list[str] = Field(min_length=1, max_length=100)
+
+    @field_validator("todo_ids")
+    @classmethod
+    def _validate_todo_ids(cls, values: list[str]) -> list[str]:
+        return _dedupe_todo_ids(values)
+
+
+class WorkbenchTodoBatchSnoozeIn(WorkbenchTodoSnoozeIn):
+    todo_ids: list[str] = Field(min_length=1, max_length=100)
+
+    @field_validator("todo_ids")
+    @classmethod
+    def _validate_todo_ids(cls, values: list[str]) -> list[str]:
+        return _dedupe_todo_ids(values)
+
+
+class WorkbenchTodoBatchFailure(BaseModel):
+    todo_id: str
+    detail: str
+
+
+class WorkbenchTodoBatchOut(BaseModel):
+    requested: int
+    processed: int
+    processed_ids: list[str] = Field(default_factory=list)
+    failures: list[WorkbenchTodoBatchFailure] = Field(default_factory=list)
+
+
+class WorkbenchTodoBatchDeleteOut(BaseModel):
+    requested: int
+    deleted: int
+    deleted_ids: list[str] = Field(default_factory=list)
+    failures: list[WorkbenchTodoBatchFailure] = Field(default_factory=list)
