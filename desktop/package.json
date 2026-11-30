@@ -1,0 +1,44 @@
+{
+  "name": "atp-desktop",
+  "version": "0.2.0",
+  "description": "ATP-Desktop Electron shell + local 127.0.0.1 Python Android engine gateway",
+  "private": true,
+  "main": "dist-electron/main.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build:electron": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json && node --test tests/*.test.mjs",
+    "dev": "tsc -p tsconfig.json && electron .",
+    "dist:win": "tsc -p tsconfig.json && electron-builder --win",
+    "dist:mac": "tsc -p tsconfig.json && electron-builder --mac"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.0"
+  },
+  "build": {
+    "appId": "com.atp.desktop",
+    "productName": "ATP Desktop",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist-electron/**/*",
+      "electron/setup/**/*",
+      "gateway/**/*",
+      "resources/**/*"
+    ],
+    "win": {
+      "target": ["nsis"]
+    },
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": ["dmg"]
+    }
+  }
+}

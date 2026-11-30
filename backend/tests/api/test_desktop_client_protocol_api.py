@@ -142,6 +142,10 @@ async def test_client_device_lifecycle_takeover_and_rbac(protocol_env):
     viewer = protocol_env["viewer"]
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        server_info = await client.get("/api/v1/client/info")
+        assert server_info.status_code == 200
+        assert server_info.json() == {"is_client": False, "protocol_version": "1.0", "mode": "server"}
+
         # 1. Register client + two devices on macOS host
         res = await client.post(
             "/api/v1/client-devices/register",

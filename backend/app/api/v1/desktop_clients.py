@@ -93,6 +93,16 @@ def _serialize_job(job: ClientDispatchJob) -> ClientDispatchJobOut:
     )
 
 
+@router.get("/client/info")
+async def get_server_client_info():
+    """Return non-client server identity so static frontend builds auto-detect mode."""
+    return {
+        "is_client": False,
+        "protocol_version": "1.0",
+        "mode": "server",
+    }
+
+
 @router.post("/client/register", response_model=ClientNodeOut)
 async def register_client(
     body: ClientRegisterIn,

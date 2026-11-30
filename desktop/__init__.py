@@ -1,0 +1,1 @@
+"""ATP-Desktop workspace package."""

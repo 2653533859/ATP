@@ -12,6 +12,9 @@ class DeviceOut(BaseModel):
     serial: str
     worker_id: str | None = None
     worker_hostname: str | None = None
+    client_id: str | None = None
+    owner_id: int | None = None
+    connection_mode: str = "legacy_worker"
     name: str | None
     model: str | None
     brand: str | None

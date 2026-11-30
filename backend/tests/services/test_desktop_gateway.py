@@ -1,0 +1,280 @@
+"""Standalone tests for atp_device_engine mirror/Scrcpy and desktop/gateway proxy+interception."""
+
+from __future__ import annotations
+
+import json
+import queue
+import threading
+from pathlib import Path
+
+import httpx
+from fastapi.testclient import TestClient
+
+from atp_device_engine import (
+    AdbDriver,
+    DeviceInfo,
+    ScrcpyClientStream,
+    ScrcpyDeviceStreamState,
+    capture_screenshot,
+    inspect_ui_anchors,
+    inspect_ui_hierarchy,
+    inspect_ui_target,
+    list_packages,
+    resolve_scrcpy_server_jar,
+)
+from atp_device_engine.scrcpy import (
+    ScrcpyClientQueue,
+    build_keycode_control_packet,
+    build_text_control_packet,
+    build_touch_control_packet,
+)
+from desktop.gateway import GatewayConfig, create_gateway_app
+
+SAMPLE_XML = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.demo.app" bounds="[0,0][1080,2400]" visible-to-user="true">
+    <node index="1" text="立即登录" resource-id="com.demo.app:id/login_btn" class="android.widget.Button" package="com.demo.app" clickable="true" enabled="true" bounds="[100,1200][980,1360]" visible-to-user="true" />
+    <node index="2" text="12:45" resource-id="" class="android.widget.TextView" package="com.android.systemui" clickable="false" enabled="true" bounds="[10,10][120,60]" visible-to-user="true" />
+  </node>
+</hierarchy>
+"""
+
+
+class FakeAdbDriver(AdbDriver):
+    def __init__(self, devices: list[DeviceInfo] | None = None) -> None:
+        super().__init__(adb_binary="/usr/bin/adb")
+        self._fake_devices = devices or [
+            DeviceInfo(serial="USB-SERIAL-001", status="device", model="Pixel 9", brand="Google", os_version="15")
+        ]
+        self.commands: list[tuple[str, ...]] = []
+
+    def scan_devices(self) -> list[DeviceInfo]:
+        return list(self._fake_devices)
+
+    def run(self, *args: str, timeout: int = 10) -> str | None:
+        self.commands.append(args)
+        joined = " ".join(args)
+        if "uiautomator dump" in joined:
+            return "UI hierchary dumped to: /sdcard/atp-ui-hierarchy.xml"
+        if "cat /sdcard/atp-ui-hierarchy.xml" in joined:
+            return SAMPLE_XML
+        if "pm list packages" in joined:
+            return "package:com.demo.app\npackage:com.android.settings\n"
+        if "dumpsys window displays" in joined:
+            return "mCurrentFocus=Window{123 u0 com.demo.app/.LoginActivity}"
+        return "ok"
+
+    def run_bytes(self, *args: str, timeout: int = 10) -> bytes | None:
+        self.commands.append(args)
+        if "screencap" in args:
+            return b"\x89PNG\r\n\x1a\nFAKE_LOCAL_SCREENSHOT"
+        return b""
+
+
+class FakeScrcpyManager:
+    def __init__(self) -> None:
+        self.touches: list[tuple[str, int, int, int]] = []
+        self.keys: list[tuple[str, int]] = []
+        self.texts: list[tuple[str, str]] = []
+        self.touch_event = threading.Event()
+        self.cleaned = False
+
+    def create_client_stream(self, serial: str, *, force_restart: bool = False, timeout: float = 12.0):
+        state = ScrcpyDeviceStreamState(serial=serial, local_port=27299)
+        state.device_name = "Pixel 9"
+        state.screen_width = 1080
+        state.screen_height = 2400
+        state.running = True
+        state.ready = True
+        q = ScrcpyClientQueue()
+        q.queue.put_nowait(b"\x00\x00\x00\x01\x67sps_fake")
+        return ScrcpyClientStream(state, q)
+
+    def send_touch_event(self, serial: str, action: int, x: int, y: int, width=None, height=None) -> None:
+        self.touches.append((serial, action, x, y))
+        self.touch_event.set()
+
+    def send_key_event(self, serial: str, keycode: int) -> None:
+        self.keys.append((serial, keycode))
+
+    def send_text_event(self, serial: str, text: str) -> None:
+        self.texts.append((serial, text))
+
+    def cleanup_all(self) -> None:
+        self.cleaned = True
+
+
+def test_engine_mirror_and_scrcpy_packet_helpers() -> None:
+    driver = FakeAdbDriver()
+    captured = capture_screenshot(driver, "USB-SERIAL-001")
+    assert captured == (b"\x89PNG\r\n\x1a\nFAKE_LOCAL_SCREENSHOT", "image/png")
+
+    target = inspect_ui_target(driver, "USB-SERIAL-001", 200, 1250)
+    assert target["target"]["resourceId"] == "com.demo.app:id/login_btn"
+
+    anchors = inspect_ui_anchors(driver, "USB-SERIAL-001")
+    assert anchors["anchors"]["text"] == "立即登录"
+    assert anchors["anchors"]["packageName"] == "com.demo.app"
+
+    hierarchy = inspect_ui_hierarchy(driver, "USB-SERIAL-001")
+    assert len(hierarchy["nodes"]) == 3
+
+    pkgs = list_packages(driver, "USB-SERIAL-001")
+    assert pkgs is not None
+    assert pkgs["current_package"] == "com.demo.app"
+    assert pkgs["packages"][0] == "com.demo.app"
+
+    assert len(build_touch_control_packet(0, 100, 200, 1080, 2400)) == 32
+    assert len(build_keycode_control_packet(0, 3)) == 14
+    assert build_text_control_packet("hi").endswith(b"hi")
+    assert resolve_scrcpy_server_jar() is not None
+
+    q = ScrcpyClientQueue(maxsize=2)
+    assert q.offer(b"\x00\x00\x00\x01\x41p_frame", {1}) is True
+    assert q.offer(b"\x00\x00\x00\x01\x41p_frame2", {1}) is True
+    assert q.offer(b"\x00\x00\x00\x01\x41p_frame3", {1}) is False
+    assert q.awaiting_keyframe is True
+    while True:
+        try:
+            q.queue.get_nowait()
+        except queue.Empty:
+            break
+    assert q.offer(b"\x00\x00\x00\x01\x65idr", {5}, init_packets=[b"\x00\x00\x00\x01\x67sps"]) is True
+
+
+def test_desktop_gateway_local_interception_and_reverse_proxy(tmp_path: Path) -> None:
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir()
+    (dist_dir / "index.html").write_text("<html><body>ATP SPA</body></html>", encoding="utf-8")
+
+    remote_calls: list[tuple[str, str]] = []
+
+    def _remote_handler(request: httpx.Request) -> httpx.Response:
+        remote_calls.append((request.method, request.url.path))
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/api/v1/auth/login":
+            return httpx.Response(
+                200,
+                json={"access_token": "cookie-mode", "user": {"id": 1, "username": "alice"}},
+                headers={
+                    "Set-Cookie": "access_token=abc123; Path=/; Domain=atp.example.com; HttpOnly; Secure; SameSite=None"
+                },
+            )
+        if request.url.path == "/api/v1/client-devices/register":
+            return httpx.Response(
+                200,
+                json={
+                    "node": {"client_id": "desktop-test-1", "status": "online"},
+                    "devices": [{"id": 101, "serial": "USB-SERIAL-001", "status": "online"}],
+                },
+            )
+        if request.url.path == "/api/v1/client-devices/logout":
+            return httpx.Response(200, json={"client_id": "desktop-test-1", "offline_count": 1})
+        if request.url.path == "/api/v1/devices/999/screenshot":
+            return httpx.Response(200, content=b"REMOTE_DEVICE_SHOT", headers={"Content-Type": "image/png"})
+        return httpx.Response(200, json={"proxied": request.url.path})
+
+    cfg = GatewayConfig(
+        client_id="desktop-test-1",
+        machine_name="WIN-QA-01",
+        platform="win32",
+        server_url="https://atp.example.com",
+        local_token="secret-local-token",
+        config_path=tmp_path / "config.json",
+        outbox_db_path=tmp_path / "outbox.db",
+        frontend_dist_dir=dist_dir,
+    )
+    fake_scrcpy = FakeScrcpyManager()
+    app = create_gateway_app(
+        cfg,
+        remote_transport=httpx.MockTransport(_remote_handler),
+        adb_driver=FakeAdbDriver(),
+        scrcpy_manager=fake_scrcpy,  # type: ignore[arg-type]
+        enable_background_loop=False,
+    )
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        # 0. DNS rebinding guard rejects non-loopback Host
+        evil_resp = client.get("/", headers={"Host": "evil.example.com"})
+        assert evil_resp.status_code == 403
+        assert evil_resp.json()["detail"] == "forbidden_host_header"
+
+        # 1. Serve SPA
+        spa_resp = client.get("/")
+        assert spa_resp.status_code == 200
+        assert "ATP SPA" in spa_resp.text
+
+        # 2. Unauthorized config update rejected
+        bad_cfg = client.put("/api/v1/client/config", json={"server_url": "https://atp.example.com"})
+        assert bad_cfg.status_code == 403
+
+        # 3. Reverse proxy login rewrites Set-Cookie cleanly for http://127.0.0.1
+        login_resp = client.post("/api/v1/auth/login", json={"username": "alice", "password": "pw"})
+        assert login_resp.status_code == 200
+        set_cookie = login_resp.headers.get("set-cookie", "")
+        assert "Domain=" not in set_cookie
+        assert "Secure" not in set_cookie
+        assert "SameSite=Lax" in set_cookie
+
+        # 4. Trigger sync-now -> registers device 101 <-> USB-SERIAL-001
+        sync_resp = client.post(
+            "/api/v1/client/sync-now",
+            headers={"X-Local-Token": "secret-local-token"},
+        )
+        assert sync_resp.status_code == 200
+        info = sync_resp.json()
+        assert info["is_client"] is True
+        assert info["authenticated"] is True
+        assert info["local_device_ids"]["101"] == "USB-SERIAL-001"
+
+        remote_calls.clear()
+
+        # 5. Local device mirror / input / UI tree stay 100% local (zero remote HTTP calls!)
+        shot_resp = client.get("/api/v1/devices/101/screenshot")
+        assert shot_resp.status_code == 200
+        assert shot_resp.headers.get("x-atp-transport") == "desktop_usb_local"
+        assert shot_resp.content.startswith(b"\x89PNG")
+
+        assert client.post("/api/v1/devices/101/tap", json={"x": 100, "y": 200}).json()["success"] is True
+        assert (
+            client.post("/api/v1/devices/101/swipe", json={"x1": 10, "y1": 20, "x2": 30, "y2": 40}).json()["success"]
+            is True
+        )
+        assert client.post("/api/v1/devices/101/keyevent", json={"keycode": 3}).json()["success"] is True
+        assert client.post("/api/v1/devices/101/text", json={"text": "hello"}).json()["success"] is True
+        assert client.get("/api/v1/devices/101/ui-target?x=200&y=1250").json()["target"]["text"] == "立即登录"
+        assert client.get("/api/v1/devices/101/ui-anchors").json()["anchors"]["text"] == "立即登录"
+        assert len(client.get("/api/v1/devices/101/ui-hierarchy").json()["nodes"]) == 3
+        assert remote_calls == []
+
+        # 6. Non-local device (999) falls through to reverse proxy
+        remote_shot = client.get("/api/v1/devices/999/screenshot")
+        assert remote_shot.status_code == 200
+        assert remote_shot.content == b"REMOTE_DEVICE_SHOT"
+        assert ("GET", "/api/v1/devices/999/screenshot") in remote_calls
+
+        # 7. Local Scrcpy WS streams metadata + H.264 locally and dispatches touch
+        with client.websocket_connect("/ws/scrcpy/devices/101") as ws:
+            meta = json.loads(ws.receive_text())
+            assert meta["type"] == "metadata"
+            assert meta["transport"] == "desktop_usb_local"
+            assert meta["serial"] == "USB-SERIAL-001"
+            h264 = ws.receive_bytes()
+            assert b"sps_fake" in h264
+            ws.send_text(json.dumps({"type": "touch", "action": 0, "x": 150, "y": 300}))
+            ws.send_text(json.dumps({"type": "key", "keycode": 4}))
+            assert fake_scrcpy.touch_event.wait(timeout=2.0)
+
+        assert ("USB-SERIAL-001", 0, 150, 300) in fake_scrcpy.touches
+
+        # 8. Remote non-local device WS returns clear error
+        with client.websocket_connect("/ws/scrcpy/devices/999") as ws:
+            err = json.loads(ws.receive_text())
+            assert err["type"] == "error"
+            assert err["code"] == "device_not_local"
+
+        # 9. Clean logout notifies central server
+        logout_resp = client.post("/api/v1/client/logout", headers={"X-Local-Token": "secret-local-token"})
+        assert logout_resp.status_code == 200
+        assert logout_resp.json()["logged_out_remote"] is True

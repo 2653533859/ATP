@@ -260,8 +260,11 @@
               <a-tag v-if="record.serial && record.serial.includes(':')" color="blue" style="margin-left: 6px; font-size: 11px">
                 远程 ADB
               </a-tag>
-              <a-tag v-if="record.worker_hostname || record.worker_id" style="margin-left: 4px; font-size: 11px">
-                {{ record.worker_hostname || record.worker_id }}
+              <a-tag v-if="isLocalDevice(asDevice(record))" color="green" style="margin-left: 4px; font-size: 11px">
+                本机 USB
+              </a-tag>
+              <a-tag v-else-if="record.worker_hostname || record.worker_id || record.client_id" style="margin-left: 4px; font-size: 11px">
+                {{ record.worker_hostname || record.worker_id || record.client_id }}
               </a-tag>
               <a-tag v-else color="orange" style="margin-left: 4px; font-size: 11px">
                 待认领
@@ -560,6 +563,7 @@ import {
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { deviceApi } from '@/api'
+import { useClientApp } from '@/composables/useClientApp'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import type { AndroidWorkerItem, DeviceGroupItem, DeviceItem, DeviceStatus, RemoteAgentItem } from '@/api'
 import { probeLocalAndroidWorker, type LocalAndroidWorkerIdentity } from '@/utils/localAndroidWorker'
@@ -581,6 +585,8 @@ const takeoverForm = ref({ ttl_seconds: 900, reason: '' })
 let pageUnmounted = false
 
 const { t } = useI18n()
+const { isLocalDevice } = useClientApp()
+let autoOpenedStandaloneMirror = false
 const devices = ref<DeviceItem[]>([])
 const workers = ref<AndroidWorkerItem[]>([])
 const groups = ref<DeviceGroupItem[]>([])
@@ -882,6 +888,21 @@ async function loadDevices() {
     devices.value = result
     if (devices.value.length === 0 && import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       devices.value = getPrototypeMockDevices()
+    }
+    if (!autoOpenedStandaloneMirror && typeof window !== 'undefined') {
+      const searchParams = new URLSearchParams(window.location.search)
+      const mirrorIdRaw = searchParams.get('mirrorDeviceId')
+      if (mirrorIdRaw) {
+        const targetId = Number(mirrorIdRaw)
+        const targetSerial = searchParams.get('serial') || ''
+        const matched = devices.value.find(
+          (item) => item.id === targetId || (targetSerial && item.serial === targetSerial),
+        )
+        if (matched) {
+          autoOpenedStandaloneMirror = true
+          openMirror(matched)
+        }
+      }
     }
   } catch (e: unknown) {
     if (sequence !== deviceLoadSequence) return

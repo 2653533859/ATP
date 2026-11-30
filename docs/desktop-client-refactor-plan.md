@@ -59,10 +59,10 @@ flowchart LR
 - [x] 补齐迁移测试、独立引擎测试及并发/幂等/RBAC API 测试，确保 `ruff`、`mypy`、`pytest` 全通过
 
 ### Phase 2：ATP-Desktop（Electron）+ 本地 60FPS H.264 投屏录制闭环
-- [ ] 搭建 `desktop/` Electron 工程（主进程生命周期、托盘常驻、服务端地址配置与切换、独立悬浮投屏窗）
-- [ ] 实现本地 Python 引擎网关（监听 `127.0.0.1` + `X-Local-Token`，拦截本地 `WS /ws/scrcpy/{serial}` 与镜像/元素审查，业务请求反代至远端服务端）
-- [ ] 前端落地 `GET /api/v1/client/info` 自动识别客户端模式（`useClientApp()`），移除对构建期 `VITE_ATP_LOCAL_MODE` 的强依赖
-- [ ] 验证 Windows + macOS（Intel/Apple Silicon）本地 USB Android 真机 60FPS H.264 投屏、触控与元素抓取零公网视频流量
+- [x] 搭建 `desktop/` Electron 工程（主进程生命周期、托盘常驻、服务端地址配置与切换、独立悬浮投屏窗）
+- [x] 实现本地 Python 引擎网关（监听 `127.0.0.1` + `X-Local-Token`，拦截本地 `WS /ws/scrcpy/{serial}` 与镜像/元素审查，业务请求反代至远端服务端）
+- [x] 前端落地 `GET /api/v1/client/info` 自动识别客户端模式（`useClientApp()`），移除对构建期 `VITE_ATP_LOCAL_MODE` 的强依赖
+- [ ] 验证 Windows + macOS（Intel/Apple Silicon）本地 USB Android 真机 60FPS H.264 投屏、触控与元素抓取零公网视频流量（已完成 Mock USB + Scrcpy WS/镜像零公网流量闭环测试，待实机真连验证）
 
 ### Phase 3：UI 用例本地执行 + 秒级远程下发 + 实时取消
 - [ ] 将 `android_lowcode_executor` / `android_executor` 接入 `ExecutionSink` 抽象（服务端用 `DirectServerSink`，桌面端用 `LocalWalHttpSink`）
@@ -86,4 +86,5 @@ flowchart LR
 
 | 日期 | 阶段 | 完成内容 | 测试与质量门禁证据 | 备注 |
 |---|---|---|---|---|
-| 2026-11-30 | Phase 1 | 完成 `atp_device_engine/` 独立包、模型与 `20261130_0095` 迁移、Schemas/Service、`desktop_clients` 纯 HTTPS 路由、Beat 巡检及 `desktop/README.md` 骨架 | `alembic heads` 单头 `20261130_0095`；迁移+引擎+API 组合 19 passed；3 个新测试文件 standalone 均通过；`ruff check`/`format` 通过；`mypy` 265 个文件 0 错误 | 仅留未提交改动于本地工作区；下一步进入 Phase 2 |
+| 2026-11-30 | Phase 1 | 完成 `atp_device_engine/` 独立包、模型与 `20261130_0095` 迁移、Schemas/Service、`desktop_clients` 纯 HTTPS 路由、Beat 巡检及 `desktop/README.md` 骨架 | `alembic heads` 单头 `20261130_0095`；迁移+引擎+API 组合 19 passed；3 个新测试文件 standalone 均通过；`ruff check`/`format` 通过；`mypy` 265 个文件 0 错误 | 已提交 `e3c14c7c` 并部署线上 `192.168.3.196` |
+| 2026-11-30 | Phase 2 | 完成 `atp_device_engine`（`mirror.py`、`scrcpy.py`）、`desktop/gateway/`（本地引擎网关与同源 Cookie 重写反代）、`desktop/electron/`（主进程、托盘、配置页、独立悬浮投屏窗、Preload）、后端 `GET /api/v1/client/info` 及前端 `useClientApp` / 顶栏与设备投屏状态联动 | Python `test_desktop_gateway` 2 passed、`test_atp_device_engine` 4 passed、`test_desktop_client_protocol_api` 3 passed；`ruff check` / `format` 通过；`mypy` 274 个文件 0 错误；`desktop` `tsc` + Node 测试 4 passed；前端 `vue-tsc && vite build` 与 Vitest 5 个测试文件 51 passed | 待提交推送后即可在本地连接 Windows/macOS 真机进行端到端联调 |

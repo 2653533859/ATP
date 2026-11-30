@@ -148,6 +148,21 @@ class AdbDriver:
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
             return None
 
+    def run_bytes(self, *args: str, timeout: int = 10) -> bytes | None:
+        """Execute an ADB subcommand and return raw binary stdout."""
+        try:
+            proc = subprocess.run(
+                [self.adb_binary, *args],
+                capture_output=True,
+                timeout=timeout,
+                env=self._subprocess_env(),
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                return None
+            return proc.stdout
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+            return None
+
     def get_device_props(self, serial: str) -> dict[str, Any]:
         model = self.run("-s", serial, "shell", "getprop", "ro.product.model")
         brand = self.run("-s", serial, "shell", "getprop", "ro.product.brand")

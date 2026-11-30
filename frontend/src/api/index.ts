@@ -204,6 +204,9 @@ export interface DeviceItem {
   serial: string
   worker_id?: string | null
   worker_hostname?: string | null
+  client_id?: string | null
+  owner_id?: number | null
+  connection_mode?: string
   name?: string | null
   model?: string | null
   brand?: string | null
@@ -2661,6 +2664,12 @@ export const configurationCenterApi = {
     http.post<unknown, ConfigurationRevisionRollbackResult>(`/configuration-center/revisions/${revisionId}/rollback`, {
       confirmation: 'ROLLBACK',
     }),
+}
+
+export const desktopClientApi = {
+  getInfo: () => http.get('/client/info'),
+  syncNow: () => http.post('/client/sync-now', {}),
+  updateConfig: (data: { server_url: string; machine_name?: string }) => http.put('/client/config', data),
 }
 
 export const deviceApi = {

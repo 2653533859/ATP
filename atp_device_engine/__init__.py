@@ -16,6 +16,23 @@ from atp_device_engine.client_protocol import (
     DesktopProtocolClient,
     device_info_to_register_payload,
 )
+from atp_device_engine.mirror import (
+    capture_screenshot,
+    dump_ui_hierarchy_xml,
+    encode_screenshot,
+    inspect_ui_anchors,
+    inspect_ui_hierarchy,
+    inspect_ui_target,
+    list_packages,
+    parse_ui_anchors,
+    parse_ui_hierarchy_nodes,
+    parse_ui_target,
+    parse_ui_target_fallback_bounds,
+    send_keyevent,
+    send_swipe,
+    send_tap,
+    send_text,
+)
 from atp_device_engine.models import (
     ArtifactRef,
     DeviceInfo,
@@ -23,6 +40,12 @@ from atp_device_engine.models import (
     RoundResult,
     RunSummary,
     StepEvent,
+)
+from atp_device_engine.scrcpy import (
+    ScrcpyClientStream,
+    ScrcpyDeviceStreamState,
+    ScrcpyStreamManager,
+    resolve_scrcpy_server_jar,
 )
 from atp_device_engine.sink import ExecutionSink, InMemorySink, LocalWalOutboxSink
 
@@ -41,11 +64,30 @@ __all__ = [
     "LocalWalOutboxSink",
     "RoundResult",
     "RunSummary",
+    "ScrcpyClientStream",
+    "ScrcpyDeviceStreamState",
+    "ScrcpyStreamManager",
     "StepEvent",
+    "capture_screenshot",
     "device_info_to_register_payload",
+    "dump_ui_hierarchy_xml",
+    "encode_screenshot",
+    "inspect_ui_anchors",
+    "inspect_ui_hierarchy",
+    "inspect_ui_target",
+    "list_packages",
     "parse_adb_devices_output",
     "parse_dumpsys_battery",
+    "parse_ui_anchors",
+    "parse_ui_hierarchy_nodes",
+    "parse_ui_target",
+    "parse_ui_target_fallback_bounds",
     "parse_wm_size_output",
     "resolve_adb_binary",
+    "resolve_scrcpy_server_jar",
     "sanitize_adb_input_text",
+    "send_keyevent",
+    "send_swipe",
+    "send_tap",
+    "send_text",
 ]

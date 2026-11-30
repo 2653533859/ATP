@@ -18,8 +18,27 @@
           <a-tag :color="deviceStatusMeta.color" class="header-status-tag">
             {{ deviceStatusMeta.label }}
           </a-tag>
+          <a-tag v-if="isLocalUsbDevice" color="green" class="header-status-tag">
+            {{ t('device.mirror_modal.local_usb_stream') }}
+          </a-tag>
         </div>
         <div class="header-lease-info">
+          <a-button
+            v-if="isElectronDesktop && !isStandaloneMirrorWindow && props.device"
+            size="small"
+            @click="handlePopOutWindow"
+          >
+            {{ t('device.mirror_modal.pop_out_window') }}
+          </a-button>
+          <a-button
+            v-if="isElectronDesktop && isStandaloneMirrorWindow"
+            size="small"
+            :type="alwaysOnTop ? 'primary' : 'default'"
+            :ghost="alwaysOnTop"
+            @click="toggleAlwaysOnTop"
+          >
+            {{ t('device.mirror_modal.pin_on_top') }}
+          </a-button>
           <a-tooltip :title="leaseTooltip">
             <a-tag :color="hasControlLease ? 'success' : 'warning'" class="header-lease-tag">
               <CheckCircleOutlined v-if="hasControlLease" />
@@ -352,6 +371,7 @@ import {
   SendOutlined,
 } from '@ant-design/icons-vue'
 import { deviceApi, type AndroidUiHierarchyNode, type DeviceItem } from '@/api'
+import { useClientApp } from '@/composables/useClientApp'
 import { isWebCodecsSupported, useWebCodecsDecoder } from '@/composables/useWebCodecsDecoder'
 import { getRuntimeMode } from '@/runtimeMode'
 import {
@@ -392,6 +412,27 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const {
+  isClientMode,
+  isElectronDesktop,
+  isLocalDevice,
+  openFloatingMirror,
+  setWindowAlwaysOnTop,
+} = useClientApp()
+const alwaysOnTop = ref(false)
+const isStandaloneMirrorWindow = computed(
+  () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('standaloneMirror') === '1',
+)
+const isLocalUsbDevice = computed(() => isLocalDevice(props.device))
+
+async function handlePopOutWindow() {
+  if (!props.device) return
+  await openFloatingMirror(props.device)
+}
+
+async function toggleAlwaysOnTop() {
+  alwaysOnTop.value = await setWindowAlwaysOnTop(!alwaysOnTop.value)
+}
 
 const visible = computed({
   get: () => props.open,
@@ -966,7 +1007,8 @@ function initScrcpyStream(serial: string, forceReconnect = false) {
   const deviceWorkerId = props.device?.worker_id?.trim()
   const useDeviceScopedScrcpy = Boolean(
     props.device?.id &&
-    (runtime?.android_multi_node_enabled ||
+    (isClientMode.value ||
+      runtime?.android_multi_node_enabled ||
       runtime?.adb_scan_mode === 'worker' ||
       (deviceWorkerId && deviceWorkerId !== 'local')),
   )

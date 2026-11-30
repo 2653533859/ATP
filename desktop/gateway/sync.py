@@ -1,0 +1,266 @@
+"""Background ADB USB device discovery, heartbeat, and remote logout sync service."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timezone
+from http.cookies import SimpleCookie
+from typing import Any
+
+import httpx
+
+from atp_device_engine import AdbDriver, DeviceInfo, LocalWalOutboxSink, device_info_to_register_payload
+from atp_device_engine.scrcpy import resolve_scrcpy_server_jar
+from desktop.gateway.config import GatewayConfig
+
+logger = logging.getLogger(__name__)
+
+
+class DesktopDeviceSyncService:
+    """Scans local USB Android devices and synchronizes ownership/heartbeat over HTTPS."""
+
+    def __init__(
+        self,
+        config: GatewayConfig,
+        *,
+        driver: AdbDriver | None = None,
+        remote_transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.config = config
+        self.driver = driver or AdbDriver(adb_binary=config.adb_path)
+        self.remote_transport = remote_transport
+        self.outbox = LocalWalOutboxSink(config.outbox_db_path)
+
+        self.local_devices: list[DeviceInfo] = []
+        self.local_serials: set[str] = set()
+        self.device_id_to_serial: dict[int, str] = {}
+        self.serial_to_device_id: dict[str, int] = {}
+
+        self.connected: bool = False
+        self.authenticated: bool = False
+        self.last_sync_at: str | None = None
+        self.last_error: str | None = None
+
+        self._session_cookies: dict[str, str] = {}
+        self._auth_header: str | None = None
+        self._registered_serial_snapshot: tuple[tuple[str, str], ...] | None = None
+        self._sync_lock = asyncio.Lock()
+
+    def build_remote_client(self, *, timeout: float = 15.0) -> httpx.AsyncClient:
+        kwargs: dict[str, Any] = {
+            "base_url": self.config.server_url,
+            "timeout": timeout,
+            "follow_redirects": False,
+        }
+        if self.remote_transport is not None:
+            kwargs["transport"] = self.remote_transport
+        return httpx.AsyncClient(**kwargs)
+
+    def capture_request_auth(self, *, cookie_header: str | None, authorization: str | None) -> None:
+        """Capture user session cookie / bearer token seen by the same-origin proxy."""
+        if authorization:
+            self._auth_header = authorization.strip() or self._auth_header
+        if cookie_header:
+            parsed = SimpleCookie()
+            try:
+                parsed.load(cookie_header)
+                for key, morsel in parsed.items():
+                    if morsel.value:
+                        self._session_cookies[key] = morsel.value
+            except Exception:
+                pass
+
+    def capture_set_cookie_headers(self, set_cookie_values: list[str]) -> None:
+        """Update stored session cookies whenever remote ``/auth/login`` sets cookies."""
+        for raw in set_cookie_values:
+            parsed = SimpleCookie()
+            try:
+                parsed.load(raw)
+                for key, morsel in parsed.items():
+                    max_age = str(morsel.get("max-age") or "").strip()
+                    if max_age == "0" or not morsel.value:
+                        self._session_cookies.pop(key, None)
+                    else:
+                        self._session_cookies[key] = morsel.value
+            except Exception:
+                continue
+
+    def clear_auth(self) -> None:
+        self._session_cookies.clear()
+        self._auth_header = None
+        self.authenticated = False
+        self._registered_serial_snapshot = None
+
+    def _remote_auth_headers(self) -> dict[str, str]:
+        headers = {"X-Requested-With": "XMLHttpRequest"}
+        if self._auth_header:
+            headers["Authorization"] = self._auth_header
+        return headers
+
+    def _has_auth_credentials(self) -> bool:
+        return bool(self._auth_header or self._session_cookies)
+
+    def update_device_mappings(self, devices_payload: list[dict[str, Any]]) -> None:
+        id_to_serial: dict[int, str] = {}
+        serial_to_id: dict[str, int] = {}
+        for item in devices_payload:
+            serial = str(item.get("serial") or "").strip()
+            dev_id = item.get("id")
+            if serial and isinstance(dev_id, int):
+                id_to_serial[dev_id] = serial
+                serial_to_id[serial] = dev_id
+        if id_to_serial:
+            self.device_id_to_serial.update(id_to_serial)
+            self.serial_to_device_id.update(serial_to_id)
+
+    def resolve_local_serial(self, *, device_id: int | None = None, serial: str | None = None) -> str | None:
+        if serial:
+            cleaned = serial.strip()
+            if cleaned in self.local_serials:
+                return cleaned
+            # Fallback to live check when stream opens immediately after plugging USB cable
+            scanned = {dev.serial for dev in self.driver.scan_devices() if dev.status == "device"}
+            self.local_serials.update(scanned)
+            if cleaned in scanned:
+                return cleaned
+            return None
+        if device_id is not None:
+            mapped = self.device_id_to_serial.get(int(device_id))
+            if mapped and mapped in self.local_serials:
+                return mapped
+        return None
+
+    async def refresh_local_adb(self) -> list[DeviceInfo]:
+        devices = await asyncio.to_thread(self.driver.scan_devices)
+        self.local_devices = devices
+        self.local_serials = {dev.serial for dev in devices if dev.status != "offline"}
+        return devices
+
+    async def check_server_health(self) -> bool:
+        if not self.config.server_url:
+            self.connected = False
+            return False
+        try:
+            async with self.build_remote_client(timeout=5.0) as client:
+                resp = await client.get("/health")
+                self.connected = resp.status_code < 500
+                if not self.connected:
+                    self.last_error = f"服务端健康检查异常: HTTP {resp.status_code}"
+                return self.connected
+        except Exception as exc:
+            self.connected = False
+            self.last_error = f"无法连接服务端: {exc}"
+            return False
+
+    async def sync_once(self) -> dict[str, Any]:
+        async with self._sync_lock:
+            devices = await self.refresh_local_adb()
+            snapshot = tuple(sorted((dev.serial, dev.status) for dev in devices))
+
+            if not self.config.server_url:
+                self.connected = False
+                self.last_error = "尚未配置服务端地址"
+                return self.info_snapshot()
+
+            if not self._has_auth_credentials():
+                await self.check_server_health()
+                self.authenticated = False
+                return self.info_snapshot()
+
+            try:
+                async with self.build_remote_client(timeout=15.0) as client:
+                    if self._registered_serial_snapshot != snapshot:
+                        payload = {
+                            "client_id": self.config.client_id,
+                            "machine_name": self.config.machine_name,
+                            "platform": self.config.platform,
+                            "protocol_version": "1.0",
+                            "capabilities": {
+                                "android": True,
+                                "scrcpy": resolve_scrcpy_server_jar(self.config.scrcpy_server_path) is not None,
+                                "local_mirror": True,
+                            },
+                            "devices": [device_info_to_register_payload(dev) for dev in devices],
+                        }
+                        resp = await client.post(
+                            "/api/v1/client-devices/register",
+                            json=payload,
+                            headers=self._remote_auth_headers(),
+                            cookies=self._session_cookies,
+                        )
+                    else:
+                        payload = {
+                            "client_id": self.config.client_id,
+                            "serials": [dev.serial for dev in devices],
+                            "devices": [device_info_to_register_payload(dev) for dev in devices],
+                        }
+                        resp = await client.post(
+                            "/api/v1/client-devices/heartbeat",
+                            json=payload,
+                            headers=self._remote_auth_headers(),
+                            cookies=self._session_cookies,
+                        )
+
+                    if resp.status_code in {401, 403}:
+                        self.connected = True
+                        self.authenticated = False
+                        self.last_error = "登录状态已失效，请重新登录"
+                        return self.info_snapshot()
+                    resp.raise_for_status()
+                    data = resp.json()
+                    if isinstance(data, dict) and isinstance(data.get("devices"), list):
+                        self.update_device_mappings(data["devices"])
+                    self._registered_serial_snapshot = snapshot
+                    self.connected = True
+                    self.authenticated = True
+                    self.last_sync_at = datetime.now(timezone.utc).isoformat()
+                    self.last_error = None
+            except Exception as exc:
+                logger.warning("Desktop device sync failed: %s", exc)
+                self.connected = False
+                self.last_error = str(exc)
+
+            return self.info_snapshot()
+
+    async def logout_cleanly(self) -> bool:
+        """Notify remote server that this client is shutting down / logging out."""
+        serials = sorted(self.local_serials)
+        if not self.config.server_url or not self._has_auth_credentials():
+            self.clear_auth()
+            return False
+        ok = False
+        try:
+            async with self.build_remote_client(timeout=8.0) as client:
+                resp = await client.post(
+                    "/api/v1/client-devices/logout",
+                    json={"client_id": self.config.client_id, "serials": serials},
+                    headers=self._remote_auth_headers(),
+                    cookies=self._session_cookies,
+                )
+                ok = resp.status_code < 400
+        except Exception as exc:
+            logger.debug("Desktop logout request skipped: %s", exc)
+        finally:
+            self.clear_auth()
+        return ok
+
+    def info_snapshot(self) -> dict[str, Any]:
+        return {
+            "is_client": True,
+            "mode": "client",
+            "protocol_version": "1.0",
+            "client_id": self.config.client_id,
+            "machine_name": self.config.machine_name,
+            "platform": self.config.platform,
+            "server_url": self.config.server_url,
+            "connected": self.connected,
+            "authenticated": self.authenticated,
+            "local_serials": sorted(self.local_serials),
+            "local_device_ids": {str(dev_id): serial for dev_id, serial in self.device_id_to_serial.items()},
+            "pending_outbox_count": self.outbox.pending_count(),
+            "adb_available": bool(self.driver.adb_binary),
+            "scrcpy_available": resolve_scrcpy_server_jar(self.config.scrcpy_server_path) is not None,
+            "last_sync_at": self.last_sync_at,
+            "last_error": self.last_error,
+        }

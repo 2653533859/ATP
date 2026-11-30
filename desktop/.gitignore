@@ -1,0 +1,6 @@
+node_modules/
+dist-electron/
+release/
+resources/frontend-dist/
+resources/python/
+*.tsbuildinfo

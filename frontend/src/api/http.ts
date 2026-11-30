@@ -2,6 +2,7 @@ import axios from 'axios'
 import { useAuthStore } from '@/stores/auth'
 import router from '@/router'
 import { getRuntimeMode } from '@/runtimeMode'
+import { getClientInfoSnapshot } from '@/composables/useClientApp'
 
 const http = axios.create({
   baseURL: '/api/v1',
@@ -40,8 +41,15 @@ http.interceptors.request.use((config) => {
     return Promise.reject({ code: prototypeWriteBlockedCode })
   }
   config.headers['X-Requested-With'] = 'XMLHttpRequest'
-  const currentMode = getRuntimeMode()?.mode || (import.meta.env.VITE_ATP_LOCAL_MODE === 'true' ? 'local' : 'server')
+  const desktopBridge = typeof window !== 'undefined' ? window.__ATP_DESKTOP__ : undefined
+  const clientInfo = getClientInfoSnapshot()
+  const currentMode = clientInfo?.is_client || desktopBridge?.isDesktop
+    ? 'client'
+    : (getRuntimeMode()?.mode || (import.meta.env.VITE_ATP_LOCAL_MODE === 'true' ? 'local' : 'server'))
   config.headers['X-ATP-Client-Mode'] = currentMode
+  if (desktopBridge?.localToken) {
+    config.headers['X-Local-Token'] = desktopBridge.localToken
+  }
   return config
 })
 

@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>连接 ATP 服务端</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --text: #111827;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+      --primary: #1677ff;
+      --primary-hover: #0958d9;
+      --danger: #cf1322;
+      --success: #389e0d;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f172a;
+        --card: #1e293b;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --border: #334155;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 460px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 20px;
+      font-weight: 600;
+    }
+    .subtitle {
+      margin: 0 0 20px;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    label {
+      display: block;
+      font-size: 13px;
+      font-weight: 500;
+      margin-bottom: 6px;
+    }
+    input {
+      width: 100%;
+      height: 40px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+      font-size: 14px;
+      outline: none;
+    }
+    input:focus {
+      border-color: var(--primary);
+    }
+    .meta {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: rgba(22, 119, 255, 0.06);
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+    .error {
+      margin-top: 12px;
+      font-size: 13px;
+      color: var(--danger);
+      min-height: 20px;
+    }
+    .actions {
+      margin-top: 18px;
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+    button {
+      height: 38px;
+      padding: 0 18px;
+      border-radius: 8px;
+      border: none;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--primary-hover);
+    }
+    .btn-primary:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>ATP Desktop</h1>
+    <p class="subtitle">请输入公司部署的 Linux ATP 中心服务端地址。本地 USB 手机视频流与元素审查将完全在本机完成。</p>
+    <form id="setupForm">
+      <label for="serverUrl">服务端地址</label>
+      <input
+        id="serverUrl"
+        type="url"
+        placeholder="https://atp.example.com 或 http://192.168.3.196:8080"
+        required
+      />
+      <div id="envMeta" class="meta">正在探测本机 ADB 与 Scrcpy 引擎状态...</div>
+      <div id="errorText" class="error"></div>
+      <div class="actions">
+        <button id="submitBtn" type="submit" class="btn-primary">连接并进入工作台</button>
+      </div>
+    </form>
+  </div>
+  <script>
+    const input = document.getElementById('serverUrl')
+    const meta = document.getElementById('envMeta')
+    const errorText = document.getElementById('errorText')
+    const submitBtn = document.getElementById('submitBtn')
+
+    async function init() {
+      if (!window.__ATP_DESKTOP__) return
+      try {
+        const info = await window.__ATP_DESKTOP__.getClientInfo()
+        if (info.server_url) {
+          input.value = info.server_url
+        }
+        const adbText = info.adb_available ? '可用' : '未检测到'
+        const scrcpyText = info.scrcpy_available ? '就绪' : '缺少 scrcpy-server.jar'
+        const count = Array.isArray(info.local_serials) ? info.local_serials.length : 0
+        meta.textContent = `节点 ID: ${info.client_id} · ADB: ${adbText} · Scrcpy: ${scrcpyText} · 已检测 USB 设备 ${count} 台`
+      } catch (err) {
+        meta.textContent = '无法读取本地网关状态'
+      }
+    }
+
+    document.getElementById('setupForm').addEventListener('submit', async (e) => {
+      e.preventDefault()
+      errorText.textContent = ''
+      submitBtn.disabled = true
+      submitBtn.textContent = '连接验证中...'
+      try {
+        await window.__ATP_DESKTOP__.updateServerUrl(input.value)
+      } catch (err) {
+        errorText.textContent = err && err.message ? err.message : '连接服务端失败，请检查地址和网络'
+        submitBtn.disabled = false
+        submitBtn.textContent = '连接并进入工作台'
+      }
+    })
+
+    void init()
+  </script>
+</body>
+</html>

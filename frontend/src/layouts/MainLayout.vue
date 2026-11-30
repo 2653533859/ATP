@@ -160,6 +160,33 @@
         </div>
 
         <div class="header-right">
+          <a-popover v-if="isClientMode" placement="bottomRight" trigger="hover">
+            <template #content>
+              <div style="min-width: 260px; font-size: 12px; line-height: 1.8">
+                <div style="font-weight: 600; margin-bottom: 6px">{{ t('layout.desktop_client.title') }}</div>
+                <div>{{ t('layout.desktop_client.client_id') }}: <code>{{ clientInfo?.client_id || '-' }}</code></div>
+                <div>{{ t('layout.desktop_client.machine') }}: {{ clientInfo?.machine_name || '-' }}</div>
+                <div>{{ t('layout.desktop_client.server_url') }}: {{ clientInfo?.server_url || '-' }}</div>
+                <div>{{ t('layout.desktop_client.local_devices') }}: {{ localDeviceCount }}</div>
+                <div>{{ t('layout.desktop_client.outbox_pending') }}: {{ clientInfo?.pending_outbox_count ?? 0 }}</div>
+                <div style="margin-top: 8px; display: flex; gap: 8px">
+                  <a-button size="small" type="primary" :loading="clientSyncing" @click="syncLocalDevicesNow()">
+                    {{ t('layout.desktop_client.sync_now') }}
+                  </a-button>
+                  <a-button v-if="isElectronDesktop" size="small" @click="openServerSwitchDialog()">
+                    {{ t('layout.desktop_client.switch_server') }}
+                  </a-button>
+                </div>
+              </div>
+            </template>
+            <a-tag :color="clientInfo?.connected === false ? 'orange' : 'green'" style="cursor: pointer">
+              {{
+                clientInfo?.connected === false
+                  ? t('layout.desktop_client.badge_offline')
+                  : t('layout.desktop_client.badge', { count: localDeviceCount })
+              }}
+            </a-tag>
+          </a-popover>
           <a-tag v-if="localMode" color="blue">{{ t('layout.local_mode') }}</a-tag>
           <a-tooltip :title="t('layout.theme_toggle')">
             <a-button type="text" class="icon-btn" @click="themeStore.toggle()">
@@ -343,6 +370,7 @@ import {
 import { message } from 'ant-design-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
+import { useClientApp } from '@/composables/useClientApp'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { getLocale, setLocale, type SupportedLocale } from '@/locales'
 import { hasAnyRole, type UserRole } from '@/utils/permissions'
@@ -366,6 +394,16 @@ import {
 
 const router = useRouter()
 const localMode = getRuntimeMode()?.mode === 'local'
+const {
+  clientInfo,
+  clientSyncing,
+  isClientMode,
+  isElectronDesktop,
+  localDeviceCount,
+  refreshClientInfo,
+  syncLocalDevicesNow,
+  openServerSwitchDialog,
+} = useClientApp()
 const route = useRoute()
 const auth = useAuthStore()
 const themeStore = useThemeStore()
@@ -603,6 +641,9 @@ onMounted(() => {
     workbenchPolling.start()
   } else {
     workerStatusLoading.value = false
+  }
+  if (isClientMode.value) {
+    void refreshClientInfo()
   }
   window.addEventListener('keydown', onGlobalKeydown)
 })
