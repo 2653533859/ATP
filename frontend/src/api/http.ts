@@ -62,7 +62,22 @@ http.interceptors.response.use(
         await router.push({ name: 'login' })
       }
     }
-    return Promise.reject(error.response?.data?.detail ?? error.message)
+    const rawData = error.response?.data
+    if (typeof Blob !== 'undefined' && rawData instanceof Blob && typeof rawData.text === 'function') {
+      try {
+        const text = await rawData.text()
+        const parsed = JSON.parse(text) as { detail?: unknown; message?: unknown }
+        if (parsed?.detail != null) {
+          return Promise.reject(parsed.detail)
+        }
+        if (typeof parsed?.message === 'string' && parsed.message) {
+          return Promise.reject(parsed.message)
+        }
+      } catch {
+        // fallback to status/message when blob payload is not JSON
+      }
+    }
+    return Promise.reject(rawData?.detail ?? error.message)
   },
 )
 

@@ -83,6 +83,11 @@ const router = createRouter({
           },
         },
         {
+          path: 'mobile-special/compat-page-sets',
+          name: 'mobile-special-compat-page-sets',
+          component: () => import('@/views/mobile-special/CompatPageSetsView.vue'),
+        },
+        {
           path: '',
           component: () => import('@/layouts/TabbedHubLayout.vue'),
           meta: { hubId: 'ui' },

@@ -220,6 +220,10 @@ class ClientStream:
 def _broadcast_video_packet(dev_info: DeviceInfo, data: bytes) -> None:
     if not data:
         return
+    from app.services.scrcpy_ring_recorder import rolling_scrcpy_recorder
+
+    if rolling_scrcpy_recorder.is_active(dev_info.serial):
+        rolling_scrcpy_recorder.record_chunk(dev_info.serial, data)
     with dev_info.stream_lock:
         nal_types = _update_h264_init_cache(dev_info, data)
         is_sync = bool(nal_types & SYNC_NAL_TYPES)
@@ -664,8 +668,17 @@ class ScrcpyDeviceManager:
                 timeout=5,
             )
 
+    def get_init_packets(self, serial: str) -> List[bytes]:
+        """返回设备当前缓存的 SPS/PPS 与最近关键帧，用于滚存录制热挂载。"""
+        with self._lock:
+            dev_info = self._devices.get(serial)
+        if not dev_info:
+            return []
+        with dev_info.stream_lock:
+            return _get_h264_init_packets(dev_info)
+
     def _cleanup_device(self, serial: str) -> None:
-        """彻底清理单个设备的所有 Scrcpy 资源并释放端口池。"""
+        """清理单个设备的 Scrcpy 会话资源并释放端口池（保留异常回溯滚存缓冲）。"""
         with self._lock:
             dev_info = self._devices.pop(serial, None)
             self._connecting.discard(serial)

@@ -338,6 +338,44 @@ export interface AndroidUiTargetDiagnostic {
   code?: string | null
 }
 
+export interface AndroidUiHierarchyNode {
+  bounds: { left: number; top: number; right: number; bottom: number }
+  area?: number
+  text?: string
+  resourceId?: string
+  contentDesc?: string
+  className?: string
+  packageName?: string
+  clickable?: boolean
+  enabled?: boolean
+  isLeaf?: boolean
+}
+
+export interface DeviceTransportMetricOp {
+  count: number
+  failures: number
+  timeouts: number
+  bytes: number
+  dropped: number
+  max_queue_depth: number
+  sample_count: number
+  p50_ms: number | null
+  p95_ms: number | null
+  updated_at: number
+}
+
+export interface DeviceTransportMetricsOut {
+  serial: string
+  operations: Record<string, DeviceTransportMetricOp>
+}
+
+export interface DeviceExecuteStepOut {
+  success: boolean
+  error?: string | null
+  duration_ms: number
+  data?: Record<string, unknown> | null
+}
+
 export interface AndroidUiAnchors {
   text?: string | null
   resourceId?: string | null
@@ -1205,12 +1243,43 @@ export interface ReportCompareMetric {
   unit?: string | null
 }
 
+export interface ReportCompareStepSide {
+  id?: number | null
+  step_index: number
+  step_name: string
+  status: string
+  duration_ms?: number | null
+  error_message?: string | null
+}
+
+export interface ReportCompareStepRow {
+  step_order: number
+  step_name: string
+  change: 'regressed' | 'fixed' | 'still_failing' | 'status_changed' | 'unchanged' | 'added' | 'removed' | string
+  name_changed: boolean
+  duration_delta_ms?: number | null
+  base?: ReportCompareStepSide | null
+  current?: ReportCompareStepSide | null
+}
+
+export interface ReportCompareStepSummary {
+  regressed: number
+  fixed: number
+  still_failing: number
+  status_changed?: number
+  unchanged: number
+  added: number
+  removed: number
+}
+
 export interface ReportCompareItem {
   project_id: number
   baseline: ReportRunSnapshot
   current: ReportRunSnapshot
   metrics: ReportCompareMetric[]
   has_regression: boolean
+  step_summary?: ReportCompareStepSummary
+  step_diffs?: ReportCompareStepRow[]
 }
 
 export interface RunRetentionPreview {
@@ -2196,6 +2265,37 @@ export const caseApi = {
     }),
   delete: (id: number) => http.delete(`/cases/${id}`),
   copy: (id: number) => http.post<unknown, CaseDetailItem>(`/cases/${id}/copy`),
+  exportAutojs: (id: number, strict = false) =>
+    http.get<unknown, Blob>(`/cases/${id}/export-autojs`, {
+      params: { strict },
+      responseType: 'blob',
+    }),
+  autofillIos: (
+    id: number,
+    data?: {
+      ios_bundle_id?: string
+      app_mapping?: Record<string, string>
+      create_ios_case?: boolean
+      ios_device_id?: number
+    },
+  ) =>
+    http.post<
+      unknown,
+      {
+        source_case_id: number
+        summary: {
+          total: number
+          ready_count: number
+          converted_count: number
+          excluded_count: number
+          blocker_count: number
+        }
+        blockers: Array<{ step_index: number; step_name: string; action: string; reason: string }>
+        warnings: string[]
+        ios_steps: Array<{ action: string; name: string; params: Record<string, unknown> }>
+        created_case?: CaseDetailItem
+      }
+    >(`/cases/${id}/autofill-ios`, data ?? {}),
   submitReview: (id: number, data?: { comment?: string }) => http.post<unknown, CaseDetailItem>(`/cases/${id}/submit-review`, data ?? {}),
   approve: (id: number, data?: { comment?: string }) => http.post<unknown, CaseDetailItem>(`/cases/${id}/approve`, data ?? {}),
   reject: (id: number, data?: { comment?: string }) => http.post<unknown, CaseDetailItem>(`/cases/${id}/reject`, data ?? {}),
@@ -2571,7 +2671,19 @@ export const deviceApi = {
       image_options?: Record<string, unknown>
       platform?: 'android' | 'ios'
     },
-  ) => http.post<unknown, Record<string, unknown>>(`/devices/${id}/match-image-preview`, data),
+  ) =>
+    http.post<
+      unknown,
+      {
+        status: string
+        reason?: string
+        error_code?: string | null
+        bbox?: [number, number, number, number]
+        score?: number
+        point?: [number, number] | null
+        candidates?: Array<{ box: [number, number, number, number]; ncc?: number; [k: string]: unknown }>
+      }
+    >(`/devices/${id}/match-image-preview`, data),
   cropVisualTemplate: (data: {
     project_id: number
     screenshot_base64: string
@@ -2609,10 +2721,30 @@ export const deviceApi = {
     }),
   tap: (id: number, data: { x: number; y: number }, leaseToken?: string | null) =>
     http.post(`/devices/${id}/tap`, data, leaseToken ? { headers: { 'X-Device-Lease-Token': leaseToken } } : undefined),
-  uiTarget: (id: number, data: { x: number; y: number }) =>
-    http.get<unknown, { target: AndroidUiTarget | null; diagnostic?: AndroidUiTargetDiagnostic }>(`/devices/${id}/ui-target`, { params: data }),
+  uiTarget: (id: number, data: { x: number; y: number; include_fallback_bounds?: boolean }) =>
+    http.get<unknown, {
+      target: AndroidUiTarget | null
+      diagnostic?: AndroidUiTargetDiagnostic
+      fallback_bounds?: { left: number; top: number; right: number; bottom: number } | null
+    }>(`/devices/${id}/ui-target`, { params: data }),
   uiAnchors: (id: number) =>
     http.get<unknown, { anchors: AndroidUiAnchors | null; diagnostic?: AndroidUiTargetDiagnostic }>(`/devices/${id}/ui-anchors`),
+  uiHierarchy: (id: number) =>
+    http.get<unknown, { nodes: AndroidUiHierarchyNode[]; diagnostic?: AndroidUiTargetDiagnostic }>(`/devices/${id}/ui-hierarchy`),
+  transportMetrics: (id: number) =>
+    http.get<unknown, DeviceTransportMetricsOut>(`/devices/${id}/transport-metrics`),
+  resetTransportMetrics: (id: number) =>
+    http.post<unknown, { reset: boolean; serial: string }>(`/devices/${id}/transport-metrics/reset`),
+  executeStep: (
+    id: number,
+    data: { action: string; params: Record<string, unknown>; project_id?: number | null; timeout_seconds?: number },
+    leaseToken?: string | null,
+  ) =>
+    http.post<unknown, DeviceExecuteStepOut>(
+      `/devices/${id}/execute-step`,
+      data,
+      leaseToken ? { headers: { 'X-Device-Lease-Token': leaseToken } } : undefined,
+    ),
   packages: (id: number, options?: { includeSystem?: boolean }) =>
     http.get<unknown, DevicePackagesResult>(`/devices/${id}/packages`, {
       params: options?.includeSystem ? { include_system: true } : undefined,
@@ -3153,6 +3285,11 @@ export const mobileSpecialApi = {
     http.get<unknown, { url: string; file_name: string }>(`/mobile-special/runs/${runId}/artifacts/${artifactId}/url`),
   stopRun: (id: number) => http.post<unknown, MobileSpecialRunItem>(`/mobile-special/runs/${id}/stop`),
   replayRun: (id: number) => http.post<unknown, MobileSpecialRunItem>(`/mobile-special/runs/${id}/replay`),
+  perfettoAnalyze: (id: number) => http.post<unknown, Record<string, unknown>>(`/mobile-special/runs/${id}/perfetto-analyze`),
+  jankAiSummary: (id: number) =>
+    http.post<unknown, { summary: string; source: string; cached: boolean; severity_hint?: Record<string, unknown> }>(
+      `/mobile-special/runs/${id}/jank-ai-summary`,
+    ),
   deleteRun: (id: number) => http.delete<unknown, void>(`/mobile-special/runs/${id}`),
   // Export
   exportRunCsv: (runId: number) =>
@@ -3524,6 +3661,22 @@ export const aiCaseGenerationApi = {
     http.post<unknown, AIParseSchemaResult>('/ai/cases/parse-schema', data),
   generate: (data: AICaseGeneratePayload) =>
     http.post<unknown, AICaseGenerateResult>('/ai/cases/generate', data),
+  generateAndroidSteps: (data: { project_id: number; prompt: string; app_package?: string; strict_replay?: boolean }) =>
+    http.post<
+      unknown,
+      {
+        project_id: number
+        steps: Array<{
+          action: string
+          name: string
+          params: Record<string, unknown>
+          error_strategy?: 'abort' | 'continue' | 'ignore'
+          retry_count?: number
+        }>
+        source: 'llm' | 'heuristic'
+        warnings: string[]
+      }
+    >('/ai/cases/generate-android-steps', data),
   getFunnelStats: (params?: { days?: number; project_id?: number }) =>
     http.get<unknown, AICaseFunnelStats>('/ai/cases/funnel-stats', { params }),
 }
@@ -4345,4 +4498,70 @@ export const securityApi = {
   performDrDrill: () => http.post<unknown, SecurityDrDrillReport>('/security/disaster-recovery/drill'),
   maskPii: (data: { payload: unknown; custom_keywords?: string[] }) =>
     http.post<unknown, { redacted: unknown; success: boolean }>('/security/mask-pii', data),
+}
+
+export interface CompatPageDef {
+  key: string
+  title: string
+  setup_steps: Array<Record<string, unknown>>
+}
+
+export interface CompatPageSetItem {
+  id: number
+  project_id: number
+  name: string
+  description?: string | null
+  app_package?: string | null
+  pages: CompatPageDef[]
+  device_ids: number[]
+  baseline_device_id?: number | null
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface CompatPageResultItem {
+  id: number
+  run_id: number
+  device_id?: number | null
+  device_serial: string
+  device_label: string
+  page_key: string
+  page_title: string
+  screenshot_url?: string | null
+  diff_url?: string | null
+  diff_ratio?: number | null
+  resolution?: string | null
+  status: string
+  reviewer_status?: string | null
+  reviewer_note?: string | null
+  error_message?: string | null
+}
+
+export interface CompatVisualRunItem {
+  id: number
+  page_set_id: number
+  project_id: number
+  status: string
+  baseline_device_id?: number | null
+  device_ids: number[]
+  summary: Record<string, unknown>
+  started_at?: string | null
+  finished_at?: string | null
+  created_at?: string | null
+  results?: CompatPageResultItem[]
+}
+
+export const compatPageSetApi = {
+  list: (projectId: number) =>
+    http.get<unknown, CompatPageSetItem[]>(`/projects/${projectId}/compat-page-sets`),
+  create: (
+    projectId: number,
+    data: { name: string; description?: string; app_package?: string; pages: CompatPageDef[]; device_ids: number[]; baseline_device_id?: number },
+  ) => http.post<unknown, CompatPageSetItem>(`/projects/${projectId}/compat-page-sets`, data),
+  remove: (setId: number) => http.delete(`/compat-page-sets/${setId}`),
+  triggerRun: (setId: number) => http.post<unknown, CompatVisualRunItem>(`/compat-page-sets/${setId}/run`),
+  listRuns: (setId: number) => http.get<unknown, CompatVisualRunItem[]>(`/compat-page-sets/${setId}/runs`),
+  getRunDetail: (runId: number) => http.get<unknown, CompatVisualRunItem>(`/compat-visual-runs/${runId}`),
+  reviewResult: (resultId: number, data: { reviewer_status: 'PASS' | 'WARNING' | 'FAIL'; reviewer_note?: string }) =>
+    http.patch<unknown, CompatPageResultItem>(`/compat-visual-results/${resultId}/review`, data),
 }

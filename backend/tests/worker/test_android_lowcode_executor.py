@@ -33,10 +33,13 @@ from app.worker.executors import android_lowcode_executor as executor
 @pytest.fixture(autouse=True)
 def _offline_run_control(monkeypatch):
     """执行控制默认离线：不访问 Redis 取消信号，租约心跳直接成功。"""
+    from app.core import config as config_module
 
     async def heartbeat(_db, _device_id, lease_token, **_kwargs):
         return types.SimpleNamespace(lease_token=lease_token)
 
+    monkeypatch.setattr(config_module.settings, "ANDROID_MULTI_NODE_ENABLED", False)
+    monkeypatch.setattr(config_module.settings, "ADB_SCAN_MODE", "local")
     monkeypatch.setattr(executor, "is_cancel_requested", lambda _run_id: False)
     monkeypatch.setattr(executor, "clear_cancel_request", lambda _run_id: None)
     monkeypatch.setattr(executor, "heartbeat_device_lease", heartbeat)
@@ -845,3 +848,165 @@ def test_run_android_lowcode_step_exception_truncated(run_env):
     rows = [o for o in db.added if isinstance(o, StepResult)]
     assert rows[0].status == RunStatus.failed and len(rows[0].error_message) == 2000
     assert run.status == RunStatus.failed and run_env["events"][-1]["status"] == "failed"
+
+
+def test_extract_by_ocr_crops_and_saves_variable(monkeypatch):
+    import io
+    from PIL import Image
+    from app.services import ocr_service
+
+    img = Image.new("RGB", (200, 100), color="white")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    monkeypatch.setattr(executor, "_adb_screenshot", lambda _serial: png_bytes)
+    monkeypatch.setattr(ocr_service, "recognize_image_text", lambda _crop: ("订单号 987654", None))
+
+    res = executor._execute_step_sync(
+        "emu-1",
+        "extract_by_ocr",
+        {"region": "[0.1, 0.2, 0.8, 0.9]", "extract_rule": "digits", "save_as": "ORDER_ID"},
+    )
+    assert res["success"] is True
+    assert res["data"]["extracted_text"] == "987654"
+    assert res["data"]["save_as"] == "ORDER_ID"
+
+    # Pattern param is forwarded and missing match fails with E2006_OCR_NO_RESULT
+    monkeypatch.setattr(ocr_service, "recognize_image_text", lambda _crop: ("验证码: AB12CD", None))
+    res_pat = executor._execute_step_sync(
+        "emu-1",
+        "extract_by_ocr",
+        {"region": "[0.1, 0.2, 0.8, 0.9]", "extract_rule": "preset", "pattern": r"([A-Z0-9]{6})", "save_as": "CODE"},
+    )
+    assert res_pat["success"] is True
+    assert res_pat["data"]["extracted_text"] == "AB12CD"
+
+    monkeypatch.setattr(ocr_service, "recognize_image_text", lambda _crop: ("纯中文无数字文本", None))
+    res_empty = executor._execute_step_sync(
+        "emu-1",
+        "extract_by_ocr",
+        {"region": "[0.1, 0.2, 0.8, 0.9]", "extract_rule": "digits"},
+    )
+    assert res_empty["success"] is False
+    assert "E2006_OCR_NO_RESULT" in res_empty["error"]
+
+
+def test_execute_step_sync_rejects_shell_injection_and_clamps_wait(monkeypatch):
+    called = []
+    monkeypatch.setattr(executor, "_adb_cmd", lambda *a, **kw: called.append(a) or (True, ""))
+
+    bad_start = executor._execute_step_sync("emu-1", "start_app", {"package": "com.demo;id"})
+    bad_stop = executor._execute_step_sync("emu-1", "stop_app", {"package": "com.demo && whoami"})
+    bad_key = executor._execute_step_sync("emu-1", "press_key", {"key": "4;reboot"})
+    bad_perm = executor._execute_step_sync(
+        "emu-1", "grant_permission", {"package": "com.demo.app", "permission": "CAMERA|id"}
+    )
+    assert all(not r["success"] for r in (bad_start, bad_stop, bad_key, bad_perm))
+    assert called == []
+
+    # wait clamps negative/huge ms cleanly instead of raising ValueError or blocking
+    res_wait = executor._execute_step_sync("emu-1", "wait", {"ms": -50})
+    assert res_wait["success"] is True
+
+
+def test_android_precheck_cross_platform_skip_and_strict_visual_steps():
+    from app.services.android_precheck import precheck_android_execution
+
+    case = types.SimpleNamespace(
+        id=1,
+        name="CrossPlat",
+        case_type="android",
+        config={
+            "strict_replay": True,
+            "steps": [
+                {"action": "home", "name": "iOS回桌面", "execute_on": ["ios"], "params": {}},
+                {
+                    "action": "click_image",
+                    "name": "图像点击",
+                    "params": {"image_object_name": "visual-templates/projects/1/a.png"},
+                },
+                {
+                    "action": "extract_by_ocr",
+                    "name": "OCR提取",
+                    "params": {"region": "[0.1, 0.1, 0.5, 0.5]"},
+                },
+                {
+                    "action": "extract_by_ocr",
+                    "name": "OCR无效区域",
+                    "params": {"region": "bad"},
+                },
+            ],
+        },
+    )
+    res = asyncio.run(precheck_android_execution(db=None, case=case, config=case.config))
+    codes = [item.code for item in res.items]
+    assert "UNSUPPORTED_ACTION" not in codes
+    assert "STRICT_UNSUPPORTED_ACTION" not in codes
+    assert "MISSING_VISUAL_TEMPLATE" not in codes
+    assert "INVALID_OCR_REGION" in codes
+
+
+def test_adb_ocr_executor_guards_and_precheck_ocr_var_and_template(monkeypatch):
+    import pytest
+    from app.services import adb_service, ocr_service
+    from app.services.android_precheck import precheck_android_execution
+
+    # 1. ADB sanitization escapes '#' and normalizes '\t'
+    assert adb_service.sanitize_adb_input_text("a # b\tc") == "a%s\\#%sb%sc"
+
+    # 2. OCR alternation capture group & nested quantifier guard
+    assert ocr_service.apply_ocr_extract_rule("code: B99", "preset", pattern=r"(A\d+)|(B\d+)") == "B99"
+    for bad_re in (r"(a|a)+$", r"((a)+)+b", r"(a{1,5}){2,5}c"):
+        with pytest.raises(ValueError):
+            ocr_service.apply_ocr_extract_rule("aaa", "preset", pattern=bad_re)
+
+    # 3. Executor guards NaN/bool coords, non-str assert_visual_element, and quotes '$' in am start
+    adb_calls = []
+    monkeypatch.setattr(executor, "_adb_cmd", lambda *a, **kw: adb_calls.append(a) or (True, ""))
+    assert executor._execute_step_sync("emu-1", "click", {"x": "bad", "y": 10})["success"] is False
+    assert executor._execute_step_sync("emu-1", "click", {"x": True, "y": 10})["success"] is False
+    assert (
+        executor._execute_step_sync("emu-1", "swipe", {"x1": float("nan"), "y1": 0, "x2": 10, "y2": 20})["success"]
+        is False
+    )
+    res_start = executor._execute_step_sync("emu-1", "start_app", {"package": "com.demo", "activity": ".Main$Inner"})
+    assert res_start["success"] is True
+    assert "'com.demo/.Main$Inner'" in adb_calls[-1]
+
+    monkeypatch.setattr(executor, "_uiautomator_dump", lambda _s, timeout=10: (True, "<node text='123'/>"))
+    res_vis = executor._execute_step_sync("emu-1", "assert_visual_element", {"expected_text": 123})
+    assert res_vis["success"] is True
+
+    # 4. Precheck: iOS-only steps yield EMPTY_STEPS; extract_by_ocr registers save_as for downstream steps; validates bad template & OCR regex
+    ios_only_case = types.SimpleNamespace(
+        id=2,
+        name="IosOnly",
+        case_type="android",
+        config={"steps": [{"action": "home", "name": "iOSOnly", "execute_on": ["ios"], "params": {}}]},
+    )
+    res_empty = asyncio.run(precheck_android_execution(db=None, case=ios_only_case, config=ios_only_case.config))
+    assert any(i.code == "EMPTY_STEPS" for i in res_empty.items)
+    assert res_empty.summary.total_steps == 0
+
+    ocr_var_case = types.SimpleNamespace(
+        id=3,
+        name="OcrFlow",
+        case_type="android",
+        config={
+            "steps": [
+                {
+                    "action": "extract_by_ocr",
+                    "name": "读码",
+                    "params": {"region": "[0.1,0.1,0.5,0.5]", "save_as": "OTP", "pattern": "(a+)+"},
+                },
+                {"action": "input", "name": "填码", "params": {"text": "{{OTP}}", "resourceId": "com.demo:id/otp"}},
+                {"action": "click_image", "name": "坏图", "params": {"template": "not-valid-base64!!!"}},
+            ]
+        },
+    )
+    res_ocr = asyncio.run(precheck_android_execution(db=None, case=ocr_var_case, config=ocr_var_case.config))
+    codes_ocr = [i.code for i in res_ocr.items]
+    assert "UNDEFINED_VARIABLE" not in codes_ocr
+    assert "INVALID_OCR_PATTERN" in codes_ocr
+    assert "INVALID_VISUAL_TEMPLATE" in codes_ocr

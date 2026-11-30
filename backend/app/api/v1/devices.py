@@ -1048,12 +1048,14 @@ async def match_image_preview_endpoint(
     if body.screenshot_base64:
         screen_bytes = parse_image_template_bytes(body.screenshot_base64)
     else:
-        device = await db.get(Device, device_id)
-        if device is None:
-            raise HTTPException(status_code=404, detail="设备不存在")
-        from app.worker.executors.android_lowcode_executor import _adb_screenshot
+        from app.api.v1 import device_mirror
+        from app.core.config import settings
 
-        captured = await asyncio.to_thread(_adb_screenshot, device.serial)
+        device = await device_mirror._get_online_device(device_id, db)
+        captured = await device_mirror._screenshot(
+            device.serial,
+            worker_id=getattr(device, "worker_id", None) if settings.ANDROID_MULTI_NODE_ENABLED else None,
+        )
         if not captured:
             raise HTTPException(status_code=503, detail="无法获取设备当前截图")
         screen_bytes = captured

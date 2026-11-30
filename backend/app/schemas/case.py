@@ -337,3 +337,10 @@ RunTriageCategory = Literal[
 class RunTriageIn(BaseModel):
     category: RunTriageCategory
     note: str | None = Field(default=None, max_length=2000)
+
+
+class AutofillIosIn(BaseModel):
+    ios_bundle_id: str | None = Field(default=None, max_length=256)
+    app_mapping: dict[str, str] | None = None
+    create_ios_case: bool = False
+    ios_device_id: int | None = Field(default=None, ge=1)

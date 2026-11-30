@@ -222,6 +222,70 @@
               </template>
             </template>
           </a-table>
+
+          <div v-if="stepDiffSummaryTags.length || (comparison.step_diffs && comparison.step_diffs.length)" class="step-diff-section">
+            <div class="step-diff-header">
+              <strong>{{ t('report_center.compare.step_diff_title') }}</strong>
+              <div class="step-diff-tags">
+                <a-tag v-for="item in stepDiffSummaryTags" :key="item.key" :color="item.color">
+                  {{ item.label }}: {{ item.count }}
+                </a-tag>
+              </div>
+            </div>
+            <a-table
+              v-if="comparison.step_diffs && comparison.step_diffs.length"
+              :data-source="comparison.step_diffs"
+              :columns="stepDiffColumns"
+              :pagination="false"
+              row-key="step_order"
+              size="small"
+              :scroll="{ x: 860 }"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'step_name'">
+                  <span>{{ record.step_name }}</span>
+                  <a-tag v-if="record.name_changed" color="purple" class="step-rename-tag">
+                    {{ t('report_center.compare.name_changed') }}
+                  </a-tag>
+                </template>
+                <template v-else-if="column.key === 'change'">
+                  <a-tag :color="stepChangeColor(record.change)">
+                    {{ t(`report_center.compare.changes.${record.change}`, record.change) }}
+                  </a-tag>
+                </template>
+                <template v-else-if="column.key === 'base'">
+                  <template v-if="record.base">
+                    <a-tag :color="statusColor(record.base.status)">{{ statusLabel(record.base.status) }}</a-tag>
+                    <span class="step-duration-text">{{ formatDuration(record.base.duration_ms) }}</span>
+                  </template>
+                  <span v-else>-</span>
+                </template>
+                <template v-else-if="column.key === 'current'">
+                  <template v-if="record.current">
+                    <a-tag :color="statusColor(record.current.status)">{{ statusLabel(record.current.status) }}</a-tag>
+                    <span class="step-duration-text">{{ formatDuration(record.current.duration_ms) }}</span>
+                  </template>
+                  <span v-else>-</span>
+                </template>
+                <template v-else-if="column.key === 'duration_delta_ms'">
+                  <span
+                    v-if="record.duration_delta_ms != null"
+                    :class="record.duration_delta_ms > 0 ? 'delta-bad' : record.duration_delta_ms < 0 ? 'delta-good' : 'delta-neutral'"
+                  >
+                    {{ formatDelta(record.duration_delta_ms, 'ms') }}
+                  </span>
+                  <span v-else>-</span>
+                </template>
+                <template v-else-if="column.key === 'error_detail'">
+                  <span v-if="record.current?.error_message || record.base?.error_message" class="step-error-text">
+                    {{ record.current?.error_message || record.base?.error_message }}
+                  </span>
+                  <span v-else>-</span>
+                </template>
+              </template>
+            </a-table>
+            <a-empty v-else :description="t('report_center.compare.no_step_diffs')" />
+          </div>
         </div>
       </section>
     </a-spin>
@@ -340,6 +404,50 @@ const compareColumns = computed(() => [
   { title: t('report_center.compare.current_value'), dataIndex: 'current', key: 'current' },
   { title: t('report_center.compare.delta'), key: 'delta' },
 ])
+const stepDiffColumns = computed(() => [
+  { title: t('report_center.compare.step_order'), dataIndex: 'step_order', key: 'step_order', width: 76 },
+  { title: t('report_center.compare.step_name'), dataIndex: 'step_name', key: 'step_name', width: 220 },
+  { title: t('report_center.compare.change_type'), key: 'change', width: 110 },
+  { title: t('report_center.compare.baseline_step'), key: 'base', width: 150 },
+  { title: t('report_center.compare.current_step'), key: 'current', width: 150 },
+  { title: t('report_center.compare.duration_delta'), key: 'duration_delta_ms', width: 110 },
+  { title: t('report_center.compare.error_detail'), key: 'error_detail' },
+])
+const stepDiffSummaryTags = computed(() => {
+  const summary = comparison.value?.step_summary as
+    | (NonNullable<typeof comparison.value>['step_summary'] & { status_changed?: number })
+    | undefined
+  if (!summary) return []
+  const entries = [
+    { key: 'regressed', count: summary.regressed, color: 'red' },
+    { key: 'fixed', count: summary.fixed, color: 'green' },
+    { key: 'still_failing', count: summary.still_failing, color: 'orange' },
+    { key: 'status_changed', count: summary.status_changed ?? 0, color: 'gold' },
+    { key: 'added', count: summary.added, color: 'blue' },
+    { key: 'removed', count: summary.removed, color: 'purple' },
+    { key: 'unchanged', count: summary.unchanged, color: 'default' },
+  ]
+  return entries
+    .filter((item) => item.count > 0)
+    .map((item) => ({
+      ...item,
+      label: t(`report_center.compare.changes.${item.key}`),
+    }))
+})
+
+function stepChangeColor(change: string) {
+  return (
+    {
+      regressed: 'red',
+      fixed: 'green',
+      still_failing: 'orange',
+      status_changed: 'gold',
+      added: 'blue',
+      removed: 'purple',
+      unchanged: 'default',
+    } as Record<string, string>
+  )[change] || 'default'
+}
 
 function positiveInt(value: unknown) {
   const parsed = Number(Array.isArray(value) ? value[0] : value)
@@ -372,7 +480,8 @@ function formatDelta(value: number, unit?: string | null) {
 
 function metricDeltaClass(record: Record<string, any>) {
   const bad = record.key === 'failed_steps' || record.key === 'error_steps' || record.key === 'duration_ms'
-  return bad ? (record.delta > 0 ? 'delta-bad' : 'delta-good') : 'delta-neutral'
+  if (!bad || record.delta === 0) return 'delta-neutral'
+  return record.delta > 0 ? 'delta-bad' : 'delta-good'
 }
 
 function statusLabel(status: string) {
@@ -405,6 +514,8 @@ function setComparableRunPair(runs: ReportOverviewItem['recent_runs']) {
 }
 
 function syncCurrentRun() {
+  comparison.value = null
+  compareError.value = ''
   const baseline = overview.recent_runs.find((run) => run.id === baselineRunId.value)
   if (!baseline) {
     currentRunId.value = undefined
@@ -416,6 +527,8 @@ function syncCurrentRun() {
 }
 
 function syncBaselineRun() {
+  comparison.value = null
+  compareError.value = ''
   const current = overview.recent_runs.find((run) => run.id === currentRunId.value)
   if (!current) {
     baselineRunId.value = undefined
@@ -520,17 +633,27 @@ async function loadReport() {
   }
 }
 
+let compareRequestSeq = 0
+
 async function compareRuns() {
   if (!canCompare.value || !baselineRunId.value || !currentRunId.value) return
+  const seq = ++compareRequestSeq
   compareLoading.value = true
   compareError.value = ''
   try {
-    comparison.value = await reportApi.compare({ baseline_run_id: baselineRunId.value, current_run_id: currentRunId.value })
+    const res = await reportApi.compare({ baseline_run_id: baselineRunId.value, current_run_id: currentRunId.value })
+    if (seq === compareRequestSeq) {
+      comparison.value = res
+    }
   } catch {
-    comparison.value = null
-    compareError.value = t('report_center.compare.failed')
+    if (seq === compareRequestSeq) {
+      comparison.value = null
+      compareError.value = t('report_center.compare.failed')
+    }
   } finally {
-    compareLoading.value = false
+    if (seq === compareRequestSeq) {
+      compareLoading.value = false
+    }
   }
 }
 
@@ -722,6 +845,12 @@ onMounted(async () => {
 .delta-bad { color: var(--c-error); font-weight: 600; font-variant-numeric: tabular-nums; }
 .delta-good { color: var(--c-success); font-weight: 600; font-variant-numeric: tabular-nums; }
 .delta-neutral { color: var(--report-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.step-diff-section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--report-line); }
+.step-diff-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.step-diff-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.step-rename-tag { margin-left: 6px; }
+.step-duration-text { margin-left: 6px; font-size: 12px; color: var(--report-muted); font-variant-numeric: tabular-nums; }
+.step-error-text { font-size: 12px; color: var(--c-error); word-break: break-word; }
 
 .run-link:focus-visible, .score-card:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
 @media (max-width: 1100px) {

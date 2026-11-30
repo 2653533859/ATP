@@ -61,6 +61,7 @@ def load_all_models() -> None:
         AndroidAgentSession,
     )
     from app.models.workbench import WorkbenchTodoSnooze, WorkbenchArchivedTask
+    from app.models.compat_page_set import CompatPageResult, CompatPageSet, CompatVisualRun
 
     _ = (
         User,
@@ -146,4 +147,7 @@ def load_all_models() -> None:
         AndroidAgentReplay,
         WorkbenchTodoSnooze,
         WorkbenchArchivedTask,
+        CompatPageSet,
+        CompatVisualRun,
+        CompatPageResult,
     )

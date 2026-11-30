@@ -1053,3 +1053,117 @@ async def get_task_statistics(
         for r in rows
     ]
     return result
+
+
+@router.post("/runs/{run_id}/perfetto-analyze", response_model=dict)
+async def analyze_run_perfetto(
+    run_id: int,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """Analyze the run's Perfetto trace artifact (or synthesize a gfxinfo fallback analysis)."""
+    import tempfile
+    from pathlib import Path
+    from sqlalchemy.orm.attributes import flag_modified
+    from app.core.minio_client import download_file
+    from app.models.mobile_special import ArtifactType
+    from app.services.mobile_special.jank_analyzer import (
+        analyze_perfetto_trace,
+        build_gfxinfo_fallback_analysis,
+    )
+
+    run = await _get_run_with_access(db, user, run_id, min_role=ProjectRole.editor, for_update=True)
+    package_name = run.app_package or (run.config_snapshot or {}).get("app_package") or ""
+
+    artifacts_res = await db.execute(
+        select(MobileRunArtifact)
+        .where(
+            MobileRunArtifact.run_id == run_id,
+            MobileRunArtifact.artifact_type == ArtifactType.trace,
+        )
+        .order_by(MobileRunArtifact.created_at.desc())
+        .limit(1)
+    )
+    trace_artifact = artifacts_res.scalar_one_or_none()
+    analysis_payload: dict | None = None
+    if trace_artifact is not None:
+        with tempfile.NamedTemporaryFile(prefix=f"atp_tp_{run_id}_", suffix=".perfetto-trace", delete=False) as tf:
+            tmp_path = Path(tf.name)
+        try:
+            await asyncio.to_thread(download_file, trace_artifact.file_path, str(tmp_path))
+            analysis_payload = await asyncio.to_thread(analyze_perfetto_trace, str(tmp_path), str(package_name))
+        except Exception as exc:
+            analysis_payload = {"status": "FAILED", "analysis": None, "error": str(exc)}
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    samples_q = await db.execute(
+        select(MobileMetricSample)
+        .where(MobileMetricSample.run_id == run_id)
+        .order_by(MobileMetricSample.sample_time.asc())
+    )
+    samples = [{"metric_type": s.metric_type.value, "metric_value": s.metric_value} for s in samples_q.scalars().all()]
+    summary = dict(run.summary_json or {})
+    if analysis_payload is None:
+        analysis_payload = build_gfxinfo_fallback_analysis(summary, samples)
+    elif analysis_payload.get("status") != "ANALYZED" and not analysis_payload.get("analysis"):
+        fallback = build_gfxinfo_fallback_analysis(summary, samples)
+        analysis_payload["fallback_analysis"] = fallback.get("analysis")
+
+    summary["perfetto_analysis"] = analysis_payload
+    run.summary_json = summary
+    flag_modified(run, "summary_json")
+    await db.commit()
+    return analysis_payload
+
+
+@router.post("/runs/{run_id}/jank-ai-summary", response_model=dict)
+async def generate_run_jank_ai_summary(
+    run_id: int,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """Generate an evidence-bounded AI/heuristic jank diagnosis summary for a fluency run."""
+    from sqlalchemy.orm.attributes import flag_modified
+    from app.api.v1.ai_case_generation import _resolve_llm_config
+    from app.services.mobile_special.jank_ai_service import generate_jank_ai_summary
+    from app.services.mobile_special.jank_analyzer import build_gfxinfo_fallback_analysis
+
+    run = await _get_run_with_access(db, user, run_id, min_role=ProjectRole.editor, for_update=True)
+    task = await db.get(MobileSpecialTask, run.task_id)
+    project_id = task.project_id if task else None
+    summary = dict(run.summary_json or {})
+    perfetto_payload = summary.get("perfetto_analysis")
+    if not isinstance(perfetto_payload, dict) or (
+        not perfetto_payload.get("analysis") and not perfetto_payload.get("fallback_analysis")
+    ):
+        samples_q = await db.execute(
+            select(MobileMetricSample)
+            .where(MobileMetricSample.run_id == run_id)
+            .order_by(MobileMetricSample.sample_time.asc())
+        )
+        samples = [
+            {"metric_type": s.metric_type.value, "metric_value": s.metric_value} for s in samples_q.scalars().all()
+        ]
+        perfetto_payload = build_gfxinfo_fallback_analysis(summary, samples)
+
+    normalized_for_ai = {
+        "analysis": perfetto_payload.get("analysis") or perfetto_payload.get("fallback_analysis") or {}
+    }
+    config, api_key = await _resolve_llm_config(db, project_id)
+    try:
+        result = await generate_jank_ai_summary(
+            package_name=run.app_package or (run.config_snapshot or {}).get("app_package") or "unknown",
+            device_info=run.device_serial or "",
+            analysis_payload=normalized_for_ai,
+            config=config,
+            api_key=api_key,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=429 if "上限" in msg else 400, detail=msg) from exc
+    summary["jank_ai_summary"] = result
+    run.summary_json = summary
+    flag_modified(run, "summary_json")
+    await db.commit()
+    return result

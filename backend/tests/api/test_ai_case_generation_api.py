@@ -589,3 +589,18 @@ def test_generate_raw_response_is_bounded_and_redacted(monkeypatch):
     assert "provider-secret" not in result.raw_response
     assert "raw-secret" not in result.raw_response
     assert "[已脱敏]" in result.raw_response
+
+
+def test_generate_android_steps_endpoint_falls_back_to_heuristic():
+    from app.schemas.ai_case import AIAndroidStepsGenerateIn
+
+    db = _AsyncDB({"Project": {1: _fake_project()}})
+    body = AIAndroidStepsGenerateIn(
+        project_id=1,
+        prompt='打开应用，点击"设置"，验证"通知"',
+        app_package="com.demo.settings",
+    )
+    res = asyncio.run(ai_case_generation.generate_android_steps_endpoint(body=body, db=db, user=None))
+    assert res.source == "heuristic"
+    assert [step.action for step in res.steps] == ["start_app", "click", "assert_text"]
+    assert res.steps[0].params["package"] == "com.demo.settings"

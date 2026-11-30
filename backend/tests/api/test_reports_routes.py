@@ -203,3 +203,236 @@ def test_compare_report_runs_rejects_different_cases(monkeypatch):
             )
         )
     assert exc.value.status_code == 400
+
+
+def test_compare_report_runs_returns_step_level_diffs_and_redacts_errors(monkeypatch):
+    baseline = ReportRunSnapshot(
+        id=11,
+        project_id=3,
+        case_id=9,
+        case_name="结算流程",
+        case_type="android",
+        status="failed",
+        duration_ms=2000,
+        total_steps=3,
+        passed_steps=2,
+        failed_steps=1,
+        error_steps=0,
+        created_at=NOW,
+    )
+    current = baseline.model_copy(
+        update={
+            "id": 12,
+            "status": "failed",
+            "duration_ms": 2100,
+            "total_steps": 4,
+            "passed_steps": 2,
+            "failed_steps": 1,
+            "error_steps": 1,
+        }
+    )
+
+    base_steps = [
+        SimpleNamespace(
+            id=101, step_index=1, name="启动应用", status=RunStatus.passed, duration_ms=500, error_message=None
+        ),
+        SimpleNamespace(
+            id=102,
+            step_index=2,
+            name="提交订单",
+            status=RunStatus.failed,
+            duration_ms=900,
+            error_message="Authorization: Bearer tok123",
+        ),
+        SimpleNamespace(
+            id=103, step_index=3, name="旧校验", status=RunStatus.passed, duration_ms=200, error_message=None
+        ),
+    ]
+    curr_steps = [
+        SimpleNamespace(
+            id=201,
+            step_index=1,
+            name="启动应用",
+            status=RunStatus.error,
+            duration_ms=800,
+            error_message="Element missing",
+        ),
+        SimpleNamespace(
+            id=202, step_index=2, name="提交订单", status=RunStatus.passed, duration_ms=650, error_message=None
+        ),
+        SimpleNamespace(
+            id=203, step_index=3, name="新校验", status=RunStatus.passed, duration_ms=220, error_message=None
+        ),
+        SimpleNamespace(
+            id=204, step_index=4, name="清理会话", status=RunStatus.passed, duration_ms=100, error_message=None
+        ),
+    ]
+
+    async def fake_snapshot(_db, _user, run_id):
+        return baseline if run_id == 11 else current
+
+    async def fake_steps(_db, run_id):
+        return base_steps if run_id == 11 else curr_steps
+
+    monkeypatch.setattr(reports, "_load_run_snapshot", fake_snapshot)
+    monkeypatch.setattr(reports, "_load_compare_steps", fake_steps)
+
+    result = asyncio.run(
+        reports.compare_report_runs(
+            baseline_run_id=11,
+            current_run_id=12,
+            db=object(),
+            user=_admin(),
+        )
+    )
+    assert result.has_regression is True
+    assert result.step_summary.regressed == 1
+    assert result.step_summary.fixed == 1
+    assert result.step_summary.unchanged == 1
+    assert result.step_summary.added == 1
+    assert result.step_diffs[0].change == "regressed"
+    assert result.step_diffs[0].duration_delta_ms == 300
+    assert result.step_diffs[1].change == "fixed"
+    assert result.step_diffs[1].base is not None
+    assert result.step_diffs[1].base.error_message == "Authorization=[REDACTED]"
+    assert result.step_diffs[2].name_changed is True
+    assert result.step_diffs[3].change == "added"
+
+
+def test_compare_report_runs_preserves_zero_step_index_and_status_changed_and_zero_duration(monkeypatch):
+    baseline = ReportRunSnapshot(
+        id=21,
+        project_id=3,
+        case_id=9,
+        case_name="边界用例",
+        case_type="android",
+        status="passed",
+        duration_ms=0,
+        total_steps=1,
+        passed_steps=1,
+        failed_steps=0,
+        error_steps=0,
+        created_at=NOW,
+    )
+    current = baseline.model_copy(update={"id": 22, "duration_ms": 300})
+    b_steps = [
+        SimpleNamespace(id=1, step_index=0, name="第零步", status=RunStatus.passed, duration_ms=10, error_message=None)
+    ]
+    c_steps = [
+        SimpleNamespace(id=2, step_index=0, name="第零步", status=RunStatus.skipped, duration_ms=0, error_message=None)
+    ]
+
+    monkeypatch.setattr(
+        reports, "_load_run_snapshot", lambda _db, _u, rid: asyncio.sleep(0, result=baseline if rid == 21 else current)
+    )
+    monkeypatch.setattr(
+        reports, "_load_compare_steps", lambda _db, rid: asyncio.sleep(0, result=b_steps if rid == 21 else c_steps)
+    )
+
+    res = asyncio.run(reports.compare_report_runs(baseline_run_id=21, current_run_id=22, db=object(), user=_admin()))
+    assert res.has_regression is False
+    assert res.step_summary.status_changed == 1
+    assert res.step_diffs[0].change == "status_changed"
+    assert res.step_diffs[0].base is not None and res.step_diffs[0].base.step_index == 0
+
+
+def test_compare_report_runs_parameterized_child_snapshot_and_iteration_grouping():
+    from types import SimpleNamespace
+
+    # Verify _load_run_snapshot counts child steps when parent has none, and _load_compare_steps + _build_step_diffs group by run_id
+    class _FakeScalarRows:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return self._rows
+
+    class _SeqDb:
+        def __init__(self, results):
+            self._results = list(results)
+
+        async def execute(self, _stmt):
+            return self._results.pop(0)
+
+    b_steps = asyncio.run(
+        reports._load_compare_steps(
+            _SeqDb(
+                [
+                    _FakeScalarRows([]),
+                    _FakeScalarRows(
+                        [
+                            SimpleNamespace(
+                                id=1,
+                                run_id=101,
+                                step_index=1,
+                                name="A",
+                                status=RunStatus.passed,
+                                duration_ms=10,
+                                error_message=None,
+                            ),
+                            SimpleNamespace(
+                                id=2,
+                                run_id=101,
+                                step_index=2,
+                                name="B",
+                                status=RunStatus.passed,
+                                duration_ms=20,
+                                error_message=None,
+                            ),
+                            SimpleNamespace(
+                                id=3,
+                                run_id=102,
+                                step_index=1,
+                                name="A",
+                                status=RunStatus.failed,
+                                duration_ms=30,
+                                error_message="err",
+                            ),
+                        ]
+                    ),
+                ]
+            ),
+            run_id=10,
+        )
+    )
+    c_steps = asyncio.run(
+        reports._load_compare_steps(
+            _SeqDb(
+                [
+                    _FakeScalarRows([]),
+                    _FakeScalarRows(
+                        [
+                            SimpleNamespace(
+                                id=11,
+                                run_id=201,
+                                step_index=1,
+                                name="A",
+                                status=RunStatus.passed,
+                                duration_ms=10,
+                                error_message=None,
+                            ),
+                            SimpleNamespace(
+                                id=12,
+                                run_id=202,
+                                step_index=1,
+                                name="A",
+                                status=RunStatus.passed,
+                                duration_ms=15,
+                                error_message=None,
+                            ),
+                        ]
+                    ),
+                ]
+            ),
+            run_id=20,
+        )
+    )
+    summary, diffs = reports._build_step_diffs(b_steps, c_steps)
+    # Iteration 0: A matched unchanged, B removed; Iteration 1: A fixed — never cross-aligned
+    assert summary.unchanged == 1
+    assert summary.removed == 1
+    assert summary.fixed == 1
+    assert [d.change for d in diffs] == ["unchanged", "removed", "fixed"]

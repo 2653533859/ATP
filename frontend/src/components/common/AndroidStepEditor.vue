@@ -23,6 +23,10 @@
             <a-radio-button value="assert_text">{{ t('case.android_editor.visual_mode_assert_text') }}</a-radio-button>
             <a-radio-button value="assert_element">{{ t('case.android_editor.visual_mode_assert_element') }}</a-radio-button>
           </a-radio-group>
+          <label v-if="props.deviceId" class="hover-toggle-label">
+            <a-switch v-model:checked="hoverInspectEnabled" size="small" :loading="hierarchyLoading" @change="handleHoverInspectToggle" />
+            <span>{{ t('case.android_editor.hover_inspect') }}</span>
+          </label>
           <a-button
             size="small"
             class="capture-screen-assert-btn"
@@ -44,12 +48,33 @@
         :message="t('case.android_editor.visual_no_device')"
       />
       <template v-else>
-        <div class="visual-hint">{{ visualHint }}</div>
+        <div class="visual-hint">{{ activeVisualHint }}</div>
+        <div v-if="cropMode !== 'none'" class="crop-mode-banner">
+          <span>{{ cropMode === 'ocr' ? t('case.android_editor.crop_ocr_hint') : t('case.android_editor.crop_image_hint') }}</span>
+          <a-space size="small">
+            <a-button
+              v-if="cropMode === 'image' && cropBox"
+              size="small"
+              type="primary"
+              :loading="cropSubmitting"
+              @click="confirmInlineImageCrop"
+            >
+              {{ t('case.android_editor.crop_confirm') }}
+            </a-button>
+            <a-button size="small" @click="cancelInlineCrop">
+              {{ t('case.android_editor.crop_cancel') }}
+            </a-button>
+          </a-space>
+        </div>
         <div
+          ref="screenCanvasRef"
           class="screen-canvas"
-          :class="{ 'is-busy': recordingAction }"
+          :class="{ 'is-busy': recordingAction || cropSubmitting }"
           @pointerdown="onScreenPointerDown"
+          @pointermove="onScreenPointerMove"
           @pointerup="onScreenPointerUp"
+          @pointercancel="onScreenPointerCancel"
+          @pointerleave="hoveredNode = null"
         >
           <img
             v-if="screenshotUrl"
@@ -57,11 +82,39 @@
             :src="screenshotUrl"
             :alt="t('case.android_editor.visual_title')"
             draggable="false"
+            @load="canvasLayoutTick += 1"
           />
           <a-empty v-else :description="t('case.android_editor.visual_empty')" />
-          <div v-if="recordingAction" class="recording-mask">
+          <div v-if="hoverOverlayStyle" class="hover-node-overlay" :style="hoverOverlayStyle"></div>
+          <div v-if="cropOverlayStyle" class="crop-box-overlay" :style="cropOverlayStyle"></div>
+          <div v-if="matchPreviewOverlayStyle" class="match-preview-overlay" :style="matchPreviewOverlayStyle"></div>
+          <div v-if="matchPreviewDotStyle" class="match-preview-dot" :style="matchPreviewDotStyle"></div>
+          <div
+            v-if="quickImagePrompt"
+            class="quick-image-prompt"
+            :style="{ left: `${quickImagePrompt.left}px`, top: `${quickImagePrompt.top}px` }"
+            @pointerdown.stop
+            @pointerup.stop
+          >
+            <div class="quick-image-prompt-title">{{ t('case.android_editor.quick_image_title') }}</div>
+            <a-space size="small">
+              <a-button size="small" type="primary" @click.stop="beginQuickImageCropFromPrompt">
+                {{ t('case.android_editor.quick_image_convert') }}
+              </a-button>
+              <a-button size="small" @click.stop="confirmQuickCoordClick">
+                {{ t('case.android_editor.quick_image_keep_coord') }}
+              </a-button>
+            </a-space>
+          </div>
+          <div v-if="recordingAction || cropSubmitting" class="recording-mask">
             <a-spin :tip="t('case.android_editor.visual_operating')" />
           </div>
+        </div>
+        <div v-if="hoveredNode && hoverInspectEnabled" class="hover-inspector-bar">
+          <span v-if="hoveredNode.text"><b>Text:</b> {{ hoveredNode.text }}</span>
+          <span v-if="hoveredNode.resourceId"><b>ID:</b> {{ hoveredNode.resourceId }}</span>
+          <span v-if="hoveredNode.contentDesc"><b>Desc:</b> {{ hoveredNode.contentDesc }}</span>
+          <span v-if="hoveredNode.className"><b>Class:</b> {{ hoveredNode.className }}</span>
         </div>
       </template>
     </a-card>
@@ -102,24 +155,24 @@
                 :value="step.error_strategy || 'abort'"
                 size="small"
                 style="width: 98px"
-                title="失败容错策略：中止并补齐跳过 / 继续但用例失败 / 忽略且不拉低结论"
+                :title="t('case.android_editor.error_strategy_title')"
                 @change="(val: unknown) => { step.error_strategy = String(val || 'abort') as 'abort' | 'continue' | 'ignore'; emitUpdate() }"
               >
-                <a-select-option value="abort">失败中止</a-select-option>
-                <a-select-option value="continue">失败继续</a-select-option>
-                <a-select-option value="ignore">忽略失败</a-select-option>
+                <a-select-option value="abort">{{ t('case.android_editor.error_strategy_abort') }}</a-select-option>
+                <a-select-option value="continue">{{ t('case.android_editor.error_strategy_continue') }}</a-select-option>
+                <a-select-option value="ignore">{{ t('case.android_editor.error_strategy_ignore') }}</a-select-option>
               </a-select>
               <a-select
                 :value="step.retry_count ?? 0"
                 size="small"
                 style="width: 82px"
-                title="失败自动重试次数（0-3 次，已提交点击动作不重放）"
+                :title="t('case.android_editor.retry_count_title')"
                 @change="(val: unknown) => { step.retry_count = Number(val ?? 0); emitUpdate() }"
               >
-                <a-select-option :value="0">不重试</a-select-option>
-                <a-select-option :value="1">重试 1</a-select-option>
-                <a-select-option :value="2">重试 2</a-select-option>
-                <a-select-option :value="3">重试 3</a-select-option>
+                <a-select-option :value="0">{{ t('case.android_editor.retry_count_none') }}</a-select-option>
+                <a-select-option :value="1">{{ t('case.android_editor.retry_count_n', { count: 1 }) }}</a-select-option>
+                <a-select-option :value="2">{{ t('case.android_editor.retry_count_n', { count: 2 }) }}</a-select-option>
+                <a-select-option :value="3">{{ t('case.android_editor.retry_count_n', { count: 3 }) }}</a-select-option>
               </a-select>
               <a-dropdown :trigger="['click']">
                 <a-button type="link" size="small" class="insert-assert-btn">
@@ -132,6 +185,22 @@
                   </a-menu>
                 </template>
               </a-dropdown>
+              <a-button
+                v-if="props.deviceId"
+                type="link"
+                size="small"
+                class="run-single-step-btn"
+                :loading="executingStepKey === step._key"
+                @click="runSingleStep(step)"
+              >
+                {{ t('case.android_editor.run_step_btn') }}
+              </a-button>
+              <a-tag
+                v-if="stepTrialResults[step._key]"
+                :color="stepTrialResults[step._key].success ? 'success' : 'error'"
+              >
+                {{ stepTrialResults[step._key].label }}
+              </a-tag>
               <a-button
                 type="text"
                 danger
@@ -418,8 +487,8 @@
 
           <!-- click_image / assert_image (strict-v1) -->
           <template v-else-if="step.action === 'click_image' || step.action === 'assert_image'">
-            <a-row :gutter="12">
-              <a-col :span="12">
+            <a-row :gutter="12" align="bottom">
+              <a-col :span="10">
                 <a-form-item label="模板对象路径">
                   <a-input
                     v-model:value="step.params.image_object_name"
@@ -428,7 +497,7 @@
                   />
                 </a-form-item>
               </a-col>
-              <a-col v-if="step.action === 'assert_image'" :span="6">
+              <a-col v-if="step.action === 'assert_image'" :span="4">
                 <a-form-item label="匹配模式">
                   <a-select v-model:value="step.params.match_mode" @change="emitUpdate">
                     <a-select-option value="exists">存在 (exists)</a-select-option>
@@ -436,10 +505,63 @@
                   </a-select>
                 </a-form-item>
               </a-col>
-              <a-col :span="6">
+              <a-col :span="4">
                 <a-form-item label="超时(秒)">
                   <a-input-number v-model:value="step.params.timeout" :min="1" :max="60" style="width: 100%" @change="emitUpdate" />
                 </a-form-item>
+              </a-col>
+              <a-col :span="step.action === 'assert_image' ? 6 : 10" style="padding-bottom: 12px">
+                <a-space size="small" wrap>
+                  <a-button size="small" :disabled="!props.deviceId" @click="startImageCropForStep(step)">
+                    {{ t('case.android_editor.crop_image_btn') }}
+                  </a-button>
+                  <a-button
+                    size="small"
+                    :disabled="!props.deviceId || !step.params.image_object_name"
+                    :loading="previewingStepKey === step._key"
+                    @click="previewImageMatchForStep(step)"
+                  >
+                    {{ t('case.android_editor.preview_match') }}
+                  </a-button>
+                </a-space>
+              </a-col>
+            </a-row>
+          </template>
+
+          <!-- extract_by_ocr -->
+          <template v-else-if="step.action === 'extract_by_ocr'">
+            <a-row :gutter="12" align="bottom">
+              <a-col :span="8">
+                <a-form-item :label="t('case.android_editor.ocr_region')">
+                  <a-input
+                    v-model:value="step.params.region"
+                    placeholder="[0.1, 0.2, 0.8, 0.4]"
+                    @input="emitUpdate"
+                  />
+                </a-form-item>
+              </a-col>
+              <a-col :span="4">
+                <a-form-item :label="t('case.android_editor.ocr_rule')">
+                  <a-select v-model:value="step.params.extract_rule" @change="emitUpdate">
+                    <a-select-option value="preset">{{ t('case.android_editor.ocr_rule_preset') }}</a-select-option>
+                    <a-select-option value="digits">{{ t('case.android_editor.ocr_rule_digits') }}</a-select-option>
+                  </a-select>
+                </a-form-item>
+              </a-col>
+              <a-col :span="4">
+                <a-form-item :label="t('case.android_editor.ocr_pattern')">
+                  <a-input v-model:value="step.params.pattern" placeholder="(\d+)" @input="emitUpdate" />
+                </a-form-item>
+              </a-col>
+              <a-col :span="4">
+                <a-form-item :label="t('case.android_editor.ocr_save_as')">
+                  <a-input v-model:value="step.params.save_as" placeholder="OCR_TEXT" @input="emitUpdate" />
+                </a-form-item>
+              </a-col>
+              <a-col :span="4" style="padding-bottom: 12px">
+                <a-button size="small" :disabled="!props.deviceId" @click="startOcrCropForStep(step)">
+                  {{ t('case.android_editor.crop_ocr_btn') }}
+                </a-button>
               </a-col>
             </a-row>
           </template>
@@ -498,7 +620,8 @@ import { message } from 'ant-design-vue'
 import { PlusOutlined, DeleteOutlined, HolderOutlined, CheckCircleOutlined } from '@ant-design/icons-vue'
 import draggable from 'vuedraggable'
 import { useI18n } from 'vue-i18n'
-import { deviceApi, type AndroidUiTarget, type AndroidUiTargetDiagnostic } from '@/api'
+import { deviceApi, type AndroidUiHierarchyNode, type AndroidUiTarget, type AndroidUiTargetDiagnostic } from '@/api'
+import { extractApiError } from '@/utils/apiError'
 import { loadDevicePackagesAsync } from '@/utils/devicePackages'
 import {
   buildAndroidAssertionStepFromTarget,
@@ -507,6 +630,16 @@ import {
   buildAndroidRecordedSwipeParams,
   type AndroidRecordedAssertionMode,
 } from '@/utils/androidRecording'
+import {
+  blobToBase64,
+  buildImageOptionsFromCrop,
+  buildQuickImageClickStep,
+  expandBoundsForImageCrop,
+  findHoveredHierarchyNode,
+  normalizeOcrRegionString,
+  type CropSelectionBox,
+  type UiNodeBounds,
+} from '@/utils/androidCanvasHelpers'
 import { androidLocatorWarning } from '@/utils/androidLocatorDiagnostics'
 
 type StepParams = Record<string, unknown>
@@ -516,6 +649,8 @@ type ExternalStep = {
   params: StepParams
   error_strategy?: 'abort' | 'continue' | 'ignore'
   retry_count?: number
+  execute_on?: string[]
+  platform_overrides?: Record<string, unknown>
 }
 
 interface StepDef {
@@ -524,12 +659,15 @@ interface StepDef {
   params: StepParams
   error_strategy?: 'abort' | 'continue' | 'ignore'
   retry_count?: number
+  execute_on?: string[]
+  platform_overrides?: Record<string, unknown>
   _key: number
 }
 
 const props = defineProps<{
   modelValue: ExternalStep[]
   deviceId?: number | null
+  projectId?: number | null
   leaseToken?: string | null
   /** 用例开启严格回放时展示精确定位与条件断言字段 */
   strictReplay?: boolean
@@ -558,8 +696,9 @@ const actionOptions = computed(() => [
   { label: t('case.android_editor.actions.stop_app'), value: 'stop_app' },
   { label: t('case.android_editor.actions.assert_text'), value: 'assert_text' },
   { label: t('case.android_editor.actions.assert_element'), value: 'assert_element' },
-  { label: '严格图像点击 (strict-v1)', value: 'click_image' },
-  { label: '严格图像断言 (strict-v1)', value: 'assert_image' },
+  { label: t('case.android_editor.actions.click_image'), value: 'click_image' },
+  { label: t('case.android_editor.actions.assert_image'), value: 'assert_image' },
+  { label: t('case.android_editor.actions.extract_by_ocr'), value: 'extract_by_ocr' },
   { label: t('case.android_editor.actions.wait'), value: 'wait' },
   { label: t('case.android_editor.actions.wait_until'), value: 'wait_until' },
   { label: t('case.android_editor.actions.screenshot'), value: 'screenshot' },
@@ -637,6 +776,7 @@ const defaultParams: Record<string, () => StepParams> = {
   assert_element: () => ({ resourceId: '' }),
   click_image: () => ({ image_object_name: '', timeout: 10 }),
   assert_image: () => ({ image_object_name: '', match_mode: 'exists', timeout: 10 }),
+  extract_by_ocr: () => ({ region: '', extract_rule: 'preset', pattern: '', save_as: '' }),
   wait: () => ({ ms: 1000 }),
   wait_until: () => ({ resourceId: '', text: '', className: '', condition: 'visible', timeout_ms: 10000, interval_ms: 500 }),
   screenshot: () => ({}),
@@ -672,12 +812,14 @@ function toInternal(items: ExternalStep[]): StepDef[] {
 }
 
 function toExternal(items: StepDef[]): ExternalStep[] {
-  return items.map(({ action, name, params, error_strategy, retry_count }) => ({
+  return items.map(({ action, name, params, error_strategy, retry_count, execute_on, platform_overrides }) => ({
     action,
     name,
     params,
     ...(error_strategy && error_strategy !== 'abort' ? { error_strategy } : {}),
     ...(retry_count && retry_count > 0 ? { retry_count } : {}),
+    ...(execute_on !== undefined ? { execute_on } : {}),
+    ...(platform_overrides !== undefined ? { platform_overrides } : {}),
   }))
 }
 
@@ -687,14 +829,49 @@ const screenshotLoading = ref(false)
 const recordingAction = ref(false)
 const capturingAnchors = ref(false)
 const visualMode = ref<'record' | AndroidRecordedAssertionMode>('record')
+const screenCanvasRef = ref<HTMLElement | null>(null)
 const screenImageRef = ref<HTMLImageElement | null>(null)
 const dragStart = ref<{ x: number; y: number } | null>(null)
 let screenshotObjectUrl: string | null = null
+
+const hoverInspectEnabled = ref(false)
+const hierarchyLoading = ref(false)
+const hierarchyNodes = ref<AndroidUiHierarchyNode[]>([])
+const hoveredNode = ref<AndroidUiHierarchyNode | null>(null)
+
+const cropMode = ref<'none' | 'image' | 'ocr'>('none')
+const cropTargetStep = ref<StepDef | null>(null)
+const cropBox = ref<CropSelectionBox | null>(null)
+const cropSubmitting = ref(false)
+const cropDragging = ref(false)
+const quickImagePrompt = ref<{
+  x: number
+  y: number
+  left: number
+  top: number
+  bounds?: UiNodeBounds | null
+} | null>(null)
+const pendingQuickTapPoint = ref<{ x: number; y: number } | null>(null)
+
+const previewingStepKey = ref<number | null>(null)
+const matchPreviewResult = ref<{
+  bbox: [number, number, number, number]
+  point?: [number, number] | null
+  score?: number
+} | null>(null)
+
+const executingStepKey = ref<number | null>(null)
+const stepTrialResults = ref<Record<number, { success: boolean; label: string }>>({})
 
 const visualHint = computed(() => {
   if (visualMode.value === 'assert_text') return t('case.android_editor.visual_hint_assert_text')
   if (visualMode.value === 'assert_element') return t('case.android_editor.visual_hint_assert_element')
   return t('case.android_editor.visual_hint')
+})
+const activeVisualHint = computed(() => {
+  if (cropMode.value === 'ocr') return t('case.android_editor.crop_ocr_hint')
+  if (cropMode.value === 'image') return t('case.android_editor.crop_image_hint')
+  return visualHint.value
 })
 
 function isAssertionStep(action: string) {
@@ -752,13 +929,28 @@ function insertAssertionAfter(index: number, action: AndroidRecordedAssertionMod
   emitUpdate()
 }
 
+function clearStepEphemeralState(stepKey: number) {
+  if (stepKey in stepTrialResults.value) {
+    const nextResults = { ...stepTrialResults.value }
+    delete nextResults[stepKey]
+    stepTrialResults.value = nextResults
+  }
+  matchPreviewResult.value = null
+  if (cropTargetStep.value?._key === stepKey) {
+    cancelInlineCrop()
+  }
+}
+
 function removeStep(index: number) {
+  const removed = steps.value[index]
   steps.value = steps.value.filter((_, i) => i !== index)
+  if (removed) clearStepEphemeralState(removed._key)
   emitUpdate()
 }
 
 function onActionChange(step: StepDef) {
   step.params = defaultParams[step.action]?.() ?? {}
+  clearStepEphemeralState(step._key)
   emitUpdate()
 }
 
@@ -784,6 +976,93 @@ function revokeScreenshotUrl() {
 
 let screenshotRequestSeq = 0
 let editorUnmounted = false
+let currentScreenshotBase64 = ''
+const canvasLayoutTick = ref(0)
+let canvasResizeObserver: ResizeObserver | null = null
+
+async function refreshHierarchyNodes() {
+  if (!props.deviceId || typeof deviceApi.uiHierarchy !== 'function') return
+  const targetDevId = props.deviceId
+  hierarchyLoading.value = true
+  try {
+    const res = await deviceApi.uiHierarchy(targetDevId)
+    if (!editorUnmounted && props.deviceId === targetDevId) {
+      hierarchyNodes.value = Array.isArray(res?.nodes) ? res.nodes : []
+    }
+  } catch {
+    if (!editorUnmounted && props.deviceId === targetDevId) {
+      hierarchyNodes.value = []
+    }
+  } finally {
+    if (!editorUnmounted && props.deviceId === targetDevId) {
+      hierarchyLoading.value = false
+    }
+  }
+}
+
+function handleHoverInspectToggle(checked: unknown) {
+  hoveredNode.value = null
+  if (Boolean(checked)) {
+    void refreshHierarchyNodes()
+  } else {
+    hierarchyNodes.value = []
+  }
+}
+
+function naturalBoxToCanvasStyle(box: CropSelectionBox | UiNodeBounds | { x1: number; y1: number; x2: number; y2: number }) {
+  void canvasLayoutTick.value
+  const img = screenImageRef.value
+  const canvas = screenCanvasRef.value
+  if (!img || !canvas || !img.naturalWidth || !img.naturalHeight) return null
+  const imgRect = img.getBoundingClientRect()
+  const canvasRect = canvas.getBoundingClientRect()
+  if (imgRect.width <= 0 || imgRect.height <= 0) return null
+  const sx = imgRect.width / img.naturalWidth
+  const sy = imgRect.height / img.naturalHeight
+  const left = 'left' in box ? box.left : box.x1
+  const top = 'top' in box ? box.top : box.y1
+  const right = 'right' in box ? box.right : box.x2
+  const bottom = 'bottom' in box ? box.bottom : box.y2
+  return {
+    left: `${imgRect.left - canvasRect.left + left * sx}px`,
+    top: `${imgRect.top - canvasRect.top + top * sy}px`,
+    width: `${Math.max(2, (right - left) * sx)}px`,
+    height: `${Math.max(2, (bottom - top) * sy)}px`,
+  }
+}
+
+const hoverOverlayStyle = computed(() => {
+  if (!hoverInspectEnabled.value || cropMode.value !== 'none' || !hoveredNode.value?.bounds) return null
+  return naturalBoxToCanvasStyle(hoveredNode.value.bounds)
+})
+
+const cropOverlayStyle = computed(() => {
+  if (cropMode.value === 'none' || !cropBox.value) return null
+  return naturalBoxToCanvasStyle(cropBox.value)
+})
+
+const matchPreviewOverlayStyle = computed(() => {
+  if (!matchPreviewResult.value?.bbox) return null
+  const [x1, y1, x2, y2] = matchPreviewResult.value.bbox
+  return naturalBoxToCanvasStyle({ x1, y1, x2, y2 })
+})
+
+const matchPreviewDotStyle = computed(() => {
+  void canvasLayoutTick.value
+  const pt = matchPreviewResult.value?.point
+  const img = screenImageRef.value
+  const canvas = screenCanvasRef.value
+  if (!pt || !img || !canvas || !img.naturalWidth || !img.naturalHeight) return null
+  const imgRect = img.getBoundingClientRect()
+  const canvasRect = canvas.getBoundingClientRect()
+  if (imgRect.width <= 0 || imgRect.height <= 0) return null
+  const sx = imgRect.width / img.naturalWidth
+  const sy = imgRect.height / img.naturalHeight
+  return {
+    left: `${imgRect.left - canvasRect.left + pt[0] * sx}px`,
+    top: `${imgRect.top - canvasRect.top + pt[1] * sy}px`,
+  }
+})
 
 async function refreshScreenshot() {
   if (!props.deviceId) return
@@ -791,11 +1070,16 @@ async function refreshScreenshot() {
   screenshotLoading.value = true
   try {
     const blob = await deviceApi.screenshot(props.deviceId)
+    const b64 = await blobToBase64(blob)
     if (editorUnmounted || seq !== screenshotRequestSeq) return
+    currentScreenshotBase64 = b64
     const nextUrl = URL.createObjectURL(blob)
     revokeScreenshotUrl()
     screenshotObjectUrl = nextUrl
     screenshotUrl.value = nextUrl
+    if (hoverInspectEnabled.value) {
+      void refreshHierarchyNodes()
+    }
   } catch {
     if (!editorUnmounted && seq === screenshotRequestSeq) {
       message.error(t('case.android_editor.visual_refresh_failed'))
@@ -820,10 +1104,13 @@ function eventToDevicePoint(event: PointerEvent) {
   }
 }
 
-async function resolveUiTarget(point: { x: number; y: number }): Promise<UiTargetResolution> {
+async function resolveUiTarget(point: { x: number; y: number }): Promise<UiTargetResolution & { fallback_bounds?: UiNodeBounds | null }> {
   if (!props.deviceId) return { target: null }
   try {
-    return await deviceApi.uiTarget(props.deviceId, point)
+    return await deviceApi.uiTarget(props.deviceId, {
+      ...point,
+      ...(props.projectId ? { include_fallback_bounds: true } : {}),
+    })
   } catch {
     // UI 层级不是所有 Android 页面都能提供，录制仍可退回坐标。
     return { target: null, diagnostic: { status: 'unavailable', code: 'request_failed' } }
@@ -838,10 +1125,245 @@ function locatorLabel(target: AndroidUiTarget | null) {
   return target?.resourceId?.trim() || target?.text?.trim() || target?.contentDesc?.trim() || ''
 }
 
+function cancelInlineCrop() {
+  cropMode.value = 'none'
+  cropTargetStep.value = null
+  cropBox.value = null
+  cropDragging.value = false
+  pendingQuickTapPoint.value = null
+}
+
+function startImageCropForStep(step: StepDef) {
+  if (!props.deviceId) return
+  if (!props.projectId) {
+    message.warning(t('case.android_editor.crop_project_required'))
+    return
+  }
+  quickImagePrompt.value = null
+  matchPreviewResult.value = null
+  cropTargetStep.value = step
+  cropBox.value = null
+  cropMode.value = 'image'
+  if (!screenshotUrl.value) {
+    void refreshScreenshot()
+  }
+}
+
+function startOcrCropForStep(step: StepDef) {
+  if (!props.deviceId) return
+  quickImagePrompt.value = null
+  matchPreviewResult.value = null
+  cropTargetStep.value = step
+  cropBox.value = null
+  cropMode.value = 'ocr'
+  if (!screenshotUrl.value) {
+    void refreshScreenshot()
+  }
+}
+
+function beginQuickImageCropFromPrompt() {
+  const prompt = quickImagePrompt.value
+  if (!prompt || !props.deviceId) return
+  const img = screenImageRef.value
+  const natW = img?.naturalWidth || 1080
+  const natH = img?.naturalHeight || 1920
+  cropTargetStep.value = null
+  pendingQuickTapPoint.value = { x: prompt.x, y: prompt.y }
+  cropBox.value = expandBoundsForImageCrop(prompt.bounds, natW, natH, { x: prompt.x, y: prompt.y })
+  quickImagePrompt.value = null
+  cropMode.value = 'image'
+}
+
+async function confirmQuickCoordClick() {
+  const prompt = quickImagePrompt.value
+  if (!prompt || !props.deviceId) return
+  quickImagePrompt.value = null
+  const pt = { x: prompt.x, y: prompt.y }
+  appendStep('click', locatorParams(pt, null))
+  emit('visual-recorded')
+  await performLiveAction(
+    () => deviceApi.tap(props.deviceId!, pt, props.leaseToken),
+    t('case.android_editor.visual_click_added', pt),
+  )
+}
+
+async function confirmInlineImageCrop() {
+  if (!props.deviceId || !cropBox.value || typeof deviceApi.cropVisualTemplate !== 'function') return
+  if (!props.projectId) {
+    message.warning(t('case.android_editor.crop_project_required'))
+    return
+  }
+  const box = cropBox.value
+  if (box.x2 - box.x1 < 12 || box.y2 - box.y1 < 12) {
+    message.warning(t('case.android_editor.crop_too_small'))
+    return
+  }
+  cropSubmitting.value = true
+  try {
+    let screenshotBase64 = currentScreenshotBase64
+    if (!screenshotBase64) {
+      const blob = await deviceApi.screenshot(props.deviceId, { format: 'png' })
+      screenshotBase64 = await blobToBase64(blob)
+    }
+    const clickPt = pendingQuickTapPoint.value
+    const meta = await deviceApi.cropVisualTemplate({
+      project_id: props.projectId,
+      screenshot_base64: screenshotBase64,
+      x1: box.x1,
+      y1: box.y1,
+      x2: box.x2,
+      y2: box.y2,
+      ...(clickPt ? { click_x: clickPt.x, click_y: clickPt.y } : {}),
+    })
+    if (meta?.quality_ok === false) {
+      message.warning(t('case.android_editor.crop_quality_warn'))
+      return
+    }
+    if (cropTargetStep.value) {
+      cropTargetStep.value.params.image_object_name = meta.object_name
+      cropTargetStep.value.params.image_options = buildImageOptionsFromCrop(meta)
+      emitUpdate()
+      message.success(t('case.android_editor.crop_success'))
+    } else {
+      const stepDraft = buildQuickImageClickStep(meta, t('case.android_editor.quick_image_step_name'))
+      appendStep(stepDraft.action, stepDraft.params)
+      emit('visual-recorded')
+      message.success(t('case.android_editor.crop_success'))
+      if (clickPt) {
+        await performLiveAction(
+          () => deviceApi.tap(props.deviceId!, clickPt, props.leaseToken),
+          t('case.android_editor.crop_success'),
+        )
+      }
+    }
+    cancelInlineCrop()
+  } catch (err: unknown) {
+    message.error(extractApiError(err, t('case.android_editor.crop_failed')))
+  } finally {
+    cropSubmitting.value = false
+  }
+}
+
+async function previewImageMatchForStep(step: StepDef) {
+  if (!props.deviceId || typeof deviceApi.matchImagePreview !== 'function') return
+  const objName = String(step.params.image_object_name || '').trim()
+  if (!objName) return
+  previewingStepKey.value = step._key
+  matchPreviewResult.value = null
+  try {
+    const res = await deviceApi.matchImagePreview(props.deviceId, {
+      project_id: props.projectId ?? undefined,
+      image_object_name: objName,
+      image_options: (step.params.image_options as Record<string, unknown> | undefined) ?? undefined,
+      platform: 'android',
+    })
+    const status = String(res?.status || '')
+    const firstCand = Array.isArray(res?.candidates) ? res.candidates[0] : undefined
+    const rawBbox = (Array.isArray(res?.bbox) ? res.bbox : firstCand?.box) as
+      | [number, number, number, number]
+      | undefined
+    const score = Number(res?.score ?? firstCand?.ncc ?? 0)
+    if (status === 'matched' && Array.isArray(rawBbox) && rawBbox.length === 4) {
+      const pt = Array.isArray(res?.point) ? (res.point as [number, number]) : null
+      matchPreviewResult.value = { bbox: rawBbox, point: pt, score }
+      const scoreText = score.toFixed(3)
+      message.success(
+        t('case.android_editor.preview_match_ok', {
+          score: scoreText,
+          x: pt?.[0] ?? 0,
+          y: pt?.[1] ?? 0,
+        }),
+      )
+    } else {
+      message.warning(
+        t('case.android_editor.preview_match_fail', { reason: String(res?.reason || status || 'unknown') }),
+      )
+    }
+  } catch (err: unknown) {
+    message.warning(
+      t('case.android_editor.preview_match_fail', { reason: extractApiError(err, 'request_failed') }),
+    )
+  } finally {
+    previewingStepKey.value = null
+  }
+}
+
+async function runSingleStep(step: StepDef) {
+  if (!props.deviceId || typeof deviceApi.executeStep !== 'function') return
+  executingStepKey.value = step._key
+  try {
+    const res = await deviceApi.executeStep(
+      props.deviceId,
+      {
+        action: step.action,
+        params: step.params,
+        project_id: props.projectId ?? undefined,
+      },
+      props.leaseToken,
+    )
+    if (res.success) {
+      const extracted = res.data?.extracted_text
+      const label = extracted !== undefined
+        ? `${t('case.android_editor.run_step_ok', { ms: res.duration_ms })} · ${String(extracted)}`
+        : t('case.android_editor.run_step_ok', { ms: res.duration_ms })
+      stepTrialResults.value = { ...stepTrialResults.value, [step._key]: { success: true, label } }
+      message.success(label)
+      await refreshScreenshot()
+    } else {
+      const failLabel = t('case.android_editor.run_step_fail', { reason: res.error || 'failed' })
+      stepTrialResults.value = { ...stepTrialResults.value, [step._key]: { success: false, label: failLabel } }
+      message.warning(failLabel)
+    }
+  } catch (err: unknown) {
+    const failLabel = t('case.android_editor.run_step_fail', { reason: extractApiError(err, 'request_failed') })
+    stepTrialResults.value = { ...stepTrialResults.value, [step._key]: { success: false, label: failLabel } }
+    message.error(failLabel)
+  } finally {
+    executingStepKey.value = null
+  }
+}
+
+let previousInlineCropBox: CropSelectionBox | null = null
+
 function onScreenPointerDown(event: PointerEvent) {
-  if (recordingAction.value) return
+  if (recordingAction.value || cropSubmitting.value) return
+  quickImagePrompt.value = null
   ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
-  dragStart.value = eventToDevicePoint(event)
+  const pt = eventToDevicePoint(event)
+  dragStart.value = pt
+  if (cropMode.value !== 'none' && pt) {
+    previousInlineCropBox = cropBox.value
+    cropDragging.value = true
+    const natW = screenImageRef.value?.naturalWidth || 1080
+    const natH = screenImageRef.value?.naturalHeight || 1920
+    cropBox.value = {
+      x1: Math.min(pt.x, Math.max(0, natW - 1)),
+      y1: Math.min(pt.y, Math.max(0, natH - 1)),
+      x2: Math.min(natW, pt.x + 1),
+      y2: Math.min(natH, pt.y + 1),
+    }
+  }
+}
+
+function onScreenPointerMove(event: PointerEvent) {
+  const pt = eventToDevicePoint(event)
+  if (!pt) {
+    hoveredNode.value = null
+    return
+  }
+  if (cropMode.value !== 'none' && cropDragging.value && dragStart.value) {
+    cropBox.value = {
+      x1: Math.min(dragStart.value.x, pt.x),
+      y1: Math.min(dragStart.value.y, pt.y),
+      x2: Math.max(dragStart.value.x, pt.x),
+      y2: Math.max(dragStart.value.y, pt.y),
+    }
+    hoveredNode.value = null
+    return
+  }
+  if (hoverInspectEnabled.value && hierarchyNodes.value.length) {
+    hoveredNode.value = findHoveredHierarchyNode(hierarchyNodes.value, pt.x, pt.y)
+  }
 }
 
 async function captureScreenAssertions() {
@@ -879,6 +1401,34 @@ async function onScreenPointerUp(event: PointerEvent) {
   const end = eventToDevicePoint(event)
   dragStart.value = null
   if (!start || !end || !props.deviceId || recordingAction.value) return
+
+  if (cropMode.value !== 'none') {
+    cropDragging.value = false
+    const box = {
+      x1: Math.min(start.x, end.x),
+      y1: Math.min(start.y, end.y),
+      x2: Math.max(start.x, end.x),
+      y2: Math.max(start.y, end.y),
+    }
+    const minSide = cropMode.value === 'image' ? 12 : 6
+    if (box.x2 - box.x1 < minSide || box.y2 - box.y1 < minSide) {
+      cropBox.value = previousInlineCropBox
+      previousInlineCropBox = null
+      return
+    }
+    previousInlineCropBox = null
+    if (cropMode.value === 'ocr' && cropTargetStep.value) {
+      const natW = screenImageRef.value?.naturalWidth || 1080
+      const natH = screenImageRef.value?.naturalHeight || 1920
+      cropTargetStep.value.params.region = normalizeOcrRegionString(box, natW, natH)
+      emitUpdate()
+      message.success(t('case.android_editor.ocr_region_updated'))
+      cancelInlineCrop()
+      return
+    }
+    cropBox.value = box
+    return
+  }
 
   const distance = Math.hypot(end.x - start.x, end.y - start.y)
   if (visualMode.value !== 'record') {
@@ -925,6 +1475,26 @@ async function onScreenPointerUp(event: PointerEvent) {
   if (distance < 12) {
     const resolution = await resolveUiTarget(start)
     const target = resolution.target
+    const hasSemantic = Boolean(target?.text?.trim() || target?.resourceId?.trim() || target?.contentDesc?.trim())
+    if (!hasSemantic && props.projectId && screenCanvasRef.value) {
+      const img = screenImageRef.value
+      const canvasRect = screenCanvasRef.value.getBoundingClientRect()
+      const imgRect = img?.getBoundingClientRect()
+      const leftPx = img && imgRect && img.naturalWidth
+        ? Math.max(8, Math.min(canvasRect.width - 240, imgRect.left - canvasRect.left + (start.x / img.naturalWidth) * imgRect.width))
+        : 16
+      const topPx = img && imgRect && img.naturalHeight
+        ? Math.max(8, Math.min(canvasRect.height - 96, imgRect.top - canvasRect.top + (start.y / img.naturalHeight) * imgRect.height))
+        : 16
+      quickImagePrompt.value = {
+        x: start.x,
+        y: start.y,
+        left: Math.round(leftPx),
+        top: Math.round(topPx),
+        bounds: resolution.fallback_bounds ?? null,
+      }
+      return
+    }
     const locatorWarning = androidLocatorWarning(resolution.diagnostic)
     if (locatorWarning) {
       message.warning(t(`case.android_editor.visual_locator_${locatorWarning}`))
@@ -979,6 +1549,14 @@ watch(
   () => props.deviceId,
   (deviceId) => {
     visualMode.value = 'record'
+    hoverInspectEnabled.value = false
+    hierarchyNodes.value = []
+    hoveredNode.value = null
+    cancelInlineCrop()
+    quickImagePrompt.value = null
+    matchPreviewResult.value = null
+    stepTrialResults.value = {}
+    currentScreenshotBase64 = ''
     revokeScreenshotUrl()
     screenshotUrl.value = null
     if (deviceId) {
@@ -987,9 +1565,41 @@ watch(
   },
 )
 
+function onScreenPointerCancel(event: PointerEvent) {
+  ;(event.currentTarget as HTMLElement)?.releasePointerCapture?.(event.pointerId)
+  dragStart.value = null
+  if (cropDragging.value) {
+    cropDragging.value = false
+    cropBox.value = previousInlineCropBox
+    previousInlineCropBox = null
+  }
+}
+
+watch(
+  screenCanvasRef,
+  (el, _prev, onCleanup) => {
+    if (typeof ResizeObserver === 'undefined' || !el) return
+    const obs = new ResizeObserver(() => {
+      canvasLayoutTick.value += 1
+    })
+    canvasResizeObserver = obs
+    obs.observe(el)
+    onCleanup(() => {
+      obs.disconnect()
+      if (canvasResizeObserver === obs) {
+        canvasResizeObserver = null
+      }
+    })
+  },
+  { flush: 'post', immediate: true },
+)
+
 onBeforeUnmount(() => {
   editorUnmounted = true
   screenshotRequestSeq += 1
+  canvasResizeObserver?.disconnect()
+  canvasResizeObserver = null
+  currentScreenshotBase64 = ''
   revokeScreenshotUrl()
 })
 
@@ -1101,5 +1711,82 @@ defineExpose({
   font-weight: 600;
   color: #666;
   min-width: 28px;
+}
+.hover-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--c-text-secondary, #595959);
+  cursor: pointer;
+}
+.crop-mode-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  background: rgba(22, 119, 255, 0.08);
+  border: 1px solid rgba(22, 119, 255, 0.3);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.hover-node-overlay {
+  position: absolute;
+  border: 2px solid #1677ff;
+  background: rgba(22, 119, 255, 0.14);
+  pointer-events: none;
+  z-index: 4;
+}
+.crop-box-overlay {
+  position: absolute;
+  border: 2px dashed #fa8c16;
+  background: rgba(250, 140, 22, 0.18);
+  pointer-events: none;
+  z-index: 5;
+}
+.match-preview-overlay {
+  position: absolute;
+  border: 2px solid #52c41a;
+  background: rgba(82, 196, 26, 0.16);
+  pointer-events: none;
+  z-index: 6;
+}
+.match-preview-dot {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #52c41a;
+  border: 2px solid #fff;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 7;
+}
+.quick-image-prompt {
+  position: absolute;
+  z-index: 10;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--c-bg-elevated, #ffffff);
+  border: 1px solid var(--c-border, #d9d9d9);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+.quick-image-prompt-title {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 6px;
+  color: var(--c-text, #1f2937);
+}
+.hover-inspector-bar {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--c-bg-subtle, #f5f5f5);
+  font-size: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 </style>

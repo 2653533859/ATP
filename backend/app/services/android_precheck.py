@@ -51,6 +51,9 @@ _SUPPORTED_ACTIONS = {
     "assert_text",
     "assert_element",
     "assert_visual_element",
+    "click_image",
+    "assert_image",
+    "extract_by_ocr",
     "wait",
     "wait_until",
     "start_app",
@@ -429,12 +432,32 @@ async def precheck_android_execution(
             decrypted_vars = decrypt_env_vars(env_vars_res.scalars().all())
             available_vars.update(decrypted_vars.keys())
 
-    # 扫描步骤中的 {{VAR}}
-    for idx, step in enumerate(resolved_steps, start=1):
+    # 4. 环境变量扫描前过滤跨端平台步骤
+    from app.services.ios_step_autofill import resolve_step_for_platform
+
+    android_steps: list[tuple[int, dict]] = []
+    for idx, raw_step in enumerate(resolved_steps, start=1):
+        if not isinstance(raw_step, dict):
+            continue
+        should_run, plat_step = resolve_step_for_platform(raw_step, "android")
+        if should_run:
+            android_steps.append((idx, plat_step))
+
+    # 扫描步骤中的 {{VAR}}（按执行顺序预先登记前序 extract_by_ocr 产出的 save_as/var_name）
+    declared_runtime_vars = set(available_vars)
+    for idx, step in android_steps:
         step_id = str(step.get("id") or idx)
         step_action = step.get("action")
-        step_vars = _extract_variables_from_value(step)
-        undefined = [v for v in sorted(step_vars) if v not in available_vars]
+        raw_step_params = step.get("params")
+        step_params: dict[str, Any] = raw_step_params if isinstance(raw_step_params, dict) else {}
+        normalized_action = str(step_action or "").strip().lower()
+        step_check_target = step
+        save_var = ""
+        if normalized_action == "extract_by_ocr":
+            save_var = str(step_params.get("save_as") or step_params.get("var_name") or "").strip()
+            # save_as / var_name 本身是输出变量名，不把参数中非 {{VAR}} 混淆为未定义引用
+        step_vars = _extract_variables_from_value(step_check_target)
+        undefined = [v for v in sorted(step_vars) if v not in declared_runtime_vars]
         for var_name in undefined:
             items.append(
                 PrecheckItem(
@@ -448,21 +471,23 @@ async def precheck_android_execution(
                     suggestion=f"请在所属环境配置变量 {var_name}，或在执行参数 extra_vars 中提供该变量值",
                 )
             )
+        if save_var and "{{" not in save_var:
+            declared_runtime_vars.add(save_var)
 
     # 5. 步骤与定位器诊断
-    if not resolved_steps:
+    if not android_steps:
         items.append(
             PrecheckItem(
                 scope=PrecheckScope.step,
                 status=PrecheckStatus.FAIL,
                 code="EMPTY_STEPS",
-                message="用例未配置任何低代码步骤",
-                suggestion="请添加至少一个低代码步骤后再进行预检或执行",
+                message="用例未配置任何可在 Android 端执行的低代码步骤",
+                suggestion="请添加至少一个 Android 低代码步骤后再进行预检或执行",
             )
         )
 
     strict_replay = merged_cfg.get("strict_replay") is True
-    for idx, step in enumerate(resolved_steps, start=1):
+    for idx, step in android_steps:
         step_id = str(step.get("id") or idx)
         action_raw = step.get("action")
         action = str(action_raw or "").strip().lower()
@@ -486,7 +511,7 @@ async def precheck_android_execution(
             )
             continue
 
-        if strict_replay:
+        if strict_replay and action not in {"click_image", "assert_image", "extract_by_ocr"}:
             # 严格回放：步骤参数按执行器同一套规则校验（占位符在执行时才解析，这里只看结构）。
             try:
                 validate_strict_step(action, _strip_unresolved_input(action, params))
@@ -740,8 +765,99 @@ async def precheck_android_execution(
                     )
                 )
 
+        elif action in {"click_image", "assert_image"}:
+            obj_name = str(params.get("image_object_name") or params.get("image_path") or "").strip()
+            inline_tpl = str(
+                params.get("template_base64") or params.get("image_base64") or params.get("template") or ""
+            ).strip()
+            has_tpl = bool(obj_name or inline_tpl)
+            if not has_tpl:
+                items.append(
+                    PrecheckItem(
+                        scope=PrecheckScope.step,
+                        status=PrecheckStatus.FAIL,
+                        code="MISSING_VISUAL_TEMPLATE",
+                        step_index=idx,
+                        step_id=step_id,
+                        step_action=action,
+                        message=f"步骤 {idx} [{name}] 缺少图像模板",
+                        suggestion="请框选截取图像模板或填写 image_object_name",
+                    )
+                )
+            elif obj_name and not obj_name.startswith("data:image/"):
+                if project_id is not None:
+                    from app.services.strict_image_matcher import validate_visual_template_object_name
+
+                    try:
+                        validate_visual_template_object_name(obj_name, project_id)
+                    except (PermissionError, ValueError) as exc:
+                        items.append(
+                            PrecheckItem(
+                                scope=PrecheckScope.step,
+                                status=PrecheckStatus.FAIL,
+                                code="INVALID_VISUAL_TEMPLATE",
+                                step_index=idx,
+                                step_id=step_id,
+                                step_action=action,
+                                message=f"步骤 {idx} [{name}] 视觉模板路径无效: {exc}",
+                                suggestion="请确认模板对象属于当前项目且路径合法",
+                            )
+                        )
+            else:
+                from app.services.visual_assertion import parse_image_template_bytes
+
+                raw_inline = obj_name if obj_name.startswith("data:image/") else inline_tpl
+                try:
+                    parse_image_template_bytes(raw_inline)
+                except Exception as exc:
+                    items.append(
+                        PrecheckItem(
+                            scope=PrecheckScope.step,
+                            status=PrecheckStatus.FAIL,
+                            code="INVALID_VISUAL_TEMPLATE",
+                            step_index=idx,
+                            step_id=step_id,
+                            step_action=action,
+                            message=f"步骤 {idx} [{name}] 视觉模板图像格式无效: {exc}",
+                            suggestion="请重新截取或上传有效的 PNG/JPEG 模板图",
+                        )
+                    )
+
+        elif action == "extract_by_ocr":
+            from app.services.ocr_service import apply_ocr_extract_rule, parse_normalized_region
+
+            if parse_normalized_region(params.get("region")) is None:
+                items.append(
+                    PrecheckItem(
+                        scope=PrecheckScope.step,
+                        status=PrecheckStatus.FAIL,
+                        code="INVALID_OCR_REGION",
+                        step_index=idx,
+                        step_id=step_id,
+                        step_action=action,
+                        message=f"步骤 {idx} [{name}] 缺少合法的 OCR 提取区域",
+                        suggestion="请在画布中框选归一化区域 [x1, y1, x2, y2]",
+                    )
+                )
+            elif params.get("pattern") or isinstance(params.get("extract_rule"), dict):
+                try:
+                    apply_ocr_extract_rule("sample", params.get("extract_rule"), pattern=params.get("pattern"))
+                except ValueError as exc:
+                    items.append(
+                        PrecheckItem(
+                            scope=PrecheckScope.step,
+                            status=PrecheckStatus.FAIL,
+                            code="INVALID_OCR_PATTERN",
+                            step_index=idx,
+                            step_id=step_id,
+                            step_action=action,
+                            message=f"步骤 {idx} [{name}] OCR 正则表达式无效: {exc}",
+                            suggestion="请调整安全简洁的正则表达式并避免嵌套量词",
+                        )
+                    )
+
     # 6. 统计与汇总
-    total_steps = len(resolved_steps)
+    total_steps = len(android_steps)
     step_fail_indices = {
         item.step_index for item in items if item.step_index is not None and item.status == PrecheckStatus.FAIL
     }

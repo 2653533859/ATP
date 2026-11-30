@@ -29,7 +29,9 @@ Android UI 低代码执行器（uiautomator2 API 调用）
 import asyncio
 import copy
 import logging
+import math
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -94,7 +96,9 @@ VAR_PATTERN = re.compile(r"\{\{(\w+)\}\}")
 LEASE_SAFETY_MARGIN_SECONDS = 30
 CANCEL_POLL_INTERVAL_SECONDS = 0.5
 # 不写设备的步骤：执行前只检查取消，不要求租约本地期限。
-_NON_WRITE_ACTIONS = frozenset({"assert_text", "assert_element", "assert_visual_element", "wait", "screenshot"})
+_NON_WRITE_ACTIONS = frozenset(
+    {"assert_text", "assert_element", "assert_visual_element", "extract_by_ocr", "wait", "screenshot"}
+)
 
 
 class AndroidRunCancelled(Exception):
@@ -513,21 +517,39 @@ def _find_ui_center(serial: str, selectors: tuple[tuple[str, str], ...]) -> tupl
     return None
 
 
-def _tap_point(serial: str, x: int, y: int) -> dict[str, Any]:
-    ok, out = _adb_cmd(serial, "shell", "input", "tap", str(int(x)), str(int(y)))
+def _safe_coord(raw: Any) -> int | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val):
+        return None
+    return int(round(val))
+
+
+def _tap_point(serial: str, x: Any, y: Any) -> dict[str, Any]:
+    ix, iy = _safe_coord(x), _safe_coord(y)
+    if ix is None or iy is None:
+        return {"success": False, "error": "点击坐标 (x, y) 必须为有效有限数值"}
+    ok, out = _adb_cmd(serial, "shell", "input", "tap", str(ix), str(iy))
     return {"success": ok, "error": out if not ok else None}
 
 
-def _long_press_point(serial: str, x: int, y: int, duration: int) -> dict[str, Any]:
+def _long_press_point(serial: str, x: Any, y: Any, duration: int) -> dict[str, Any]:
+    ix, iy = _safe_coord(x), _safe_coord(y)
+    if ix is None or iy is None:
+        return {"success": False, "error": "长按坐标 (x, y) 必须为有效有限数值"}
     ok, out = _adb_cmd(
         serial,
         "shell",
         "input",
         "swipe",
-        str(int(x)),
-        str(int(y)),
-        str(int(x)),
-        str(int(y)),
+        str(ix),
+        str(iy),
+        str(ix),
+        str(iy),
         str(int(duration)),
     )
     return {"success": ok, "error": out if not ok else None}
@@ -563,6 +585,25 @@ def _find_and_click(serial: str, params: dict) -> dict[str, Any]:
     return {"success": False, "error": "缺少定位参数（text/resourceId/x,y）"}
 
 
+_SAFE_PACKAGE_RE = re.compile(r"^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$")
+_SAFE_ACTIVITY_RE = re.compile(r"^[a-zA-Z0-9_.$/]+$")
+_SAFE_PERMISSION_RE = re.compile(r"^[a-zA-Z0-9_.]+$")
+_SAFE_KEY_RE = re.compile(r"^[A-Z0-9_]+$")
+
+
+def _bounded_int(raw: Any, default: int, *, minimum: int, maximum: int) -> int:
+    try:
+        if isinstance(raw, bool):
+            raise ValueError("bool is not valid int")
+        val = float(raw)
+        if not math.isfinite(val):
+            return default
+        ival = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, ival))
+
+
 def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]:
     """同步执行单个步骤"""
 
@@ -572,13 +613,21 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
     elif action == "long_click":
         x = params.get("x")
         y = params.get("y")
-        duration = params.get("duration", 1000)
+        duration = _bounded_int(params.get("duration", 1000), 1000, minimum=100, maximum=10000)
         selectors = _locator_selectors(params)
         center = _find_ui_center(serial, selectors)
         if center:
-            return _long_press_point(serial, *center, int(duration))
+            return _long_press_point(serial, *center, duration)
         if x is not None and y is not None:
-            return _long_press_point(serial, x, y, int(duration))
+            ix, iy = _safe_coord(x), _safe_coord(y)
+            if ix is None or iy is None:
+                return {"success": False, "error": "长按坐标 (x, y) 必须为有效有限数值"}
+            return _long_press_point(
+                serial,
+                max(0, min(10000, ix)),
+                max(0, min(10000, iy)),
+                duration,
+            )
         if selectors:
             return {"success": False, "error": "未找到长按目标元素"}
         return {"success": False, "error": "长按需要定位属性或坐标（x, y）"}
@@ -588,7 +637,7 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
         if direction:
             coords = _direction_coordinates(serial, str(direction).lower())
             if coords:
-                duration = str(params.get("duration", 300))
+                duration = str(_bounded_int(params.get("duration", 300), 300, minimum=50, maximum=10000))
                 ok, out = _adb_cmd(serial, "shell", "input", "swipe", *(str(value) for value in coords), duration)
                 return {"success": ok, "error": out if not ok else None}
             return {"success": False, "error": f"未知滑动方向: {direction}"}
@@ -598,15 +647,27 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
         x2 = params.get("x2", params.get("endX"))
         y2 = params.get("y2", params.get("endY"))
         if all(v is not None for v in [x1, y1, x2, y2]):
-            duration = str(params.get("duration", 300))
-            coords = _scale_swipe_coordinates(serial, (float(x1), float(y1), float(x2), float(y2)), params)
+            if any(isinstance(v, bool) for v in (x1, y1, x2, y2)):
+                return {"success": False, "error": "滑动坐标参数必须为有限数值"}
+            try:
+                fx1, fy1, fx2, fy2 = float(x1), float(y1), float(x2), float(y2)
+            except (TypeError, ValueError):
+                return {"success": False, "error": "滑动坐标参数必须为数值"}
+            if not all(math.isfinite(f) for f in (fx1, fy1, fx2, fy2)):
+                return {"success": False, "error": "滑动坐标参数不能为 NaN 或 Inf"}
+            duration = str(_bounded_int(params.get("duration", 300), 300, minimum=50, maximum=10000))
+            coords = _scale_swipe_coordinates(serial, (fx1, fy1, fx2, fy2), params)
             ok, out = _adb_cmd(serial, "shell", "input", "swipe", *(str(value) for value in coords), duration)
             return {"success": ok, "error": out if not ok else None}
         return {"success": False, "error": "滑动需要 direction 或坐标参数"}
 
     elif action == "input":
-        text = params.get("text", params.get("value", ""))
-        clear = params.get("clear", False)
+        raw_text = params.get("text", params.get("value", ""))
+        if raw_text is None:
+            raw_text = ""
+        if not isinstance(raw_text, str):
+            raw_text = str(raw_text)
+        clear = bool(params.get("clear", False))
         # text 是输入内容，targetText 才是输入框的文本定位，避免把输入值当成控件。
         target_params = {
             "text": params.get("targetText") or params.get("target_text"),
@@ -623,16 +684,12 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
             _time.sleep(0.3)
         if clear:
             _clear_input_text(serial)
-        # 输入文本（通过 adb shell input text）
-        # 处理中文等特殊字符：使用 am broadcast
-        # adb 会把参数拼成一行交给设备端 shell：统一转义全部元字符（引号、$、括号、分号等），
-        # 否则含这些字符的文本会输入失败或被当作命令执行
-        escaped = sanitize_adb_input_text(text)
+        escaped = sanitize_adb_input_text(raw_text)
         ok, out = _adb_cmd(serial, "shell", "input", "text", escaped, timeout=10)
         return {"success": ok, "error": out if not ok else None}
 
     elif action == "press_key":
-        key = params.get("key", "").upper()
+        key = str(params.get("key", "") or "").strip().upper()
         key_map = {
             "HOME": "3",
             "BACK": "4",
@@ -647,20 +704,28 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
             "RECENT": "187",
         }
         keycode = key_map.get(key, key)
+        if not keycode or not _SAFE_KEY_RE.match(keycode):
+            return {"success": False, "error": f"按键参数非法: {key or '-'}"}
         ok, out = _adb_cmd(serial, "shell", "input", "keyevent", keycode)
         return {"success": ok, "error": out if not ok else None}
 
     elif action == "start_app":
-        package = params.get("package", "")
-        activity = params.get("activity", "")
+        package = str(params.get("package", "") or "").strip()
+        activity = str(params.get("activity", "") or "").strip()
+        if not package or not _SAFE_PACKAGE_RE.match(package):
+            return {"success": False, "error": f"启动应用包名非法: {package or '-'}"}
         if activity:
-            ok, out = _adb_cmd(serial, "shell", "am", "start", "-n", f"{package}/{activity}")
+            if not _SAFE_ACTIVITY_RE.match(activity):
+                return {"success": False, "error": f"启动 Activity 名称非法: {activity}"}
+            ok, out = _adb_cmd(serial, "shell", "am", "start", "-n", shlex.quote(f"{package}/{activity}"))
         else:
             ok, out = _adb_cmd(serial, "shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1")
         return {"success": ok, "error": out if not ok else None}
 
     elif action == "stop_app":
-        package = params.get("package", "")
+        package = str(params.get("package", "") or "").strip()
+        if not package or not _SAFE_PACKAGE_RE.match(package):
+            return {"success": False, "error": f"停止应用包名非法: {package or '-'}"}
         ok, out = _adb_cmd(serial, "shell", "am", "force-stop", package)
         return {"success": ok, "error": out if not ok else None}
 
@@ -681,6 +746,8 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
         permission = str(params.get("permission", "")).strip()
         if not package or not permission:
             return {"success": False, "error": "权限步骤需要 package 和 permission"}
+        if not _SAFE_PACKAGE_RE.match(package) or not _SAFE_PERMISSION_RE.match(permission):
+            return {"success": False, "error": "权限步骤 package 或 permission 格式非法"}
         command = "grant" if action == "grant_permission" else "revoke"
         ok, out = _adb_cmd(serial, "shell", "pm", command, package, permission)
         return {"success": ok, "error": out if not ok else None}
@@ -707,8 +774,8 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
 
     elif action == "foreground":
         package = str(params.get("package", "")).strip()
-        if not package:
-            return {"success": False, "error": "前台步骤需要 package"}
+        if not package or not _SAFE_PACKAGE_RE.match(package):
+            return {"success": False, "error": f"前台步骤包名非法或缺失: {package or '-'}"}
         ok, out = _adb_cmd(serial, "shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1")
         return {"success": ok, "error": out if not ok else None}
 
@@ -731,7 +798,8 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
         return {"success": False, "error": f"未找到元素: {resource_id}"}
 
     elif action == "assert_visual_element":
-        expected_text = params.get("expected_text") or params.get("text")
+        raw_expected = params.get("expected_text") if params.get("expected_text") is not None else params.get("text")
+        expected_text = str(raw_expected) if raw_expected not in (None, "") else ""
         if expected_text:
             ok, dump = _uiautomator_dump(serial, timeout=10)
             if not ok or expected_text not in dump:
@@ -744,7 +812,15 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
                 return {"success": False, "error": "获取设备截图失败"}
             from app.services.visual_assertion import evaluate_visual_assertion
 
-            threshold = float(params.get("threshold", 0.85))
+            raw_threshold = params.get("threshold", 0.85)
+            if isinstance(raw_threshold, bool):
+                return {"success": False, "error": "相似度阈值 threshold 必须为 0~1 之间的数字"}
+            try:
+                threshold = float(raw_threshold)
+            except (TypeError, ValueError):
+                return {"success": False, "error": "相似度阈值 threshold 必须为 0~1 之间的数字"}
+            if not math.isfinite(threshold) or threshold < 0.0 or threshold > 1.0:
+                return {"success": False, "error": "相似度阈值 threshold 必须在 0.0~1.0 之间"}
             passed, similarity, err = evaluate_visual_assertion(screenshot_bytes, image_template, threshold=threshold)
             if not passed:
                 return {"success": False, "error": err, "data": {"similarity": similarity, "threshold": threshold}}
@@ -755,14 +831,59 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
         return {"success": False, "error": "视觉断言缺少预期文本或图像模板"}
 
     elif action == "wait":
-        ms = int(params.get("ms", 1000))
+        ms = _bounded_int(params.get("ms", 1000), 1000, minimum=0, maximum=60000)
         import time as _time
 
-        _time.sleep(ms / 1000)
+        if ms > 0:
+            _time.sleep(ms / 1000)
         return {"success": True}
 
     elif action == "screenshot":
         return {"success": True, "data": {"manual_screenshot": True}}
+
+    elif action == "extract_by_ocr":
+        from app.services.ocr_service import (
+            apply_ocr_extract_rule,
+            crop_screenshot_region,
+            parse_normalized_region,
+            recognize_image_text,
+        )
+
+        region = parse_normalized_region(params.get("region"))
+        if region is None:
+            return {"success": False, "error": "OCR 提取缺少合法区域 region ([x1, y1, x2, y2])"}
+        screenshot_bytes = _adb_screenshot(serial)
+        if not screenshot_bytes:
+            return {"success": False, "error": "获取设备截图失败"}
+        try:
+            cropped_png = crop_screenshot_region(screenshot_bytes, region)
+        except ValueError as exc:
+            return {"success": False, "error": str(exc)}
+        raw_text, ocr_err = recognize_image_text(cropped_png)
+        if ocr_err:
+            return {"success": False, "error": ocr_err}
+        try:
+            extracted = apply_ocr_extract_rule(
+                raw_text or "",
+                params.get("extract_rule"),
+                pattern=params.get("pattern"),
+            )
+        except ValueError as exc:
+            return {"success": False, "error": str(exc)}
+        save_as = str(params.get("save_as") or params.get("var_name") or "").strip()
+        data_payload: dict[str, Any] = {
+            "raw_text": raw_text or "",
+            "extracted_text": extracted,
+            "region": list(region),
+            **({"save_as": save_as} if save_as else {}),
+        }
+        if not extracted and not bool(params.get("allow_empty", False)):
+            return {
+                "success": False,
+                "error": "E2006_OCR_NO_RESULT: OCR 未识别到匹配文本",
+                "data": data_payload,
+            }
+        return {"success": True, "data": data_payload}
 
     else:
         return {"success": False, "error": f"未知操作类型: {action}"}
@@ -1111,12 +1232,24 @@ async def _run_android_lowcode_steps(
                 break
 
             step_start = time.monotonic()
-            action = step_def.get("action", "")
-            step_name = step_def.get("name", f"{action}_{idx}")
-            raw_params = step_def.get("params", {})
+            from app.services.ios_step_autofill import resolve_step_for_platform
+
+            should_run_android, resolved_step_def = resolve_step_for_platform(step_def, "android")
+            action = resolved_step_def.get("action", "")
+            step_name = resolved_step_def.get("name", f"{action}_{idx}")
+            if not should_run_android:
+                skip_step = build_synthetic_skipped_step(
+                    run_id=run.id,
+                    step_index=idx,
+                    step_name=step_name,
+                    reason="按平台配置跳过（execute_on 不包含 android）",
+                )
+                await step_collector.add(skip_step)
+                continue
+            raw_params = resolved_step_def.get("params", {})
             params = _replace_vars_in_params(raw_params, context_vars)
-            error_strategy = normalize_error_strategy(step_def)
-            retry_count = parse_ui_retry_count(step_def)
+            error_strategy = normalize_error_strategy(resolved_step_def)
+            retry_count = parse_ui_retry_count(resolved_step_def)
 
             status = RunStatus.passed
             error_message = None
@@ -1218,7 +1351,11 @@ async def _run_android_lowcode_steps(
                         assert_write_allowed=control.assert_write_allowed,
                         check_cancel=control.check_cancel,
                     )
-                if strict_engine is not None and action not in STRICT_PASSTHROUGH_ACTIONS:
+                if (
+                    strict_engine is not None
+                    and action not in STRICT_PASSTHROUGH_ACTIONS
+                    and action != "extract_by_ocr"
+                ):
                     return {"success": False, "error": f"严格回放不支持步骤类型: {action}"}
                 if action == "wait_until":
                     return {"success": False, "error": "wait_until 仅在严格回放模式下可用"}
@@ -1243,6 +1380,12 @@ async def _run_android_lowcode_steps(
                     if retry_meta.get("retried"):
                         retried_step_count += 1
                     non_skipped_step_count += 1
+                    if (
+                        isinstance(raw_data, dict)
+                        and raw_data.get("save_as")
+                        and raw_data.get("extracted_text") is not None
+                    ):
+                        context_vars[str(raw_data["save_as"]).strip()] = str(raw_data["extracted_text"])
                 else:
                     raw_error = str(result.get("error") or "步骤执行失败")
                     status, should_abort, affects_pass, outcome_meta = evaluate_step_failure_outcome(
@@ -1409,6 +1552,22 @@ async def _run_android_lowcode_steps(
             artifact_urls["screen_recording_error"] = "设备未生成可上传的录屏文件"
     elif recording_error:
         artifact_urls["screen_recording_error"] = recording_error
+
+    if not all_passed and device_serial:
+        from app.services.scrcpy_ring_recorder import rolling_scrcpy_recorder
+
+        if rolling_scrcpy_recorder.is_active(str(device_serial)):
+            snap = await asyncio.to_thread(rolling_scrcpy_recorder.export_snapshot, str(device_serial))
+            if snap.status == "captured" and snap.file_path:
+                snap_path = Path(snap.file_path)
+                try:
+                    obj_name = f"android-artifacts/runs/{run.id}/{snap.filename}"
+                    await asyncio.to_thread(upload_file, obj_name, snap_path, snap.media_type)
+                    artifact_urls["rolling_replay"] = presigned_url(obj_name)
+                except Exception as exc:
+                    logger.warning("Rolling replay upload failed for run %s: %s", run.id, exc)
+                finally:
+                    snap_path.unlink(missing_ok=True)
 
     total_ms = int((time.monotonic() - total_start) * 1000)
     gif_url = None

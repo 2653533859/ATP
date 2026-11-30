@@ -19,8 +19,8 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-# 设备端 shell 会解释的元字符：adb 把参数拼成一行交给设备 shell，必须逐个加反斜杠转义
-_ADB_SHELL_META_CHARS = frozenset("\\'\"$&;|<>()`~*?[]{}!^")
+# 设备端 shell 会解释的元字符：adb 把参数拼成一行交给设备 shell，必须逐个加反斜杠转义（含 # 注释起始符）
+_ADB_SHELL_META_CHARS = frozenset("\\'\"$&;|<>()`~*?[]{}!^#")
 
 
 def sanitize_adb_input_text(text: str) -> str:
@@ -31,7 +31,7 @@ def sanitize_adb_input_text(text: str) -> str:
     cleaned = "".join(ch for ch in text if ch.isprintable() or ch == "\t")
     escaped: list[str] = []
     for ch in cleaned:
-        if ch == " ":
+        if ch in (" ", "\t"):
             escaped.append("%s")
         elif ch in _ADB_SHELL_META_CHARS:
             escaped.append(f"\\{ch}")

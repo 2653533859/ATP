@@ -16,12 +16,14 @@ import logging
 import subprocess
 import time
 from datetime import datetime, timezone
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.redis_client import publish_run_event
 from app.models.mobile_special import (
+    ArtifactType,
+    MobileRunArtifact,
     MobileSpecialRun,
     MobileMetricSample,
     RunStatus,
@@ -260,6 +262,10 @@ async def run_mobile_special_fluency(
     start_time = time.monotonic()
     device_lost_at: Optional[float] = None
     cancelled = False
+    perfetto_task: asyncio.Task[tuple[Any, str | None]] | None = None
+    perfetto_support = None
+    perfetto_trace_file = None
+    perfetto_trace_err: str | None = None
 
     def _on_device_lost(reason: str) -> None:
         nonlocal device_lost_at
@@ -273,6 +279,35 @@ async def run_mobile_special_fluency(
 
     try:
         async with HeartbeatMonitor(device_serial, on_lost=_on_device_lost, executor_label="fluency") as hb:
+            if (
+                config.get("enable_perfetto") is True
+                and device_serial
+                and app_package
+                and not execution_error
+                and stages
+            ):
+                try:
+                    from app.services.mobile_special.perfetto_tracer import (
+                        capture_perfetto_trace,
+                        detect_perfetto_support,
+                    )
+
+                    perfetto_support = await asyncio.to_thread(detect_perfetto_support, str(device_serial))
+                    if perfetto_support.available:
+                        perfetto_duration = max(5, min(int(config.get("perfetto_duration_seconds") or 12), 30))
+                        perfetto_task = asyncio.create_task(
+                            capture_perfetto_trace(
+                                str(device_serial),
+                                str(app_package),
+                                run_id=run.id,
+                                duration_seconds=perfetto_duration,
+                                frame_timeline_supported=perfetto_support.frame_timeline_supported,
+                            )
+                        )
+                except Exception as exc:
+                    logger.warning("Fluency run %s Perfetto setup failed, will fallback: %s", run.id, exc)
+                    perfetto_trace_err = str(exc)
+
             for idx, stage in enumerate(stages):
                 if hb.lost:
                     execution_error = execution_error or f"设备 {device_serial} 在流畅度测试期间失联"
@@ -414,57 +449,159 @@ async def run_mobile_special_fluency(
                     result={"ok": True, "sampled": bool(result)},
                 )
 
+            if perfetto_task is not None and not perfetto_task.done():
+                while not perfetto_task.done():
+                    if hb.lost:
+                        execution_error = execution_error or f"设备 {device_serial} 在流畅度测试期间失联"
+                        break
+                    if cancel_check is not None and await asyncio.to_thread(cancel_check):
+                        cancelled = True
+                        break
+                    await asyncio.sleep(0.4)
+
     except Exception as e:
         logger.exception("fluency execution error for run %s: %s", run.id, e)
         execution_error = f"流畅度执行失败: {str(e)[:500]}"
+    finally:
+        if perfetto_task is not None:
+            if cancelled or hb.lost or execution_error:
+                perfetto_task.cancel()
+            try:
+                perfetto_trace_file, perfetto_trace_err = await perfetto_task
+            except asyncio.CancelledError:
+                perfetto_trace_file = None
+                perfetto_trace_err = "Perfetto 抓包已取消"
+            except Exception as exc:
+                perfetto_trace_file = None
+                perfetto_trace_err = str(exc)
 
     total_ms = int((time.monotonic() - start_time) * 1000)
 
-    await _safe_publish(
-        run.id,
-        {
-            "type": "phase",
-            "run_id": run.id,
-            "phase": "finalizing",
-            "progress": 95,
-            "current_step": "整理流畅度指标",
-            "device_serial": device_serial,
-            "device_status": "online" if device_lost_at is None else "offline",
-        },
-    )
-
-    # 5. 保存样本
-    for sample_data in all_samples:
-        sample = MobileMetricSample(
-            run_id=run.id,
-            sample_time=sample_data.get("sample_time", datetime.now(timezone.utc)),
-            metric_type=sample_data.get("metric_type", "fps"),
-            metric_value=sample_data.get("metric_value", 0),
-            source=sample_data.get("source"),
-            extra_json=sample_data.get("extra", {}),
+    summary: dict = {}
+    fallback_trace_file = None
+    try:
+        await _safe_publish(
+            run.id,
+            {
+                "type": "phase",
+                "run_id": run.id,
+                "phase": "finalizing",
+                "progress": 95,
+                "current_step": "整理流畅度指标",
+                "device_serial": device_serial,
+                "device_status": "online" if device_lost_at is None else "offline",
+            },
         )
-        db.add(sample)
-    await db.commit()
 
-    # 6. 构建 summary
-    summary = _compute_summary(all_samples, crash_count=0, anr_count=0)
-    if device_lost_at is not None:
-        summary["device_lost"] = True
-        summary["device_lost_at_sec"] = round(device_lost_at, 2)
-    if execution_error:
-        summary["error_message"] = execution_error
+        # 5. 保存样本
+        for sample_data in all_samples:
+            sample = MobileMetricSample(
+                run_id=run.id,
+                sample_time=sample_data.get("sample_time", datetime.now(timezone.utc)),
+                metric_type=sample_data.get("metric_type", "fps"),
+                metric_value=sample_data.get("metric_value", 0),
+                source=sample_data.get("source"),
+                extra_json=sample_data.get("extra", {}),
+            )
+            db.add(sample)
+        await db.commit()
 
-    # 7. 更新 Run
-    if cancelled:
-        run.status = RunStatus.stopped
-    elif execution_error:
-        run.status = RunStatus.failed
-    else:
-        run.status = RunStatus.completed
-    run.finished_at = datetime.now(timezone.utc)
-    run.duration_ms = total_ms
-    run.summary_json = summary
-    await db.commit()
+        # 6. 构建 summary（含可选 Perfetto / gfxinfo 结构化剖析）
+        summary = _compute_summary(all_samples, crash_count=0, anr_count=0)
+        if (
+            config.get("enable_perfetto") is True
+            and device_serial
+            and app_package
+            and not cancelled
+            and device_lost_at is None
+            and not execution_error
+        ):
+            from app.core.minio_client import upload_file
+            from app.services.mobile_special.jank_analyzer import (
+                analyze_perfetto_trace,
+                build_gfxinfo_fallback_analysis,
+            )
+
+            try:
+                trace_file = perfetto_trace_file
+                trace_err = perfetto_trace_err
+                if trace_file is None and perfetto_support is None:
+                    from app.services.mobile_special.perfetto_tracer import (
+                        capture_perfetto_trace,
+                        detect_perfetto_support,
+                    )
+
+                    perfetto_support = await asyncio.to_thread(detect_perfetto_support, str(device_serial))
+                    if perfetto_support.available:
+                        perfetto_duration = max(5, min(int(config.get("perfetto_duration_seconds") or 12), 30))
+                        trace_file, trace_err = await capture_perfetto_trace(
+                            str(device_serial),
+                            str(app_package),
+                            run_id=run.id,
+                            duration_seconds=perfetto_duration,
+                            frame_timeline_supported=perfetto_support.frame_timeline_supported,
+                        )
+                        fallback_trace_file = trace_file
+
+                if trace_file is not None:
+                    analysis_res = await asyncio.to_thread(
+                        analyze_perfetto_trace,
+                        str(trace_file),
+                        str(app_package),
+                    )
+                    if analysis_res.get("status") != "ANALYZED":
+                        fallback = build_gfxinfo_fallback_analysis(summary, all_samples)
+                        analysis_res["fallback_analysis"] = fallback.get("analysis")
+                    summary["perfetto_analysis"] = analysis_res
+
+                    object_name = f"mobile-special/runs/{run.id}/{trace_file.name}"
+                    file_size = trace_file.stat().st_size
+                    await asyncio.to_thread(upload_file, object_name, str(trace_file), "application/octet-stream")
+                    db.add(
+                        MobileRunArtifact(
+                            run_id=run.id,
+                            artifact_type=ArtifactType.trace,
+                            file_name=trace_file.name,
+                            file_path=object_name,
+                            file_size=file_size,
+                        )
+                    )
+                else:
+                    fallback = build_gfxinfo_fallback_analysis(summary, all_samples)
+                    fallback["perfetto_error"] = trace_err or (
+                        perfetto_support.reason if perfetto_support else "Perfetto 不可用"
+                    )
+                    summary["perfetto_analysis"] = fallback
+            except Exception as exc:
+                logger.warning("Fluency run %s Perfetto post-processing failed, falling back: %s", run.id, exc)
+                fallback = build_gfxinfo_fallback_analysis(summary, all_samples)
+                fallback["perfetto_error"] = str(exc)[:300]
+                summary["perfetto_analysis"] = fallback
+
+        if device_lost_at is not None:
+            summary["device_lost"] = True
+            summary["device_lost_at_sec"] = round(device_lost_at, 2)
+        if execution_error:
+            summary["error_message"] = execution_error
+
+        # 7. 更新 Run
+        if cancelled:
+            run.status = RunStatus.stopped
+        elif execution_error:
+            run.status = RunStatus.failed
+        else:
+            run.status = RunStatus.completed
+        run.finished_at = datetime.now(timezone.utc)
+        run.duration_ms = total_ms
+        run.summary_json = summary
+        await db.commit()
+    finally:
+        for tmp_path in (perfetto_trace_file, fallback_trace_file):
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
     await events.record(
         event_type="run_completed",
         phase="finalizing",

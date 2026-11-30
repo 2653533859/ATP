@@ -6,9 +6,10 @@
 """
 
 from datetime import datetime
+import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.case import CaseType
 from app.schemas.case import CasePriority, CaseLevel
@@ -220,3 +221,40 @@ class AIWebAssertionSuggestIn(BaseModel):
 class AIWebAssertionSuggestOut(BaseModel):
     assertions: list[WebAssertionSuggestion] = Field(default_factory=list)
     source: Literal["llm", "heuristic"] = "heuristic"
+
+
+_ANDROID_PACKAGE_RE = re.compile(r"^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$")
+
+
+class AIAndroidStepsGenerateIn(BaseModel):
+    project_id: int = Field(ge=1)
+    prompt: str = Field(min_length=2, max_length=2000)
+    app_package: str | None = Field(default=None, max_length=256)
+    strict_replay: bool = False
+
+    @field_validator("app_package")
+    @classmethod
+    def _validate_app_package(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if not trimmed:
+            return None
+        if not _ANDROID_PACKAGE_RE.match(trimmed):
+            raise ValueError("app_package 须为合法的 Android 包名（如 com.example.app）")
+        return trimmed
+
+
+class AIAndroidStepDraft(BaseModel):
+    action: str
+    name: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    error_strategy: Literal["abort", "continue", "ignore"] = "abort"
+    retry_count: int = Field(default=0, ge=0, le=3)
+
+
+class AIAndroidStepsGenerateOut(BaseModel):
+    project_id: int
+    steps: list[AIAndroidStepDraft] = Field(default_factory=list)
+    source: Literal["llm", "heuristic"] = "heuristic"
+    warnings: list[str] = Field(default_factory=list)

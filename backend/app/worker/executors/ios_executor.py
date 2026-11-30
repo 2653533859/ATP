@@ -169,13 +169,22 @@ class IosAppiumClient:
             source = str(await self._request("GET", self._session_path("/source")))
             return {"success": expected in source, "expected": expected, "source_contains": expected in source}
         if action == "wait":
-            seconds = max(0.0, min(float(params.get("seconds", params.get("timeout", 1))), 300.0))
+            raw_sec = params.get("seconds", params.get("timeout"))
+            if raw_sec is not None:
+                seconds = max(0.0, min(float(raw_sec), 300.0))
+            elif params.get("ms") is not None:
+                seconds = max(0.0, min(float(params["ms"]) / 1000.0, 300.0))
+            else:
+                seconds = 1.0
             await asyncio.sleep(seconds)
             return {"success": True, "wait_seconds": seconds}
         if action == "screenshot":
             return {"success": True, "screenshot_base64": await self.screenshot()}
         if action == "back":
             await self._request("POST", self._session_path("/back"), json_body={})
+            return {"success": True}
+        if action == "home":
+            await self._request("POST", self._session_path("/appium/device/press_button"), json_body={"name": "home"})
             return {"success": True}
         if action == "start_app":
             bundle_id = str(params.get("bundle_id") or "")
@@ -357,12 +366,43 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                 logger.info("iOS Appium server does not support screen recording", exc_info=True)
         aborted_after_index: int | None = None
         for index, step in enumerate(steps):
+            from app.services.ios_step_autofill import resolve_step_for_platform
+
             step_started = time.monotonic()
-            action = str(step.get("action", ""))
-            name = str(step.get("name") or f"{action}_{index}")
-            params = _render_params(step.get("params") or {}, {**extra_vars, "UDID": udid})
-            error_strategy = normalize_error_strategy(step)
-            retry_count = parse_ui_retry_count(step)
+            should_run_ios, resolved_step = resolve_step_for_platform(step, "ios")
+            action = str(resolved_step.get("action", ""))
+            name = str(resolved_step.get("name") or f"{action}_{index}")
+            if not should_run_ios:
+                db.add(
+                    StepResult(
+                        run_id=run.id,
+                        step_index=index,
+                        name=name,
+                        status=RunStatus.skipped,
+                        duration_ms=0,
+                        error_message="按平台配置跳过（execute_on 不包含 ios）",
+                    )
+                )
+                await db.commit()
+                await _safe_publish(
+                    run.id,
+                    {
+                        "type": "step_result",
+                        "run_id": run.id,
+                        "step": {
+                            "step_index": index,
+                            "name": name,
+                            "status": RunStatus.skipped.value,
+                            "duration_ms": 0,
+                            "error_message": "按平台配置跳过（execute_on 不包含 ios）",
+                            "screenshot_url": None,
+                        },
+                    },
+                )
+                continue
+            params = _render_params(resolved_step.get("params") or {}, {**extra_vars, "UDID": udid})
+            error_strategy = normalize_error_strategy(resolved_step)
+            retry_count = parse_ui_retry_count(resolved_step)
             status = RunStatus.passed
             error_message = None
             response_data: dict[str, Any] | None = None
@@ -370,7 +410,7 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
             should_abort = False
 
             is_image_step = action in {"click_image", "assert_image"}
-            image_budget = float(step.get("timeout") or params.get("timeout") or 10.0)
+            image_budget = float(resolved_step.get("timeout") or params.get("timeout") or 10.0)
             image_deadline = (time.monotonic() + image_budget) if is_image_step else None
 
             async def _ios_attempt() -> dict[str, Any]:
@@ -380,11 +420,16 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                         if obj_name and not obj_name.startswith("data:image/"):
                             try:
                                 safe_obj = validate_visual_template_object_name(obj_name, project_id)
-                            except PermissionError as exc:
+                            except (PermissionError, ValueError) as exc:
                                 return {"success": False, "error": f"E2201_INVALID_ARGS: {exc}"}
                             tpl_bytes = await asyncio.to_thread(read_bytes, safe_obj)
                         else:
-                            raw_tpl = params.get("template_base64") or params.get("image_base64") or ""
+                            raw_tpl = (
+                                params.get("template_base64")
+                                or params.get("image_base64")
+                                or params.get("template")
+                                or ""
+                            )
                             if not raw_tpl:
                                 return {"success": False, "error": "E2201_INVALID_ARGS: 缺少视觉模板"}
                             tpl_bytes = parse_image_template_bytes(str(raw_tpl))
@@ -621,13 +666,33 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
         )
 
 
+def _escape_predicate_value(value: str) -> str:
+    return str(value or "").replace("\\", "\\\\").replace('"', '\\"').replace("\r", " ").replace("\n", " ")
+
+
+def _render_predicate_str(template: str, context: dict[str, Any]) -> str:
+    rendered = template
+    for key, item in context.items():
+        token = "{{" + str(key) + "}}"
+        if token in rendered:
+            rendered = rendered.replace(token, _escape_predicate_value(str(item)))
+    return rendered
+
+
 def _render_params(value: Any, context: dict[str, Any]) -> Any:
     if isinstance(value, str):
         for key, item in context.items():
             value = value.replace("{{" + str(key) + "}}", str(item))
         return value
     if isinstance(value, dict):
-        return {key: _render_params(item, context) for key, item in value.items()}
+        is_predicate = str(value.get("strategy") or "").strip().lower() == "predicate"
+        rendered_dict: dict[str, Any] = {}
+        for key, item in value.items():
+            if is_predicate and key == "value" and isinstance(item, str):
+                rendered_dict[key] = _render_predicate_str(item, context)
+            else:
+                rendered_dict[key] = _render_params(item, context)
+        return rendered_dict
     if isinstance(value, list):
         return [_render_params(item, context) for item in value]
     return value

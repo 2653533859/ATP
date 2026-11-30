@@ -63,6 +63,9 @@
         <a-button size="small" class="toolbar-btn" @click="openDevices">
           <ToolOutlined /> {{ t('app_workbench.device_management') }}
         </a-button>
+        <a-button v-if="selectedProjectId" size="small" class="toolbar-btn" @click="router.push({ path: '/mobile-special/compat-page-sets', query: { project_id: String(selectedProjectId) } })">
+          {{ t('compat_page_sets.nav_btn') }}
+        </a-button>
         <a-button v-if="!localMode" size="small" class="toolbar-btn" @click="openIosAssets">
           {{ t('app_workbench.ios_preview') }}
         </a-button>
@@ -524,6 +527,7 @@
     <DeviceMirrorModal
       v-model:open="previewOpen"
       :device="selectedDevice"
+      :project-id="selectedProjectId"
       :can-modify="canModify"
       :lease-token="lease?.lease_token"
       recordable

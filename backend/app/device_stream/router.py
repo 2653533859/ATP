@@ -104,6 +104,169 @@ def reconnect_scrcpy(serial: str, _=Depends(require_engineer)):
     return {"status": "ok", "serial": serial}
 
 
+async def _resolve_rolling_target(
+    db: AsyncSession,
+    serial: str,
+    device_id: Optional[int],
+) -> tuple[Device | None, str]:
+    from app.services.device_resolution import DeviceResolutionError, resolve_device_async
+
+    is_remote = _use_remote_worker_stream()
+    target_serial = serial
+    device: Device | None = None
+    if hasattr(db, "execute") or device_id is not None:
+        try:
+            device = await resolve_device_async(
+                db,
+                device_id=device_id,
+                serial=serial,
+                require_claimed=bool(is_remote and settings.ANDROID_MULTI_NODE_ENABLED),
+            )
+            target_serial = str(device.serial)
+        except DeviceResolutionError as exc:
+            status_code = 409 if exc.code in {"device_unclaimed", "device_serial_ambiguous"} else 404
+            if (
+                is_remote
+                or device_id is not None
+                or exc.code in {"device_serial_ambiguous", "device_identity_mismatch"}
+            ):
+                raise HTTPException(status_code=status_code, detail=f"{exc.code}: {exc.message}") from exc
+    return device, target_serial
+
+
+async def _dispatch_rolling_remote(
+    device: Device | None,
+    operation: str,
+    params: dict[str, Any] | None = None,
+    *,
+    timeout_seconds: float = 15.0,
+) -> dict[str, Any]:
+    if device is None:
+        raise HTTPException(status_code=404, detail="device_not_found: 未找到可路由的设备记录")
+    from app.api.v1.device_mirror import _dispatch_for_device
+
+    payload = dict(params or {})
+    if not settings.ANDROID_MULTI_NODE_ENABLED:
+        try:
+            worker_id, generation = await _resolve_remote_worker_target(device)
+        except ScrcpyRelayError as exc:
+            raise _http_exception_from_relay_error(exc) from exc
+        payload["expected_worker_id"] = worker_id
+        if generation is not None:
+            payload["expected_generation"] = generation
+    return await _dispatch_for_device(
+        device,
+        operation,
+        payload or None,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+@rest_router.post("/devices/{serial}/rolling-recorder/start")
+async def start_rolling_recorder(
+    serial: str,
+    pre_roll_sec: float = Query(default=20.0, ge=2.0, le=60.0),
+    device_id: Optional[int] = Query(default=None, ge=1),
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_engineer),
+):
+    """启动或重置设备 Scrcpy H.264 前向滚存缓冲区（支持本地与 Worker 中继模式）。"""
+    from app.services.scrcpy_ring_recorder import rolling_scrcpy_recorder
+
+    device, target_serial = await _resolve_rolling_target(db, serial, device_id)
+    if device is not None and getattr(device, "status", None) == DeviceStatus.offline:
+        raise HTTPException(status_code=400, detail="设备离线")
+
+    if _use_remote_worker_stream():
+        res = await _dispatch_rolling_remote(device, "rolling_start", {"pre_roll_sec": pre_roll_sec})
+        return {
+            "status": "recording",
+            "serial": target_serial,
+            "pre_roll_sec": res.get("pre_roll_sec", pre_roll_sec),
+        }
+
+    seed_packets = scrcpy_manager.get_init_packets(target_serial)
+    rolling_scrcpy_recorder.start(target_serial, pre_roll_sec=pre_roll_sec, seed_packets=seed_packets)
+    try:
+        scrcpy_manager.ensure_device_stream(target_serial)
+    except Exception as exc:
+        logger.debug("Rolling recorder started before scrcpy stream ready for %s: %s", target_serial, exc)
+    return {"status": "recording", "serial": target_serial, "pre_roll_sec": pre_roll_sec}
+
+
+@rest_router.post("/devices/{serial}/rolling-recorder/capture")
+async def capture_rolling_snapshot(
+    serial: str,
+    device_id: Optional[int] = Query(default=None, ge=1),
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_engineer),
+):
+    """导出最近 N 秒崩溃前环形滚存录像片段并托管至对象存储。"""
+    from pathlib import Path
+    from uuid import uuid4
+    from app.core.minio_client import upload_file
+    from app.services.scrcpy_ring_recorder import rolling_scrcpy_recorder
+
+    device, target_serial = await _resolve_rolling_target(db, serial, device_id)
+
+    if _use_remote_worker_stream():
+        res = await _dispatch_rolling_remote(device, "rolling_capture", timeout_seconds=35.0)
+        return {
+            "status": "captured",
+            "filename": res.get("filename", ""),
+            "media_type": res.get("media_type", "video/mp4"),
+            "format": res.get("format", "mp4"),
+            "duration_sec": res.get("duration_sec", 0.0),
+            "packet_count": res.get("packet_count", 0),
+            "byte_count": res.get("byte_count", 0),
+            "object_name": res.get("object_name", ""),
+            "media_url": res.get("media_url", ""),
+        }
+
+    snap = await asyncio.to_thread(rolling_scrcpy_recorder.export_snapshot, target_serial)
+    if snap.status != "captured" or not snap.file_path:
+        raise HTTPException(status_code=404, detail=snap.error or "无可用滚存录像")
+
+    local_path = Path(snap.file_path)
+    dev_key = int(getattr(device, "id", None) or device_id or 0)
+    obj_name = f"rolling-videos/devices/{dev_key}/{uuid4().hex[:8]}_{snap.filename}"
+    try:
+        await asyncio.to_thread(upload_file, obj_name, local_path, snap.media_type)
+    finally:
+        local_path.unlink(missing_ok=True)
+    return {
+        "status": "captured",
+        "filename": snap.filename,
+        "media_type": snap.media_type,
+        "format": snap.format,
+        "duration_sec": snap.duration_sec,
+        "packet_count": snap.packet_count,
+        "byte_count": snap.byte_count,
+        "object_name": obj_name,
+        "media_url": f"/api/v1/storage/media/{obj_name}",
+    }
+
+
+@rest_router.post("/devices/{serial}/rolling-recorder/stop")
+async def stop_rolling_recorder(
+    serial: str,
+    device_id: Optional[int] = Query(default=None, ge=1),
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_engineer),
+):
+    """停止设备滚存录像并释放内存缓冲。"""
+    from app.services.scrcpy_ring_recorder import rolling_scrcpy_recorder
+
+    device, target_serial = await _resolve_rolling_target(db, serial, device_id)
+
+    if _use_remote_worker_stream():
+        await _dispatch_rolling_remote(device, "rolling_stop")
+        return {"status": "stopped", "serial": target_serial}
+
+    rolling_scrcpy_recorder.stop(target_serial)
+    return {"status": "stopped", "serial": target_serial}
+
+
 def _use_remote_worker_stream() -> bool:
     if settings.ATP_LOCAL_MODE:
         return False

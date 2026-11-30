@@ -601,3 +601,50 @@ def test_preview_storage_cleanup_unions_retention_and_size_eviction(monkeypatch)
     }
     assert result.expired_object_count == 1
     assert result.size_evicted_count == 3  # 包含 expired 也参与了 size eviction
+
+
+def test_scoped_storage_cleanup_does_not_flag_or_repair_other_prefixes(monkeypatch):
+    monkeypatch.setattr(
+        storage_cleanup.minio_client,
+        "list_objects",
+        lambda prefix: {
+            "compat-visual/": [],
+        }.get(prefix, []),
+    )
+
+    valid_step = types.SimpleNamespace(screenshot_url="screenshots/runs/1/valid.png")
+    orphan_compat = types.SimpleNamespace(screenshot_object="compat-visual/runs/1/orphan.png", diff_object=None)
+
+    def _responses():
+        # Order: Apk, StepResult, TestCase, TestSuite, PerfTest, PerfRun, MobileIncident, MobileRunArtifact, TestRun, CompatPageResult
+        return [
+            [],
+            [(1, "screenshots/runs/1/valid.png")],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [(9, "compat-visual/runs/1/orphan.png", None)],
+        ]
+
+    get_map = {("StepResult", 1): valid_step, ("CompatPageResult", 9): orphan_compat}
+    preview = storage_cleanup.preview_storage_cleanup(
+        _FakeSession(responses=_responses(), get_map=get_map),
+        prefixes=["compat-visual/"],
+    )
+    orphan_objs = {ref.object_name for ref in preview.orphan_references}
+    assert "compat-visual/runs/1/orphan.png" in orphan_objs
+    assert "screenshots/runs/1/valid.png" not in orphan_objs
+
+    executed = storage_cleanup.execute_storage_cleanup(
+        _FakeSession(responses=_responses(), get_map=get_map),
+        object_names=[],
+        prefixes=["compat-visual/"],
+        repair_orphan_references=True,
+    )
+    assert executed.repaired_reference_count == 1
+    assert valid_step.screenshot_url == "screenshots/runs/1/valid.png"
+    assert orphan_compat.screenshot_object is None

@@ -188,6 +188,8 @@ _MEDIA_ALLOWED_PREFIXES = (
     "android-special/",
     "android-artifacts/",
     "ios-artifacts/",
+    "compat-visual/",
+    "rolling-videos/",
     "web-files/runs/",
     "runs/",
     "performance/",
@@ -209,6 +211,7 @@ _MEDIA_SPECIAL_RUN_PATTERNS = (
     re.compile(r"^runs/(\d+)/incidents/"),
 )
 _MEDIA_PERF_RUN_RE = re.compile(r"^performance/runs/(\d+)/")
+_MEDIA_COMPAT_RUN_RE = re.compile(r"^compat-visual/runs/(\d+)/")
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]")
 
 
@@ -246,9 +249,19 @@ async def _ensure_media_access(db: AsyncSession, current_user: User, clean_obj: 
             run_id = int(m.group(1))
             stmt = select(PerformanceRun.project_id).where(PerformanceRun.id == run_id)
             project_id = (await db.execute(stmt)).scalar_one_or_none()
+    if project_id is None:
+        if m := _MEDIA_COMPAT_RUN_RE.match(clean_obj):
+            from app.models.compat_page_set import CompatVisualRun
+
+            run_id = int(m.group(1))
+            stmt = select(CompatVisualRun.project_id).where(CompatVisualRun.id == run_id)
+            project_id = (await db.execute(stmt)).scalar_one_or_none()
 
     if project_id is not None:
         await assert_project_access(db, current_user, project_id, ProjectRole.viewer)
+    elif clean_obj.startswith("rolling-videos/"):
+        if getattr(current_user, "role", None) not in (UserRole.admin, UserRole.engineer):
+            raise HTTPException(status_code=403, detail="无权访问该存储对象")
     elif getattr(current_user, "role", None) != UserRole.admin:
         raise HTTPException(status_code=403, detail="无权访问该存储对象")
 

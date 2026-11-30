@@ -45,6 +45,13 @@ from app.schemas.device import DeviceSwipeIn, DeviceTapIn
 from app.api.v1 import device_mirror
 
 
+@pytest.fixture(autouse=True)
+def _force_local_device_mirror_mode(monkeypatch):
+    """避免仓库 .env 中的 ANDROID_MULTI_NODE_ENABLED=true 污染轻量路由单元测试。"""
+    monkeypatch.setattr(device_mirror.settings, "ANDROID_MULTI_NODE_ENABLED", False)
+    monkeypatch.setattr(device_mirror.settings, "ADB_SCAN_MODE", "local")
+
+
 class _FakeDB:
     """最小 AsyncSession 替身，仅实现 device_mirror 用到的 get/scalar/execute。"""
 
@@ -769,3 +776,263 @@ def test_ui_anchors_endpoint_supports_local_and_worker_modes(monkeypatch):
     )
     assert worker_result == {"anchors": anchors, "diagnostic": {"status": "found", "code": None}}
     assert calls == [("ui_anchors", "WIN-DEV", None)]
+
+
+def test_unstable_locator_text_filtered_and_fallback_bounds_returned(monkeypatch):
+    xml = (
+        '<hierarchy rotation="0">'
+        '<node class="android.widget.FrameLayout" bounds="[0,0][1080,1920]">'
+        '<node class="android.widget.TextView" text="[00:12, 03:45]" bounds="[20,30][200,80]" />'
+        '<node class="android.widget.ImageView" bounds="[300,400][360,460]" />'
+        "</node>"
+        "</hierarchy>"
+    )
+    assert device_mirror._parse_ui_target(xml, 50, 50) is None
+    assert device_mirror._parse_ui_target_fallback_bounds(xml, 330, 430) == {
+        "left": 300,
+        "top": 400,
+        "right": 360,
+        "bottom": 460,
+    }
+
+    monkeypatch.setattr(device_mirror.settings, "ADB_SCAN_MODE", "local")
+    monkeypatch.setattr(device_mirror.settings, "ANDROID_MULTI_NODE_ENABLED", False)
+    monkeypatch.setattr(
+        device_mirror,
+        "_read_ui_hierarchy_xml",
+        lambda _serial, timeout=10: (xml, {"status": "found", "code": None}),
+    )
+    result = asyncio.run(
+        device_mirror.device_ui_target(
+            device_id=1,
+            x=330,
+            y=430,
+            include_fallback_bounds=True,
+            db=_FakeDB(_online_device("DEV-BOUNDS")),
+            _=None,
+        )
+    )
+    assert result["target"] is None
+    assert result["fallback_bounds"] == {"left": 300, "top": 400, "right": 360, "bottom": 460}
+
+
+def test_ui_hierarchy_and_transport_metrics_and_execute_step(monkeypatch):
+    from app.schemas.device import DeviceExecuteStepIn
+    from app.services.device_transport_metrics import device_transport_metrics
+
+    xml = (
+        '<hierarchy rotation="0">'
+        '<node class="android.widget.Button" text="确认" resource-id="com.demo:id/ok" '
+        'clickable="true" enabled="true" bounds="[100,200][300,280]" />'
+        "</hierarchy>"
+    )
+    device_transport_metrics.reset("DEV-M1")
+    monkeypatch.setattr(device_mirror.settings, "ADB_SCAN_MODE", "local")
+    monkeypatch.setattr(device_mirror.settings, "ANDROID_MULTI_NODE_ENABLED", False)
+    monkeypatch.setattr(
+        device_mirror,
+        "_read_ui_hierarchy_xml",
+        lambda _serial, timeout=10: (xml, {"status": "found", "code": None}),
+    )
+    db = _FakeDB(_online_device("DEV-M1"))
+    hierarchy_res = asyncio.run(device_mirror.device_ui_hierarchy(device_id=1, db=db, _=None))
+    assert len(hierarchy_res["nodes"]) == 1
+    assert hierarchy_res["nodes"][0]["text"] == "确认"
+
+    from app.worker.executors import android_lowcode_executor
+
+    monkeypatch.setattr(
+        android_lowcode_executor,
+        "_execute_step_sync",
+        lambda serial, action, params: {"success": True, "error": None, "data": {"serial": serial, "action": action}},
+    )
+    exec_res = asyncio.run(
+        device_mirror.device_execute_step(
+            device_id=1,
+            body=DeviceExecuteStepIn(action="click", params={"text": "确认"}),
+            db=db,
+            lease_token="test-lease-token",
+            _=None,
+        )
+    )
+    assert exec_res["success"] is True
+    assert exec_res["data"] == {"serial": "DEV-M1", "action": "click"}
+
+    snap = asyncio.run(device_mirror.device_transport_metrics_snapshot(device_id=1, db=db, _=None))
+    assert snap["serial"] == "DEV-M1"
+    assert snap["operations"]["hierarchy"]["count"] == 1
+    assert snap["operations"]["execute_step"]["count"] == 1
+
+    reset_res = asyncio.run(device_mirror.device_transport_metrics_reset(device_id=1, db=db, _=None))
+    assert reset_res == {"reset": True, "serial": "DEV-M1"}
+    snap_after = asyncio.run(device_mirror.device_transport_metrics_snapshot(device_id=1, db=db, _=None))
+    assert snap_after["operations"] == {}
+
+
+def test_execute_step_lease_timeout_and_worker_ui_target_bounds(monkeypatch):
+    from app.schemas.device import DeviceExecuteStepIn
+
+    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", False)
+    db_no_lease = _FakeDB(_online_device("DEV-L1"), lease_token=None)
+
+    with pytest.raises(HTTPException) as exc_lease:
+        asyncio.run(
+            device_mirror.device_execute_step(
+                device_id=1,
+                body=DeviceExecuteStepIn(action="click", params={"text": "OK"}),
+                db=db_no_lease,
+                lease_token=None,
+                _=None,
+            )
+        )
+    assert exc_lease.value.status_code == 409
+
+    # Readonly action `wait` bypasses lease check and validates timeout_seconds
+    from app.worker.executors import android_lowcode_executor
+
+    monkeypatch.setattr(
+        android_lowcode_executor,
+        "_execute_step_sync",
+        lambda serial, action, params: {"success": True, "error": None, "data": {"ms": params.get("ms")}},
+    )
+    ok_wait = asyncio.run(
+        device_mirror.device_execute_step(
+            device_id=1,
+            body=DeviceExecuteStepIn(action="wait", params={"ms": 50}),
+            db=db_no_lease,
+            lease_token=None,
+            _=None,
+        )
+    )
+    assert ok_wait["success"] is True
+
+    with pytest.raises(HTTPException) as exc_bad_timeout:
+        asyncio.run(
+            device_mirror.device_execute_step(
+                device_id=1,
+                body=DeviceExecuteStepIn(action="wait", params={"timeout": "invalid"}),
+                db=db_no_lease,
+                lease_token=None,
+                _=None,
+            )
+        )
+    assert exc_bad_timeout.value.status_code == 422
+
+    # Worker ui_target propagates include_fallback_bounds and returns fallback_bounds
+    captured_calls = []
+
+    async def fake_dispatch(device, operation, params=None, **_kwargs):
+        captured_calls.append((operation, params))
+        return {
+            "ok": True,
+            "target": None,
+            "diagnostic": {"status": "not_found", "code": "target_not_found"},
+            "fallback_bounds": {"left": 10, "top": 20, "right": 30, "bottom": 40},
+        }
+
+    monkeypatch.setattr(device_mirror.settings, "ADB_SCAN_MODE", "worker")
+    monkeypatch.setattr(device_mirror, "_dispatch_for_device", fake_dispatch)
+    res_worker = asyncio.run(
+        device_mirror.device_ui_target(
+            device_id=1,
+            x=15,
+            y=25,
+            include_fallback_bounds=True,
+            db=_FakeDB(_online_device("WIN-BOUNDS")),
+            _=None,
+        )
+    )
+    assert captured_calls == [("ui_target", {"x": 15, "y": 25, "include_fallback_bounds": True})]
+    assert res_worker["fallback_bounds"] == {"left": 10, "top": 20, "right": 30, "bottom": 40}
+
+
+def test_mirror_params_bound_local_timeout_worker_id_compat_and_rolling_router(monkeypatch):
+    from pydantic import ValidationError
+    from app.device_stream import router as stream_router
+    from app.schemas.device import DeviceExecuteStepIn
+    from app.worker.executors import android_lowcode_executor
+
+    # 1. DeviceExecuteStepIn rejects >64 KB params payload
+    with pytest.raises(ValidationError):
+        DeviceExecuteStepIn(action="wait", params={"blob": "x" * 70_000})
+
+    # 2. Local device_execute_step enforces asyncio.wait_for timeout -> HTTP 504
+    def slow_sync(_serial, _action, _params):
+        import time as _t
+
+        _t.sleep(0.4)
+        return {"success": True}
+
+    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", True)
+    monkeypatch.setattr(android_lowcode_executor, "_execute_step_sync", slow_sync)
+
+    orig_wait_for = device_mirror.asyncio.wait_for
+
+    async def fast_timeout(coro, timeout=None):
+        return await orig_wait_for(coro, timeout=0.05)
+
+    monkeypatch.setattr(device_mirror.asyncio, "wait_for", fast_timeout)
+    with pytest.raises(HTTPException) as exc_504:
+        asyncio.run(
+            device_mirror.device_execute_step(
+                device_id=1,
+                body=DeviceExecuteStepIn(action="wait", params={"ms": 50}, timeout_seconds=1.0),
+                db=_FakeDB(_online_device("DEV-TIMEOUT")),
+                lease_token="tok",
+                _=None,
+            )
+        )
+    assert exc_504.value.status_code == 504
+
+    # 3. _dispatch_for_device supports legacy 3-arg stub & always propagates device_id under ADB_SCAN_MODE=worker
+    seen_dispatch = []
+
+    async def legacy_three_arg(op, serial, params=None):
+        seen_dispatch.append((op, serial, params))
+        return {"ok": True}
+
+    monkeypatch.setattr(device_mirror, "_dispatch_worker_operation", legacy_three_arg)
+    monkeypatch.setattr(device_mirror.settings, "ANDROID_MULTI_NODE_ENABLED", True)
+    dev_obj = types.SimpleNamespace(id=12, serial="DEV-12", worker_id="w-1", status=DeviceStatus.online)
+    asyncio.run(device_mirror._dispatch_for_device(dev_obj, "screenshot", None))
+    assert seen_dispatch[-1] == ("screenshot", "DEV-12", {"device_id": 12})
+
+    monkeypatch.setattr(device_mirror.settings, "ANDROID_MULTI_NODE_ENABLED", False)
+    asyncio.run(device_mirror._dispatch_for_device(dev_obj, "rolling_capture", {}))
+    assert seen_dispatch[-1] == ("rolling_capture", "DEV-12", {"device_id": 12})
+
+    # 4. rolling_start rejects offline device & capture uses 35s timeout + expected_worker_id under worker mode
+    monkeypatch.setattr(stream_router.settings, "ATP_LOCAL_MODE", False)
+    monkeypatch.setattr(stream_router.settings, "ANDROID_MULTI_NODE_ENABLED", False)
+    monkeypatch.setattr(stream_router.settings, "ADB_SCAN_MODE", "worker")
+    offline_dev = types.SimpleNamespace(id=9, serial="DEV-OFF", status=DeviceStatus.offline, worker_id="w-off")
+    with pytest.raises(HTTPException) as exc_off:
+        asyncio.run(
+            stream_router.start_rolling_recorder(
+                "DEV-OFF", device_id=9, db=_FakeDB(offline_dev, rows=[offline_dev]), _=None
+            )
+        )
+    assert exc_off.value.status_code == 400
+
+    rolling_calls = []
+
+    async def fake_resolve_worker(_dev):
+        return ("w-online", 3)
+
+    async def fake_rolling_dispatch(_dev, op, params=None, **kw):
+        rolling_calls.append((op, params, kw.get("timeout_seconds")))
+        return {
+            "filename": "a.mp4",
+            "media_type": "video/mp4",
+            "format": "mp4",
+            "object_name": "rolling-videos/devices/12/a.mp4",
+            "media_url": "/api/v1/storage/media/rolling-videos/devices/12/a.mp4",
+        }
+
+    monkeypatch.setattr(stream_router, "_resolve_remote_worker_target", fake_resolve_worker)
+    monkeypatch.setattr(device_mirror, "_dispatch_for_device", fake_rolling_dispatch)
+    cap = asyncio.run(
+        stream_router.capture_rolling_snapshot("DEV-12", device_id=12, db=_FakeDB(dev_obj, rows=[dev_obj]), _=None)
+    )
+    assert cap["status"] == "captured"
+    assert rolling_calls[-1] == ("rolling_capture", {"expected_worker_id": "w-online", "expected_generation": 3}, 35.0)

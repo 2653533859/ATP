@@ -81,6 +81,13 @@ export const QUICK_SEARCH_ITEMS: readonly QuickSearchItem[] = [
     keywords: ['app', 'android', 'ios', 'mobile', 'adb', 'apk', 'device', '设备', '专项', 'APP'],
   },
   {
+    path: '/mobile-special/compat-page-sets',
+    titleKey: 'compat_page_sets.title',
+    groupKey: 'menu.groups.test_capabilities',
+    parentKey: 'menu.capabilities.app',
+    keywords: ['compat', 'visual', 'compatibility', 'page set', '兼容', '视觉兼容', '页面集', '多机对比'],
+  },
+  {
     path: '/ui-workbench',
     titleKey: 'menu.capabilities.ui',
     groupKey: 'menu.groups.test_capabilities',

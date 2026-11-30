@@ -17,6 +17,9 @@ const {
   recordingRecordCreate,
   recordingRecordUpdate,
   versionList,
+  generateAndroidSteps,
+  autofillIos,
+  exportAutojs,
 } = vi.hoisted(() => ({
   caseCreate: vi.fn(),
   caseGet: vi.fn(),
@@ -29,6 +32,9 @@ const {
   recordingRecordCreate: vi.fn(),
   recordingRecordUpdate: vi.fn(),
   versionList: vi.fn(),
+  generateAndroidSteps: vi.fn(),
+  autofillIos: vi.fn(),
+  exportAutojs: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -47,12 +53,15 @@ vi.mock('ant-design-vue', () => ({
 
 vi.mock('@/api', () => ({
   apkApi: { list: apkList },
+  aiCaseGenerationApi: { generateAndroidSteps },
   caseApi: {
     create: caseCreate,
     get: caseGet,
     update: caseUpdate,
     precheck: casePrecheck,
     precheckAndroidDraft: casePrecheckDraft,
+    autofillIos,
+    exportAutojs,
   },
   deviceApi: { list: deviceList },
   datasetApi: { list: datasetList, listVersions: versionList },
@@ -200,6 +209,7 @@ function mountDrawer(editCase: { id: number } | null = null, initialSteps: Array
         ADivider: passthrough('ADivider'),
         AInput: passthrough('AInput'),
         AInputNumber: passthrough('AInputNumber'),
+        AInputSearch: passthrough('AInputSearch'),
         AList: passthrough('AList'),
         AListItem: passthrough('AListItem'),
         AListItemMeta: passthrough('AListItemMeta'),
@@ -525,5 +535,122 @@ describe('AndroidCaseDrawer low-code flow', () => {
     expect(caseCreate).toHaveBeenCalled()
     expect(recordingRecordUpdate).not.toHaveBeenCalled()
     wrapper2.unmount()
+  })
+
+  it('calls generateAndroidSteps and appends lowcode steps when AI generation is confirmed', async () => {
+    generateAndroidSteps.mockResolvedValueOnce({
+      project_id: 11,
+      source: 'heuristic',
+      warnings: [],
+      steps: [
+        { action: 'start_app', name: '启动应用', params: { package: 'com.demo.app' } },
+        { action: 'click', name: '点击登录', params: { text: '登录' } },
+      ],
+    })
+    const wrapper = mountDrawer(null)
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      aiStepsPrompt: string
+      handleGenerateAiSteps: () => Promise<void>
+      lowcodeSteps: Array<{ action: string; name: string }>
+    }
+    vm.aiStepsPrompt = '启动应用并点击登录'
+    await vm.handleGenerateAiSteps()
+    await flushPromises()
+
+    expect(generateAndroidSteps).toHaveBeenCalledWith(
+      expect.objectContaining({ project_id: 11, prompt: '启动应用并点击登录' }),
+    )
+    expect(vm.lowcodeSteps.map((s) => s.action)).toEqual(['start_app', 'click'])
+    wrapper.unmount()
+  })
+
+  it('previews ios autofill steps/warnings, creates ios case, and exports autojs bundle', async () => {
+    autofillIos.mockResolvedValueOnce({
+      source_case_id: 301,
+      summary: { total: 2, ready_count: 1, converted_count: 2, excluded_count: 0, blocker_count: 1 },
+      blockers: [{ step_index: 2, step_name: '长按', action: 'long_click', reason: '需调整' }],
+      warnings: ['步骤 1 使用坐标回退'],
+      ios_steps: [{ action: 'tap', name: '点按钮', params: { x: 10, y: 20 } }],
+    })
+    autofillIos.mockResolvedValueOnce({
+      source_case_id: 301,
+      summary: { total: 2, ready_count: 1, converted_count: 2, excluded_count: 0, blocker_count: 0 },
+      blockers: [],
+      warnings: [],
+      ios_steps: [],
+      created_case: { id: 902, case_code: 'IOS-902' },
+    })
+    exportAutojs.mockResolvedValueOnce(new Blob(['zip-bytes'], { type: 'application/zip' }))
+
+    const wrapper = mountDrawer(null)
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      localCaseId: number | null
+      iosBundleId: string
+      iosAutofillPreview: { warnings: string[]; ios_steps: Array<{ action: string }> } | null
+      loadIosAutofillPreview: () => Promise<void>
+      handleCreateIosCaseFromAutofill: () => Promise<void>
+      handleExportAutojs: () => Promise<void>
+    }
+    vm.localCaseId = 301
+    vm.iosBundleId = 'com.demo.ios'
+    await vm.loadIosAutofillPreview()
+    expect(vm.iosAutofillPreview?.warnings).toEqual(['步骤 1 使用坐标回退'])
+    expect(vm.iosAutofillPreview?.ios_steps).toHaveLength(1)
+
+    await vm.handleCreateIosCaseFromAutofill()
+    expect(autofillIos).toHaveBeenLastCalledWith(301, { ios_bundle_id: 'com.demo.ios', create_ios_case: true })
+
+    const createObj = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:zip')
+    const revokeObj = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    await vm.handleExportAutojs()
+    expect(exportAutojs).toHaveBeenCalledWith(301)
+    createObj.mockRestore()
+    revokeObj.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('preserves error_strategy/retry_count in AI steps and blocks empty iOS case creation', async () => {
+    generateAndroidSteps.mockResolvedValueOnce({
+      project_id: 11,
+      source: 'llm',
+      warnings: ['步骤 1 缺包名'],
+      steps: [
+        { action: 'click', name: '重试点击', params: { text: '确认' }, error_strategy: 'continue', retry_count: 2 },
+      ],
+    })
+    autofillIos.mockResolvedValueOnce({
+      source_case_id: 302,
+      summary: { total: 1, ready_count: 0, converted_count: 0, excluded_count: 1, blocker_count: 1 },
+      blockers: [{ step_index: 1, step_name: '仅安卓', action: 'grant_permission', reason: '不支持' }],
+      warnings: [],
+      ios_steps: [],
+    })
+
+    const wrapper = mountDrawer(null)
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      aiStepsPrompt: string
+      handleGenerateAiSteps: () => Promise<void>
+      lowcodeSteps: Array<Record<string, unknown>>
+      localCaseId: number | null
+      loadIosAutofillPreview: () => Promise<void>
+      handleCreateIosCaseFromAutofill: () => Promise<void>
+    }
+    vm.aiStepsPrompt = '点确认'
+    await vm.handleGenerateAiSteps()
+    expect(vm.lowcodeSteps[0]).toEqual(
+      expect.objectContaining({ error_strategy: 'continue', retry_count: 2 }),
+    )
+
+    vm.localCaseId = 302
+    await vm.loadIosAutofillPreview()
+    autofillIos.mockClear()
+    await vm.handleCreateIosCaseFromAutofill()
+    expect(autofillIos).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })

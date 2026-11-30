@@ -81,9 +81,40 @@ class ReportCompareMetric(BaseModel):
     unit: str | None = None
 
 
+class ReportCompareStepSide(BaseModel):
+    id: int | None = None
+    step_index: int
+    step_name: str
+    status: str
+    duration_ms: int | None = None
+    error_message: str | None = None
+
+
+class ReportCompareStepRow(BaseModel):
+    step_order: int
+    step_name: str
+    change: str  # regressed | fixed | still_failing | status_changed | unchanged | added | removed
+    name_changed: bool = False
+    duration_delta_ms: int | None = None
+    base: ReportCompareStepSide | None = None
+    current: ReportCompareStepSide | None = None
+
+
+class ReportCompareStepSummary(BaseModel):
+    regressed: int = 0
+    fixed: int = 0
+    still_failing: int = 0
+    status_changed: int = 0
+    unchanged: int = 0
+    added: int = 0
+    removed: int = 0
+
+
 class ReportCompareOut(BaseModel):
     project_id: int
     baseline: ReportRunSnapshot
     current: ReportRunSnapshot
     metrics: list[ReportCompareMetric] = Field(default_factory=list)
     has_regression: bool
+    step_summary: ReportCompareStepSummary = Field(default_factory=ReportCompareStepSummary)
+    step_diffs: list[ReportCompareStepRow] = Field(default_factory=list)

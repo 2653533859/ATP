@@ -11,6 +11,10 @@ const {
   tap,
   uiTarget,
   uiAnchors,
+  uiHierarchy,
+  cropVisualTemplate,
+  matchImagePreview,
+  executeStep,
   messageWarning,
   messageSuccess,
 } = vi.hoisted(() => ({
@@ -20,6 +24,10 @@ const {
   tap: vi.fn(),
   uiTarget: vi.fn(),
   uiAnchors: vi.fn(),
+  uiHierarchy: vi.fn(),
+  cropVisualTemplate: vi.fn(),
+  matchImagePreview: vi.fn(),
+  executeStep: vi.fn(),
   messageWarning: vi.fn(),
   messageSuccess: vi.fn(),
 }))
@@ -31,7 +39,18 @@ vi.mock('ant-design-vue', () => ({
   message: { warning: messageWarning, success: messageSuccess, error: vi.fn() },
 }))
 vi.mock('@/api', () => ({
-  deviceApi: { packages, refreshPackages, screenshot, tap, uiTarget, uiAnchors },
+  deviceApi: {
+    packages,
+    refreshPackages,
+    screenshot,
+    tap,
+    uiTarget,
+    uiAnchors,
+    uiHierarchy,
+    cropVisualTemplate,
+    matchImagePreview,
+    executeStep,
+  },
 }))
 
 const draggableStub = defineComponent({
@@ -125,6 +144,7 @@ const globalStubs = {
   ASelectOption: passthrough('ASelectOption'),
   ASpace: passthrough('ASpace'),
   ASpin: passthrough('ASpin'),
+  ASwitch: passthrough('ASwitch'),
   ATag: passthrough('ATag'),
 }
 
@@ -246,6 +266,11 @@ describe('AndroidStepEditor package suggestions', () => {
       }
       await screenVm.refreshScreenshot()
       await flushPromises()
+      const initVm = wrapper.vm as unknown as {
+        refreshScreenshot: () => Promise<void>
+      }
+      await initVm.refreshScreenshot()
+      await flushPromises()
 
       const img = wrapper.find('.screen-canvas img').element as HTMLImageElement
       Object.defineProperty(img, 'naturalWidth', { value: 1080 })
@@ -271,5 +296,155 @@ describe('AndroidStepEditor package suggestions', () => {
     }
 
     wrapper.unmount()
+  })
+
+  it('无语义属性时弹出快捷转图像点击并支持画布框选、OCR 与单步试跑', async () => {
+    screenshot.mockResolvedValue(new Blob(['img'], { type: 'image/png' }))
+    uiTarget.mockResolvedValue({
+      target: null,
+      fallback_bounds: { left: 100, top: 200, right: 160, bottom: 260 },
+    })
+    cropVisualTemplate.mockResolvedValue({
+      object_name: 'visual-templates/projects/9/tpl_abc.png',
+      template_sha256: 'a'.repeat(64),
+      source_size: [1080, 1920],
+      tap_anchor: [0.5, 0.5],
+      quality_ok: true,
+    })
+    executeStep.mockResolvedValue({
+      success: true,
+      duration_ms: 88,
+      data: { extracted_text: '12345' },
+    })
+    tap.mockResolvedValue({ success: true })
+
+    const originalCreateObjectUrl = URL.createObjectURL
+    URL.createObjectURL = vi.fn(() => 'blob:mock-screen')
+    try {
+      const wrapper = mount(AndroidStepEditor, {
+        props: {
+          modelValue: [{ action: 'extract_by_ocr', name: '读取验证码', params: { region: '', extract_rule: 'digits', save_as: 'CODE' } }],
+          deviceId: 5,
+          projectId: 9,
+          leaseToken: 'lease-5',
+        },
+        global: { stubs: globalStubs },
+      })
+      await flushPromises()
+      const initVm = wrapper.vm as unknown as {
+        refreshScreenshot: () => Promise<void>
+      }
+      await initVm.refreshScreenshot()
+      await flushPromises()
+
+      const img = wrapper.find('.screen-canvas img').element as HTMLImageElement
+      Object.defineProperty(img, 'naturalWidth', { value: 1080 })
+      Object.defineProperty(img, 'naturalHeight', { value: 1920 })
+      img.getBoundingClientRect = () =>
+        ({ left: 0, top: 0, width: 540, height: 960, right: 540, bottom: 960 }) as DOMRect
+
+      // 1. 触发无语义点选 -> 出现快捷图像点击浮层 -> 确认裁切生成 click_image 步骤
+      const canvas = wrapper.find('.screen-canvas')
+      canvas.element.dispatchEvent(new MouseEvent('pointerdown', { clientX: 65, clientY: 115, bubbles: true }))
+      canvas.element.dispatchEvent(new MouseEvent('pointerup', { clientX: 65, clientY: 115, bubbles: true }))
+      await flushPromises()
+      expect(wrapper.find('.quick-image-prompt').exists()).toBe(true)
+
+      const vm = wrapper.vm as unknown as {
+        beginQuickImageCropFromPrompt: () => void
+        confirmInlineImageCrop: () => Promise<void>
+        runSingleStep: (step: Record<string, unknown>) => Promise<void>
+        steps: Array<Record<string, unknown>>
+      }
+      vm.beginQuickImageCropFromPrompt()
+      await vm.confirmInlineImageCrop()
+      await flushPromises()
+
+      expect(cropVisualTemplate).toHaveBeenCalledWith(expect.objectContaining({ project_id: 9 }))
+      expect(tap).toHaveBeenCalled()
+      const latest = wrapper.emitted('update:modelValue')!
+      const emittedSteps = latest[latest.length - 1][0] as Array<Record<string, unknown>>
+      const addedClickImage = emittedSteps[1]
+      expect(addedClickImage.action).toBe('click_image')
+
+      // 2. 单步试跑
+      await vm.runSingleStep(vm.steps[0])
+      expect(executeStep).toHaveBeenCalledWith(5, expect.objectContaining({ action: 'extract_by_ocr', project_id: 9 }), 'lease-5')
+
+      // 3. 图像试算命中：兼容后端仅返回 candidates[0].box / ncc（无顶层 bbox/score）
+      matchImagePreview.mockResolvedValueOnce({
+        status: 'matched',
+        reason: 'ok',
+        candidates: [{ box: [10, 20, 110, 120], ncc: 0.942 }],
+        point: [60, 70],
+      })
+      const vmWithPreview = wrapper.vm as unknown as {
+        previewImageMatchForStep: (step: Record<string, unknown>) => Promise<void>
+        matchPreviewResult: { bbox: number[]; point: number[] | null; score: number } | null
+      }
+      await vmWithPreview.previewImageMatchForStep({
+        _key: 99,
+        action: 'click_image',
+        name: '点图标',
+        params: { image_object_name: 'visual-templates/projects/9/tpl_abc.png' },
+      })
+      expect(vmWithPreview.matchPreviewResult).toEqual({
+        bbox: [10, 20, 110, 120],
+        point: [60, 70],
+        score: 0.942,
+      })
+
+      // 4. execute_on / platform_overrides 透传保留，quality_ok=false 拦截，删步/改动作清理预览与试跑状态
+      await wrapper.setProps({
+        modelValue: [
+          {
+            action: 'click',
+            name: '跨端点击',
+            params: { text: 'OK' },
+            execute_on: ['android'],
+            platform_overrides: { android: { text: 'OK' } },
+          },
+        ],
+      })
+      await flushPromises()
+      const vmActions = wrapper.vm as unknown as {
+        steps: Array<Record<string, unknown>>
+        onActionChange: (s: Record<string, unknown>) => void
+        removeStep: (idx: number) => void
+        matchPreviewResult: unknown
+        stepTrialResults: Record<number, unknown>
+      }
+      const stepObj = vmActions.steps[0]
+      const keyNum = stepObj._key as number
+      vmActions.matchPreviewResult = { bbox: [1, 2, 3, 4], point: [2, 3], score: 0.9 }
+      vmActions.stepTrialResults = { [keyNum]: { success: true, label: 'ok' } }
+      vmActions.onActionChange(stepObj)
+      const afterChange = wrapper.emitted('update:modelValue')!.slice(-1)[0][0] as Array<Record<string, unknown>>
+      expect(afterChange[0].execute_on).toEqual(['android'])
+      expect(afterChange[0].platform_overrides).toEqual({ android: { text: 'OK' } })
+      expect(vmActions.matchPreviewResult).toBeNull()
+      expect(vmActions.stepTrialResults[keyNum]).toBeUndefined()
+
+      cropVisualTemplate.mockResolvedValueOnce({
+        object_name: 'visual-templates/projects/9/bad.png',
+        template_sha256: 'd'.repeat(64),
+        source_size: [1080, 1920],
+        tap_anchor: [0.5, 0.5],
+        quality_ok: false,
+      })
+      await wrapper.setProps({ modelValue: [{ action: 'click_image', name: '低质图', params: {} }] })
+      await flushPromises()
+      vm.beginQuickImageCropFromPrompt?.()
+      const boxSetter = wrapper.vm as unknown as { cropBox: { x1: number; y1: number; x2: number; y2: number } | null }
+      boxSetter.cropBox = { x1: 10, y1: 10, x2: 50, y2: 50 }
+      const callsBefore = cropVisualTemplate.mock.calls.length
+      await vm.confirmInlineImageCrop()
+      expect(cropVisualTemplate.mock.calls.length).toBe(callsBefore + 1)
+      expect(messageWarning).toHaveBeenCalledWith('case.android_editor.crop_quality_warn')
+
+      wrapper.unmount()
+    } finally {
+      URL.createObjectURL = originalCreateObjectUrl
+    }
   })
 })

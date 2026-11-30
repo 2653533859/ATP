@@ -15,4 +15,22 @@ describe('extractApiError', () => {
     expect(extractApiError(new Error('network error'), 'fallback')).toBe('network error')
     expect(extractApiError(null, 'fallback')).toBe('fallback')
   })
+
+  it('extracts message and issues list from structured backend detail objects', () => {
+    expect(
+      extractApiError(
+        {
+          response: {
+            data: {
+              detail: {
+                message: 'Auto.js 导出预检未通过',
+                issues: [{ message: '缺少视觉模板文件' }, { reason: '包名非法' }],
+              },
+            },
+          },
+        },
+        'fallback',
+      ),
+    ).toBe('Auto.js 导出预检未通过: 缺少视觉模板文件; 包名非法')
+  })
 })

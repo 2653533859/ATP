@@ -9,11 +9,13 @@ POST /api/v1/devices/{device_id}/swipe       实时滑动
 
 import asyncio
 import base64
+import inspect
 import io
 import logging
 import os
 import re
 import subprocess
+import time
 from typing import Any
 from defusedxml import ElementTree as ET
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query
@@ -29,7 +31,9 @@ from app.api.deps import get_current_user, require_engineer
 from app.services.adb_service import adb_subprocess_kwargs, sanitize_adb_input_text
 from app.services.device_leases import get_active_device_lease
 from app.services.device_packages import latest_snapshot, list_snapshots, save_snapshot, serialize_snapshot
+from app.services.device_transport_metrics import device_transport_metrics
 from app.schemas.device import (
+    DeviceExecuteStepIn,
     DeviceKeyEventIn,
     DevicePackageSnapshotOut,
     DevicePackagesOut,
@@ -44,6 +48,9 @@ router = APIRouter(tags=["设备镜像"])
 
 _BOUNDS_RE = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
 _ANCHOR_NOISE_RE = re.compile(r"^(?:\d{1,2}:\d{2}(?::\d{2})?|\d+(?:\.\d+)?%|\d+\+?|[\W_]+)$")
+_DYNAMIC_TIME_RANGE_RE = re.compile(
+    r"^(?:\[\s*)?\d{1,2}:\d{2}(?::\d{2})?\s*[,/\-]\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*\])?$"
+)
 _SYSTEM_ANCHOR_PACKAGES = {"com.android.systemui"}
 _PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$")
 _FOCUS_COMPONENT_RE = re.compile(
@@ -146,6 +153,14 @@ def _parse_bounds(value: str | None) -> tuple[int, int, int, int] | None:
     return left, top, right, bottom
 
 
+def _is_unstable_locator_text(value: str) -> bool:
+    """动态文案（进度条/时间区间/百分比）不适合作为录制定位 text/content-desc。"""
+    stripped = " ".join((value or "").split())
+    if not stripped:
+        return False
+    return bool(_DYNAMIC_TIME_RANGE_RE.fullmatch(stripped) or _ANCHOR_NOISE_RE.fullmatch(stripped))
+
+
 def _parse_ui_target(output: str, x: int, y: int) -> dict[str, object] | None:
     """返回点击点命中的最佳可定位节点，无法解析时返回 None。"""
     hierarchy_xml = _extract_hierarchy_xml(output)
@@ -168,9 +183,11 @@ def _parse_ui_target(output: str, x: int, y: int) -> dict[str, object] | None:
         if node.attrib.get("visible-to-user") == "false":
             continue
 
-        text = node.attrib.get("text", "").strip()
+        raw_text = node.attrib.get("text", "").strip()
+        text = "" if _is_unstable_locator_text(raw_text) else raw_text
         resource_id = node.attrib.get("resource-id", "").strip()
-        content_desc = node.attrib.get("content-desc", "").strip()
+        raw_desc = node.attrib.get("content-desc", "").strip()
+        content_desc = "" if _is_unstable_locator_text(raw_desc) else raw_desc
         clickable = node.attrib.get("clickable") == "true"
         enabled = node.attrib.get("enabled", "true") != "false"
         meaningful = bool(text or resource_id or content_desc)
@@ -195,6 +212,73 @@ def _parse_ui_target(output: str, x: int, y: int) -> dict[str, object] | None:
     if not any(target.get(key) for key in ("text", "resourceId", "contentDesc")):
         return None
     return target
+
+
+def _parse_ui_target_fallback_bounds(output: str, x: int, y: int) -> dict[str, int] | None:
+    """无语义定位属性时，返回命中坐标的最小非全屏控件边界，供快捷图像框选预扩。"""
+    hierarchy_xml = _extract_hierarchy_xml(output)
+    if not hierarchy_xml:
+        return None
+    try:
+        root = ET.fromstring(hierarchy_xml)
+    except ET.ParseError:
+        return None
+
+    best: tuple[int, dict[str, int]] | None = None
+    for node in root.iter("node"):
+        if node.attrib.get("visible-to-user") == "false":
+            continue
+        bounds = _parse_bounds(node.attrib.get("bounds"))
+        if not bounds:
+            continue
+        left, top, right, bottom = bounds
+        if not (left <= x <= right and top <= y <= bottom):
+            continue
+        area = (right - left) * (bottom - top)
+        if area <= 0:
+            continue
+        if best is None or area < best[0]:
+            best = (area, {"left": left, "top": top, "right": right, "bottom": bottom})
+    return best[1] if best is not None else None
+
+
+def _parse_ui_hierarchy_nodes(output: str, *, limit: int = 500) -> list[dict[str, object]]:
+    """提取可用于画布控件悬浮高亮的精简节点列表（按面积从大到小，或供前景最深层匹配）。"""
+    hierarchy_xml = _extract_hierarchy_xml(output)
+    if not hierarchy_xml:
+        return []
+    try:
+        root = ET.fromstring(hierarchy_xml)
+    except ET.ParseError:
+        return []
+
+    nodes: list[dict[str, object]] = []
+    for node in root.iter("node"):
+        if node.attrib.get("visible-to-user") == "false":
+            continue
+        bounds = _parse_bounds(node.attrib.get("bounds"))
+        if not bounds:
+            continue
+        left, top, right, bottom = bounds
+        raw_text = node.attrib.get("text", "").strip()
+        raw_desc = node.attrib.get("content-desc", "").strip()
+        nodes.append(
+            {
+                "bounds": {"left": left, "top": top, "right": right, "bottom": bottom},
+                "area": (right - left) * (bottom - top),
+                "text": "" if _is_unstable_locator_text(raw_text) else raw_text,
+                "resourceId": node.attrib.get("resource-id", "").strip(),
+                "contentDesc": "" if _is_unstable_locator_text(raw_desc) else raw_desc,
+                "className": node.attrib.get("class", "").strip(),
+                "packageName": node.attrib.get("package", "").strip(),
+                "clickable": node.attrib.get("clickable") == "true",
+                "enabled": node.attrib.get("enabled", "true") != "false",
+                "isLeaf": len(node) == 0,
+            }
+        )
+        if len(nodes) >= limit:
+            break
+    return nodes
 
 
 def _is_noisy_anchor_text(text: str) -> bool:
@@ -374,6 +458,17 @@ def _adb_ui_target(serial: str, x: int, y: int, timeout: int = 10) -> dict[str, 
     return target
 
 
+def _adb_ui_hierarchy_diagnostic(
+    serial: str, timeout: int = 10
+) -> tuple[list[dict[str, object]], dict[str, str | None]]:
+    """读取并解析整屏可见控件层级列表，供前端悬浮高亮使用。"""
+    output, diagnostic = _read_ui_hierarchy_xml(serial, timeout=timeout)
+    if output is None:
+        return [], diagnostic
+    nodes = _parse_ui_hierarchy_nodes(output)
+    return nodes, _ui_target_diagnostic("found" if nodes else "not_found", None if nodes else "hierarchy_empty")
+
+
 def _use_android_worker() -> bool:
     return settings.ANDROID_MULTI_NODE_ENABLED or settings.ADB_SCAN_MODE.strip().lower() == "worker"
 
@@ -384,6 +479,7 @@ async def _dispatch_worker_operation(
     params: dict | None = None,
     *,
     worker_id: str | None = None,
+    timeout_seconds: float = 15.0,
 ) -> dict:
     """将设备操作派发到设备所属 Android Worker，并等待受控结果。"""
     from app.services.android_worker_registry import (
@@ -414,14 +510,15 @@ async def _dispatch_worker_operation(
     else:
         queue = settings.ANDROID_WORKER_QUEUE.strip() or "mobile_special"
 
+    wait_timeout = max(1.0, min(float(timeout_seconds), 60.0))
     try:
         async_result = run_android_device_operation.apply_async(
             args=[operation, serial, call_params],
             queue=queue,
             ignore_result=False,
-            expires=15,
+            expires=max(5, int(round(wait_timeout))),
         )
-        result = await asyncio.to_thread(async_result.get, timeout=15)
+        result = await asyncio.to_thread(async_result.get, timeout=wait_timeout)
     except Exception as exc:
         logger.warning("Android Worker operation failed: %s %s: %s", operation, serial, exc)
         if settings.ANDROID_MULTI_NODE_ENABLED:
@@ -446,17 +543,29 @@ async def _dispatch_for_device(
     params: dict | None = None,
     *,
     lease_token: str | None = None,
+    timeout_seconds: float = 15.0,
 ) -> dict:
     worker_id = getattr(device, "worker_id", None)
-    if settings.ANDROID_MULTI_NODE_ENABLED:
-        merged_params = dict(params or {})
-        dev_id = getattr(device, "id", None)
-        if dev_id is not None:
-            merged_params.setdefault("device_id", int(dev_id))
-        if lease_token:
-            merged_params.setdefault("lease_token", lease_token)
-        return await _dispatch_worker_operation(operation, device.serial, merged_params, worker_id=worker_id)
-    return await _dispatch_worker_operation(operation, device.serial, params)
+    sig_params = inspect.signature(_dispatch_worker_operation).parameters
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+    accepts_timeout = "timeout_seconds" in sig_params or has_var_kw
+    accepts_worker_id = "worker_id" in sig_params or has_var_kw
+    timeout_kw = {"timeout_seconds": timeout_seconds} if accepts_timeout else {}
+    worker_kw = {"worker_id": worker_id} if (accepts_worker_id and settings.ANDROID_MULTI_NODE_ENABLED) else {}
+    merged_params = dict(params or {})
+    dev_id = getattr(device, "id", None)
+    if dev_id is not None:
+        merged_params.setdefault("device_id", int(dev_id))
+    if settings.ANDROID_MULTI_NODE_ENABLED and lease_token:
+        merged_params.setdefault("lease_token", lease_token)
+    dispatch_params = None if (params is None and not merged_params) else merged_params
+    return await _dispatch_worker_operation(
+        operation,
+        device.serial,
+        dispatch_params,
+        **worker_kw,
+        **timeout_kw,
+    )
 
 
 async def _screenshot(serial: str, *, worker_id: str | None = None) -> bytes | None:
@@ -506,17 +615,30 @@ async def device_screenshot(
 ):
     """获取设备当前屏幕单帧截图；`max_width`/`fmt` 用于低带宽轮询（例如 JPEG 540 宽）。"""
     device = await _get_online_device(device_id, db)
+    started = time.monotonic()
 
     worker_id = getattr(device, "worker_id", None)
-    data = (
-        await _screenshot(device.serial, worker_id=worker_id)
-        if settings.ANDROID_MULTI_NODE_ENABLED
-        else await _screenshot(device.serial)
-    )
+    try:
+        data = (
+            await _screenshot(device.serial, worker_id=worker_id)
+            if settings.ANDROID_MULTI_NODE_ENABLED
+            else await _screenshot(device.serial)
+        )
+    except HTTPException:
+        device_transport_metrics.record(device.serial, "screenshot", time.monotonic() - started, success=False)
+        raise
     if not data:
+        device_transport_metrics.record(device.serial, "screenshot", time.monotonic() - started, success=False)
         raise HTTPException(status_code=503, detail="截图失败，请检查设备连接")
 
     encoded, media_type = await asyncio.to_thread(_encode_screenshot, data, max_width, fmt)
+    device_transport_metrics.record(
+        device.serial,
+        "screenshot",
+        time.monotonic() - started,
+        success=True,
+        byte_count=len(encoded),
+    )
     return Response(content=encoded, media_type=media_type)
 
 
@@ -531,10 +653,17 @@ async def device_tap(
     """在设备屏幕坐标执行实时点击。"""
     device = await _get_online_device(device_id, db)
     await _require_control_lease(db, device_id, lease_token)
+    started = time.monotonic()
     if _use_android_worker():
-        await _dispatch_for_device(device, "tap", {"x": body.x, "y": body.y}, lease_token=lease_token)
+        try:
+            await _dispatch_for_device(device, "tap", {"x": body.x, "y": body.y}, lease_token=lease_token)
+        except HTTPException:
+            device_transport_metrics.record(device.serial, "tap", time.monotonic() - started, success=False)
+            raise
+        device_transport_metrics.record(device.serial, "tap", time.monotonic() - started, success=True)
         return {"success": True}
     ok = await asyncio.to_thread(_adb_input, device.serial, "tap", str(body.x), str(body.y))
+    device_transport_metrics.record(device.serial, "tap", time.monotonic() - started, success=ok)
     if not ok:
         raise HTTPException(status_code=503, detail="点击失败，请检查设备连接")
     return {"success": True}
@@ -545,19 +674,57 @@ async def device_ui_target(
     device_id: int,
     x: int = Query(..., ge=0),
     y: int = Query(..., ge=0),
+    include_fallback_bounds: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
     _=Depends(get_current_user),
 ):
     """根据屏幕坐标返回 UIAutomator 中对应的可定位控件。"""
     device = await _get_online_device(device_id, db)
+    started = time.monotonic()
+    want_bounds = include_fallback_bounds is True
     if _use_android_worker():
-        result = await _dispatch_for_device(device, "ui_target", {"x": x, "y": y})
+        try:
+            ui_params: dict[str, Any] = {"x": x, "y": y}
+            if want_bounds:
+                ui_params["include_fallback_bounds"] = True
+            result = await _dispatch_for_device(
+                device,
+                "ui_target",
+                ui_params,
+            )
+        except HTTPException:
+            device_transport_metrics.record(device.serial, "ui_target", time.monotonic() - started, success=False)
+            raise
+        device_transport_metrics.record(
+            device.serial,
+            "ui_target",
+            time.monotonic() - started,
+            success=result.get("target") is not None,
+        )
         response: dict[str, object] = {"target": result.get("target")}
         if result.get("diagnostic") is not None:
             response["diagnostic"] = result["diagnostic"]
+        if want_bounds and result.get("fallback_bounds") is not None:
+            response["fallback_bounds"] = result["fallback_bounds"]
         return response
-    target, diagnostic = await asyncio.to_thread(_adb_ui_target_diagnostic, device.serial, x, y)
-    return {"target": target, "diagnostic": diagnostic}
+    if want_bounds:
+        output, diagnostic = await asyncio.to_thread(_read_ui_hierarchy_xml, device.serial)
+        target = _parse_ui_target(output, x, y) if output is not None else None
+        fallback_bounds = (
+            _parse_ui_target_fallback_bounds(output, x, y) if (output is not None and target is None) else None
+        )
+        if output is not None:
+            diagnostic = _ui_target_diagnostic(
+                "found" if target else "not_found", None if target else "target_not_found"
+            )
+    else:
+        target, diagnostic = await asyncio.to_thread(_adb_ui_target_diagnostic, device.serial, x, y)
+        fallback_bounds = None
+    device_transport_metrics.record(device.serial, "ui_target", time.monotonic() - started, success=target is not None)
+    payload: dict[str, object] = {"target": target, "diagnostic": diagnostic}
+    if want_bounds and fallback_bounds is not None:
+        payload["fallback_bounds"] = fallback_bounds
+    return payload
 
 
 @router.get("/devices/{device_id}/ui-anchors")
@@ -568,14 +735,86 @@ async def device_ui_anchors(
 ):
     """提取设备当前屏幕可用于自动断言的稳定控件锚点。"""
     device = await _get_online_device(device_id, db)
+    started = time.monotonic()
     if _use_android_worker():
-        result = await _dispatch_for_device(device, "ui_anchors")
+        try:
+            result = await _dispatch_for_device(device, "ui_anchors")
+        except HTTPException:
+            device_transport_metrics.record(device.serial, "ui_anchors", time.monotonic() - started, success=False)
+            raise
+        device_transport_metrics.record(
+            device.serial,
+            "ui_anchors",
+            time.monotonic() - started,
+            success=result.get("anchors") is not None,
+        )
         response: dict[str, object] = {"anchors": result.get("anchors")}
         if result.get("diagnostic") is not None:
             response["diagnostic"] = result["diagnostic"]
         return response
     anchors, diagnostic = await asyncio.to_thread(_adb_ui_anchors_diagnostic, device.serial)
+    device_transport_metrics.record(
+        device.serial, "ui_anchors", time.monotonic() - started, success=anchors is not None
+    )
     return {"anchors": anchors, "diagnostic": diagnostic}
+
+
+@router.get("/devices/{device_id}/ui-hierarchy")
+async def device_ui_hierarchy(
+    device_id: int,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(get_current_user),
+):
+    """提取设备当前屏可见 UI 控件树节点，用于画布悬浮高亮与交互提示。"""
+    device = await _get_online_device(device_id, db)
+    started = time.monotonic()
+    if _use_android_worker():
+        try:
+            result = await _dispatch_for_device(device, "ui_hierarchy")
+        except HTTPException:
+            device_transport_metrics.record(device.serial, "hierarchy", time.monotonic() - started, success=False)
+            raise
+        nodes = result.get("nodes") if isinstance(result.get("nodes"), list) else []
+        device_transport_metrics.record(
+            device.serial,
+            "hierarchy",
+            time.monotonic() - started,
+            success=bool(nodes),
+            byte_count=len(str(nodes)),
+        )
+        return {"nodes": nodes, "diagnostic": result.get("diagnostic")}
+    nodes, diagnostic = await asyncio.to_thread(_adb_ui_hierarchy_diagnostic, device.serial)
+    device_transport_metrics.record(
+        device.serial,
+        "hierarchy",
+        time.monotonic() - started,
+        success=bool(nodes),
+        byte_count=len(str(nodes)),
+    )
+    return {"nodes": nodes, "diagnostic": diagnostic}
+
+
+@router.get("/devices/{device_id}/transport-metrics")
+async def device_transport_metrics_snapshot(
+    device_id: int,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(get_current_user),
+):
+    """查看设备最近操作链路耗时、失败与吞吐字节诊断快照。"""
+    device = await _get_device_record(db, device_id)
+    return device_transport_metrics.snapshot(device.serial)
+
+
+@router.post("/devices/{device_id}/transport-metrics/reset")
+async def device_transport_metrics_reset(
+    device_id: int,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_engineer),
+):
+    """清空指定设备的链路统计滑窗样本。"""
+    device = await _get_device_record(db, device_id)
+    device_transport_metrics.reset(device.serial)
+    return {"reset": True, "serial": device.serial}
 
 
 async def _get_device_record(db: AsyncSession, device_id: int) -> Device:
@@ -743,14 +982,20 @@ async def device_swipe(
     """在设备屏幕坐标执行实时滑动。"""
     device = await _get_online_device(device_id, db)
     await _require_control_lease(db, device_id, lease_token)
+    started = time.monotonic()
     duration_ms = max(100, min(body.duration_ms, 5000))
     if _use_android_worker():
-        await _dispatch_for_device(
-            device,
-            "swipe",
-            {"x1": body.x1, "y1": body.y1, "x2": body.x2, "y2": body.y2, "duration_ms": duration_ms},
-            lease_token=lease_token,
-        )
+        try:
+            await _dispatch_for_device(
+                device,
+                "swipe",
+                {"x1": body.x1, "y1": body.y1, "x2": body.x2, "y2": body.y2, "duration_ms": duration_ms},
+                lease_token=lease_token,
+            )
+        except HTTPException:
+            device_transport_metrics.record(device.serial, "swipe", time.monotonic() - started, success=False)
+            raise
+        device_transport_metrics.record(device.serial, "swipe", time.monotonic() - started, success=True)
         return {"success": True}
     ok = await asyncio.to_thread(
         _adb_input,
@@ -762,6 +1007,7 @@ async def device_swipe(
         str(body.y2),
         str(duration_ms),
     )
+    device_transport_metrics.record(device.serial, "swipe", time.monotonic() - started, success=ok)
     if not ok:
         raise HTTPException(status_code=503, detail="滑动失败，请检查设备连接")
     return {"success": True}
@@ -778,11 +1024,18 @@ async def device_keyevent(
     """在设备屏幕上执行按键事件（如 Home, Back, Power 等）。"""
     device = await _get_online_device(device_id, db)
     await _require_control_lease(db, device_id, lease_token)
+    started = time.monotonic()
     keycode_str = str(body.keycode).strip()
     if _use_android_worker():
-        await _dispatch_for_device(device, "keyevent", {"keycode": keycode_str}, lease_token=lease_token)
+        try:
+            await _dispatch_for_device(device, "keyevent", {"keycode": keycode_str}, lease_token=lease_token)
+        except HTTPException:
+            device_transport_metrics.record(device.serial, "keyevent", time.monotonic() - started, success=False)
+            raise
+        device_transport_metrics.record(device.serial, "keyevent", time.monotonic() - started, success=True)
         return {"success": True, "keycode": keycode_str}
     ok = await asyncio.to_thread(_adb_input, device.serial, "keyevent", keycode_str)
+    device_transport_metrics.record(device.serial, "keyevent", time.monotonic() - started, success=ok)
     if not ok:
         raise HTTPException(status_code=503, detail="按键执行失败，请检查设备连接")
     return {"success": True, "keycode": keycode_str}
@@ -799,14 +1052,21 @@ async def device_text(
     """向设备当前激活输入框输入文本。"""
     device = await _get_online_device(device_id, db)
     await _require_control_lease(db, device_id, lease_token)
+    started = time.monotonic()
     # adb 会把参数拼成一行交给设备端 shell：必须转义元字符，否则 ; & $ ( 等会被当作命令执行
     safe_text = sanitize_adb_input_text(body.text)
     if not safe_text:
         raise HTTPException(status_code=422, detail="文本不包含可输入的字符")
     if _use_android_worker():
-        await _dispatch_for_device(device, "text", {"text": safe_text}, lease_token=lease_token)
+        try:
+            await _dispatch_for_device(device, "text", {"text": safe_text}, lease_token=lease_token)
+        except HTTPException:
+            device_transport_metrics.record(device.serial, "text", time.monotonic() - started, success=False)
+            raise
+        device_transport_metrics.record(device.serial, "text", time.monotonic() - started, success=True)
         return {"success": True}
     ok = await asyncio.to_thread(_adb_input, device.serial, "text", safe_text)
+    device_transport_metrics.record(device.serial, "text", time.monotonic() - started, success=ok)
     if not ok:
         raise HTTPException(status_code=503, detail="文本输入失败，请检查设备连接")
     return {"success": True}
@@ -862,3 +1122,173 @@ async def device_screen_stream(
         stream,
         media_type="multipart/x-mixed-replace; boundary=frame",
     )
+
+
+async def _execute_single_visual_image_step(
+    device: Device,
+    action: str,
+    params: dict[str, Any],
+    *,
+    project_id: int | None,
+    timeout_seconds: float,
+    lease_token: str | None = None,
+) -> dict[str, Any]:
+    from app.core.minio_client import read_bytes as _read_bytes
+    from app.services.strict_image_matcher import (
+        assert_image_strict,
+        locate_image_two_frame_stable,
+        validate_visual_template_object_name,
+    )
+    from app.services.visual_assertion import parse_image_template_bytes
+
+    obj_name = str(params.get("image_object_name") or params.get("image_path") or "").strip()
+    if obj_name and not obj_name.startswith("data:image/"):
+        if project_id is None:
+            raise HTTPException(status_code=422, detail="使用对象存储视觉模板时必须提供 project_id")
+        try:
+            safe_obj = validate_visual_template_object_name(obj_name, project_id)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        try:
+            tpl_bytes = await asyncio.to_thread(_read_bytes, safe_obj)
+        except Exception as exc:
+            return {"success": False, "error": f"加载图像模板失败: {exc}", "data": None}
+    else:
+        raw_tpl = params.get("template_base64") or params.get("image_base64") or params.get("template") or ""
+        if not raw_tpl:
+            raise HTTPException(status_code=422, detail="缺少视觉模板（image_object_name 或 template_base64）")
+        try:
+            tpl_bytes = parse_image_template_bytes(str(raw_tpl))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    async def _cap() -> bytes | None:
+        if _use_android_worker():
+            worker_id = getattr(device, "worker_id", None)
+            return await _screenshot(device.serial, worker_id=worker_id)
+        return await asyncio.to_thread(_adb_screenshot, device.serial)
+
+    img_opts = params.get("image_options") if isinstance(params.get("image_options"), dict) else None
+    if action == "click_image":
+        diag = await locate_image_two_frame_stable(
+            _cap,
+            tpl_bytes,
+            image_options=img_opts,
+            platform="android",
+            timeout_seconds=timeout_seconds,
+        )
+        if diag.get("status") != "matched" or not diag.get("point"):
+            return {
+                "success": False,
+                "error": f"{diag.get('error_code') or 'E2005_IMAGE_NOT_MATCHED'}: {diag.get('reason') or '图像点击定位失败'}",
+                "data": {"image_match": diag},
+            }
+        pt = diag["point"]
+        if _use_android_worker():
+            await _dispatch_for_device(device, "tap", {"x": int(pt[0]), "y": int(pt[1])}, lease_token=lease_token)
+        else:
+            ok_tap = await asyncio.to_thread(_adb_input, device.serial, "tap", str(int(pt[0])), str(int(pt[1])))
+            if not ok_tap:
+                return {"success": False, "error": "图像点击提交失败", "data": {"image_match": diag}}
+        return {"success": True, "error": None, "data": {"image_match": diag, "clicked_point": pt}}
+
+    match_mode = "not_exists" if str(params.get("match_mode") or "exists") == "not_exists" else "exists"
+    passed_img, diag = await assert_image_strict(
+        _cap,
+        tpl_bytes,
+        match_mode=match_mode,
+        image_options=img_opts,
+        platform="android",
+        timeout_seconds=timeout_seconds,
+    )
+    if not passed_img:
+        return {
+            "success": False,
+            "error": f"{diag.get('error_code') or 'E2004_ASSERT_IMAGE_FAILED'}: {diag.get('reason') or '图像断言失败'}",
+            "data": {"image_match": diag},
+        }
+    return {"success": True, "error": None, "data": {"image_match": diag}}
+
+
+_READONLY_STEP_ACTIONS = frozenset(
+    {"assert_text", "assert_element", "assert_visual_element", "assert_image", "wait", "screenshot", "extract_by_ocr"}
+)
+
+
+@router.post("/devices/{device_id}/execute-step")
+async def device_execute_step(
+    device_id: int,
+    body: DeviceExecuteStepIn,
+    db: AsyncSession = Depends(get_db),
+    lease_token: str | None = Header(default=None, alias="X-Device-Lease-Token"),
+    _=Depends(require_engineer),
+):
+    """在已获取控制权的设备上实时试跑单个 Android 低代码步骤。"""
+    device = await _get_online_device(device_id, db)
+    action = str(body.action or "").strip().lower()
+    if action not in _READONLY_STEP_ACTIONS:
+        await _require_control_lease(db, device_id, lease_token)
+    started = time.monotonic()
+    params = dict(body.params or {})
+    if body.project_id is not None:
+        from app.api.deps import assert_project_access
+        from app.models.user_project import ProjectRole
+
+        if isinstance(_, User):
+            await assert_project_access(db, _, body.project_id, ProjectRole.viewer)
+
+    raw_timeout = body.timeout_seconds if body.timeout_seconds is not None else params.get("timeout", 10.0)
+    try:
+        if isinstance(raw_timeout, bool):
+            raise ValueError("bool timeout")
+        timeout_sec = max(1.0, min(float(raw_timeout), 60.0))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="timeout_seconds 必须为 1~60 之间的数字") from exc
+
+    try:
+        if action in {"click_image", "assert_image"}:
+            result = await _execute_single_visual_image_step(
+                device,
+                action,
+                params,
+                project_id=body.project_id,
+                timeout_seconds=timeout_sec,
+                lease_token=lease_token,
+            )
+        elif _use_android_worker():
+            worker_res = await _dispatch_for_device(
+                device,
+                "execute_step",
+                {"action": action, "step_params": params},
+                lease_token=lease_token,
+                timeout_seconds=timeout_sec,
+            )
+            result = dict(worker_res.get("step_result") or {"success": False, "error": "Worker 未返回步骤结果"})
+        else:
+            from app.worker.executors.android_lowcode_executor import _execute_step_sync
+
+            try:
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(_execute_step_sync, device.serial, action, params),
+                    timeout=timeout_sec,
+                )
+            except asyncio.TimeoutError as exc:
+                raise HTTPException(status_code=504, detail=f"单步试跑超时（>{timeout_sec:.0f}s）") from exc
+    except HTTPException:
+        device_transport_metrics.record(device.serial, "execute_step", time.monotonic() - started, success=False)
+        raise
+    except Exception as exc:
+        device_transport_metrics.record(device.serial, "execute_step", time.monotonic() - started, success=False)
+        raise HTTPException(status_code=500, detail=f"单步试跑失败: {exc}") from exc
+
+    duration_ms = max(0, int((time.monotonic() - started) * 1000))
+    ok = bool(result.get("success"))
+    device_transport_metrics.record(device.serial, "execute_step", time.monotonic() - started, success=ok)
+    return {
+        "success": ok,
+        "error": result.get("error"),
+        "duration_ms": duration_ms,
+        "data": result.get("data"),
+    }

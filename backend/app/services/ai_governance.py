@@ -89,9 +89,10 @@ def redact_llm_text(value: object, *, limit: int = 12_000, preserve_newlines: bo
 
 
 def _params(config: AILLMConfig | None) -> dict[str, Any]:
-    if config is None or not isinstance(config.default_params, dict):
+    raw = getattr(config, "default_params", None) if config is not None else None
+    if not isinstance(raw, dict):
         return {}
-    return dict(config.default_params)
+    return dict(raw)
 
 
 def llm_extra_params_from_values(values: Any) -> dict[str, Any] | None:

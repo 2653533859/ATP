@@ -20,6 +20,10 @@ const {
   acquireLeaseMock,
   heartbeatLeaseMock,
   releaseLeaseMock,
+  uiHierarchyMock,
+  transportMetricsMock,
+  resetTransportMetricsMock,
+  cropVisualTemplateMock,
 } = vi.hoisted(() => ({
   screenshotMock: vi.fn(),
   keyeventMock: vi.fn(),
@@ -32,10 +36,14 @@ const {
   acquireLeaseMock: vi.fn(),
   heartbeatLeaseMock: vi.fn(),
   releaseLeaseMock: vi.fn(),
+  uiHierarchyMock: vi.fn(),
+  transportMetricsMock: vi.fn(),
+  resetTransportMetricsMock: vi.fn(),
+  cropVisualTemplateMock: vi.fn(),
 }))
 
 vi.mock('ant-design-vue', () => ({
-  message: { warning: messageWarning, success: messageSuccess },
+  message: { warning: messageWarning, success: messageSuccess, error: vi.fn() },
 }))
 
 vi.mock('@/api', () => ({
@@ -47,6 +55,10 @@ vi.mock('@/api', () => ({
     swipe: vi.fn(),
     uiTarget: uiTargetMock,
     uiAnchors: uiAnchorsMock,
+    uiHierarchy: uiHierarchyMock,
+    transportMetrics: transportMetricsMock,
+    resetTransportMetrics: resetTransportMetricsMock,
+    cropVisualTemplate: cropVisualTemplateMock,
     reconnectStream: vi.fn(),
     acquireLease: acquireLeaseMock,
     heartbeatLease: heartbeatLeaseMock,
@@ -98,7 +110,13 @@ const alertStub = defineComponent({
 const passthrough = (name: string) =>
   defineComponent({ name, setup: (_props, { slots }) => () => h('div', slots.default?.()) })
 
-function mountModal(props: { open: boolean; device: any; recordable?: boolean; leaseToken?: string }) {
+function mountModal(props: {
+  open: boolean
+  device: any
+  projectId?: number | null
+  recordable?: boolean
+  leaseToken?: string
+}) {
   // 组件文案走 i18n，这里挂真实的 zh-CN 语言包，断言仍按界面中文文本写。
   const i18n = createI18n({
     legacy: false,
@@ -134,6 +152,8 @@ function mountModal(props: { open: boolean; device: any; recordable?: boolean; l
         ARadioButton: passthrough('ARadioButton'),
         ATag: passthrough('ATag'),
         ASpace: passthrough('ASpace'),
+        ATable: passthrough('ATable'),
+        AEmpty: passthrough('AEmpty'),
         ACheckbox: defineComponent({
           name: 'ACheckbox',
           props: ['checked', 'disabled'],
@@ -912,6 +932,105 @@ describe('DeviceMirrorModal', () => {
       expect(vm.recordedSteps[0].params.resourceId).toBe('com.demo:id/submit')
       wrapper.unmount()
     } finally {
+      globalThis.WebSocket = OriginalWebSocket
+    }
+  })
+
+  it('loads transport metrics modal and hover hierarchy nodes on toggle', async () => {
+    uiHierarchyMock.mockResolvedValue({
+      nodes: [
+        {
+          bounds: { left: 10, top: 20, right: 200, bottom: 100 },
+          text: '登录按钮',
+          resourceId: 'com.demo:id/btn_login',
+          clickable: true,
+          isLeaf: true,
+        },
+      ],
+    })
+    transportMetricsMock.mockResolvedValue({
+      serial: 'DEV-METRICS',
+      operations: { screenshot: { count: 4, failures: 0, timeouts: 0, bytes: 8192, dropped: 0, max_queue_depth: 0, sample_count: 4, p50_ms: 42, p95_ms: 68, updated_at: 1 } },
+    })
+
+    const wrapper = mountModal({
+      open: true,
+      device: { id: 1, serial: 'DEV-METRICS', status: 'online' },
+      recordable: true,
+      leaseToken: 'lease-m',
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      handleHoverToggle: (checked: boolean) => void
+      hierarchyNodes: Array<Record<string, unknown>>
+      transportMetricsOpen: boolean
+    }
+    vm.handleHoverToggle(true)
+    await flushPromises()
+    expect(uiHierarchyMock).toHaveBeenCalledWith(1)
+    expect(vm.hierarchyNodes).toHaveLength(1)
+
+    await wrapper.find('.transport-metrics-btn').trigger('click')
+    await flushPromises()
+    expect(vm.transportMetricsOpen).toBe(true)
+    expect(transportMetricsMock).toHaveBeenCalledWith(1)
+    wrapper.unmount()
+  })
+
+  it('keeps physicalResolution across scaled stream metadata and forces lossless PNG crop when surface is scaled', async () => {
+    const OriginalWebSocket = globalThis.WebSocket
+    let lastWs = null as MetadataWs | null
+    class MetadataWs {
+      binaryType = 'arraybuffer'
+      onmessage: ((e: { data: unknown }) => void) | null = null
+      onclose: (() => void) | null = null
+      constructor() {
+        lastWs = this
+      }
+      close() {}
+      send() {}
+    }
+    globalThis.WebSocket = MetadataWs as unknown as typeof WebSocket
+    vi.useFakeTimers()
+
+    try {
+      const wrapper = mountModal({
+        open: true,
+        device: { id: 1, serial: 'DEV-PHYS', resolution: '1080x2400', status: 'online' },
+        projectId: 5,
+        recordable: true,
+        leaseToken: 'lease-p',
+      })
+      await vi.advanceTimersByTimeAsync(80)
+      await flushPromises()
+
+      lastWs?.onmessage?.({ data: JSON.stringify({ type: 'metadata', width: 360, height: 800 }) })
+      const vm = wrapper.vm as unknown as {
+        realResolution: { w: number; h: number }
+        isScrcpyLive: boolean
+        openCropModal: () => void
+        captureCurrentMirrorDataUrl: () => string | null
+        cropModalContext: { snapshotDataUrl?: string | null } | null
+      }
+      expect(vm.realResolution).toEqual({ w: 1080, h: 2400 })
+
+      // Landscape rotation swaps physical dimensions instead of shrinking to 800x360
+      lastWs?.onmessage?.({ data: JSON.stringify({ type: 'metadata', width: 800, height: 360 }) })
+      expect(vm.realResolution).toEqual({ w: 2400, h: 1080 })
+
+      // Scaled canvas or JPEG polling returns null so AndroidImageCropModal grabs lossless PNG
+      const canvasEl = wrapper.find('canvas').element as HTMLCanvasElement
+      canvasEl.width = 800
+      canvasEl.height = 360
+      vm.isScrcpyLive = true
+      expect(vm.captureCurrentMirrorDataUrl()).toBeNull()
+
+      vm.openCropModal()
+      expect(vm.cropModalContext?.snapshotDataUrl).toBeNull()
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
       globalThis.WebSocket = OriginalWebSocket
     }
   })

@@ -197,8 +197,27 @@
             <a-button v-if="resolvedProjectId" size="small" @click="historyDrawerOpen = true">
               <HistoryOutlined /> {{ t('recording_history.import_button') }}
             </a-button>
+            <a-button v-if="resolvedProjectId" size="small" class="ai-steps-btn" @click="aiStepsModalOpen = true">
+              {{ t('case.drawer.android.ai_steps_btn') }}
+            </a-button>
+            <a-button
+              v-if="localCaseId && lowcodeSteps.length"
+              size="small"
+              class="ios-autofill-btn"
+              @click="openIosAutofillModal"
+            >
+              {{ t('case.drawer.android.ios_autofill_btn') }}
+            </a-button>
             <a-button size="small" :disabled="!lowcodeSteps.length" @click="openGeneratedScriptPreview">
               <CodeOutlined /> {{ t('case.drawer.generate_script') }}
+            </a-button>
+            <a-button
+              v-if="localCaseId && lowcodeSteps.length"
+              size="small"
+              :loading="exportingAutojs"
+              @click="handleExportAutojs"
+            >
+              {{ t('case.drawer.android.export_autojs_btn') }}
             </a-button>
           </a-space>
           <span>{{ t('case.drawer.android.generate_script_hint') }}</span>
@@ -220,6 +239,7 @@
         <AndroidStepEditor
           v-model="lowcodeSteps"
           :device-id="selectedDeviceId"
+          :project-id="resolvedProjectId"
           :lease-token="editorLease?.lease_token"
           :apk-options="apks"
           :strict-replay="cfg.strict_replay"
@@ -288,6 +308,78 @@
       mode="pick"
       @restore="handleImportHistoryRecord"
     />
+    <a-modal
+      v-model:open="aiStepsModalOpen"
+      :title="t('case.drawer.android.ai_steps_title')"
+      :confirm-loading="aiStepsGenerating"
+      width="560px"
+      @ok="handleGenerateAiSteps"
+    >
+      <a-form layout="vertical">
+        <a-form-item>
+          <a-textarea
+            v-model:value="aiStepsPrompt"
+            :rows="4"
+            :placeholder="t('case.drawer.android.ai_steps_placeholder')"
+          />
+        </a-form-item>
+        <a-radio-group v-model:value="aiStepsMode" size="small">
+          <a-radio-button value="append">{{ t('case.drawer.android.ai_steps_mode_append') }}</a-radio-button>
+          <a-radio-button value="replace">{{ t('case.drawer.android.ai_steps_mode_replace') }}</a-radio-button>
+        </a-radio-group>
+      </a-form>
+    </a-modal>
+    <a-modal
+      v-model:open="iosAutofillModalOpen"
+      :title="t('case.drawer.android.ios_autofill_title')"
+      :confirm-loading="iosAutofillCreating"
+      :ok-text="t('case.drawer.android.ios_autofill_create')"
+      :ok-button-props="{ disabled: iosAutofillLoading || !iosAutofillPreview || !iosAutofillPreview.ios_steps.length }"
+      width="620px"
+      @ok="handleCreateIosCaseFromAutofill"
+    >
+      <a-space style="margin-bottom: 12px; width: 100%" direction="vertical">
+        <a-input-search
+          v-model:value="iosBundleId"
+          :placeholder="t('case.drawer.android.ios_bundle_placeholder')"
+          :enter-button="t('case.drawer.android.ios_autofill_preview')"
+          :loading="iosAutofillLoading"
+          @search="loadIosAutofillPreview"
+        />
+        <div v-if="iosAutofillPreview" style="font-size: 13px">
+          <a-space wrap style="margin-bottom: 8px">
+            <a-tag color="blue">{{ t('case.drawer.android.ios_preview_total', { count: iosAutofillPreview.summary.total }) }}</a-tag>
+            <a-tag color="green">{{ t('case.drawer.android.ios_preview_ready', { count: iosAutofillPreview.summary.ready_count }) }}</a-tag>
+            <a-tag color="orange">{{ t('case.drawer.android.ios_preview_android_only', { count: iosAutofillPreview.summary.excluded_count }) }}</a-tag>
+            <a-tag :color="iosAutofillPreview.summary.blocker_count > 0 ? 'red' : 'default'">
+              {{ t('case.drawer.android.ios_preview_blockers', { count: iosAutofillPreview.summary.blocker_count }) }}
+            </a-tag>
+          </a-space>
+          <a-alert
+            v-for="blocker in iosAutofillPreview.blockers"
+            :key="`${blocker.step_index}-${blocker.action}`"
+            type="warning"
+            show-icon
+            style="margin-bottom: 6px"
+            :message="`#${blocker.step_index} ${blocker.step_name}: ${blocker.reason}`"
+          />
+          <a-alert
+            v-for="(warn, wIdx) in iosAutofillPreview.warnings"
+            :key="`warn-${wIdx}`"
+            type="info"
+            show-icon
+            style="margin-bottom: 6px"
+            :message="warn"
+          />
+          <div v-if="iosAutofillPreview.ios_steps.length" style="max-height: 180px; overflow-y: auto; border: 1px solid var(--c-border, #f0f0f0); border-radius: 6px; padding: 6px 10px; margin-top: 6px">
+            <div v-for="(s, sIdx) in iosAutofillPreview.ios_steps" :key="`ios-${sIdx}`" style="font-size: 12px; padding: 2px 0">
+              <span>#{{ sIdx + 1 }} {{ s.name }}</span>
+              <a-tag size="small" style="margin-left: 6px">{{ s.action }}</a-tag>
+            </div>
+          </div>
+        </div>
+      </a-space>
+    </a-modal>
     <a-modal
       v-model:open="precheckModalVisible"
       :title="t('case.drawer.android.precheck_title')"
@@ -371,7 +463,7 @@ import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { CheckCircleOutlined, CodeOutlined, HistoryOutlined, UploadOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { apkApi, caseApi, deviceApi, type DeviceGroupItem, type DeviceItem, type DeviceLeaseItem, projectApi, recordingRecordApi, scriptApi, type CaseStepItem, type AndroidPrecheckResponse, type RecordingRecordItem } from '@/api'
+import { apkApi, aiCaseGenerationApi, caseApi, deviceApi, type DeviceGroupItem, type DeviceItem, type DeviceLeaseItem, projectApi, recordingRecordApi, scriptApi, type CaseStepItem, type AndroidPrecheckResponse, type RecordingRecordItem } from '@/api'
 import CaseStepEditor from '@/components/case/CaseStepEditor.vue'
 import { buildAndroidStandardSteps } from '@/utils/androidStandardSteps'
 import type { AndroidRecordedStepDraft } from '@/utils/androidRecording'
@@ -394,6 +486,10 @@ interface AndroidStepDef {
   action: string
   name: string
   params: Record<string, unknown>
+  error_strategy?: 'abort' | 'continue' | 'ignore'
+  retry_count?: number
+  execute_on?: string[]
+  platform_overrides?: Record<string, unknown>
 }
 
 const route = useRoute()
@@ -471,6 +567,21 @@ const scriptPreviewOpen = ref(false)
 const generatedScriptContent = ref('')
 const pendingGeneratedScript = ref('')
 const savingGeneratedScript = ref(false)
+const aiStepsModalOpen = ref(false)
+const aiStepsPrompt = ref('')
+const aiStepsMode = ref<'append' | 'replace'>('append')
+const aiStepsGenerating = ref(false)
+const iosAutofillModalOpen = ref(false)
+const iosBundleId = ref('')
+const iosAutofillLoading = ref(false)
+const iosAutofillCreating = ref(false)
+const exportingAutojs = ref(false)
+const iosAutofillPreview = ref<{
+  summary: { total: number; ready_count: number; converted_count: number; excluded_count: number; blocker_count: number }
+  blockers: Array<{ step_index: number; step_name: string; action: string; reason: string }>
+  warnings: string[]
+  ios_steps: Array<{ action: string; name: string; params: Record<string, unknown> }>
+} | null>(null)
 
 const scriptContent = ref('')
 const scriptPath = ref<string | null>(null)
@@ -568,6 +679,16 @@ function resetDrawerState() {
   savingGeneratedScript.value = false
   scriptContent.value = ''
   scriptPath.value = null
+  aiStepsModalOpen.value = false
+  aiStepsPrompt.value = ''
+  aiStepsMode.value = 'append'
+  aiStepsGenerating.value = false
+  iosAutofillModalOpen.value = false
+  iosBundleId.value = ''
+  iosAutofillLoading.value = false
+  iosAutofillCreating.value = false
+  iosAutofillPreview.value = null
+  exportingAutojs.value = false
 }
 
 async function loadDevices() {
@@ -985,6 +1106,127 @@ function openGeneratedScriptPreview() {
   }
   generatedScriptContent.value = generateAndroidPythonScript(lowcodeSteps.value)
   scriptPreviewOpen.value = true
+}
+
+async function handleGenerateAiSteps() {
+  if (!resolvedProjectId.value) return
+  const prompt = aiStepsPrompt.value.trim()
+  if (!prompt) {
+    message.warning(t('case.drawer.android.ai_steps_empty_warn'))
+    return
+  }
+  aiStepsGenerating.value = true
+  try {
+    const firstStartApp = lowcodeSteps.value.find((s) => s.action === 'start_app')
+    const defaultPkg =
+      (firstStartApp?.params?.package as string | undefined) ||
+      (cfg.apk_id ? apks.value.find((a) => a.id === cfg.apk_id)?.package_name || undefined : undefined)
+    const res = await aiCaseGenerationApi.generateAndroidSteps({
+      project_id: resolvedProjectId.value,
+      prompt,
+      app_package: defaultPkg,
+      strict_replay: cfg.strict_replay,
+    })
+    const mapped: AndroidStepDef[] = res.steps.map((item) => ({
+      action: item.action,
+      name: item.name,
+      params: { ...(item.params || {}) },
+      ...(item.error_strategy && item.error_strategy !== 'abort' ? { error_strategy: item.error_strategy } : {}),
+      ...(item.retry_count && item.retry_count > 0 ? { retry_count: item.retry_count } : {}),
+    }))
+    lowcodeSteps.value = aiStepsMode.value === 'replace' ? mapped : [...lowcodeSteps.value, ...mapped]
+    if (!standardStepsDirty.value) {
+      regenerateStandardSteps()
+    }
+    aiStepsModalOpen.value = false
+    aiStepsPrompt.value = ''
+    message.success(t('case.drawer.android.ai_steps_success', { count: mapped.length, source: res.source }))
+    if (Array.isArray(res.warnings) && res.warnings.length > 0) {
+      message.warning(t('case.drawer.android.ai_steps_warnings', { warnings: res.warnings.join('；') }))
+    }
+  } catch (error: unknown) {
+    message.error(extractApiError(error, t('case.drawer.android.ai_steps_failed')))
+  } finally {
+    aiStepsGenerating.value = false
+  }
+}
+
+async function openIosAutofillModal() {
+  iosAutofillModalOpen.value = true
+  await loadIosAutofillPreview()
+}
+
+function warnIfUnsavedSteps() {
+  if (localCaseId.value && initialStepSignature.value && JSON.stringify(lowcodeSteps.value) !== initialStepSignature.value) {
+    message.warning(t('case.drawer.android.unsaved_export_warn'))
+  }
+}
+
+async function loadIosAutofillPreview() {
+  if (!localCaseId.value) return
+  warnIfUnsavedSteps()
+  iosAutofillLoading.value = true
+  try {
+    const res = await caseApi.autofillIos(localCaseId.value, {
+      ...(iosBundleId.value.trim() ? { ios_bundle_id: iosBundleId.value.trim() } : {}),
+      create_ios_case: false,
+    })
+    iosAutofillPreview.value = {
+      summary: res.summary,
+      blockers: res.blockers || [],
+      warnings: res.warnings || [],
+      ios_steps: res.ios_steps || [],
+    }
+  } catch (error: unknown) {
+    message.error(extractApiError(error, t('case.drawer.android.ios_autofill_failed')))
+  } finally {
+    iosAutofillLoading.value = false
+  }
+}
+
+async function handleCreateIosCaseFromAutofill() {
+  if (!localCaseId.value) return
+  if (iosAutofillPreview.value && !iosAutofillPreview.value.ios_steps.length) {
+    message.warning(t('case.drawer.android.ios_autofill_no_steps'))
+    return
+  }
+  warnIfUnsavedSteps()
+  iosAutofillCreating.value = true
+  try {
+    const res = await caseApi.autofillIos(localCaseId.value, {
+      ...(iosBundleId.value.trim() ? { ios_bundle_id: iosBundleId.value.trim() } : {}),
+      create_ios_case: true,
+    })
+    const code = res.created_case?.case_code || String(res.created_case?.id || '')
+    message.success(t('case.drawer.android.ios_autofill_created', { code }))
+    iosAutofillModalOpen.value = false
+    emit('saved', res.created_case?.id)
+  } catch (error: unknown) {
+    message.error(extractApiError(error, t('case.drawer.android.ios_autofill_failed')))
+  } finally {
+    iosAutofillCreating.value = false
+  }
+}
+
+async function handleExportAutojs() {
+  if (!localCaseId.value) return
+  warnIfUnsavedSteps()
+  exportingAutojs.value = true
+  try {
+    const blob = await caseApi.exportAutojs(localCaseId.value)
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    const safeName = (form.name || `case_${localCaseId.value}`).replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]/g, '_')
+    anchor.download = `${safeName}_autojs.zip`
+    anchor.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    message.success(t('case.drawer.android.export_autojs_success'))
+  } catch (error: unknown) {
+    message.error(extractApiError(error, t('case.drawer.android.export_autojs_failed')))
+  } finally {
+    exportingAutojs.value = false
+  }
 }
 
 async function handleSaveGeneratedScript(content: string) {

@@ -46,6 +46,10 @@ describe('locale message compilation', () => {
       }
     }
 
+    const zhKeys = new Set(collectLeafKeys(zhCN as unknown as Record<string, unknown>))
+    const enKeys = new Set(collectLeafKeys(enUS as unknown as Record<string, unknown>))
+    expect([...zhKeys].filter((k) => !enKeys.has(k))).toEqual([])
+    expect([...enKeys].filter((k) => !zhKeys.has(k))).toEqual([])
     expect(failures).toEqual([])
   })
 })

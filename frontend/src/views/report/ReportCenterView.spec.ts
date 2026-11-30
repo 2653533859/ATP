@@ -84,6 +84,18 @@ beforeEach(() => {
     current: { ...OVERVIEW.recent_runs[0], total_steps: 4, passed_steps: 3, failed_steps: 1, error_steps: 0 },
     metrics: [{ key: 'failed_steps', label: '失败步骤', baseline: 0, current: 1, delta: 1, unit: '步' }],
     has_regression: true,
+    step_summary: { regressed: 1, fixed: 0, still_failing: 0, unchanged: 3, added: 0, removed: 0 },
+    step_diffs: [
+      {
+        step_order: 1,
+        step_name: '点击登录',
+        change: 'regressed',
+        name_changed: false,
+        duration_delta_ms: 250,
+        base: { step_index: 1, step_name: '点击登录', status: 'passed', duration_ms: 200 },
+        current: { step_index: 1, step_name: '点击登录', status: 'failed', duration_ms: 450, error_message: 'Timeout' },
+      },
+    ],
   })
   exportCsv.mockResolvedValue(new Blob(['csv']))
 })
@@ -167,6 +179,8 @@ describe('ReportCenterView', () => {
     await vm.compareRuns()
     expect(reportCompare).toHaveBeenCalledWith({ baseline_run_id: 43, current_run_id: 44 })
     expect(vm.comparison.has_regression).toBe(true)
+    expect(vm.stepDiffSummaryTags.length).toBeGreaterThan(0)
+    expect(wrapper.text()).toContain('report_center.compare.step_diff_title')
 
     const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:report')
     const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
@@ -223,6 +237,13 @@ describe('ReportCenterView', () => {
       params: { runId: 44 },
       query: { project_id: '1' },
     })
+
+    // delta === 0 renders delta-neutral and changing run clears stale comparison
+    expect(vm.metricDeltaClass({ key: 'duration_ms', delta: 0 })).toBe('delta-neutral')
+    expect(vm.metricDeltaClass({ key: 'failed_steps', delta: 2 })).toBe('delta-bad')
+    vm.comparison = { has_regression: true }
+    vm.syncCurrentRun()
+    expect(vm.comparison).toBeNull()
     wrapper.unmount()
   })
 })

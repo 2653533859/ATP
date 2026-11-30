@@ -1,8 +1,9 @@
+import json
 import re
 
 from pydantic import BaseModel, Field, field_validator
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from app.models.device import DeviceStatus
 
 
@@ -167,6 +168,24 @@ class DeviceKeyEventIn(BaseModel):
 
 class DeviceTextInputIn(BaseModel):
     text: str = Field(min_length=1, max_length=1000, description="向设备输入的文本")
+
+
+class DeviceExecuteStepIn(BaseModel):
+    action: str = Field(min_length=1, max_length=64, description="Android 低代码动作名称")
+    params: dict[str, Any] = Field(default_factory=dict, description="步骤参数")
+    project_id: int | None = Field(default=None, ge=1, description="项目 ID（使用视觉模板对象存储时必填）")
+    timeout_seconds: float | None = Field(default=None, ge=1.0, le=60.0, description="单步超时（秒）")
+
+    @field_validator("params")
+    @classmethod
+    def _validate_params_size(cls, value: dict[str, Any]) -> dict[str, Any]:
+        try:
+            encoded = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise ValueError("params 必须为可 JSON 序列化的对象") from exc
+        if len(encoded) > 65_536:
+            raise ValueError("params 参数体过大（上限 64 KB）")
+        return value
 
 
 class DevicePackagesOut(BaseModel):

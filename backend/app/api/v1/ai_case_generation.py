@@ -26,6 +26,8 @@ from app.models.mock import MockRule
 from app.models.project import Module, Project
 from app.models.user import User, UserRole
 from app.schemas.ai_case import (
+    AIAndroidStepsGenerateIn,
+    AIAndroidStepsGenerateOut,
     AIAssertionSuggestIn,
     AIAssertionSuggestOut,
     AICaseFunnelStatsOut,
@@ -40,6 +42,7 @@ from app.schemas.ai_case import (
 )
 from app.services.api_debug_session import ApiDebugSessionError, get_api_debug_session
 from app.services.audit import write_audit_log
+from app.services.ai_case.android_steps_generator import generate_android_lowcode_steps
 from app.services.ai_case.funnel import AICaseFunnelEvent, build_funnel_stats
 from app.services.ai_case.context import build_dataset_context, build_mock_rule_context
 from app.services.ai_case.generator import generate_case_drafts
@@ -299,7 +302,7 @@ async def _resolve_llm_config(db: AsyncSession, project_id: int | None) -> tuple
             if candidate and candidate.enabled:
                 config = candidate
 
-    if not config:
+    if not config and callable(getattr(db, "execute", None)):
         res = await db.execute(
             select(AILLMConfig).where(AILLMConfig.enabled == True).order_by(AILLMConfig.id.desc()).limit(1)
         )
@@ -307,9 +310,15 @@ async def _resolve_llm_config(db: AsyncSession, project_id: int | None) -> tuple
 
     api_key = ""
     if config:
-        api_key = (
-            "" if config.provider == "ollama" and not config.api_key_encrypted else decrypt(config.api_key_encrypted)
-        )
+        if config.provider == "ollama" and not config.api_key_encrypted:
+            api_key = ""
+        else:
+            try:
+                api_key = decrypt(config.api_key_encrypted)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400, detail="AI 模型 API Key 解密失败，请在 AI 配置页面重新保存密钥"
+                ) from exc
     return config, api_key
 
 
@@ -370,3 +379,19 @@ async def suggest_scenario_assertions_endpoint(
         config=config,
         api_key=api_key,
     )
+
+
+@router.post("/generate-android-steps", response_model=AIAndroidStepsGenerateOut)
+async def generate_android_steps_endpoint(
+    body: AIAndroidStepsGenerateIn,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """根据自然语言测试描述离线生成标准化 Android 低代码步骤草案。"""
+    await assert_project_access(db, user, body.project_id, ProjectRole.editor)
+    config, api_key = await _resolve_llm_config(db, body.project_id)
+    try:
+        return await generate_android_lowcode_steps(body, config, api_key)
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=429 if "上限" in msg else 400, detail=msg) from exc

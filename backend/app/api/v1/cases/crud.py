@@ -25,7 +25,7 @@ from app.models.dataset import TestDataset, TestDatasetVersion
 from app.models.project import Module
 from app.models.user import User
 from app.models.user_project import ProjectRole
-from app.schemas.case import TestCaseCreate, TestCaseDetailOut, TestCaseOut, TestCaseUpdate
+from app.schemas.case import AutofillIosIn, TestCaseCreate, TestCaseDetailOut, TestCaseOut, TestCaseUpdate
 from app.services.case_review import build_review_audit_detail
 from app.services.project_scope import scope_to_visible_projects
 from app.services.local_artifact_cleanup import case_run_ids, delete_run_artifacts
@@ -386,6 +386,174 @@ async def copy_case(
     await db.commit()
     await _cases.invalidate_stats_cache()
     return await _cases._get_case_detail_or_404(db, cloned.id)
+
+
+@router.post("/cases/{case_id}/autofill-ios")
+async def autofill_case_ios(
+    case_id: int,
+    body: AutofillIosIn | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """保守将 Android 低代码用例步骤回填/转换为 iOS 步骤（支持预览或创建新 iOS 用例）。"""
+    from app.models.case import CaseType
+    from app.models.ios import IosDevice
+    from app.services.ios_step_autofill import autofill_android_steps_to_ios
+
+    source = await _cases._get_case_detail_or_404(db, case_id)
+    module = await _cases._get_module_for_case_code(db, source.module_id)
+    await assert_project_access(db, current_user, module.project_id, ProjectRole.editor)
+    src_type = source.case_type.value if hasattr(source.case_type, "value") else str(source.case_type)
+    if src_type != CaseType.android.value:
+        raise HTTPException(status_code=400, detail="仅支持将 Android 低代码用例转换为 iOS 步骤")
+
+    payload = body or AutofillIosIn()
+    ios_bundle_id = str(payload.ios_bundle_id or "").strip() or None
+    app_mapping = payload.app_mapping if isinstance(payload.app_mapping, dict) else None
+    create_ios_case = bool(payload.create_ios_case)
+    ios_device_id = payload.ios_device_id
+    if ios_device_id is not None:
+        ios_dev = await db.get(IosDevice, ios_device_id)
+        if ios_dev is None:
+            raise HTTPException(status_code=404, detail="目标 iOS 设备不存在")
+
+    src_cfg = copy.deepcopy(source.config or {})
+    src_steps = src_cfg.get("steps") if isinstance(src_cfg.get("steps"), list) else []
+    autofill_res = autofill_android_steps_to_ios(
+        src_steps,
+        ios_bundle_id=ios_bundle_id,
+        app_mapping=app_mapping,
+    )
+
+    created_case_out = None
+    if create_ios_case:
+        raw_timeout = src_cfg.get("timeout", 120)
+        if isinstance(raw_timeout, bool) or raw_timeout is None:
+            timeout_seconds = 120
+        else:
+            try:
+                parsed_timeout = int(raw_timeout)
+                timeout_seconds = parsed_timeout if parsed_timeout > 0 else 120
+            except (TypeError, ValueError):
+                timeout_seconds = 120
+        ios_cfg = {
+            "steps": autofill_res["ios_steps"],
+            "timeout_seconds": timeout_seconds,
+            "record_video": bool(src_cfg.get("record_video", False)),
+            "source_android_case_id": source.id,
+        }
+        if ios_bundle_id:
+            ios_cfg["bundle_id"] = ios_bundle_id
+        if ios_device_id is not None:
+            ios_cfg["ios_device_id"] = ios_device_id
+        new_case = TestCase(
+            name=f"{source.name} (iOS)",
+            description=source.description,
+            case_code=await _cases._generate_case_code(db, module, CaseType.ios),
+            summary=source.summary,
+            case_type=CaseType.ios,
+            status=CaseStatus.draft,
+            priority=source.priority,
+            case_level=source.case_level,
+            review_status="pending",
+            automation_status=source.automation_status,
+            tags=[*(_cases._normalize_string_list(source.tags)), "ios-autofill"],
+            module_id=source.module_id,
+            creator_id=current_user.id,
+            owner_id=current_user.id,
+            preconditions=_cases._normalize_string_list(source.preconditions),
+            postconditions=_cases._normalize_string_list(source.postconditions),
+            config=ios_cfg,
+            dataset_id=source.dataset_id,
+            dataset_version=source.dataset_version,
+        )
+        await _cases._replace_case_steps(
+            db, new_case, _cases._normalize_steps([], CaseType.ios, ios_cfg, new_case.name)
+        )
+        db.add(new_case)
+        await db.commit()
+        await _cases.invalidate_stats_cache()
+        created_case = await _cases._get_case_detail_or_404(db, new_case.id)
+        created_case_out = TestCaseDetailOut.model_validate(created_case).model_dump(mode="json")
+
+    return {
+        "source_case_id": source.id,
+        "summary": autofill_res["summary"],
+        "blockers": autofill_res["blockers"],
+        "warnings": autofill_res["warnings"],
+        "ios_steps": autofill_res["ios_steps"],
+        "cross_platform_steps": autofill_res["cross_platform_steps"],
+        **({"created_case": created_case_out} if created_case_out is not None else {}),
+    }
+
+
+@router.get("/cases/{case_id}/export-autojs")
+async def export_case_autojs_bundle(
+    case_id: int,
+    strict: bool = False,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """将 Android 低代码用例编译导出为可脱机运行的 Auto.js / AutoX.js 脚本包 (.zip)。"""
+    from fastapi.responses import Response
+    from app.core.minio_client import read_bytes
+    from app.models.case import CaseType
+    from app.services.autojs_exporter import build_autojs_zip_bytes
+    from app.services.strict_image_matcher import validate_visual_template_object_name
+
+    case = await _cases._get_case_detail_or_404(db, case_id)
+    module = await _cases._get_module_for_case_code(db, case.module_id)
+    await assert_project_access(db, current_user, module.project_id, ProjectRole.viewer)
+    c_type = case.case_type.value if hasattr(case.case_type, "value") else str(case.case_type)
+    if c_type != CaseType.android.value:
+        raise HTTPException(status_code=400, detail="仅支持将 Android 低代码用例导出为 Auto.js 脚本包")
+
+    cfg = case.config or {}
+    steps = cfg.get("steps") if isinstance(cfg.get("steps"), list) else []
+    assets: dict[str, bytes] = {}
+    missing_assets: set[str] = set()
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        raw_params = step.get("params")
+        params = raw_params if isinstance(raw_params, dict) else {}
+        obj_name = str(params.get("image_object_name") or params.get("image_path") or "").strip()
+        if (
+            obj_name
+            and obj_name not in assets
+            and obj_name not in missing_assets
+            and not obj_name.startswith("data:image/")
+        ):
+            try:
+                safe_obj = validate_visual_template_object_name(obj_name, module.project_id)
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            try:
+                assets[obj_name] = await asyncio.to_thread(read_bytes, safe_obj)
+            except Exception:
+                missing_assets.add(obj_name)
+
+    zip_bytes, manifest = build_autojs_zip_bytes(
+        case_id=case.id,
+        case_code=case.case_code,
+        case_name=case.name,
+        steps=steps,
+        assets=assets,
+        missing_assets=missing_assets,
+    )
+    if strict and not manifest["precheck"]["ok"]:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": "Auto.js 导出预检未通过", "issues": manifest["precheck"]["issues"]},
+        )
+    safe_code = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in case.case_code)
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{safe_code}_autojs.zip"'},
+    )
 
 
 @router.delete("/cases/{case_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -361,6 +361,11 @@ def run_android_device_operation(operation: str, serial: str, params: dict | Non
         "swipe",
         "ui_target",
         "ui_anchors",
+        "ui_hierarchy",
+        "execute_step",
+        "rolling_start",
+        "rolling_capture",
+        "rolling_stop",
         "keyevent",
         "text",
         "packages",
@@ -402,16 +407,123 @@ def run_android_device_operation(operation: str, serial: str, params: dict | Non
             }
 
         if operation == "ui_target":
+            want_bounds = bool(params.get("include_fallback_bounds"))
+            px, py = int(params["x"]), int(params["y"])
+            if want_bounds:
+                from app.api.v1.device_mirror import (
+                    _parse_ui_target,
+                    _parse_ui_target_fallback_bounds,
+                    _read_ui_hierarchy_xml,
+                    _ui_target_diagnostic,
+                )
+
+                output, diagnostic = _read_ui_hierarchy_xml(serial)
+                target = _parse_ui_target(output, px, py) if output is not None else None
+                fallback_bounds = (
+                    _parse_ui_target_fallback_bounds(output, px, py)
+                    if (output is not None and target is None)
+                    else None
+                )
+                if output is not None:
+                    diagnostic = _ui_target_diagnostic(
+                        "found" if target else "not_found", None if target else "target_not_found"
+                    )
+                return {"ok": True, "target": target, "diagnostic": diagnostic, "fallback_bounds": fallback_bounds}
             from app.api.v1.device_mirror import _adb_ui_target_diagnostic
 
-            target, diagnostic = _adb_ui_target_diagnostic(serial, int(params["x"]), int(params["y"]))
+            target, diagnostic = _adb_ui_target_diagnostic(serial, px, py)
             return {"ok": True, "target": target, "diagnostic": diagnostic}
+
+        if operation == "rolling_start":
+            from app.device_stream.manager import scrcpy_manager
+            from app.services.scrcpy_ring_recorder import rolling_scrcpy_recorder
+
+            pre_roll_sec = max(2.0, min(float(params.get("pre_roll_sec") or 20.0), 60.0))
+            seed_packets = scrcpy_manager.get_init_packets(serial)
+            rolling_scrcpy_recorder.start(serial, pre_roll_sec=pre_roll_sec, seed_packets=seed_packets)
+            try:
+                scrcpy_manager.ensure_device_stream(serial)
+            except Exception:
+                pass
+            return {"ok": True, "status": "recording", "serial": serial, "pre_roll_sec": pre_roll_sec}
+
+        if operation == "rolling_capture":
+            from pathlib import Path
+            from uuid import uuid4
+            from app.core.minio_client import upload_file
+            from app.services.scrcpy_ring_recorder import rolling_scrcpy_recorder
+
+            snap = rolling_scrcpy_recorder.export_snapshot(serial)
+            if snap.status != "captured" or not snap.file_path:
+                return {"ok": False, "error": snap.error or "无可用滚存录像"}
+            local_path = Path(snap.file_path)
+            dev_key = int(params["device_id"]) if params.get("device_id") is not None else 0
+            obj_name = f"rolling-videos/devices/{dev_key}/{uuid4().hex[:8]}_{snap.filename}"
+            try:
+                upload_file(obj_name, local_path, snap.media_type)
+            finally:
+                local_path.unlink(missing_ok=True)
+            return {
+                "ok": True,
+                "status": "captured",
+                "filename": snap.filename,
+                "media_type": snap.media_type,
+                "format": snap.format,
+                "duration_sec": snap.duration_sec,
+                "packet_count": snap.packet_count,
+                "byte_count": snap.byte_count,
+                "object_name": obj_name,
+                "media_url": f"/api/v1/storage/media/{obj_name}",
+            }
+
+        if operation == "rolling_stop":
+            from app.services.scrcpy_ring_recorder import rolling_scrcpy_recorder
+
+            rolling_scrcpy_recorder.stop(serial)
+            return {"ok": True, "status": "stopped", "serial": serial}
 
         if operation == "ui_anchors":
             from app.api.v1.device_mirror import _adb_ui_anchors_diagnostic
 
             anchors, diagnostic = _adb_ui_anchors_diagnostic(serial)
             return {"ok": True, "anchors": anchors, "diagnostic": diagnostic}
+
+        if operation == "ui_hierarchy":
+            from app.api.v1.device_mirror import _adb_ui_hierarchy_diagnostic
+
+            nodes, diagnostic = _adb_ui_hierarchy_diagnostic(serial)
+            return {"ok": True, "nodes": nodes, "diagnostic": diagnostic}
+
+        if operation == "execute_step":
+            from app.core.config import settings
+            from app.worker.executors.android_lowcode_executor import _execute_step_sync
+
+            step_action = str(params.get("action") or "").strip().lower()
+            step_params = dict(params.get("step_params") or {})
+            if (
+                step_action
+                not in {
+                    "assert_text",
+                    "assert_element",
+                    "assert_visual_element",
+                    "assert_image",
+                    "wait",
+                    "screenshot",
+                    "extract_by_ocr",
+                }
+                and settings.ANDROID_MULTI_NODE_ENABLED
+                and not settings.ATP_LOCAL_MODE
+                and params.get("device_id") is not None
+            ):
+                ok_lease, lease_err = _verify_worker_write_lease_sync(
+                    device_id=int(params["device_id"]),
+                    expected_worker_id=str(expected_worker_id) if expected_worker_id else None,
+                    lease_token=str(params["lease_token"]) if params.get("lease_token") else None,
+                )
+                if not ok_lease:
+                    return {"ok": False, "error": lease_err}
+            step_result = _execute_step_sync(serial, step_action, step_params)
+            return {"ok": True, "step_result": step_result}
 
         if operation == "packages":
             from app.api.v1.device_mirror import _adb_device_packages
@@ -435,8 +547,20 @@ def run_android_device_operation(operation: str, serial: str, params: dict | Non
 
         if operation == "tap":
             args = ["tap", str(int(params["x"])), str(int(params["y"]))]
-        elif operation in {"keyevent", "text"}:
-            args = [operation, str(params["keycode" if operation == "keyevent" else "text"])]
+        elif operation == "keyevent":
+            import re
+
+            keycode = str(params["keycode"]).strip().upper()
+            if not re.fullmatch(r"[A-Z0-9_]{1,32}", keycode):
+                return {"ok": False, "error": f"按键参数非法: {keycode or '-'}"}
+            args = ["keyevent", keycode]
+        elif operation == "text":
+            from app.services.adb_service import sanitize_adb_input_text
+
+            safe_text = sanitize_adb_input_text(str(params["text"]))
+            if not safe_text:
+                return {"ok": False, "error": "输入文本不能为空或仅含控制字符"}
+            args = ["text", safe_text]
         else:
             duration_ms = max(100, min(int(params.get("duration_ms", 300)), 5000))
             args = [

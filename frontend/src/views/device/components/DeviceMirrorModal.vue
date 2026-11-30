@@ -71,11 +71,14 @@
       >
         <div v-if="!isLandscapeMirror" class="phone-earpiece-notch"></div>
         <div
+          ref="screenWrapperRef"
           class="mirror-screen-wrapper"
           :class="{
             'wrapper-landscape': isLandscapeMirror,
             'wrapper-empty': !isScrcpyLive && !mirrorSrc,
           }"
+          @mousemove="onMirrorMouseMove"
+          @mouseleave="hoveredNode = null"
         >
           <canvas
             ref="scrcpyCanvasRef"
@@ -98,11 +101,18 @@
             @mouseup="onScreenMouseUp"
             @error="onMirrorError"
           />
+          <div v-if="hoverOverlayStyle" class="mirror-hover-box" :style="hoverOverlayStyle"></div>
           <span
             v-if="ripple.visible"
             class="touch-ripple"
             :style="{ left: `${ripple.x}px`, top: `${ripple.y}px` }"
           ></span>
+        </div>
+        <div v-if="hoveredNode && hoverInspectEnabled" class="mirror-hover-tooltip">
+          <span v-if="hoveredNode.text"><b>Text:</b> {{ hoveredNode.text }}</span>
+          <span v-if="hoveredNode.resourceId"><b>ID:</b> {{ hoveredNode.resourceId }}</span>
+          <span v-if="hoveredNode.contentDesc"><b>Desc:</b> {{ hoveredNode.contentDesc }}</span>
+          <span v-if="hoveredNode.className"><b>Class:</b> {{ hoveredNode.className }}</span>
         </div>
         <div v-if="!isScrcpyLive && !mirrorSrc" class="mirror-placeholder">
           <span v-if="mirrorError" role="alert">{{ mirrorError }}</span>
@@ -165,6 +175,14 @@
           </a-button>
           <a-button
             size="small"
+            class="crop-image-btn"
+            :disabled="!props.projectId || isInteracting || finishingRecording || !hasControlLease"
+            @click="openCropModal()"
+          >
+            {{ t('device.mirror_modal.crop_image_capture') }}
+          </a-button>
+          <a-button
+            size="small"
             type="primary"
             :loading="finishingRecording"
             :disabled="!recordedSteps.length"
@@ -174,6 +192,10 @@
           </a-button>
           <a-button size="small" :disabled="finishingRecording" @click="discardRecording">{{ t('device.mirror_modal.discard_recording') }}</a-button>
         </template>
+        <label class="mirror-auto-assert-toggle">
+          <a-switch v-model:checked="hoverInspectEnabled" size="small" :loading="hierarchyLoading" @change="handleHoverToggle" />
+          <span>{{ t('device.mirror_modal.hover_inspect') }}</span>
+        </label>
         <a-tooltip :title="t('device.mirror_modal.auto_assert_tooltip')">
           <label class="mirror-auto-assert-toggle">
             <a-switch v-model:checked="autoAssert" size="small" :disabled="finishingRecording" />
@@ -181,6 +203,22 @@
           </label>
         </a-tooltip>
       </div>
+
+      <a-alert
+        v-if="recording && pendingQuickImagePrompt"
+        type="info"
+        show-icon
+        closable
+        class="mirror-quick-image-alert"
+        :message="t('device.mirror_modal.quick_image_banner')"
+        @close="pendingQuickImagePrompt = null"
+      >
+        <template #action>
+          <a-button size="small" type="primary" @click="openCropModal(pendingQuickImagePrompt)">
+            {{ t('device.mirror_modal.quick_image_confirm') }}
+          </a-button>
+        </template>
+      </a-alert>
 
       <!-- 快捷文本输入行 -->
       <div class="mirror-text-bar">
@@ -243,6 +281,14 @@
               <a-radio-button value="large">{{ t('device.mirror_modal.scale_large') }}</a-radio-button>
               <a-radio-button value="max">{{ t('device.mirror_modal.scale_max') }}</a-radio-button>
             </a-radio-group>
+            <a-button
+              size="small"
+              class="transport-metrics-btn"
+              :disabled="!props.device"
+              @click="transportMetricsOpen = true"
+            >
+              {{ t('device.mirror_modal.transport_metrics_btn') }}
+            </a-button>
           </a-space>
         </div>
         <div class="mirror-footer-right">
@@ -269,6 +315,22 @@
         </div>
       </div>
     </div>
+
+    <DeviceTransportMetricsModal
+      v-model:open="transportMetricsOpen"
+      :device-id="props.device?.id ?? null"
+      :serial="props.device?.serial ?? null"
+      :can-modify="props.canModify"
+    />
+    <AndroidImageCropModal
+      v-model:open="cropModalOpen"
+      :device-id="props.device?.id ?? null"
+      :project-id="props.projectId ?? null"
+      :initial-point="cropModalContext?.point ?? null"
+      :initial-bounds="cropModalContext?.bounds ?? null"
+      :initial-image-data-url="cropModalContext?.snapshotDataUrl ?? null"
+      @cropped="handleCroppedImageStep"
+    />
   </a-modal>
 </template>
 <script setup lang="ts">
@@ -289,7 +351,7 @@ import {
   ReloadOutlined,
   SendOutlined,
 } from '@ant-design/icons-vue'
-import { deviceApi, type DeviceItem } from '@/api'
+import { deviceApi, type AndroidUiHierarchyNode, type DeviceItem } from '@/api'
 import { isWebCodecsSupported, useWebCodecsDecoder } from '@/composables/useWebCodecsDecoder'
 import { getRuntimeMode } from '@/runtimeMode'
 import {
@@ -299,12 +361,19 @@ import {
   buildAndroidRecordedSwipeParams,
   type AndroidRecordedStepDraft,
 } from '@/utils/androidRecording'
+import {
+  findHoveredHierarchyNode,
+  type UiNodeBounds,
+} from '@/utils/androidCanvasHelpers'
+import DeviceTransportMetricsModal from '@/components/common/DeviceTransportMetricsModal.vue'
+import AndroidImageCropModal from '@/components/common/AndroidImageCropModal.vue'
 import { extractApiError } from '@/utils/apiError'
 
 const props = withDefaults(
   defineProps<{
     open: boolean
     device: DeviceItem | null
+    projectId?: number | null
     canModify?: boolean
     recordable?: boolean
     leaseToken?: string | null
@@ -524,11 +593,33 @@ function releaseLeaseOnPageHide() {
   }
 }
 
+const screenWrapperRef = ref<HTMLElement | null>(null)
 const screenImgRef = ref<HTMLImageElement | null>(null)
 const scrcpyCanvasRef = ref<HTMLCanvasElement | null>(null)
 const mirrorSrc = ref<string | null>(null)
 const mirrorError = ref('')
 const streamFallbackReason = ref('')
+const transportMetricsOpen = ref(false)
+const hoverInspectEnabled = ref(false)
+const hierarchyLoading = ref(false)
+const hierarchyNodes = ref<AndroidUiHierarchyNode[]>([])
+const hoveredNode = ref<AndroidUiHierarchyNode | null>(null)
+const cropModalOpen = ref(false)
+const cropModalContext = ref<{
+  point?: { x: number; y: number } | null
+  bounds?: UiNodeBounds | null
+  targetStepIndex?: number | null
+  snapshotDataUrl?: string | null
+} | null>(null)
+const pendingQuickImagePrompt = ref<{
+  point: { x: number; y: number }
+  bounds?: UiNodeBounds | null
+  targetStepIndex?: number | null
+  snapshotDataUrl?: string | null
+} | null>(null)
+const hoverLayoutTick = ref(0)
+const hierarchyRefreshTimers = new Set<ReturnType<typeof setTimeout>>()
+let wrapperResizeObserver: ResizeObserver | null = null
 
 function describeStreamFallback(): string {
   if (typeof window === 'undefined') return ''
@@ -540,8 +631,25 @@ let mirrorTimer: ReturnType<typeof setInterval> | null = null
 let mirrorSession = 0
 let mirrorRefreshingSession: number | null = null
 
+const physicalResolution = ref({ w: 0, h: 0 })
+const streamResolution = ref({ w: 0, h: 0 })
 const realResolution = ref({ w: 0, h: 0 })
 const mirrorScaleMode = ref<'auto' | 'large' | 'max'>('large')
+
+function syncEffectiveResolution(w: number, h: number) {
+  if (w <= 0 || h <= 0) return
+  streamResolution.value = { w, h }
+  if (physicalResolution.value.w > 0 && physicalResolution.value.h > 0) {
+    const streamLandscape = w > h
+    const physLandscape = physicalResolution.value.w > physicalResolution.value.h
+    if (streamLandscape !== physLandscape) {
+      physicalResolution.value = { w: physicalResolution.value.h, h: physicalResolution.value.w }
+    }
+    realResolution.value = { ...physicalResolution.value }
+    return
+  }
+  realResolution.value = { w, h }
+}
 
 const isLandscapeMirror = computed(
   () => realResolution.value.w > realResolution.value.h && realResolution.value.h > 0,
@@ -589,14 +697,187 @@ function startRecording() {
   if (!props.canModify || !props.recordable || !props.device) return
   recordedSteps.value = []
   pickAssertMode.value = false
+  pendingQuickImagePrompt.value = null
   recording.value = true
 }
 
 function discardRecording() {
   recording.value = false
   pickAssertMode.value = false
+  pendingQuickImagePrompt.value = null
   recordedSteps.value = []
   quickInputSensitive.value = false
+}
+
+function clearHierarchyTimers() {
+  for (const timer of hierarchyRefreshTimers) {
+    clearTimeout(timer)
+  }
+  hierarchyRefreshTimers.clear()
+}
+
+function scheduleHierarchyRefresh(delayMs: number) {
+  const timer = setTimeout(() => {
+    hierarchyRefreshTimers.delete(timer)
+    void refreshHierarchyNodes()
+  }, delayMs)
+  hierarchyRefreshTimers.add(timer)
+}
+
+function captureCurrentMirrorDataUrl(): string | null {
+  try {
+    if (
+      isScrcpyLive.value &&
+      scrcpyCanvasRef.value &&
+      scrcpyCanvasRef.value.width > 0 &&
+      scrcpyCanvasRef.value.height > 0 &&
+      (physicalResolution.value.w <= 0 || Math.abs(scrcpyCanvasRef.value.width - physicalResolution.value.w) <= 2)
+    ) {
+      return scrcpyCanvasRef.value.toDataURL('image/png')
+    }
+  } catch {
+    // ignore canvas taint/mock errors and fall back to fresh lossless PNG screenshot
+  }
+  return null
+}
+
+async function refreshHierarchyNodes() {
+  if (!props.device || typeof deviceApi.uiHierarchy !== 'function') return
+  const targetDeviceId = props.device.id
+  const targetSession = mirrorSession
+  hierarchyLoading.value = true
+  try {
+    const res = await deviceApi.uiHierarchy(targetDeviceId)
+    if (disposed || !props.open || targetSession !== mirrorSession || props.device?.id !== targetDeviceId) return
+    hierarchyNodes.value = Array.isArray(res?.nodes) ? res.nodes : []
+  } catch {
+    if (disposed || !props.open || targetSession !== mirrorSession || props.device?.id !== targetDeviceId) return
+    hierarchyNodes.value = []
+    message.warning(t('device.mirror_modal.hover_inspect_failed'))
+  } finally {
+    if (!disposed && props.device?.id === targetDeviceId) {
+      hierarchyLoading.value = false
+    }
+  }
+}
+
+function handleHoverToggle(checked: unknown) {
+  hoveredNode.value = null
+  if (Boolean(checked)) {
+    void refreshHierarchyNodes()
+  } else {
+    hierarchyNodes.value = []
+  }
+}
+
+function activeMirrorSurface() {
+  return isScrcpyLive.value ? scrcpyCanvasRef.value : screenImgRef.value
+}
+
+function getMirrorDeviceCoords(clientX: number, clientY: number) {
+  const surface = activeMirrorSurface()
+  if (!surface) return null
+  const rect = surface.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return null
+  const devW =
+    realResolution.value.w ||
+    (surface instanceof HTMLCanvasElement ? surface.width : surface.naturalWidth) ||
+    1080
+  const devH =
+    realResolution.value.h ||
+    (surface instanceof HTMLCanvasElement ? surface.height : surface.naturalHeight) ||
+    1920
+  const localX = Math.min(Math.max(0, clientX - rect.left), rect.width)
+  const localY = Math.min(Math.max(0, clientY - rect.top), rect.height)
+  return {
+    x: Math.round((localX / rect.width) * devW),
+    y: Math.round((localY / rect.height) * devH),
+    devW,
+    devH,
+  }
+}
+
+function onMirrorMouseMove(e: MouseEvent) {
+  if (!hoverInspectEnabled.value || !hierarchyNodes.value.length) {
+    hoveredNode.value = null
+    return
+  }
+  const pt = getMirrorDeviceCoords(e.clientX, e.clientY)
+  if (!pt) {
+    hoveredNode.value = null
+    return
+  }
+  hoveredNode.value = findHoveredHierarchyNode(hierarchyNodes.value, pt.x, pt.y)
+}
+
+const hoverOverlayStyle = computed(() => {
+  void hoverLayoutTick.value
+  if (!hoverInspectEnabled.value || !hoveredNode.value?.bounds) return null
+  const surface = activeMirrorSurface()
+  const wrapper = screenWrapperRef.value
+  if (!surface || !wrapper) return null
+  const sRect = surface.getBoundingClientRect()
+  const wRect = wrapper.getBoundingClientRect()
+  if (sRect.width <= 0 || sRect.height <= 0) return null
+  const devW =
+    realResolution.value.w ||
+    (surface instanceof HTMLCanvasElement ? surface.width : surface.naturalWidth) ||
+    1080
+  const devH =
+    realResolution.value.h ||
+    (surface instanceof HTMLCanvasElement ? surface.height : surface.naturalHeight) ||
+    1920
+  const sx = sRect.width / devW
+  const sy = sRect.height / devH
+  const b = hoveredNode.value.bounds
+  return {
+    left: `${sRect.left - wRect.left + b.left * sx}px`,
+    top: `${sRect.top - wRect.top + b.top * sy}px`,
+    width: `${Math.max(2, (b.right - b.left) * sx)}px`,
+    height: `${Math.max(2, (b.bottom - b.top) * sy)}px`,
+  }
+})
+
+function openCropModal(
+  prompt?: {
+    point: { x: number; y: number }
+    bounds?: UiNodeBounds | null
+    targetStepIndex?: number | null
+    snapshotDataUrl?: string | null
+  } | null,
+) {
+  if (!props.projectId) {
+    message.warning(t('case.android_editor.crop_project_required'))
+    return
+  }
+  if (prompt) {
+    cropModalContext.value = {
+      point: prompt.point,
+      bounds: prompt.bounds ?? null,
+      targetStepIndex: prompt.targetStepIndex ?? null,
+      snapshotDataUrl: prompt.snapshotDataUrl ?? null,
+    }
+  } else {
+    cropModalContext.value = {
+      point: null,
+      bounds: null,
+      targetStepIndex: null,
+      snapshotDataUrl: captureCurrentMirrorDataUrl(),
+    }
+  }
+  cropModalOpen.value = true
+}
+
+function handleCroppedImageStep(step: AndroidRecordedStepDraft) {
+  if (!recording.value) return
+  const targetIdx = cropModalContext.value?.targetStepIndex
+  if (typeof targetIdx === 'number' && targetIdx >= 0 && targetIdx < recordedSteps.value.length) {
+    recordedSteps.value[targetIdx] = step
+  } else {
+    recordedSteps.value.push(step)
+  }
+  pendingQuickImagePrompt.value = null
+  cropModalContext.value = null
 }
 
 async function finishRecording() {
@@ -712,8 +993,8 @@ function initScrcpyStream(serial: string, forceReconnect = false) {
       if (scrcpyCanvasRef.value?.width && scrcpyCanvasRef.value?.height) {
         const w = scrcpyCanvasRef.value.width
         const h = scrcpyCanvasRef.value.height
-        if ((w > 300 || h > 150) && (realResolution.value.w !== w || realResolution.value.h !== h)) {
-          realResolution.value = { w, h }
+        if (w > 300 || h > 150) {
+          syncEffectiveResolution(w, h)
         }
       }
     },
@@ -767,7 +1048,7 @@ function initScrcpyStream(serial: string, forceReconnect = false) {
           message?: string
         }
         if (msg.type === 'metadata' && msg.width && msg.height) {
-          realResolution.value = { w: Number(msg.width), h: Number(msg.height) }
+          syncEffectiveResolution(Number(msg.width), Number(msg.height))
         } else if (msg.type === 'error') {
           if (msg.code === 'control_denied') {
             if (msg.message) message.warning(msg.message)
@@ -922,16 +1203,38 @@ async function onWindowMouseUp(e: MouseEvent) {
     void pickAssertionAtPoint({ x: start.x, y: start.y })
     return
   }
+  const isTapGesture = Boolean(recording.value && start && Math.hypot(coords.x - start.x, coords.y - start.y) < 12)
+  const preTapSnapshot = isTapGesture ? captureCurrentMirrorDataUrl() : null
   const sent = sendWsTouch(1, coords)
   if (!recording.value || !start || !start.sent || !sent) return
   if (Math.hypot(coords.x - start.x, coords.y - start.y) < 12) {
     const deviceId = props.device.id
-    const target = await deviceApi.uiTarget(deviceId, { x: start.x, y: start.y }).then((res) => res.target).catch(() => null)
+    const res = await deviceApi
+      .uiTarget(deviceId, { x: start.x, y: start.y, ...(props.projectId ? { include_fallback_bounds: true } : {}) })
+      .catch(() => null)
+    const target = res?.target ?? null
     appendRecordedStep('click', '镜像点击', buildAndroidRecordedClickParams(start, target))
+    if (props.projectId && !target?.text && !target?.resourceId && !target?.contentDesc) {
+      pendingQuickImagePrompt.value = {
+        point: { x: start.x, y: start.y },
+        bounds: res?.fallback_bounds ?? null,
+        targetStepIndex: recordedSteps.value.length - 1,
+        snapshotDataUrl: preTapSnapshot,
+      }
+    } else {
+      pendingQuickImagePrompt.value = null
+    }
+    if (hoverInspectEnabled.value) {
+      scheduleHierarchyRefresh(300)
+    }
   } else {
+    pendingQuickImagePrompt.value = null
     appendRecordedStep('swipe', '镜像滑动', buildAndroidRecordedSwipeParams(
       start, coords, { width: start.w, height: start.h }, Math.max(100, Math.min(Date.now() - start.time, 1500)),
     ))
+    if (hoverInspectEnabled.value) {
+      scheduleHierarchyRefresh(300)
+    }
   }
 }
 
@@ -945,13 +1248,13 @@ function removeWindowMouseListeners() {
 }
 
 function onImgLoaded() {
+  hoverLayoutTick.value += 1
   // 预览图可能被服务端降采样（JPEG/540 宽），设备真实分辨率优先取设备档案，避免点击坐标被缩小。
-  if (realResolution.value.w && realResolution.value.h) return
   if (screenImgRef.value) {
     const naturalW = screenImgRef.value.naturalWidth
     const naturalH = screenImgRef.value.naturalHeight
     if (naturalW && naturalH) {
-      realResolution.value = { w: naturalW, h: naturalH }
+      syncEffectiveResolution(naturalW, naturalH)
     }
   }
 }
@@ -1024,12 +1327,34 @@ async function onScreenMouseUp(e: MouseEvent) {
       return
     }
     if (distance < 10) {
-      const target = recording.value
-        ? await deviceApi.uiTarget(props.device.id, { x: realStartX, y: realStartY }).then((result) => result.target).catch(() => null)
+      const preTapSnapshot = recording.value && props.projectId ? captureCurrentMirrorDataUrl() : null
+      const uiRes = recording.value
+        ? await deviceApi
+            .uiTarget(props.device.id, {
+              x: realStartX,
+              y: realStartY,
+              ...(props.projectId ? { include_fallback_bounds: true } : {}),
+            })
+            .catch(() => null)
         : null
+      const target = uiRes?.target ?? null
       await deviceApi.tap(props.device.id, { x: realStartX, y: realStartY }, effectiveLeaseToken.value)
       appendRecordedStep('click', '镜像点击', buildAndroidRecordedClickParams({ x: realStartX, y: realStartY }, target))
+      if (recording.value && props.projectId && !target?.text && !target?.resourceId && !target?.contentDesc) {
+        pendingQuickImagePrompt.value = {
+          point: { x: realStartX, y: realStartY },
+          bounds: uiRes?.fallback_bounds ?? null,
+          targetStepIndex: recordedSteps.value.length - 1,
+          snapshotDataUrl: preTapSnapshot,
+        }
+      } else {
+        pendingQuickImagePrompt.value = null
+      }
+      if (hoverInspectEnabled.value) {
+        scheduleHierarchyRefresh(350)
+      }
     } else {
+      pendingQuickImagePrompt.value = null
       await deviceApi.swipe(props.device.id, {
         x1: realStartX,
         y1: realStartY,
@@ -1041,6 +1366,9 @@ async function onScreenMouseUp(e: MouseEvent) {
         { x: realStartX, y: realStartY }, { x: realEndX, y: realEndY },
         { width: devW, height: devH }, duration,
       ))
+      if (hoverInspectEnabled.value) {
+        scheduleHierarchyRefresh(350)
+      }
     }
     scheduleActionRefresh(150)
   } catch (err: unknown) {
@@ -1133,9 +1461,15 @@ function startMirror() {
   if (props.device.resolution) {
     const match = props.device.resolution.match(/(\d+)x(\d+)/)
     if (match) {
-      realResolution.value = { w: parseInt(match[1]), h: parseInt(match[2]) }
+      const parsed = { w: parseInt(match[1], 10), h: parseInt(match[2], 10) }
+      physicalResolution.value = { ...parsed }
+      realResolution.value = { ...parsed }
+    } else {
+      physicalResolution.value = { w: 0, h: 0 }
+      realResolution.value = { w: 0, h: 0 }
     }
   } else {
+    physicalResolution.value = { w: 0, h: 0 }
     realResolution.value = { w: 0, h: 0 }
   }
   const activeSession = mirrorSession
@@ -1146,10 +1480,25 @@ function startMirror() {
   }, 60)
 }
 
+function resetInspectAndCropState() {
+  clearHierarchyTimers()
+  hoverInspectEnabled.value = false
+  hierarchyLoading.value = false
+  hierarchyNodes.value = []
+  hoveredNode.value = null
+  transportMetricsOpen.value = false
+  cropModalOpen.value = false
+  cropModalContext.value = null
+  pendingQuickImagePrompt.value = null
+}
+
 function cleanupMirror() {
   mirrorSession += 1
   mirrorError.value = ''
+  physicalResolution.value = { w: 0, h: 0 }
+  streamResolution.value = { w: 0, h: 0 }
   realResolution.value = { w: 0, h: 0 }
+  resetInspectAndCropState()
   if (actionRefreshTimer) {
     clearTimeout(actionRefreshTimer)
     actionRefreshTimer = null
@@ -1260,6 +1609,7 @@ watch(
   (newId, oldId) => {
     if (newId === oldId) return
     // 打开状态下切换设备：旧设备的租约按旧设备 id 归还（连同心跳/倒计时），再为新设备申请。
+    resetInspectAndCropState()
     void releaseInteractiveLease()
     leaseError.value = ''
     if (props.open && newId && props.device) {
@@ -1271,6 +1621,25 @@ watch(
   },
 )
 
+watch(
+  screenWrapperRef,
+  (el, _prev, onCleanup) => {
+    if (typeof ResizeObserver === 'undefined' || !el) return
+    const obs = new ResizeObserver(() => {
+      hoverLayoutTick.value += 1
+    })
+    wrapperResizeObserver = obs
+    obs.observe(el)
+    onCleanup(() => {
+      obs.disconnect()
+      if (wrapperResizeObserver === obs) {
+        wrapperResizeObserver = null
+      }
+    })
+  },
+  { flush: 'post', immediate: true },
+)
+
 onMounted(() => {
   window.addEventListener('pagehide', releaseLeaseOnPageHide)
 })
@@ -1278,6 +1647,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   window.removeEventListener('pagehide', releaseLeaseOnPageHide)
+  wrapperResizeObserver?.disconnect()
+  wrapperResizeObserver = null
   cleanupMirror()
   releaseInteractiveLease()
 })
@@ -1537,4 +1908,27 @@ onBeforeUnmount(() => {
 .fallback-reason { color: var(--c-text-tertiary, #8c8c8c); font-size: 11px; }
 .dot-error { color: #ff4d4f; font-size: 9px; }
 .dot-connecting { color: #1677ff; font-size: 9px; }
+.mirror-hover-box {
+  position: absolute;
+  border: 2px solid #1677ff;
+  background: rgba(22, 119, 255, 0.14);
+  pointer-events: none;
+  z-index: 6;
+}
+.mirror-hover-tooltip {
+  max-width: 520px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--c-bg-elevated, #ffffff);
+  border: 1px solid var(--c-border, #e5e7eb);
+  font-size: 12px;
+  color: var(--c-text, #1f2937);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.mirror-quick-image-alert {
+  width: 100%;
+  max-width: 520px;
+}
 </style>

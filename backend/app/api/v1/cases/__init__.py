@@ -78,9 +78,11 @@ router.include_router(preview.router)
 # === 5. 兼容层：re-export endpoint 函数与子模块私有符号 ===
 from .crud import (
     _resolve_dataset_binding,
+    autofill_case_ios,
     copy_case,
     create_case,
     delete_case,
+    export_case_autojs_bundle,
     get_case,
     list_cases,
     update_case,
@@ -128,6 +130,8 @@ __all__ = [
     "update_case",
     "copy_case",
     "delete_case",
+    "autofill_case_ios",
+    "export_case_autojs_bundle",
     "_resolve_dataset_binding",
     "batch_delete_cases",
     "batch_move_cases",

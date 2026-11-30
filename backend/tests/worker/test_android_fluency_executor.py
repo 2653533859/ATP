@@ -383,3 +383,45 @@ def test_reset_gfxinfo_swallows_errors(monkeypatch):
 
     monkeypatch.setattr(android_fluency_executor.subprocess, "run", broken_run)
     android_fluency_executor._reset_gfxinfo("emu-5554", "com.example.app")  # 不应抛异常
+
+
+def test_fluency_run_unlinks_perfetto_temp_trace_when_commit_fails(
+    reachable, quiet_heartbeat, quiet_adb, chain_events, monkeypatch, tmp_path
+):
+    from app.services.mobile_special import perfetto_tracer
+
+    temp_trace = tmp_path / "leaked.perfetto-trace"
+    temp_trace.write_bytes(b"trace-data")
+
+    async def fake_capture(*_a, **_kw):
+        return temp_trace, None
+
+    async def fake_sleep(_secs):
+        return None
+
+    monkeypatch.setattr(android_fluency_executor.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(
+        perfetto_tracer,
+        "detect_perfetto_support",
+        lambda _s: types.SimpleNamespace(available=True, frame_timeline_supported=True, reason=""),
+    )
+    monkeypatch.setattr(perfetto_tracer, "capture_perfetto_trace", fake_capture)
+    _gfx_stub(monkeypatch, [_GFX_RAW])
+
+    class _FailingCommitDb(_FakeDB):
+        async def commit(self):
+            self.commits += 1
+            if any(isinstance(obj, android_fluency_executor.MobileMetricSample) for obj in self.added):
+                raise RuntimeError("db commit exploded")
+
+    run = _run_stub(
+        device_serial="emu-5554",
+        app_package="com.example.app",
+        stages=[{"name": "s1", "action": "tap", "duration_seconds": 0}],
+        enable_perfetto=True,
+        auto_start=False,
+    )
+
+    with pytest.raises(RuntimeError, match="db commit exploded"):
+        asyncio.run(android_fluency_executor.run_mobile_special_fluency(_FailingCommitDb(), run))
+    assert not temp_trace.exists()

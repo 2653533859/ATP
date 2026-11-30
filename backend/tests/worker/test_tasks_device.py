@@ -378,3 +378,84 @@ def test_offline_worker_convergence_respects_grace_period_and_reconnect(monkeypa
         assert statuses["win-lost"] == DeviceStatus.offline
         assert statuses["win-alive"] == DeviceStatus.online
     engine.dispose()
+
+
+def test_worker_device_operation_supports_ui_hierarchy_and_execute_step(monkeypatch):
+    from app.api.v1 import device_mirror
+    from app.worker import tasks_device
+    from app.worker.executors import android_lowcode_executor
+
+    monkeypatch.setattr(
+        device_mirror,
+        "_adb_ui_hierarchy_diagnostic",
+        lambda serial: (
+            [{"text": "首页", "bounds": {"left": 0, "top": 0, "right": 100, "bottom": 50}}],
+            {"status": "found", "code": None},
+        ),
+    )
+    monkeypatch.setattr(
+        android_lowcode_executor,
+        "_execute_step_sync",
+        lambda serial, action, params: {"success": True, "error": None, "data": {"action": action}},
+    )
+
+    hier_res = tasks_device.run_android_device_operation("ui_hierarchy", "EMU-1", {})
+    assert hier_res["ok"] is True
+    assert len(hier_res["nodes"]) == 1
+
+    step_res = tasks_device.run_android_device_operation(
+        "execute_step",
+        "EMU-1",
+        {"action": "wait", "step_params": {"ms": 100}},
+    )
+    assert step_res["ok"] is True
+    assert step_res["step_result"] == {"success": True, "error": None, "data": {"action": "wait"}}
+
+
+def test_worker_ui_target_fallback_bounds_and_rolling_operations(monkeypatch, tmp_path):
+    from app.api.v1 import device_mirror
+    from app.core import minio_client
+    from app.device_stream import manager as ds_manager
+    from app.services import scrcpy_ring_recorder
+    from app.worker import tasks_device
+
+    xml = '<hierarchy><node class="android.widget.ImageView" bounds="[10,20][50,60]" /></hierarchy>'
+    monkeypatch.setattr(device_mirror, "_read_ui_hierarchy_xml", lambda _s: (xml, {"status": "found", "code": None}))
+    target_res = tasks_device.run_android_device_operation(
+        "ui_target",
+        "EMU-W1",
+        {"x": 20, "y": 30, "include_fallback_bounds": True},
+    )
+    assert target_res["ok"] is True
+    assert target_res["fallback_bounds"] == {"left": 10, "top": 20, "right": 50, "bottom": 60}
+
+    monkeypatch.setattr(ds_manager.scrcpy_manager, "get_init_packets", lambda _s: [b"\x00\x00\x00\x01\x67\x42\x00\x1e"])
+    monkeypatch.setattr(ds_manager.scrcpy_manager, "ensure_device_stream", lambda _s: None)
+    start_res = tasks_device.run_android_device_operation("rolling_start", "EMU-W1", {"pre_roll_sec": 12.0})
+    assert start_res["ok"] is True
+
+    scrcpy_ring_recorder.rolling_scrcpy_recorder.record_chunk("EMU-W1", b"\x00\x00\x00\x01\x65\x88", now=10.0)
+    uploaded = []
+    monkeypatch.setattr(minio_client, "upload_file", lambda obj, path, _ct: uploaded.append((obj, str(path))))
+    cap_res = tasks_device.run_android_device_operation("rolling_capture", "EMU-W1", {"device_id": 7})
+    assert cap_res["ok"] is True
+    assert cap_res["media_url"].startswith("/api/v1/storage/media/rolling-videos/devices/7/")
+    assert len(uploaded) == 1
+
+    stop_res = tasks_device.run_android_device_operation("rolling_stop", "EMU-W1", {})
+    assert stop_res["ok"] is True
+
+
+def test_worker_keyevent_and_text_sanitization(monkeypatch):
+    from app.api.v1 import device_mirror
+    from app.worker import tasks_device
+
+    adb_calls = []
+    monkeypatch.setattr(device_mirror, "_adb_input", lambda serial, *args: adb_calls.append((serial, args)) or True)
+
+    bad_key = tasks_device.run_android_device_operation("keyevent", "EMU-1", {"keycode": "BACK;id"})
+    assert bad_key["ok"] is False
+
+    ok_text = tasks_device.run_android_device_operation("text", "EMU-1", {"text": "hello # world\t!"})
+    assert ok_text["ok"] is True
+    assert adb_calls[-1] == ("EMU-1", ("text", "hello%s\\#%sworld%s\\!"))

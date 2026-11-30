@@ -29,9 +29,9 @@ describe('quick search index', () => {
     window.localStorage.removeItem(QUICK_SEARCH_RECENT_KEY)
   })
 
-  it('indexes all 40 feature entries with unique paths', () => {
-    expect(QUICK_SEARCH_ITEMS).toHaveLength(40)
-    expect(new Set(QUICK_SEARCH_ITEMS.map((item) => item.path)).size).toBe(40)
+  it('indexes all 41 feature entries with unique paths', () => {
+    expect(QUICK_SEARCH_ITEMS).toHaveLength(41)
+    expect(new Set(QUICK_SEARCH_ITEMS.map((item) => item.path)).size).toBe(41)
   })
 
   it('finds hidden/consolidated subpages directly by Chinese and English aliases', () => {
@@ -39,6 +39,7 @@ describe('quick search index', () => {
 
     expect(filterQuickSearchItems('Mock', zhT, adminCtx).map((i) => i.path)).toContain('/mock-rules')
     expect(filterQuickSearchItems('挡板', zhT, adminCtx).map((i) => i.path)).toContain('/mock-rules')
+    expect(filterQuickSearchItems('兼容', zhT, adminCtx).map((i) => i.path)).toContain('/mobile-special/compat-page-sets')
     expect(filterQuickSearchItems('POM', zhT, adminCtx).map((i) => i.path)).toContain('/system/web-assets')
     expect(filterQuickSearchItems('审计', zhT, adminCtx).map((i) => i.path)).toContain('/system/audit-logs')
     expect(filterQuickSearchItems('模型', zhT, adminCtx).map((i) => i.path)).toContain('/system/ai-llm-configs')

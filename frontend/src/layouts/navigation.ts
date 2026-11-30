@@ -71,6 +71,7 @@ export const systemRouteTitles: Record<string, string> = {
 const mobileRouteTitles: Record<string, string> = {
   '/mobile-special/tasks': 'menu.mobile_special.tasks',
   '/mobile-special/reports': 'menu.mobile_special.reports',
+  '/mobile-special/compat-page-sets': 'compat_page_sets.title',
 }
 
 const SUBPAGE_HUB_PARENTS: Array<[string, string]> = [

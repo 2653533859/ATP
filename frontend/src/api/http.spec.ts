@@ -101,4 +101,19 @@ describe('http client', () => {
       }
     }
   })
+
+  it('decodes JSON detail messages inside Blob error responses', async () => {
+    const errorBlob = new Blob([JSON.stringify({ detail: 'Auto.js 导出预检未通过' })], {
+      type: 'application/json',
+    })
+    http.defaults.adapter = (async () =>
+      Promise.reject({
+        response: {
+          status: 400,
+          data: errorBlob,
+        },
+      })) as AxiosAdapter
+
+    await expect(http.get('/cases/1/export-autojs', { responseType: 'blob' })).rejects.toBe('Auto.js 导出预检未通过')
+  })
 })

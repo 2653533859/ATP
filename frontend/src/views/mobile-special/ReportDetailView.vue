@@ -237,6 +237,49 @@
           <a-empty v-else :description="t('mobile_special.reports.no_incidents')" style="padding: 24px 0" />
         </a-card>
 
+        <a-card
+          v-if="run.task_type === 'fluency' || perfettoAnalysis || jankAiResult"
+          style="margin-bottom: 16px"
+          :body-style="{ padding: '16px' }"
+        >
+          <template #title>
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap">
+              <span style="font-size: 14px">{{ t('mobile_special.reports.perfetto_title') }}</span>
+              <a-space size="small">
+                <a-button size="small" :disabled="!canModify" :loading="perfettoAnalyzing" @click="runPerfettoAnalyze">
+                  {{ t('mobile_special.reports.perfetto_analyze_btn') }}
+                </a-button>
+                <a-button size="small" type="primary" ghost :disabled="!canModify" :loading="jankAiLoading" @click="runJankAiSummary">
+                  {{ t('mobile_special.reports.jank_ai_btn') }}
+                </a-button>
+              </a-space>
+            </div>
+          </template>
+          <div v-if="perfettoNotice" style="margin-bottom: 12px">
+            <a-alert type="warning" show-icon :message="perfettoNotice" />
+          </div>
+          <div v-if="perfettoMetrics" class="perfetto-grid">
+            <MetricKpiCard :label="t('mobile_special.reports.perfetto_effective_fps')" :value="perfettoMetrics.effective_fps ?? '-'" color="#1677ff" />
+            <MetricKpiCard :label="t('mobile_special.reports.perfetto_jank_rate')" :value="perfettoMetrics.jank_rate ?? 0" unit="%" color="#fa8c16" />
+            <MetricKpiCard :label="t('mobile_special.reports.perfetto_jank_frames')" :value="perfettoMetrics.jank_frames ?? 0" />
+            <MetricKpiCard :label="t('mobile_special.reports.perfetto_max_frame')" :value="perfettoMetrics.max_frame_ms ?? '-'" unit="ms" />
+          </div>
+          <div v-if="perfettoCauses.length" class="perfetto-causes">
+            <div class="perfetto-sub-title">{{ t('mobile_special.reports.perfetto_causes') }}</div>
+            <a-tag v-for="(cause, idx) in perfettoCauses" :key="idx" color="orange" style="margin-bottom: 6px">
+              {{ cause.title }} ({{ cause.evidence }})
+            </a-tag>
+          </div>
+          <div v-if="jankAiResult?.summary" class="jank-ai-box">
+            <div class="perfetto-sub-title">
+              {{ t('mobile_special.reports.jank_ai_result') }}
+              <a-tag size="small" color="purple" style="margin-left: 6px">{{ jankAiResult.source }}</a-tag>
+            </div>
+            <pre class="jank-ai-markdown">{{ jankAiResult.summary }}</pre>
+          </div>
+          <a-empty v-if="!perfettoMetrics && !jankAiResult?.summary && !perfettoNotice" :description="t('mobile_special.reports.perfetto_empty')" />
+        </a-card>
+
         <a-card :body-style="{ padding: '0 16px 16px' }">
           <template #title>
             <span style="font-size: 14px; margin-right: 8px">{{ t('mobile_special.reports.artifacts_title', { count: artifacts.length }) }}</span>
@@ -403,6 +446,84 @@ const deviceStatusLabel = computed(() => {
 const selectedMetricType = ref('mem_mb')
 const trendChartRef = ref<HTMLDivElement | null>(null)
 let trendChart: ECharts | null = null
+const perfettoAnalyzing = ref(false)
+const perfettoAnalysisOverride = ref<Record<string, unknown> | null>(null)
+const jankAiLoading = ref(false)
+const jankAiOverride = ref<{ summary: string; source: string; cached?: boolean } | null>(null)
+
+const perfettoAnalysis = computed<Record<string, unknown> | null>(() => {
+  if (perfettoAnalysisOverride.value) return perfettoAnalysisOverride.value
+  const raw = run.value?.summary_json?.perfetto_analysis
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
+})
+
+const perfettoMetrics = computed<Record<string, unknown> | null>(() => {
+  const pa = perfettoAnalysis.value
+  if (!pa) return null
+  const body = (pa.analysis || pa.fallback_analysis) as Record<string, unknown> | undefined
+  const stats = body?.frame_stats as Record<string, unknown> | undefined
+  return stats && typeof stats === 'object' ? stats : null
+})
+
+const perfettoCauses = computed<Array<{ title?: string; evidence?: string }>>(() => {
+  const pa = perfettoAnalysis.value
+  if (!pa) return []
+  const body = (pa.analysis || pa.fallback_analysis) as Record<string, unknown> | undefined
+  return Array.isArray(body?.suspected_causes)
+    ? (body.suspected_causes as Array<{ title?: string; evidence?: string }>)
+    : []
+})
+
+const perfettoNotice = computed<string>(() => {
+  const err = perfettoAnalysis.value?.perfetto_error
+  return typeof err === 'string' && err.trim() ? err.trim() : ''
+})
+
+const jankAiResult = computed<{ summary: string; source: string } | null>(() => {
+  if (jankAiOverride.value) return jankAiOverride.value
+  const raw = run.value?.summary_json?.jank_ai_summary as { summary?: string; source?: string } | undefined
+  return raw?.summary ? { summary: raw.summary, source: raw.source || 'heuristic' } : null
+})
+
+async function runPerfettoAnalyze() {
+  if (!run.value || !canModify.value) return
+  const targetId = run.value.id
+  perfettoAnalyzing.value = true
+  try {
+    const res = await mobileSpecialApi.perfettoAnalyze(targetId)
+    if (run.value?.id === targetId) {
+      perfettoAnalysisOverride.value = res
+    }
+  } catch (e: unknown) {
+    if (run.value?.id === targetId) {
+      message.error(errorMessage(e, t('mobile_special.reports.perfetto_analyze_failed')))
+    }
+  } finally {
+    if (run.value?.id === targetId) {
+      perfettoAnalyzing.value = false
+    }
+  }
+}
+
+async function runJankAiSummary() {
+  if (!run.value || !canModify.value) return
+  const targetId = run.value.id
+  jankAiLoading.value = true
+  try {
+    const res = await mobileSpecialApi.jankAiSummary(targetId)
+    if (run.value?.id === targetId) {
+      jankAiOverride.value = res
+    }
+  } catch (e: unknown) {
+    if (run.value?.id === targetId) {
+      message.error(errorMessage(e, t('mobile_special.reports.jank_ai_failed')))
+    }
+  } finally {
+    if (run.value?.id === targetId) {
+      jankAiLoading.value = false
+    }
+  }
+}
 
 type TooltipDataPoint = {
   name: string
@@ -536,6 +657,10 @@ watch(runId, async (nextId, prevId) => {
   stopLiveStream()
   run.value = null
   taskInfo.value = null
+  perfettoAnalyzing.value = false
+  perfettoAnalysisOverride.value = null
+  jankAiLoading.value = false
+  jankAiOverride.value = null
   allSamples.value = []
   samples.value = []
   incidents.value = []
@@ -1242,6 +1367,40 @@ watch(chartTheme, () => {
 
 .artifact-status-error {
   color: #d92d20;
+}
+
+.perfetto-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.perfetto-sub-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-secondary);
+  margin-bottom: 6px;
+}
+
+.perfetto-causes {
+  margin-bottom: 12px;
+}
+
+.jank-ai-box {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--c-bg-subtle, #f8fafc);
+  border: 1px solid var(--c-border, #e5e7eb);
+}
+
+.jank-ai-markdown {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 @media (max-width: 720px) {

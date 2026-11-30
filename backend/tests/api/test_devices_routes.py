@@ -686,3 +686,44 @@ def test_scan_devices_aggregate_marks_queue_mismatch_without_hanging(monkeypatch
     assert status_res.status == "partial_failed"
     assert status_res.completed_workers == 1
     assert status_res.failed_workers == 1
+
+
+def test_match_image_preview_routes_screenshot_via_device_mirror_worker(monkeypatch):
+    import io
+    from PIL import Image
+    from app.api.v1 import device_mirror
+
+    buf = io.BytesIO()
+    Image.new("RGB", (60, 60), color=(255, 255, 255)).save(buf, format="PNG")
+    png = buf.getvalue()
+
+    captured = {}
+    dev = _device(7)
+    dev.worker_id = "win-w7"
+    monkeypatch.setattr(devices.settings, "ANDROID_MULTI_NODE_ENABLED", True)
+
+    async def fake_online(device_id, _db):
+        captured["online_id"] = device_id
+        return dev
+
+    async def fake_shot(serial, *, worker_id=None):
+        captured["shot"] = (serial, worker_id)
+        return png
+
+    monkeypatch.setattr(device_mirror, "_get_online_device", fake_online)
+    monkeypatch.setattr(device_mirror, "_screenshot", fake_shot)
+
+    res = asyncio.run(
+        devices.match_image_preview_endpoint(
+            device_id=7,
+            body=devices.MatchImagePreviewIn(
+                project_id=1,
+                template_base64=f"data:image/png;base64,{__import__('base64').b64encode(png).decode('ascii')}",
+            ),
+            db=_DB(),
+            current_user=SimpleNamespace(id=1),
+        )
+    )
+    assert captured["online_id"] == 7
+    assert captured["shot"] == ("serial-7", "win-w7")
+    assert "status" in res

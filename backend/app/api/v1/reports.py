@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from difflib import SequenceMatcher
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -20,6 +21,9 @@ from app.models.user_project import ProjectRole
 from app.schemas.reports import (
     ReportCompareMetric,
     ReportCompareOut,
+    ReportCompareStepRow,
+    ReportCompareStepSide,
+    ReportCompareStepSummary,
     ReportCaseTypeItem,
     ReportOverviewOut,
     ReportRunItem,
@@ -90,6 +94,13 @@ async def _load_run_snapshot(db: AsyncSession, user: User, run_id: int) -> Repor
         raise HTTPException(status_code=409, detail="只能对已完成的执行记录进行报告对比")
     steps_result = await db.execute(select(StepResult.status).where(StepResult.run_id == run.id))
     statuses = [_value(value) for value in steps_result.scalars().all()]
+    if not statuses:
+        child_steps_result = await db.execute(
+            select(StepResult.status)
+            .join(TestRun, StepResult.run_id == TestRun.id)
+            .where(TestRun.parent_run_id == run.id)
+        )
+        statuses = [_value(value) for value in child_steps_result.scalars().all()]
     passed_steps = statuses.count(RunStatus.passed.value)
     failed_steps = statuses.count(RunStatus.failed.value)
     error_steps = statuses.count(RunStatus.error.value)
@@ -279,6 +290,199 @@ async def get_report_overview(
     )
 
 
+_FAILING_STEP_STATUSES = {RunStatus.failed.value, RunStatus.error.value}
+
+
+async def _load_compare_steps(db: AsyncSession, run_id: int) -> list[StepResult]:
+    if not callable(getattr(db, "execute", None)):
+        return []
+    result = await db.execute(
+        select(StepResult).where(StepResult.run_id == run_id).order_by(StepResult.step_index.asc(), StepResult.id.asc())
+    )
+    steps = list(result.scalars().all())
+    if steps:
+        return steps
+    # Parameterized / matrix parent runs store StepResult rows on child runs
+    child_result = await db.execute(
+        select(StepResult)
+        .join(TestRun, StepResult.run_id == TestRun.id)
+        .where(TestRun.parent_run_id == run_id)
+        .order_by(TestRun.iteration_index.asc(), TestRun.id.asc(), StepResult.step_index.asc(), StepResult.id.asc())
+    )
+    child_steps = list(child_result.scalars().all())
+    if child_steps:
+        run_group_map: dict[int, int] = {}
+        for step in child_steps:
+            step_run_id = getattr(step, "run_id", None)
+            group_key = int(step_run_id) if step_run_id is not None else -1
+            group_idx = run_group_map.setdefault(group_key, len(run_group_map))
+            try:
+                setattr(step, "_compare_group", group_idx)
+            except AttributeError:
+                pass
+    return child_steps
+
+
+def _step_to_compare_side(step: StepResult, fallback_index: int) -> ReportCompareStepSide:
+    step_name = str(getattr(step, "name", "") or f"Step {fallback_index}").strip()
+    raw_idx = getattr(step, "step_index", None)
+    step_index = fallback_index if raw_idx is None else int(raw_idx)
+    return ReportCompareStepSide(
+        id=getattr(step, "id", None),
+        step_index=step_index,
+        step_name=step_name or f"Step {fallback_index}",
+        status=_value(getattr(step, "status", RunStatus.passed.value)),
+        duration_ms=getattr(step, "duration_ms", None),
+        error_message=_safe_error(getattr(step, "error_message", None), limit=300),
+    )
+
+
+def _classify_pair_change(base_status: str, current_status: str) -> str:
+    base_fail = base_status in _FAILING_STEP_STATUSES
+    curr_fail = current_status in _FAILING_STEP_STATUSES
+    if not base_fail and curr_fail:
+        return "regressed"
+    if base_fail and not curr_fail:
+        return "fixed"
+    if base_fail and curr_fail:
+        return "still_failing"
+    if base_status != current_status:
+        return "status_changed"
+    return "unchanged"
+
+
+def _build_step_diffs(
+    base_steps: list[StepResult],
+    current_steps: list[StepResult],
+) -> tuple[ReportCompareStepSummary, list[ReportCompareStepRow]]:
+    rows: list[ReportCompareStepRow] = []
+    counts = {
+        "regressed": 0,
+        "fixed": 0,
+        "still_failing": 0,
+        "status_changed": 0,
+        "unchanged": 0,
+        "added": 0,
+        "removed": 0,
+    }
+    order = 0
+
+    def append_pair(b_step: StepResult, c_step: StepResult) -> None:
+        nonlocal order
+        order += 1
+        base_side = _step_to_compare_side(b_step, order)
+        curr_side = _step_to_compare_side(c_step, order)
+        change = _classify_pair_change(base_side.status, curr_side.status)
+        counts[change] += 1
+        delta_ms = (
+            int(curr_side.duration_ms) - int(base_side.duration_ms)
+            if base_side.duration_ms is not None and curr_side.duration_ms is not None
+            else None
+        )
+        rows.append(
+            ReportCompareStepRow(
+                step_order=order,
+                step_name=curr_side.step_name or base_side.step_name,
+                change=change,
+                name_changed=base_side.step_name != curr_side.step_name,
+                duration_delta_ms=delta_ms,
+                base=base_side,
+                current=curr_side,
+            )
+        )
+
+    def append_removed(b_step: StepResult) -> None:
+        nonlocal order
+        order += 1
+        base_side = _step_to_compare_side(b_step, order)
+        counts["removed"] += 1
+        rows.append(
+            ReportCompareStepRow(
+                step_order=order,
+                step_name=base_side.step_name,
+                change="removed",
+                name_changed=False,
+                duration_delta_ms=None,
+                base=base_side,
+                current=None,
+            )
+        )
+
+    def append_added(c_step: StepResult) -> None:
+        nonlocal order
+        order += 1
+        curr_side = _step_to_compare_side(c_step, order)
+        counts["added"] += 1
+        rows.append(
+            ReportCompareStepRow(
+                step_order=order,
+                step_name=curr_side.step_name,
+                change="added",
+                name_changed=False,
+                duration_delta_ms=None,
+                base=None,
+                current=curr_side,
+            )
+        )
+
+    def diff_slice(b_slice: list[StepResult], c_slice: list[StepResult]) -> None:
+        base_names = [str(getattr(item, "name", "") or "").strip() for item in b_slice]
+        curr_names = [str(getattr(item, "name", "") or "").strip() for item in c_slice]
+        matcher = SequenceMatcher(None, base_names, curr_names, autojunk=False)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "equal":
+                for b_idx, c_idx in zip(range(i1, i2), range(j1, j2)):
+                    append_pair(b_slice[b_idx], c_slice[c_idx])
+            elif tag == "replace":
+                pair_len = min(i2 - i1, j2 - j1)
+                for offset in range(pair_len):
+                    append_pair(b_slice[i1 + offset], c_slice[j1 + offset])
+                for b_idx in range(i1 + pair_len, i2):
+                    append_removed(b_slice[b_idx])
+                for c_idx in range(j1 + pair_len, j2):
+                    append_added(c_slice[c_idx])
+            elif tag == "delete":
+                for b_idx in range(i1, i2):
+                    append_removed(b_slice[b_idx])
+            elif tag == "insert":
+                for c_idx in range(j1, j2):
+                    append_added(c_slice[c_idx])
+
+    has_grouped_steps = any(getattr(s, "_compare_group", None) is not None for s in (*base_steps, *current_steps))
+    if not has_grouped_steps:
+        diff_slice(base_steps, current_steps)
+    else:
+
+        def _split_groups(items: list[StepResult]) -> list[list[StepResult]]:
+            grouped: list[list[StepResult]] = []
+            index_by_key: dict[Any, int] = {}
+            for item in items:
+                key = getattr(item, "_compare_group", 0)
+                pos = index_by_key.get(key)
+                if pos is None:
+                    pos = len(grouped)
+                    index_by_key[key] = pos
+                    grouped.append([])
+                grouped[pos].append(item)
+            return grouped
+
+        base_groups = _split_groups(base_steps)
+        curr_groups = _split_groups(current_steps)
+        for idx in range(max(len(base_groups), len(curr_groups))):
+            b_slice = base_groups[idx] if idx < len(base_groups) else []
+            c_slice = curr_groups[idx] if idx < len(curr_groups) else []
+            if b_slice and c_slice:
+                diff_slice(b_slice, c_slice)
+            elif b_slice:
+                for b_item in b_slice:
+                    append_removed(b_item)
+            elif c_slice:
+                for c_item in c_slice:
+                    append_added(c_item)
+
+    return ReportCompareStepSummary(**counts), rows
+
+
 @router.get("/reports/compare", response_model=ReportCompareOut)
 async def compare_report_runs(
     baseline_run_id: int = Query(..., ge=1),
@@ -295,10 +499,19 @@ async def compare_report_runs(
     if baseline.case_id != current.case_id:
         raise HTTPException(status_code=400, detail="只能比较同一用例的执行记录")
     metrics = _compare_metrics(baseline, current)
+    base_steps = await _load_compare_steps(db, baseline_run_id)
+    current_steps = await _load_compare_steps(db, current_run_id)
+    step_summary, step_diffs = _build_step_diffs(base_steps, current_steps)
     has_regression = (
         current.status != RunStatus.passed.value
+        or step_summary.regressed > 0
         or current.failed_steps + current.error_steps > baseline.failed_steps + baseline.error_steps
-        or (current.duration_ms or 0) > (baseline.duration_ms or 0) * 1.2
+        or (
+            baseline.duration_ms is not None
+            and baseline.duration_ms > 0
+            and current.duration_ms is not None
+            and current.duration_ms > baseline.duration_ms * 1.2
+        )
     )
     return ReportCompareOut(
         project_id=baseline.project_id,
@@ -306,4 +519,6 @@ async def compare_report_runs(
         current=current,
         metrics=metrics,
         has_regression=has_regression,
+        step_summary=step_summary,
+        step_diffs=step_diffs,
     )

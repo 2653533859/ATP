@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.object_refs import collect_run_artifact_object_names, extract_object_name
 from app.models.apk import Apk
 from app.models.case import StepResult, TestCase, TestRun
+from app.models.compat_page_set import CompatPageResult
 from app.models.mobile_special import MobileIncident, MobileRunArtifact
 from app.models.performance import PerformanceRun, PerformanceTest
 from app.models.storage_policy import StoragePolicy
@@ -190,7 +191,7 @@ def _iter_performance_references(session: Session) -> list[ObjectReference]:
     return references
 
 
-def collect_db_references(session: Session) -> list[ObjectReference]:
+def collect_db_references(session: Session, *, include_compat: bool = False) -> list[ObjectReference]:
     references: list[ObjectReference] = []
 
     apk_rows = session.execute(select(Apk.id, Apk.object_name)).all()
@@ -265,6 +266,24 @@ def collect_db_references(session: Session) -> list[ObjectReference]:
                     repairable=False,
                 )
             )
+
+    if include_compat:
+        compat_rows = session.execute(
+            select(CompatPageResult.id, CompatPageResult.screenshot_object, CompatPageResult.diff_object)
+        ).all()
+        for record_id, shot_obj, diff_obj in compat_rows:
+            for field_name, raw_val in (("screenshot_object", shot_obj), ("diff_object", diff_obj)):
+                object_name = extract_object_name(raw_val)
+                if object_name:
+                    references.append(
+                        ObjectReference(
+                            reference_type="compat_page_result",
+                            record_id=record_id,
+                            field_name=field_name,
+                            object_name=object_name,
+                            repairable=True,
+                        )
+                    )
 
     return references
 
@@ -347,7 +366,10 @@ def preview_storage_cleanup(
             bucket.append((obj.object_name, last_modified, size))
         objects_by_prefix[prefix] = bucket
 
-    references = collect_db_references(session)
+    include_compat = any(prefix.startswith("compat-visual/") for prefix in normalized_prefixes)
+    references = (
+        collect_db_references(session, include_compat=True) if include_compat else collect_db_references(session)
+    )
     refs_by_object: dict[str, list[ObjectReference]] = {}
     for ref in references:
         refs_by_object.setdefault(ref.object_name, []).append(ref)
@@ -380,7 +402,12 @@ def preview_storage_cleanup(
         else:
             deletable_objects.append(item)
 
-    orphan_references = [ref.to_schema() for ref in references if ref.object_name not in objects_by_name]
+    prefix_tuple = tuple(normalized_prefixes)
+    orphan_references = [
+        ref.to_schema()
+        for ref in references
+        if (not prefix_tuple or ref.object_name.startswith(prefix_tuple)) and ref.object_name not in objects_by_name
+    ]
 
     return StorageCleanupPreviewOut(
         prefixes=normalized_prefixes,
@@ -469,6 +496,17 @@ def _repair_reference(session: Session, ref: ObjectReference) -> bool:
             return False
         performance_run.raw_result_object_name = None
         return True
+    if ref.reference_type == "compat_page_result":
+        compat_res = session.get(CompatPageResult, ref.record_id)
+        if not compat_res:
+            return False
+        if ref.field_name == "screenshot_object":
+            compat_res.screenshot_object = None
+        elif ref.field_name == "diff_object":
+            compat_res.diff_object = None
+        else:
+            return False
+        return True
     return False
 
 
@@ -485,12 +523,15 @@ def execute_storage_cleanup(
         if object_name and object_name not in normalized_object_names:
             normalized_object_names.append(object_name)
 
-    references = collect_db_references(session)
+    existing_prefixes = _normalize_prefixes(prefixes)
+    include_compat = any(prefix.startswith("compat-visual/") for prefix in existing_prefixes)
+    references = (
+        collect_db_references(session, include_compat=True) if include_compat else collect_db_references(session)
+    )
     refs_by_object: dict[str, list[ObjectReference]] = {}
     for ref in references:
         refs_by_object.setdefault(ref.object_name, []).append(ref)
 
-    existing_prefixes = _normalize_prefixes(prefixes)
     existing_objects = {
         obj.object_name for prefix in existing_prefixes for obj in minio_client.list_objects(prefix=prefix)
     }
@@ -516,7 +557,10 @@ def execute_storage_cleanup(
 
     repaired_references: list[StorageReferenceItem] = []
     if repair_orphan_references:
+        prefix_tuple = tuple(existing_prefixes)
         for ref in references:
+            if prefix_tuple and not ref.object_name.startswith(prefix_tuple):
+                continue
             if ref.object_name in existing_objects or not ref.repairable:
                 continue
             if _repair_reference(session, ref):

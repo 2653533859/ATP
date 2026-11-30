@@ -1,9 +1,10 @@
 """Pydantic schemas for mobile special testing domain."""
 
 from datetime import datetime
+import re
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.mobile_special import (
     TaskType,
@@ -18,6 +19,20 @@ from app.models.mobile_special import (
 
 
 # ---- Task Schemas ----
+
+
+_PACKAGE_RE = re.compile(r"^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$")
+
+
+def _validate_package_name(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    if not _PACKAGE_RE.match(trimmed):
+        raise ValueError("app_package 须为合法的 Android 包名（如 com.example.app）")
+    return trimmed
 
 
 class MobileSpecialTaskCreate(BaseModel):
@@ -36,6 +51,11 @@ class MobileSpecialTaskCreate(BaseModel):
     cron_expression: Optional[str] = Field(None, max_length=64)
     created_by: Optional[int] = None
 
+    @field_validator("app_package")
+    @classmethod
+    def _check_app_package(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_package_name(value)
+
 
 class MobileSpecialTaskUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=256)
@@ -51,6 +71,11 @@ class MobileSpecialTaskUpdate(BaseModel):
     schedule_enabled: Optional[bool] = None
     cron_expression: Optional[str] = Field(None, max_length=64)
     updated_by: Optional[int] = None
+
+    @field_validator("app_package")
+    @classmethod
+    def _check_app_package(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_package_name(value)
 
 
 class MobileSpecialTaskOut(BaseModel):
@@ -135,7 +160,12 @@ class RunSummary(BaseModel):
 class RunTriggerRequest(BaseModel):
     device_id: Optional[int] = None
     apk_id: Optional[int] = None
-    app_package: Optional[str] = None
+    app_package: Optional[str] = Field(None, max_length=256)
+
+    @field_validator("app_package")
+    @classmethod
+    def _check_app_package(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_package_name(value)
 
 
 # ---- Metric Sample Schemas ----
