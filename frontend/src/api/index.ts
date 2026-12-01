@@ -599,6 +599,7 @@ export interface WebRecordingItem {
   recording_record_id?: number | null
   page_title?: string
   dom_summary?: string
+  recorder_mode?: string
 }
 
 export interface WebAssertionSuggestionItem {
@@ -712,6 +713,9 @@ export interface RecordingRecordUpdatePayload {
 export interface WebRecordingWorkersResponse {
   mode: string
   ready: boolean
+  local_available?: boolean
+  local_reason?: string | null
+  remote_ready?: boolean
   workers: WebRecordingWorkerStatus[]
   registered_count: number
   available_count: number
@@ -2613,8 +2617,14 @@ export const scriptApi = {
 
 export const webRecordingApi = {
   workers: () => http.get<unknown, WebRecordingWorkersResponse>('/web-recordings/workers'),
-  start: (data: WebRecordingStartPayload) =>
-    http.post<unknown, WebRecordingItem>('/web-recordings', data),
+  start: (data: WebRecordingStartPayload, options?: { recorderTarget?: 'auto' | 'local' | 'server' }) =>
+    http.post<unknown, WebRecordingItem>(
+      '/web-recordings',
+      data,
+      options?.recorderTarget
+        ? { headers: { 'X-ATP-Web-Recorder-Target': options.recorderTarget } }
+        : undefined,
+    ),
   get: (id: string) => http.get<unknown, WebRecordingItem>(`/web-recordings/${id}`),
   screenshot: (id: string) => http.post<unknown, Blob>(`/web-recordings/${id}/screenshot`, undefined, { responseType: 'blob' }),
   interact: (id: string, action: string, params?: Record<string, unknown>) =>

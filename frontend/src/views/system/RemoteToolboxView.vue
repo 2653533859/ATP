@@ -161,6 +161,20 @@ const overview = computed<RemoteToolboxOverview | null>(() => {
         resources: hasLocal ? item.resources : [...item.resources, localResource],
       }
     }
+    if (item.key === 'web_worker' && info.web_playwright_available) {
+      const localWebResource = {
+        ...localResource,
+        name: `${info.machine_name || localResourceId} (桌面端本地 Chromium)`,
+        summary: info.connected ? '桌面端本机录制 / 回放就绪' : '桌面端本机引擎就绪',
+      }
+      const others = item.resources.filter((r) => r.id !== localResourceId)
+      return {
+        ...item,
+        status: 'ok',
+        code: 'online',
+        resources: [localWebResource, ...others],
+      }
+    }
     return item
   })
 

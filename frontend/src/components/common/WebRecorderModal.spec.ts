@@ -287,4 +287,48 @@ describe('WebRecorderModal', () => {
     expect(recordingDelete).toHaveBeenCalledWith('recording-err-1')
     wrapper.unmount()
   })
+
+  it('allows switching between local desktop Chromium and server recorder when in client mode', async () => {
+    const { resetClientInfoState, setClientInfoState } = await import('@/composables/useClientApp')
+    setClientInfoState({
+      is_client: true,
+      mode: 'client',
+      client_id: 'win-rec-1',
+      web_playwright_available: true,
+    })
+    recordingWorkers.mockResolvedValueOnce({
+      mode: 'desktop_local',
+      ready: true,
+      local_available: true,
+      remote_ready: true,
+      workers: [{ worker_id: 'win-rec-1', active_sessions: 0, capacity: 2, available: true }],
+      registered_count: 1,
+      available_count: 1,
+    })
+    recordingStart.mockResolvedValue({ id: 'local-1', status: 'recording', steps: [], recorder_mode: 'desktop_local' })
+
+    const wrapper = mountRecorder()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="web-recorder-target-select"]').exists()).toBe(true)
+    const vm = wrapper.vm as any
+    vm.startUrl = 'https://example.com'
+    await vm.startRecording()
+    expect(recordingStart).toHaveBeenLastCalledWith(
+      expect.objectContaining({ start_url: 'https://example.com/', browser: 'chromium' }),
+      { recorderTarget: 'auto' },
+    )
+
+    vm.status = 'stopped'
+    vm.recordingId = null
+    vm.recorderTarget = 'server'
+    await vm.startRecording()
+    expect(recordingStart).toHaveBeenLastCalledWith(
+      expect.objectContaining({ start_url: 'https://example.com/', browser: 'chromium' }),
+      { recorderTarget: 'server' },
+    )
+
+    resetClientInfoState()
+    wrapper.unmount()
+  })
 })

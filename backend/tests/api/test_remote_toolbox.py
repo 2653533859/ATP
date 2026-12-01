@@ -216,3 +216,6 @@ def test_overview_recognizes_online_desktop_client_nodes_for_android_and_adb(mon
     assert by_key["adb"].status == "ok"
     assert by_key["adb"].code == "adb_ready"
     assert by_key["adb"].resources[0].id == "desktop-win-1"
+    assert by_key["web_worker"].status == "ok"
+    assert by_key["web_worker"].code == "online"
+    assert by_key["web_worker"].resources[0].id == "desktop-win-1"

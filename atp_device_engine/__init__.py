@@ -80,6 +80,11 @@ from atp_device_engine.special_runners import (
     execute_stability_test,
     execute_startup_test,
 )
+from atp_device_engine.web_recorder import (
+    LocalWebRecorderManager,
+    LocalWebRecorderUnavailableError,
+    LocalWebRecordingSession,
+)
 from atp_device_engine.web_runner import (
     LocalWebUnavailableError,
     WebRunCancelledError,
@@ -107,6 +112,9 @@ __all__ = [
     "IosWdaError",
     "LocalWalHttpSink",
     "LocalWalOutboxSink",
+    "LocalWebRecorderManager",
+    "LocalWebRecorderUnavailableError",
+    "LocalWebRecordingSession",
     "LocalWebUnavailableError",
     "PerfettoSupportInfo",
     "RoundResult",

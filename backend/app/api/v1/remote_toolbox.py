@@ -262,6 +262,39 @@ def _merge_desktop_android_checks(
     ]
 
 
+def _merge_desktop_web_check(
+    web_check: RemoteToolboxCheck,
+    desktop_workers: list[dict[str, Any]],
+) -> RemoteToolboxCheck:
+    """Include online desktop nodes declaring ``web_playwright`` inside the ``web_worker`` diagnostic."""
+    web_desktop_resources = [
+        RemoteToolboxResource(
+            id=str(worker.get("worker_id") or "desktop"),
+            name=f"{worker.get('worker_id')} (桌面端本地 Chromium)",
+            status="ok",
+            summary="本地录制/回放就绪",
+            metadata={
+                "queues": [str(q) for q in (worker.get("queues") or [])],
+                "capabilities": [str(c) for c in (worker.get("capabilities") or [])],
+            },
+        )
+        for worker in desktop_workers
+        if "web_playwright" in {str(c).lower() for c in (worker.get("capabilities") or [])}
+    ]
+    if not web_desktop_resources:
+        return web_check
+    existing_ids = {res.id for res in web_desktop_resources}
+    merged = web_desktop_resources + [res for res in web_check.resources if res.id not in existing_ids]
+    return RemoteToolboxCheck(
+        key="web_worker",
+        category="execution",
+        status="ok",
+        code="online",
+        latency_ms=web_check.latency_ms,
+        resources=merged,
+    )
+
+
 async def _load_web_check() -> RemoteToolboxCheck:
     started = perf_counter()
     if settings.ATP_LOCAL_MODE or settings.WEB_RECORDER_MODE.strip().lower() != "worker":
@@ -446,6 +479,7 @@ async def get_remote_toolbox_overview(
             _load_performance_check(db),
         )
         android_checks = _merge_desktop_android_checks(android_checks, desktop_workers, perf_counter())
+        web_check = _merge_desktop_web_check(web_check, desktop_workers)
         checks = [
             _dependency_check("postgres", postgres),
             _dependency_check("redis", redis),

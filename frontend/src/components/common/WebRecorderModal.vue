@@ -36,6 +36,19 @@
         </a-select>
         <div class="form-hint">{{ t('case.drawer.web.recorder.browser_hint') }}</div>
       </a-form-item>
+      <a-form-item v-if="isClientMode" label="录制节点">
+        <a-select
+          v-model:value="recorderTarget"
+          :disabled="active || starting"
+          style="width: 100%"
+          data-testid="web-recorder-target-select"
+        >
+          <a-select-option value="auto">
+            {{ webPlaywrightAvailable ? '桌面本机 (内置 Chromium，不可用自动切服务端)' : '自动切换服务端 (本机未检测到 Chromium)' }}
+          </a-select-option>
+          <a-select-option value="server">服务端录制节点</a-select-option>
+        </a-select>
+      </a-form-item>
       <a-form-item v-if="!props.showCapture" :label="t('case.drawer.web.recorder.auto_assert')">
         <div class="auto-assert-row">
           <a-switch v-model:checked="autoAssert" :disabled="active || starting" />
@@ -126,7 +139,12 @@
             <a-spin :tip="t('case.drawer.web.recorder.starting')" />
           </div>
           <div class="viewport-crosshair-badge">
-            <DesktopOutlined /> {{ t('case.drawer.web.recorder.cloud_viewport_title') }}
+            <DesktopOutlined />
+            {{
+              evidence?.recorder_mode === 'desktop_local'
+                ? '桌面本机浏览器 (内置 Chromium)'
+                : t('case.drawer.web.recorder.cloud_viewport_title')
+            }}
           </div>
         </div>
 
@@ -257,6 +275,7 @@ import {
 } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import WebAssertionSuggestModal from './WebAssertionSuggestModal.vue'
+import { useClientApp } from '@/composables/useClientApp'
 import { extractApiError } from '@/utils/apiError'
 import { safeArtifactUrl } from '@/utils/recordingDraft'
 import { normalizeRecordingUrl, recordingErrorMessage } from '@/utils/webRecording'
@@ -288,9 +307,11 @@ const emit = defineEmits<{
   captured: [file: File, pageUrl: string]
 }>()
 const { t } = useI18n()
+const { isClientMode, webPlaywrightAvailable } = useClientApp()
 
 const startUrl = ref('')
 const browser = ref<'chromium' | 'firefox' | 'webkit'>('chromium')
+const recorderTarget = ref<'auto' | 'server'>('auto')
 const autoAssert = ref(true)
 const recordingId = ref<string | null>(null)
 const recordingRecordId = ref<number | null>(null)
@@ -675,14 +696,19 @@ async function startRecording() {
     } catch {
       throw new Error(t('case.drawer.web.recorder.start_url_invalid'))
     }
-    const result = await webRecordingApi.start({
+    const payload = {
       start_url: startUrl.value.trim(),
       project_id: props.projectId,
       browser: browser.value,
       replay_steps: props.replaySteps,
       ...(props.showCapture ? {} : { auto_assert: autoAssert.value }),
       ...(recordingSource.value ? { source: recordingSource.value } : {}),
-    })
+    }
+    const result = isClientMode.value
+      ? await webRecordingApi.start(payload, {
+          recorderTarget: webPlaywrightAvailable.value ? recorderTarget.value : 'server',
+        })
+      : await webRecordingApi.start(payload)
     if (unmounted || epoch !== sessionEpoch) {
       void webRecordingApi.delete(result.id).catch(() => {})
       return

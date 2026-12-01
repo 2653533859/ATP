@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import secrets
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -20,8 +21,11 @@ from pydantic import BaseModel, Field
 from atp_device_engine import (
     AdbDriver,
     IosWdaClient,
+    LocalWebRecorderManager,
+    LocalWebRecorderUnavailableError,
     ScrcpyStreamManager,
     capture_screenshot,
+    check_playwright_runtime,
     inspect_ui_anchors,
     inspect_ui_hierarchy,
     inspect_ui_target,
@@ -120,6 +124,7 @@ def create_gateway_app(
     remote_transport: httpx.AsyncBaseTransport | None = None,
     adb_driver: AdbDriver | None = None,
     scrcpy_manager: ScrcpyStreamManager | None = None,
+    web_recorder_manager: LocalWebRecorderManager | None = None,
     enable_background_loop: bool = True,
 ) -> FastAPI:
     """Create the ATP-Desktop local gateway ASGI application."""
@@ -127,6 +132,9 @@ def create_gateway_app(
     stream_mgr = scrcpy_manager or ScrcpyStreamManager(
         adb_driver=driver,
         scrcpy_jar_path=config.scrcpy_server_path,
+    )
+    local_recorder = web_recorder_manager or LocalWebRecorderManager(
+        browsers_path=config.playwright_browsers_path,
     )
     sync_service = DesktopDeviceSyncService(
         config,
@@ -186,6 +194,10 @@ def create_gateway_app(
                 await sync_service.close_remote_client()
             except Exception:
                 pass
+            try:
+                await local_recorder.close_all()
+            except Exception:
+                pass
             dispatch_worker.close()
             stream_mgr.cleanup_all()
 
@@ -195,6 +207,7 @@ def create_gateway_app(
     app.state.dispatch_worker = dispatch_worker
     app.state.task_scheduler = task_scheduler
     app.state.scrcpy_manager = stream_mgr
+    app.state.web_recorder_manager = local_recorder
 
     @app.middleware("http")
     async def _dns_rebinding_guard(request: Request, call_next):
@@ -616,6 +629,184 @@ def create_gateway_app(
             "client_id": config.client_id,
             "server_url": config.server_url,
         }
+
+    @app.get("/api/v1/web-recordings/workers")
+    async def local_or_proxy_web_recording_workers(request: Request) -> dict[str, Any]:
+        _capture_client_auth_from_request(sync_service, request)
+        local_ok, _, local_reason = check_playwright_runtime(config.playwright_browsers_path)
+        remote_data: dict[str, Any] = {}
+        if config.server_url:
+            try:
+                headers = build_upstream_headers(request)
+                async with sync_service.acquire_remote_client() as client:
+                    resp = await client.get("/api/v1/web-recordings/workers", headers=headers, timeout=4.0)
+                if resp.status_code < 400:
+                    parsed = resp.json()
+                    if isinstance(parsed, dict):
+                        remote_data = parsed
+            except Exception:
+                pass
+
+        remote_workers = [
+            {**dict(w), "is_local": False} for w in (remote_data.get("workers") or []) if isinstance(w, dict)
+        ]
+        merged_workers: list[dict[str, Any]] = []
+        if local_ok:
+            active_local = local_recorder.active_count()
+            cap_local = local_recorder.capacity
+            merged_workers.append(
+                {
+                    "worker_id": config.client_id,
+                    "active_sessions": active_local,
+                    "capacity": cap_local,
+                    "available": active_local < cap_local,
+                    "updated_at": time.time(),
+                    "is_local": True,
+                }
+            )
+        merged_workers.extend(remote_workers)
+        available_count = sum(1 for item in merged_workers if item.get("available"))
+        remote_ready = bool(remote_data.get("ready")) or any(bool(w.get("available")) for w in remote_workers)
+        local_available = local_ok and local_recorder.active_count() < local_recorder.capacity
+        return {
+            "mode": "desktop_local" if local_ok else str(remote_data.get("mode") or "worker"),
+            "ready": bool(local_available or remote_ready),
+            "local_available": local_ok,
+            "local_reason": local_reason,
+            "remote_ready": remote_ready,
+            "workers": merged_workers,
+            "registered_count": len(merged_workers),
+            "available_count": available_count,
+        }
+
+    @app.post("/api/v1/web-recordings")
+    async def local_or_proxy_start_web_recording(request: Request) -> Response:
+        _capture_client_auth_from_request(sync_service, request)
+        target_header = (request.headers.get("x-atp-web-recorder-target") or "").strip().lower()
+        body_bytes = await request.body()
+        try:
+            body_json = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"请求体 JSON 无效: {exc}") from exc
+        if not isinstance(body_json, dict):
+            raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+
+        target = target_header or str(body_json.get("recorder_target") or "auto").strip().lower()
+        if target == "server":
+            return await _forward_http(request, "/api/v1/web-recordings")
+
+        start_url = str(body_json.get("start_url") or "").strip()
+        if not start_url:
+            raise HTTPException(status_code=400, detail="缺少 start_url")
+        parsed = urlparse(start_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise HTTPException(status_code=400, detail="地址必须是有效的 http 或 https URL")
+
+        raw_project_id = body_json.get("project_id")
+        project_id = int(raw_project_id) if raw_project_id is not None else None
+        browser = str(body_json.get("browser") or "chromium").strip().lower()
+        viewport_w = int(body_json.get("viewport_width") or 1280)
+        viewport_h = int(body_json.get("viewport_height") or 720)
+        replay_steps = (
+            list(body_json.get("replay_steps") or []) if isinstance(body_json.get("replay_steps"), list) else []
+        )
+        auto_assert = bool(body_json.get("auto_assert", True))
+        source = str(body_json.get("source") or "workbench")
+
+        try:
+            session = await local_recorder.start(
+                start_url=start_url,
+                project_id=project_id,
+                browser=browser,
+                viewport_width=viewport_w,
+                viewport_height=viewport_h,
+                replay_steps=replay_steps,
+                auto_assert=auto_assert,
+                source=source,
+            )
+            return JSONResponse(content=session.snapshot())
+        except LocalWebRecorderUnavailableError as exc:
+            if target == "local":
+                raise HTTPException(status_code=409, detail=f"local_recorder_unavailable: {exc}") from exc
+            logger.warning("Local web recorder unavailable (%s); falling back to remote server", exc)
+            return await _forward_http(request, "/api/v1/web-recordings")
+
+    @app.get("/api/v1/web-recordings/{session_id}")
+    async def local_or_proxy_get_web_recording(request: Request, session_id: str) -> Response:
+        if not local_recorder.has_session(session_id):
+            return await _forward_http(request, request.url.path)
+        return JSONResponse(content=local_recorder.get(session_id).snapshot())
+
+    @app.post("/api/v1/web-recordings/{session_id}/screenshot")
+    async def local_or_proxy_web_recording_screenshot(request: Request, session_id: str) -> Response:
+        if not local_recorder.has_session(session_id):
+            return await _forward_http(request, request.url.path)
+        try:
+            png_bytes = await local_recorder.get(session_id).screenshot()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/web-recordings/{session_id}/interact")
+    async def local_or_proxy_web_recording_interact(request: Request, session_id: str) -> Response:
+        if not local_recorder.has_session(session_id):
+            return await _forward_http(request, request.url.path)
+        raw = await request.body()
+        body = json.loads(raw.decode("utf-8")) if raw else {}
+        session = local_recorder.get(session_id)
+        try:
+            res = await session.interact(str(body.get("action") or ""), dict(body.get("params") or {}))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if res.get("ok") is False:
+            raise HTTPException(status_code=400, detail=str(res.get("error") or "交互动作执行失败"))
+        return JSONResponse(content={"ok": True, "result": res, "snapshot": session.snapshot()})
+
+    @app.post("/api/v1/web-recordings/{session_id}/stop")
+    async def local_or_proxy_stop_web_recording(request: Request, session_id: str) -> Response:
+        if not local_recorder.has_session(session_id):
+            return await _forward_http(request, request.url.path)
+        _capture_client_auth_from_request(sync_service, request)
+        session = local_recorder.get(session_id)
+        await session.stop()
+        snapshot = session.snapshot()
+        if config.server_url and snapshot.get("project_id") is not None:
+            try:
+                headers = [
+                    (k, v)
+                    for k, v in build_upstream_headers(request)
+                    if k.lower() not in {"content-type", "content-length"}
+                ]
+                async with sync_service.acquire_remote_client() as client:
+                    sync_resp = await client.post(
+                        "/api/v1/web-recordings/import-local",
+                        json=snapshot,
+                        headers=headers,
+                        timeout=15.0,
+                    )
+                if sync_resp.status_code < 400:
+                    persisted = sync_resp.json()
+                    if isinstance(persisted, dict):
+                        if isinstance(persisted.get("asset_ids"), list):
+                            session.asset_ids = list(persisted["asset_ids"])
+                        if persisted.get("recording_record_id") is not None:
+                            session.recording_record_id = int(persisted["recording_record_id"])
+                        snapshot = {
+                            **snapshot,
+                            "asset_ids": session.asset_ids,
+                            "recording_record_id": session.recording_record_id,
+                            "assets_persisted": bool(persisted.get("assets_persisted", True)),
+                        }
+            except Exception as exc:
+                logger.warning("Failed to persist local web recording %s to remote server: %s", session_id, exc)
+        return JSONResponse(content=snapshot)
+
+    @app.delete("/api/v1/web-recordings/{session_id}", status_code=204)
+    async def local_or_proxy_delete_web_recording(request: Request, session_id: str) -> Response:
+        if not local_recorder.has_session(session_id):
+            return await _forward_http(request, request.url.path)
+        await local_recorder.delete(session_id)
+        return Response(status_code=204)
 
     @app.api_route("/api/v1/{proxy_path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
     async def proxy_control_plane(request: Request, proxy_path: str) -> Response:

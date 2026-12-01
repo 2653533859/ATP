@@ -153,6 +153,7 @@ describe('RemoteToolboxView', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('QA-WIN-PC')
+    expect(wrapper.text()).toContain('QA-WIN-PC (桌面端本地 Chromium)')
     expect(wrapper.text()).toContain('remote_toolbox.code.adb_ready')
     expect(wrapper.text()).not.toContain('remote_toolbox.code.no_worker')
     resetClientInfoState()

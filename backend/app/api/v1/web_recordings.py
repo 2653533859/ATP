@@ -1414,6 +1414,37 @@ async def _persist_terminal_recording(
         return snapshot
 
 
+@router.post("/import-local")
+async def import_local_recording(
+    payload: dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Persist a finished local ATP-Desktop Web recording session's steps, assets, and record."""
+    raw_pid = payload.get("project_id")
+    if not isinstance(raw_pid, int) or raw_pid < 1:
+        raise HTTPException(status_code=400, detail="缺少有效的 project_id")
+    await assert_project_access(db, user, raw_pid, ProjectRole.editor)
+    if await db.get(Project, raw_pid) is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    start_url = str(payload.get("start_url") or "").strip()
+    if start_url:
+        try:
+            validate_http_url_syntax(start_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    normalized = {
+        **payload,
+        "id": str(payload.get("id") or f"local-{uuid.uuid4().hex}"),
+        "status": "stopped" if payload.get("status") not in {"stopped", "error"} else payload["status"],
+    }
+    session = _session_from_snapshot(normalized, user.id)
+    if _is_async_db_session(db):
+        return await _persist_terminal_recording(db, session, user.id, force_record_upsert=True)
+    return session.snapshot()
+
+
 @router.get("/{session_id}")
 async def get_recording(
     session_id: str,

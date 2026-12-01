@@ -6,6 +6,7 @@ import json
 import queue
 import threading
 from pathlib import Path
+from typing import Any
 
 import httpx
 from fastapi.testclient import TestClient
@@ -412,3 +413,231 @@ def test_desktop_gateway_streams_sse_responses_incrementally(tmp_path: Path) -> 
     finally:
         server.should_exit = True
         thread.join(timeout=3.0)
+
+
+def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, monkeypatch) -> None:
+    import sys
+    from atp_device_engine import LocalWebRecorderManager
+    from desktop.gateway.app import create_gateway_app
+    from desktop.gateway.config import GatewayConfig
+
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>ATP SPA</body></html>", encoding="utf-8")
+
+    browsers_root = tmp_path / "playwright-browsers"
+    if sys.platform.startswith("win"):
+        exe = browsers_root / "chromium-1228" / "chrome-win64" / "chrome.exe"
+    elif sys.platform == "darwin":
+        exe = (
+            browsers_root
+            / "chromium-1228"
+            / "chrome-mac-arm64"
+            / "Google Chrome for Testing.app"
+            / "Contents"
+            / "MacOS"
+            / "Google Chrome for Testing"
+        )
+    else:
+        exe = browsers_root / "chromium-1228" / "chrome-linux64" / "chrome"
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_bytes(b"FAKE_CHROMIUM")
+    monkeypatch.setattr(
+        "atp_device_engine.web_runner.importlib.util.find_spec",
+        lambda name: object() if name == "playwright" else None,
+    )
+
+    class _FakeAsyncMouse:
+        def __init__(self) -> None:
+            self.actions: list[tuple[Any, ...]] = []
+
+        async def click(self, x: float, y: float, **_kw: Any) -> None:
+            self.actions.append(("click", x, y))
+
+        async def wheel(self, dx: float, dy: float) -> None:
+            self.actions.append(("scroll", dx, dy))
+
+    class _FakeAsyncKeyboard:
+        async def type(self, _text: str) -> None:
+            return None
+
+        async def press(self, _key: str) -> None:
+            return None
+
+    class _FakeAsyncPage:
+        def __init__(self) -> None:
+            self.url = "http://localhost:5173/login"
+            self.mouse = _FakeAsyncMouse()
+            self.keyboard = _FakeAsyncKeyboard()
+            self.main_frame = object()
+            self.frames: list[Any] = []
+
+        async def goto(self, url: str, **_kw: Any) -> None:
+            self.url = url
+
+        async def reload(self, **_kw: Any) -> None:
+            return None
+
+        async def screenshot(self, **_kw: Any) -> bytes:
+            return b"\x89PNG\r\n\x1a\nLOCAL_REC"
+
+        async def expose_binding(self, _name: str, _cb: Any) -> None:
+            return None
+
+        async def add_init_script(self, _script: str) -> None:
+            return None
+
+        async def evaluate(self, script: str) -> Any:
+            if "anchorSelector" in script:
+                return {"url": self.url, "anchorSelector": "#app", "anchorText": ""}
+            return {"title": "本地待测站", "summary": "登录首页"}
+
+        def on(self, _event: str, _cb: Any) -> None:
+            return None
+
+        def is_closed(self) -> bool:
+            return False
+
+    class _FakeAsyncContext:
+        def __init__(self) -> None:
+            self.page = _FakeAsyncPage()
+
+        async def new_page(self) -> _FakeAsyncPage:
+            return self.page
+
+        async def close(self) -> None:
+            return None
+
+    class _FakeAsyncBrowser:
+        async def new_context(self, **_kw: Any) -> _FakeAsyncContext:
+            return _FakeAsyncContext()
+
+        async def close(self) -> None:
+            return None
+
+    class _FakeAsyncChromium:
+        async def launch(self, **_kw: Any) -> _FakeAsyncBrowser:
+            return _FakeAsyncBrowser()
+
+    class _FakeAsyncPW:
+        chromium = _FakeAsyncChromium()
+
+        async def start(self) -> _FakeAsyncPW:
+            return self
+
+        async def stop(self) -> None:
+            return None
+
+    remote_calls: list[tuple[str, str, str | None]] = []
+
+    def _remote_handler(request: httpx.Request) -> httpx.Response:
+        remote_calls.append((request.method, request.url.path, request.headers.get("x-atp-web-recorder-target")))
+        if request.url.path == "/api/v1/web-recordings/workers":
+            return httpx.Response(
+                200,
+                json={
+                    "mode": "worker",
+                    "ready": True,
+                    "workers": [
+                        {"worker_id": "web-recorder-pod-1", "active_sessions": 0, "capacity": 2, "available": True}
+                    ],
+                    "registered_count": 1,
+                    "available_count": 1,
+                },
+            )
+        if request.url.path == "/api/v1/web-recordings":
+            return httpx.Response(
+                200,
+                json={"id": "srv-rec-1", "status": "recording", "start_url": "https://example.com", "steps": []},
+            )
+        if request.url.path == "/api/v1/web-recordings/import-local":
+            payload = json.loads(request.read().decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={**payload, "asset_ids": [301], "recording_record_id": 88, "assets_persisted": True},
+            )
+        return httpx.Response(200, json={"proxied": request.url.path})
+
+    cfg = GatewayConfig(
+        client_id="desktop-web-rec-1",
+        machine_name="WIN-REC-01",
+        platform="win32",
+        server_url="https://atp.example.com",
+        local_token="secret-local-token",
+        playwright_browsers_path=str(browsers_root),
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+        frontend_dist_dir=dist_dir,
+    )
+    rec_mgr = LocalWebRecorderManager(browsers_path=browsers_root, playwright_factory=_FakeAsyncPW)
+    app = create_gateway_app(
+        cfg,
+        remote_transport=httpx.MockTransport(_remote_handler),
+        adb_driver=FakeAdbDriver(),
+        scrcpy_manager=FakeScrcpyManager(),  # type: ignore[arg-type]
+        web_recorder_manager=rec_mgr,
+        enable_background_loop=False,
+    )
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        workers = client.get("/api/v1/web-recordings/workers")
+        assert workers.status_code == 200
+        wdata = workers.json()
+        assert wdata["mode"] == "desktop_local"
+        assert wdata["ready"] is True
+        assert wdata["local_available"] is True
+        assert wdata["workers"][0]["worker_id"] == "desktop-web-rec-1"
+        assert wdata["workers"][0]["is_local"] is True
+        assert wdata["workers"][1]["worker_id"] == "web-recorder-pod-1"
+
+        remote_calls.clear()
+        started = client.post(
+            "/api/v1/web-recordings",
+            json={"start_url": "http://localhost:5173/login", "project_id": 1, "browser": "chromium"},
+        )
+        assert started.status_code == 200
+        sdata = started.json()
+        sid = sdata["id"]
+        assert sid.startswith("local-")
+        assert sdata["recorder_mode"] == "desktop_local"
+        assert remote_calls == []  # Started locally with zero server calls!
+
+        shot = client.post(f"/api/v1/web-recordings/{sid}/screenshot")
+        assert shot.status_code == 200
+        assert shot.content.startswith(b"\x89PNG")
+        assert remote_calls == []
+
+        inter = client.post(
+            f"/api/v1/web-recordings/{sid}/interact", json={"action": "click", "params": {"x": 10, "y": 20}}
+        )
+        assert inter.status_code == 200
+        assert inter.json()["ok"] is True
+
+        stopped = client.post(f"/api/v1/web-recordings/{sid}/stop")
+        assert stopped.status_code == 200
+        st = stopped.json()
+        assert st["status"] == "stopped"
+        assert st["recording_record_id"] == 88
+        assert st["asset_ids"] == [301]
+        assert any(path == "/api/v1/web-recordings/import-local" for _, path, _ in remote_calls)
+
+        # Fallback: Firefox automatically falls back to remote server pod
+        remote_calls.clear()
+        fb = client.post(
+            "/api/v1/web-recordings",
+            json={"start_url": "https://example.com", "project_id": 1, "browser": "firefox"},
+        )
+        assert fb.status_code == 200
+        assert fb.json()["id"] == "srv-rec-1"
+        assert ("POST", "/api/v1/web-recordings", None) in remote_calls
+
+        # Explicit server switch via header forwards to server pod
+        remote_calls.clear()
+        srv = client.post(
+            "/api/v1/web-recordings",
+            json={"start_url": "https://example.com", "project_id": 1, "browser": "chromium"},
+            headers={"X-ATP-Web-Recorder-Target": "server"},
+        )
+        assert srv.status_code == 200
+        assert srv.json()["id"] == "srv-rec-1"
+        assert ("POST", "/api/v1/web-recordings", "server") in remote_calls
