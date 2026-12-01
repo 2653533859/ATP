@@ -7,7 +7,8 @@
     :mask-closable="false"
     @close="handleClose"
   >
-    <a-form :model="form" layout="vertical" ref="formRef">
+    <a-spin v-if="initializing" :spinning="true" />
+    <a-form v-else :model="form" layout="vertical" ref="formRef">
       <a-divider orientation="left">{{ t('case.detail.basic_info') }}</a-divider>
       <a-row :gutter="16">
         <a-col :span="16">
@@ -113,60 +114,68 @@
           {{ t('case.drawer.web.headless_hint') }}
         </span>
       </a-form-item>
-      <a-form-item :label="t('case.drawer.web.matrix_label')">
-        <a-switch v-model:checked="matrixEnabled" />
-        <span style="margin-left: 8px; color: #999; font-size: 12px">{{ t('case.drawer.web.matrix_hint') }}</span>
-      </a-form-item>
-      <a-row :gutter="16">
-        <a-col :span="12">
-          <a-form-item :label="t('case.drawer.web.save_storage_state')">
-            <a-space>
-              <a-switch v-model:checked="saveStorageStateEnabled" />
-              <a-input
-                v-if="saveStorageStateEnabled"
-                v-model:value="saveStorageStateName"
-                size="small"
-                style="width: 150px"
-                :placeholder="t('case.drawer.web.storage_state_name_placeholder')"
-              />
-            </a-space>
-            <div style="margin-top: 4px; color: #999; font-size: 12px">
-              {{ t('case.drawer.web.save_storage_state_hint') }}
-            </div>
-          </a-form-item>
-        </a-col>
-        <a-col :span="12">
-          <a-form-item :label="t('case.drawer.web.use_storage_state')">
-            <a-space>
-              <a-switch v-model:checked="useStorageStateEnabled" />
-              <a-input
-                v-if="useStorageStateEnabled"
-                v-model:value="useStorageStateName"
-                size="small"
-                style="width: 150px"
-                :placeholder="t('case.drawer.web.storage_state_name_placeholder')"
-              />
-            </a-space>
-            <div style="margin-top: 4px; color: #999; font-size: 12px">
-              {{ t('case.drawer.web.use_storage_state_hint') }}
-            </div>
-          </a-form-item>
-        </a-col>
-      </a-row>
-      <div v-if="matrixEnabled" class="matrix-editor">
-        <div v-for="(variant, index) in matrixVariants" :key="index" class="matrix-row">
-          <a-select v-model:value="variant.browser" style="width: 120px">
-            <a-select-option value="chromium">Chromium</a-select-option>
-            <a-select-option value="firefox">Firefox</a-select-option>
-            <a-select-option value="webkit">WebKit</a-select-option>
-          </a-select>
-          <a-input-number v-model:value="variant.viewport.width" :min="320" :max="3840" style="width: 110px" />
-          <a-input-number v-model:value="variant.viewport.height" :min="240" :max="2160" style="width: 110px" />
-          <a-input v-model:value="variant.device" :placeholder="t('case.drawer.web.matrix_device_placeholder')" />
-          <a-button danger type="text" :disabled="matrixVariants.length <= 1" @click="matrixVariants.splice(index, 1)">×</a-button>
+      <template v-if="editMode === 'lowcode'">
+        <a-form-item :label="t('case.drawer.web.matrix_label')">
+          <a-switch v-model:checked="matrixEnabled" />
+          <span style="margin-left: 8px; color: #999; font-size: 12px">{{ t('case.drawer.web.matrix_hint') }}</span>
+        </a-form-item>
+        <a-row :gutter="16">
+          <a-col :span="12">
+            <a-form-item :label="t('case.drawer.web.save_storage_state')">
+              <a-space>
+                <a-switch v-model:checked="saveStorageStateEnabled" />
+                <a-input
+                  v-if="saveStorageStateEnabled"
+                  v-model:value="saveStorageStateName"
+                  size="small"
+                  style="width: 150px"
+                  :placeholder="t('case.drawer.web.storage_state_name_placeholder')"
+                />
+              </a-space>
+              <div style="margin-top: 4px; color: #999; font-size: 12px">
+                {{ t('case.drawer.web.save_storage_state_hint') }}
+              </div>
+            </a-form-item>
+          </a-col>
+          <a-col :span="12">
+            <a-form-item :label="t('case.drawer.web.use_storage_state')">
+              <a-space>
+                <a-switch v-model:checked="useStorageStateEnabled" />
+                <a-input
+                  v-if="useStorageStateEnabled"
+                  v-model:value="useStorageStateName"
+                  size="small"
+                  style="width: 150px"
+                  :placeholder="t('case.drawer.web.storage_state_name_placeholder')"
+                />
+              </a-space>
+              <div style="margin-top: 4px; color: #999; font-size: 12px">
+                {{ t('case.drawer.web.use_storage_state_hint') }}
+              </div>
+            </a-form-item>
+          </a-col>
+        </a-row>
+        <div v-if="matrixEnabled" class="matrix-editor">
+          <div v-for="(variant, index) in matrixVariants" :key="index" class="matrix-row">
+            <a-select v-model:value="variant.browser" style="width: 120px">
+              <a-select-option value="chromium">Chromium</a-select-option>
+              <a-select-option value="firefox">Firefox</a-select-option>
+              <a-select-option value="webkit">WebKit</a-select-option>
+            </a-select>
+            <a-input-number v-model:value="variant.viewport.width" :min="320" :max="3840" style="width: 110px" />
+            <a-input-number v-model:value="variant.viewport.height" :min="240" :max="2160" style="width: 110px" />
+            <a-input v-model:value="variant.device" :placeholder="t('case.drawer.web.matrix_device_placeholder')" />
+            <a-button danger type="text" :disabled="matrixVariants.length <= 1" @click="matrixVariants.splice(index, 1)">×</a-button>
+          </div>
+          <a-button size="small" type="dashed" @click="addMatrixVariant">{{ t('case.drawer.web.matrix_add') }}</a-button>
         </div>
-        <a-button size="small" type="dashed" @click="addMatrixVariant">{{ t('case.drawer.web.matrix_add') }}</a-button>
-      </div>
+      </template>
+      <a-alert
+        v-else-if="matrixEnabled || saveStorageStateEnabled || useStorageStateEnabled"
+        :message="t('case.drawer.web.script_mode_config_warning')"
+        type="warning"
+        show-icon
+      />
 
       <a-divider orientation="left">{{ t('case.drawer.test_content') }}</a-divider>
       <a-form-item :label="t('case.drawer.edit_mode')">
@@ -196,7 +205,12 @@
             >
               <BulbOutlined /> {{ t('case.drawer.web.recorder.ai_assert_btn') }}
             </a-button>
-            <a-button size="small" :disabled="!lowcodeSteps.length" @click="openGeneratedScriptPreview">
+            <a-button
+              size="small"
+              :disabled="!lowcodeSteps.length"
+              :loading="scriptAssetsLoading"
+              @click="openGeneratedScriptPreview"
+            >
               <CodeOutlined /> {{ t('case.drawer.generate_script') }}
             </a-button>
           </a-space>
@@ -216,8 +230,8 @@
 
         <template v-else>
           <div class="script-toolbar">
-            <a-upload :before-upload="handleUpload" :show-upload-list="false" accept=".py">
-              <a-button :loading="uploading" size="small">
+            <a-upload :before-upload="handleUpload" :disabled="saving || scriptFilesSaving" :show-upload-list="false" accept=".py">
+              <a-button :loading="uploading" :disabled="saving || scriptFilesSaving" size="small">
                 <UploadOutlined /> {{ t('case.drawer.upload_script') }}
               </a-button>
             </a-upload>
@@ -242,7 +256,12 @@
             <a-collapse-panel key="requirements" :header="t('case.drawer.script_requirements')">
               <a-alert :message="t('case.drawer.script_requirements_hint')" type="info" show-icon style="margin-bottom: 8px" />
               <a-textarea v-model:value="requirementsContent" :rows="5" placeholder="requests==2.32.3" />
-              <a-button :loading="savingRequirements" style="margin-top: 8px" @click="handleSaveRequirements">
+              <a-button
+                :loading="savingRequirements"
+                :disabled="saving || scriptFilesSaving"
+                style="margin-top: 8px"
+                @click="handleSaveRequirements"
+              >
                 {{ t('case.drawer.save_requirements') }}
               </a-button>
             </a-collapse-panel>
@@ -251,7 +270,7 @@
           <div style="margin-top: 8px; display: flex; justify-content: flex-end">
             <a-button
               :loading="savingScript"
-              :disabled="!scriptContent.trim()"
+              :disabled="saving || scriptFilesSaving || !scriptContent.trim()"
               @click="handleSaveScript"
             >
               {{ t('case.drawer.save_script') }}
@@ -303,8 +322,8 @@
         </a-checkbox>
         <a-space>
           <a-button @click="handleClose">{{ t('common.cancel') }}</a-button>
-          <a-button type="primary" :loading="saving" @click="handleSave">
-            {{ localCaseId ? t('case.drawer.save_config') : t('case.drawer.create_case') }}
+          <a-button type="primary" :disabled="initializing || scriptFilesSaving" :loading="saving" @click="handleSave">
+            {{ isEdit ? t('case.drawer.save_config') : t('case.drawer.create_case') }}
           </a-button>
         </a-space>
       </div>
@@ -313,9 +332,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, watch } from 'vue'
+import { computed, ref, reactive, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { CodeOutlined, HistoryOutlined, UploadOutlined, CheckCircleOutlined, BulbOutlined } from '@ant-design/icons-vue'
+import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import WebAssertionSuggestModal from '@/components/common/WebAssertionSuggestModal.vue'
 import {
@@ -339,7 +359,8 @@ import RecordingHistoryDrawer from '@/components/common/RecordingHistoryDrawer.v
 import WebRecorderModal from '@/components/common/WebRecorderModal.vue'
 import GeneratedScriptModal from '@/components/common/GeneratedScriptModal.vue'
 import { generateWebPythonScript } from '@/utils/pythonScriptGenerator'
-import { clearLocalRecordingDraft, saveLocalRecordingDraft } from '@/utils/recordingDraft'
+import { clearLocalRecordingDraft, loadLocalRecordingDraft, saveLocalRecordingDraft } from '@/utils/recordingDraft'
+import { useAuthStore } from '@/stores/auth'
 import CaseDatasetBinding from '@/components/common/CaseDatasetBinding.vue'
 import { buildCaseDatasetConfig, createCaseDatasetBinding, type CaseDatasetBinding as CaseDatasetBindingState } from '@/types/caseDataset'
 
@@ -353,13 +374,13 @@ type WebCaseConfig = Record<string, unknown> & {
   browser?: string
   headless?: boolean
   timeout?: number
-  viewport?: {
+  viewport?: Record<string, unknown> & {
     width?: number
     height?: number
   }
-  browser_matrix?: Array<{
+  browser_matrix?: Array<Record<string, unknown> & {
     browser?: string
-    viewport?: { width?: number; height?: number }
+    viewport?: Record<string, unknown> & { width?: number; height?: number }
     device?: string
   }>
   script_path?: string
@@ -376,13 +397,22 @@ const props = defineProps<{
   initialDescription?: string
   initialSteps?: LowcodeStep[]
   initialAssetIds?: number[]
+  initialBrowser?: string
+  initialDraftUpdatedAt?: string
   recordingRecordId?: number | null
   initialResumeStepIndex?: number | null
 }>()
-const emit = defineEmits<{ close: []; saved: [caseId?: number, keepOpen?: boolean] }>()
+type RecordingConsumption = { recordingRecordId: number | null; localDraftUpdatedAt?: string }
+
+const emit = defineEmits<{
+  close: []
+  saved: [caseId?: number, keepOpen?: boolean, consumption?: RecordingConsumption]
+}>()
 const { t } = useI18n()
 
 const isEdit = ref(false)
+const initializing = ref(false)
+const originalConfig = ref<WebCaseConfig>({})
 const saving = ref(false)
 const formRef = ref()
 const localCaseId = ref<number | null>(null)
@@ -406,9 +436,9 @@ const cfg = reactive({
   viewportHeight: 720,
 })
 
-type WebMatrixVariant = {
+type WebMatrixVariant = Record<string, unknown> & {
   browser: 'chromium' | 'firefox' | 'webkit'
-  viewport: { width: number; height: number }
+  viewport: Record<string, unknown> & { width: number; height: number }
   device: string
 }
 
@@ -425,6 +455,9 @@ const recorderOpen = ref(false)
 const historyDrawerOpen = ref(false)
 const activeRecordingRecordId = ref<number | null>(null)
 const recordedInDrawer = ref(false)
+const stoppedRecording = ref<WebRecordingItem | null>(null)
+const localDraftUpdatedAt = ref<string>()
+let draftUserId: number | null = null
 const recordedAssetIds = ref<number[]>([])
 const lastRecordedTargetUrl = ref('')
 const drawerSessionId = ref('')
@@ -435,6 +468,7 @@ const pendingGeneratedScript = ref('')
 const savingGeneratedScript = ref(false)
 const scriptElementAssets = ref<WebElementAssetItem[]>([])
 const scriptPageObjects = ref<WebPageObjectItem[]>([])
+const scriptAssetsLoading = ref(false)
 
 // Script
 const scriptContent = ref('')
@@ -445,7 +479,13 @@ const savingScript = ref(false)
 const loadingScript = ref(false)
 const requirementsContent = ref('')
 const savingRequirements = ref(false)
+const scriptFilesSaving = computed(() =>
+  uploading.value || savingScript.value || savingRequirements.value || savingGeneratedScript.value,
+)
 const initSeq = ref(0)
+const resumeTargetIndex = ref<number | null>(null)
+const resumeReplaySteps = ref<Array<Record<string, unknown>>>([])
+const resumeStartUrl = ref('')
 
 function hasOwn(obj: object | null | undefined, key: string) {
   return Object.prototype.hasOwnProperty.call(obj ?? {}, key)
@@ -457,6 +497,8 @@ function errorMessage(error: unknown, fallback: string) {
 
 function resetDrawerState() {
   isEdit.value = false
+  initializing.value = false
+  originalConfig.value = {}
   localCaseId.value = null
   form.name = ''
   form.description = ''
@@ -490,6 +532,8 @@ function resetDrawerState() {
   historyDrawerOpen.value = false
   activeRecordingRecordId.value = null
   recordedInDrawer.value = false
+  stoppedRecording.value = null
+  localDraftUpdatedAt.value = undefined
   recordedAssetIds.value = []
   lastRecordedTargetUrl.value = ''
   drawerSessionId.value = ''
@@ -500,6 +544,7 @@ function resetDrawerState() {
   savingGeneratedScript.value = false
   scriptElementAssets.value = []
   scriptPageObjects.value = []
+  scriptAssetsLoading.value = false
   resumeTargetIndex.value = null
   resumeReplaySteps.value = []
   resumeStartUrl.value = ''
@@ -509,13 +554,11 @@ function applyInitialDraft() {
   if (props.editCase) return
   if (props.initialName?.trim()) form.name = props.initialName.trim()
   if (props.initialDescription?.trim()) form.description = props.initialDescription.trim()
-  if (props.recordingRecordId) {
-    activeRecordingRecordId.value = props.recordingRecordId
-  }
-  if (props.initialAssetIds?.length) {
-    recordedAssetIds.value = [...props.initialAssetIds]
-  }
+  if (isWebBrowser(props.initialBrowser)) cfg.browser = props.initialBrowser
   if (props.initialSteps?.length) {
+    activeRecordingRecordId.value = props.recordingRecordId ?? null
+    localDraftUpdatedAt.value = props.initialDraftUpdatedAt
+    recordedAssetIds.value = [...(props.initialAssetIds ?? [])]
     lowcodeSteps.value = props.initialSteps.map((step) => ({
       action: step.action,
       name: step.name,
@@ -523,6 +566,10 @@ function applyInitialDraft() {
     }))
   }
   initialStepSignature.value = JSON.stringify(lowcodeSteps.value)
+}
+
+function isWebBrowser(value: unknown): value is WebMatrixVariant['browser'] {
+  return value === 'chromium' || value === 'firefox' || value === 'webkit'
 }
 
 function resolveEditMode(config: WebCaseConfig) {
@@ -535,42 +582,41 @@ function resolveEditMode(config: WebCaseConfig) {
   return 'lowcode' as const
 }
 
-watch(() => props.open, async (v) => {
-  if (!v) return
+async function loadScriptAssets(projectId: number, seq: number) {
+  scriptAssetsLoading.value = true
+  const [elements, pageObjects] = await Promise.allSettled([
+    webAssetsApi.listElements(projectId),
+    webAssetsApi.listPageObjects(projectId),
+  ])
+  if (seq !== initSeq.value || !props.open) return
+  if (elements.status === 'fulfilled') scriptElementAssets.value = elements.value
+  if (pageObjects.status === 'fulfilled') scriptPageObjects.value = pageObjects.value
+  scriptAssetsLoading.value = false
+}
+
+watch(() => props.open, async (open) => {
+  if (!open) return
   const seq = ++initSeq.value
   resetDrawerState()
+  const pinia = getActivePinia()
+  draftUserId = pinia ? useAuthStore(pinia).user?.id ?? null : null
 
-  if (props.projectId) {
-    try {
-      const [elements, pageObjects] = await Promise.all([
-        webAssetsApi.listElements(props.projectId),
-        webAssetsApi.listPageObjects(props.projectId),
-      ])
-      if (seq !== initSeq.value || !props.open) return
-      scriptElementAssets.value = elements
-      scriptPageObjects.value = pageObjects
-    } catch {
-      if (seq !== initSeq.value || !props.open) return
-      // 资产加载失败不阻塞用例编辑；生成脚本时会明确提示无法展开的页面对象。
-      scriptElementAssets.value = []
-      scriptPageObjects.value = []
-    }
-  }
-
+  if (props.projectId) void loadScriptAssets(props.projectId, seq)
   applyInitialDraft()
 
   if (props.editCase) {
+    isEdit.value = true
+    initializing.value = true
     try {
       const detail = await caseApi.get(props.editCase.id)
       if (seq !== initSeq.value || !props.open) return
 
-      if (!hasOwn(detail, 'config')) {
+      if (!hasOwn(detail, 'config') || !detail.config) {
         message.error(t('case.drawer.web.msg.config_missing_cancel'))
         emit('close')
         return
       }
 
-      isEdit.value = true
       localCaseId.value = detail.id
       form.name = detail.name
       form.description = detail.description ?? ''
@@ -578,6 +624,7 @@ watch(() => props.open, async (v) => {
       form.priority = detail.priority ?? 'P2'
       form.case_level = detail.case_level ?? 'regression'
       const c = detail.config as WebCaseConfig
+      originalConfig.value = c
       datasetBinding.value = {
         ...createCaseDatasetBinding(),
         datasetId: detail.dataset_id ?? null,
@@ -592,7 +639,7 @@ watch(() => props.open, async (v) => {
         combinationFields: Array.isArray(c.dataset_combination_fields) ? c.dataset_combination_fields.map(String) : [],
         redactFields: Array.isArray(c.dataset_redact_fields) ? c.dataset_redact_fields.map(String) : [],
       }
-      cfg.browser = c.browser === 'firefox' || c.browser === 'webkit' ? c.browser : 'chromium'
+      cfg.browser = isWebBrowser(c.browser) ? c.browser : 'chromium'
       cfg.headless = c.headless ?? true
       cfg.timeout = c.timeout ?? 60
       cfg.viewportWidth = c.viewport?.width ?? 1280
@@ -600,8 +647,10 @@ watch(() => props.open, async (v) => {
       if (Array.isArray(c.browser_matrix) && c.browser_matrix.length) {
         matrixEnabled.value = true
         matrixVariants.value = c.browser_matrix.map((item) => ({
-          browser: item.browser === 'firefox' || item.browser === 'webkit' ? item.browser : 'chromium',
+          ...item,
+          browser: isWebBrowser(item.browser) ? item.browser : 'chromium',
           viewport: {
+            ...item.viewport,
             width: Number(item.viewport?.width ?? 1280),
             height: Number(item.viewport?.height ?? 720),
           },
@@ -621,12 +670,14 @@ watch(() => props.open, async (v) => {
         handleResumeRecording(props.initialResumeStepIndex)
       }
     } catch {
+      if (seq !== initSeq.value || !props.open) return
       message.error(t('case.drawer.web.msg.load_failed_cancel'))
       emit('close')
-      return
+    } finally {
+      if (seq === initSeq.value && props.open) initializing.value = false
     }
   }
-})
+}, { immediate: true })
 
 watch(matrixEnabled, (enabled) => {
   if (enabled && matrixVariants.value.length === 0) {
@@ -687,7 +738,7 @@ async function loadScript(options: { includeRequirements?: boolean } = {}) {
 }
 
 async function handleSaveRequirements() {
-  if (!localCaseId.value) return
+  if (!localCaseId.value || saving.value || scriptFilesSaving.value) return
   savingRequirements.value = true
   try {
     const result = await scriptApi.saveRequirements(localCaseId.value, requirementsContent.value)
@@ -702,7 +753,7 @@ async function handleSaveRequirements() {
 }
 
 async function handleUpload(file: File) {
-  if (!localCaseId.value) return false
+  if (!localCaseId.value || saving.value || scriptFilesSaving.value) return false
   uploading.value = true
   try {
     const res = await scriptApi.upload(localCaseId.value, file)
@@ -718,7 +769,7 @@ async function handleUpload(file: File) {
 }
 
 async function handleSaveScript() {
-  if (!localCaseId.value || !scriptContent.value.trim()) return
+  if (!localCaseId.value || saving.value || scriptFilesSaving.value || !scriptContent.value.trim()) return
   savingScript.value = true
   try {
     const res = await scriptApi.saveContent(localCaseId.value, scriptContent.value)
@@ -732,6 +783,7 @@ async function handleSaveScript() {
 }
 
 function openGeneratedScriptPreview() {
+  if (scriptAssetsLoading.value) return
   if (!lowcodeSteps.value.length) {
     message.warning(t('case.drawer.web.msg.add_step_required'))
     return
@@ -744,7 +796,7 @@ function openGeneratedScriptPreview() {
 }
 
 async function handleSaveGeneratedScript(content: string) {
-  if (!content.trim()) return
+  if (saving.value || scriptFilesSaving.value || !content.trim()) return
   generatedScriptContent.value = content
   savingGeneratedScript.value = true
   try {
@@ -768,36 +820,39 @@ async function handleSaveGeneratedScript(content: string) {
 }
 
 function buildConfig() {
-  const base = {
-    ...buildCaseDatasetConfig(datasetBinding.value),
+  const config: WebCaseConfig = {
+    ...originalConfig.value,
     browser: cfg.browser,
     headless: cfg.headless,
     timeout: cfg.timeout,
-    viewport: { width: cfg.viewportWidth, height: cfg.viewportHeight },
-    ...(matrixEnabled.value && matrixVariants.value.length > 0 ? {
-      browser_matrix: matrixVariants.value.map((variant) => ({
-        browser: variant.browser,
-        viewport: variant.viewport,
-        ...(variant.device ? { device: variant.device } : {}),
-      })),
-    } : {}),
-    ...(requirementsPath.value ? { requirements_path: requirementsPath.value } : {}),
-    ...(saveStorageStateEnabled.value ? { save_storage_state: saveStorageStateName.value.trim() || 'default' } : {}),
-    ...(useStorageStateEnabled.value ? { use_storage_state: useStorageStateName.value.trim() || 'default' } : {}),
+    viewport: { ...originalConfig.value.viewport, width: cfg.viewportWidth, height: cfg.viewportHeight },
   }
+  for (const key of [
+    'steps', 'script_path', 'requirements_path', 'browser_matrix', 'save_storage_state', 'use_storage_state',
+    'dataset_strict_schema', 'dataset_strategy', 'dataset_fixed_count', 'dataset_seed',
+    'dataset_max_iterations', 'dataset_combination_fields', 'dataset_redact_fields',
+  ]) {
+    delete config[key]
+  }
+  const datasetConfig = buildCaseDatasetConfig(datasetBinding.value)
+  // 准备动作由数据集编辑器配置，此抽屉不负责修改。
+  if (hasOwn(originalConfig.value, 'dataset_prepare_actions')) delete datasetConfig.dataset_prepare_actions
+  Object.assign(config, datasetConfig)
 
+  if (requirementsPath.value) config.requirements_path = requirementsPath.value
+  if (scriptPath.value) config.script_path = scriptPath.value
   if (editMode.value === 'lowcode') {
-    return {
-      ...base,
-      steps: lowcodeSteps.value,
-      ...(scriptPath.value ? { script_path: scriptPath.value } : {}),
+    config.steps = lowcodeSteps.value
+    if (matrixEnabled.value && matrixVariants.value.length) {
+      config.browser_matrix = matrixVariants.value.map(({ device, ...variant }) => ({
+        ...variant,
+        ...(device.trim() ? { device: device.trim() } : {}),
+      }))
     }
+    if (saveStorageStateEnabled.value) config.save_storage_state = saveStorageStateName.value.trim() || 'default'
+    if (useStorageStateEnabled.value) config.use_storage_state = useStorageStateName.value.trim() || 'default'
   }
-
-  return {
-    ...base,
-    ...(scriptPath.value ? { script_path: scriptPath.value } : {}),
-  }
+  return config
 }
 
 function addMatrixVariant() {
@@ -807,9 +862,6 @@ function addMatrixVariant() {
     device: '',
   })
 }
-const resumeTargetIndex = ref<number | null>(null)
-const resumeReplaySteps = ref<Array<Record<string, unknown>>>([])
-const resumeStartUrl = ref('')
 
 function handleResumeRecording(index: number) {
   if (index < 0 || index >= lowcodeSteps.value.length) return
@@ -831,6 +883,7 @@ function handleResumeRecording(index: number) {
 
 function closeRecorderModal() {
   recorderOpen.value = false
+  stoppedRecording.value = null
   resumeTargetIndex.value = null
   resumeReplaySteps.value = []
   resumeStartUrl.value = ''
@@ -844,7 +897,7 @@ function inferFirstTargetUrl(): string | undefined {
 
 function persistLocalWebDraft() {
   if (!props.projectId || !lowcodeSteps.value.length) return
-  saveLocalRecordingDraft({
+  const draft = saveLocalRecordingDraft({
     kind: 'web',
     projectId: props.projectId,
     recordId: activeRecordingRecordId.value,
@@ -857,7 +910,8 @@ function persistLocalWebDraft() {
       name: step.name,
       params: { ...(step.params || {}) },
     })),
-  })
+  }, draftUserId)
+  if (draft) localDraftUpdatedAt.value = draft.updatedAt
 }
 
 async function persistDraftBeforeClose(): Promise<boolean> {
@@ -900,6 +954,7 @@ async function persistDraftBeforeClose(): Promise<boolean> {
 }
 
 async function handleClose() {
+  if (saving.value || scriptFilesSaving.value) return
   const savedDraft = await persistDraftBeforeClose()
   if (savedDraft) {
     message.info(t('recording_history.draft_saved_on_close', { count: lowcodeSteps.value.length }))
@@ -908,15 +963,7 @@ async function handleClose() {
 }
 
 function handleRecorderStopped(recording: WebRecordingItem) {
-  if (recording.recording_record_id) {
-    activeRecordingRecordId.value = recording.recording_record_id
-  }
-  if (recording.start_url) {
-    lastRecordedTargetUrl.value = recording.start_url
-  }
-  if (recording.asset_ids?.length) {
-    recordedAssetIds.value = Array.from(new Set([...recordedAssetIds.value, ...recording.asset_ids]))
-  }
+  stoppedRecording.value = recording
 }
 
 const webAssertSuggestOpen = ref(false)
@@ -959,7 +1006,7 @@ function handleApplyWebAssertionSuggestions(picked: WebAssertionSuggestionItem[]
     params: { ...(item.params || {}) },
   }))
   lowcodeSteps.value = [...lowcodeSteps.value, ...appended]
-  persistLocalWebDraft()
+  if (!isEdit.value || recordedInDrawer.value) persistLocalWebDraft()
   webAssertSuggestOpen.value = false
   message.success(t('case.drawer.web.recorder.ai_assert_applied', { count: appended.length }))
 }
@@ -976,15 +1023,18 @@ function handleImportHistoryRecord(record: RecordingRecordItem) {
   }))
   if (wasEmpty) {
     lowcodeSteps.value = imported
-    if (!isEdit.value && !form.name.trim() && record.title) {
-      form.name = record.title
+    if (!isEdit.value) {
+      if (!form.name.trim() && record.title) form.name = record.title
+      if (isWebBrowser(record.browser)) cfg.browser = record.browser
     }
     initialStepSignature.value = JSON.stringify(lowcodeSteps.value)
     activeRecordingRecordId.value = canLinkRecord ? record.id : null
     recordedInDrawer.value = false
   } else {
     lowcodeSteps.value = [...lowcodeSteps.value, ...imported]
-    if (!canLinkRecord && activeRecordingRecordId.value === record.id) {
+    if (canLinkRecord && !activeRecordingRecordId.value) {
+      activeRecordingRecordId.value = record.id
+    } else if (!canLinkRecord && activeRecordingRecordId.value === record.id) {
       activeRecordingRecordId.value = null
     }
   }
@@ -1000,82 +1050,113 @@ function handleImportHistoryRecord(record: RecordingRecordItem) {
   message.success(t('recording_history.imported_msg', { count: imported.length }))
 }
 
-function handleRecordedSteps(steps: LowcodeStep[], assetIds: number[] = [], recordingRecordId?: number | null) {
-  if (recordingRecordId) {
-    activeRecordingRecordId.value = recordingRecordId
+function handleRecordedSteps(
+  steps: LowcodeStep[],
+  assetIds: number[] = [],
+  recordingRecordId?: number | null,
+  browser?: WebMatrixVariant['browser'],
+) {
+  const replacements = steps
+    .filter((step) => typeof step.action === 'string' && step.action.trim())
+    .map((step) => ({ ...step, params: { ...step.params } }))
+  const index = resumeTargetIndex.value
+  const existingSteps = lowcodeSteps.value
+  if (index != null) {
+    const before = existingSteps.slice(0, index)
+
+    // 丢弃录制器用于打开当前页面的重复导航。
+    if (replacements[0]?.action === 'goto') {
+      const url = String(replacements[0].params?.url || '').trim().replace(/\/$/, '')
+      if (url && before.some(
+        (step) => step.action === 'goto' && String(step.params?.url || '').trim().replace(/\/$/, '') === url,
+      )) {
+        replacements.shift()
+      }
+    }
+
+    // 丢弃用户重复操作的前置步骤。
+    const previous = before[before.length - 1]
+    while (
+      previous && replacements[0]?.action === previous.action &&
+      JSON.stringify(replacements[0].params) === JSON.stringify(previous.params)
+    ) {
+      replacements.shift()
+    }
+    if (!replacements.length) {
+      message.warning(t('case.drawer.web.recorder.resume_no_replacement'))
+      closeRecorderModal()
+      return
+    }
+    lowcodeSteps.value = [...before, ...replacements, ...existingSteps.slice(index + 1)]
+  } else {
+    if (!replacements.length) return
+    lowcodeSteps.value = [...existingSteps, ...replacements]
+    if (!isEdit.value && !existingSteps.length && isWebBrowser(browser)) cfg.browser = browser
   }
-  if (assetIds.length) {
-    recordedAssetIds.value = Array.from(new Set([...recordedAssetIds.value, ...assetIds]))
+
+  if (recordingRecordId) activeRecordingRecordId.value = recordingRecordId
+  if (assetIds.length) recordedAssetIds.value = Array.from(new Set([...recordedAssetIds.value, ...assetIds]))
+  const recording = stoppedRecording.value
+  if (recording?.start_url && (recording.recording_record_id ?? null) === (recordingRecordId ?? null)) {
+    lastRecordedTargetUrl.value = recording.start_url
   }
   recordedInDrawer.value = true
-  if (resumeTargetIndex.value != null) {
-    const idx = resumeTargetIndex.value
-    const before = lowcodeSteps.value.slice(0, idx)
-    const after = lowcodeSteps.value.slice(idx + 1)
-
-    // 清洗新录制的步骤，防止包含已存在的前置冗余步骤
-    let cleanSteps = steps.map((s) => ({ ...s, params: { ...s.params } }))
-
-    // 1. 如果录制结果第一步是 goto，且 before 已经包含了相同的打开网页步骤，则剔除录制结果开头的该 goto
-    if (cleanSteps.length > 0 && cleanSteps[0].action === 'goto' && before.length > 0) {
-      const recordedGotoUrl = String(cleanSteps[0].params?.url || '').trim().replace(/\/$/, '')
-      const hasMatchingGoto = before.some(
-        (b) => b.action === 'goto' && String(b.params?.url || '').trim().replace(/\/$/, '') === recordedGotoUrl,
-      )
-      if (hasMatchingGoto) {
-        cleanSteps = cleanSteps.slice(1)
-      }
-    }
-
-    // 2. 检查 cleanSteps 是否有前缀与 before 结尾步骤完全相同（防止用户手动重做前序动作）
-    while (cleanSteps.length > 0 && before.length > 0) {
-      const firstNew = cleanSteps[0]
-      const lastBefore = before[before.length - 1]
-      if (firstNew.action === lastBefore.action && JSON.stringify(firstNew.params) === JSON.stringify(lastBefore.params)) {
-        cleanSteps = cleanSteps.slice(1)
-      } else {
-        break
-      }
-    }
-
-    lowcodeSteps.value = [...before, ...cleanSteps, ...after]
-    persistLocalWebDraft()
-    message.success(t('case.drawer.web.recorder.resume_apply_success') || '已成功将现场续录的新步骤插入到用例中')
+  persistLocalWebDraft()
+  if (index != null) {
+    message.success(t('case.drawer.web.recorder.resume_apply_success'))
     closeRecorderModal()
   } else {
-    lowcodeSteps.value = [...lowcodeSteps.value, ...steps]
-    persistLocalWebDraft()
-    message.success(t('case.drawer.web.recorder.imported', { count: steps.length }))
+    message.success(t('case.drawer.web.recorder.imported', { count: replacements.length }))
   }
 }
 
-async function markLinkedRecordingSaved(savedCaseId: number) {
-  if (activeRecordingRecordId.value) {
+async function consumeLinkedRecording(savedCaseId: number): Promise<RecordingConsumption | undefined> {
+  if (editMode.value !== 'lowcode') return
+  const recordingRecordId = activeRecordingRecordId.value
+  const updatedAt = localDraftUpdatedAt.value
+  if (!recordingRecordId && !updatedAt) return
+
+  if (recordingRecordId) {
     try {
-      await recordingRecordApi.update(activeRecordingRecordId.value, {
-        status: 'saved',
-        case_id: savedCaseId,
-      })
+      await recordingRecordApi.update(recordingRecordId, { status: 'saved', case_id: savedCaseId })
     } catch {
-      // ignore non-blocking history status sync failure
+      // 录制历史状态同步失败不影响已保存的用例。
     }
+  }
+
+  const draft = loadLocalRecordingDraft(props.projectId, 'web', draftUserId)
+  if (draft && (updatedAt ? draft.updatedAt === updatedAt : draft.recordId === recordingRecordId)) {
+    clearLocalRecordingDraft(props.projectId, 'web', draftUserId)
   }
   recordedInDrawer.value = false
   activeRecordingRecordId.value = null
-  clearLocalRecordingDraft(props.projectId, 'web')
+  localDraftUpdatedAt.value = undefined
+  return { recordingRecordId, ...(updatedAt ? { localDraftUpdatedAt: updatedAt } : {}) }
 }
 
 async function handleSave() {
+  if (initializing.value || saving.value || scriptFilesSaving.value || (isEdit.value && !localCaseId.value)) return
   try { await formRef.value?.validate() } catch { return }
+  if (saving.value || scriptFilesSaving.value || !props.open) return
 
-  if (matrixEnabled.value && matrixVariants.value.length === 0) {
+  if (editMode.value === 'lowcode' && matrixEnabled.value && matrixVariants.value.length === 0) {
     message.warning(t('case.drawer.web.matrix_hint'))
     return
   }
 
-  if (editMode.value === 'lowcode' && lowcodeSteps.value.length === 0) {
-    message.warning(t('case.drawer.web.msg.add_step_required'))
-    return
+  if (editMode.value === 'lowcode') {
+    if (lowcodeSteps.value.length === 0) {
+      message.warning(t('case.drawer.web.msg.add_step_required'))
+      return
+    }
+    const emptyAssertion = lowcodeSteps.value.findIndex(
+      ({ action, params }) => action === 'assert_text' &&
+        (typeof params?.text !== 'string' || !params.text.trim()),
+    )
+    if (emptyAssertion >= 0) {
+      message.warning(t('case.drawer.web.msg.assert_text_required', { index: emptyAssertion + 1 }))
+      return
+    }
   }
 
   saving.value = true
@@ -1091,12 +1172,13 @@ async function handleSave() {
         dataset_id: datasetBinding.value.datasetId,
         dataset_version: datasetBinding.value.datasetVersion,
         config,
+        preserve_script_files: true,
         auto_approve: autoApproveChecked.value,
       })
       const savedCaseId = localCaseId.value
-      await markLinkedRecordingSaved(savedCaseId)
+      const consumption = await consumeLinkedRecording(savedCaseId)
       message.success(t('common.success'))
-      emit('saved', savedCaseId, false)
+      emit('saved', savedCaseId, false, consumption)
       emit('close')
     } else {
       const newCase = await caseApi.create({
@@ -1125,10 +1207,10 @@ async function handleSave() {
           message.error(errorMessage(error, t('case.drawer.msg.save_failed')))
         }
       }
-      await markLinkedRecordingSaved(newCase.id)
+      const consumption = await consumeLinkedRecording(newCase.id)
       message.success(t('case.drawer.msg.case_created'))
       const keepOpen = editMode.value !== 'lowcode'
-      emit('saved', newCase.id, keepOpen)
+      emit('saved', newCase.id, keepOpen, consumption)
       if (!keepOpen) {
         emit('close')
       }

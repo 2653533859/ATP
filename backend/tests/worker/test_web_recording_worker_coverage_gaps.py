@@ -368,7 +368,7 @@ def test_dispatch_start_reports_session_start_failure(monkeypatch):
     assert result["ok"] is False
     assert result["code"] == "start_failed"
     assert "chromium missing" in result["error"]
-    assert result["snapshot"]["id"] == "s-fail"
+    assert "s-fail" not in worker.pending_sessions
     assert "s-fail" not in worker.sessions
 
 
@@ -581,3 +581,25 @@ def test_worker_reaps_terminal_and_idle_sessions_and_rejects_failed_interact(mon
     assert set(worker.sessions.keys()) == {"s-active"}
     assert idle_sess.stopped is True
     assert worker._active_count() == 1
+
+
+def test_expired_start_command_does_not_launch_browser(monkeypatch):
+    async def _unexpected_start(_session):
+        raise AssertionError("expired command must not launch a browser")
+
+    monkeypatch.setattr(worker_module.WebRecordingSession, "start", _unexpected_start)
+    worker = worker_module.WebRecordingWorker(worker_id="w-expired-start")
+    result = asyncio.run(
+        worker._start(
+            {
+                "session_id": "s-expired",
+                "owner_id": 7,
+                "start_deadline": 1,
+                "payload": {"start_url": "https://example.com", "project_id": 1},
+            }
+        )
+    )
+
+    assert result == {"ok": False, "code": "start_failed", "error": "启动录制超时"}
+    assert not worker.pending_sessions
+    assert not worker.sessions

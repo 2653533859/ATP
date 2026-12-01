@@ -288,12 +288,13 @@ def test_start_stops_replaying_after_step_failure(monkeypatch):
         ],
     )
 
-    asyncio.run(session.start())
+    with pytest.raises(RuntimeError, match=r"续录第 1 步.*navigation failed"):
+        asyncio.run(session.start())
 
     assert session.replayed_step_count == 0
     assert factory.page.gotos == []
-    assert session.status == "recording"
-    asyncio.run(session.stop())
+    assert session.status == "error"
+    assert factory.stopped is True
 
 
 def test_start_tolerates_page_without_close_support(monkeypatch):
@@ -320,6 +321,37 @@ def test_start_tolerates_page_without_close_support(monkeypatch):
     assert session.status == "recording"
     assert "close" not in factory.page.handlers
     asyncio.run(session.stop())
+
+
+def test_initial_navigation_timeout_fallback_must_load_or_close(monkeypatch):
+    factory = _Factory()
+    attempts = []
+
+    async def fail_goto(_url, *, wait_until, timeout):
+        attempts.append(wait_until)
+        if wait_until == "domcontentloaded":
+            raise web_recordings.PlaywrightTimeoutError("DOM not ready")
+        raise RuntimeError("target is unreachable")
+
+    factory.page.goto = fail_goto
+    monkeypatch.setattr(web_recordings, "async_playwright", lambda: factory)
+    monkeypatch.setattr(web_recordings.settings, "WEB_RECORDER_DISPLAY", ":99")
+    session = _session(page=None, status="starting")
+
+    with pytest.raises(RuntimeError, match="target is unreachable"):
+        asyncio.run(session.start())
+
+    assert attempts == ["domcontentloaded", "commit"]
+    assert session.steps == []
+    assert session.status == "error"
+    assert factory.stopped is True
+
+
+def test_replay_first_invalid_step_fails_without_counting_it():
+    session = _session(page=object(), replay_steps=[{"action": "unknown", "params": {}}])
+    with pytest.raises(RuntimeError, match=r"续录第 1 步.*unknown"):
+        asyncio.run(session._replay_recorded_prefix())
+    assert session.replayed_step_count == 0
 
 
 def test_replay_single_step_covers_action_branches(monkeypatch):
@@ -355,17 +387,14 @@ def test_replay_single_step_covers_action_branches(monkeypatch):
             calls.append(("hover", selector))
 
     session = _session(page=_StepPage())
-    asyncio.run(session._replay_single_step("goto", {}))
-    asyncio.run(session._replay_single_step("click", {}))
+    for action in ("goto", "click", "fill", "select", "press", "hover", "noop"):
+        with pytest.raises(ValueError, match=action):
+            asyncio.run(session._replay_single_step(action, {}))
     asyncio.run(session._replay_single_step("fill", {"selector": "#a", "value": "x"}))
     asyncio.run(session._replay_single_step("select", {"selector": "#b", "value": "v"}))
     asyncio.run(session._replay_single_step("hover", {"selector": "#c"}))
     asyncio.run(session._replay_single_step("press", {"key": "Enter"}))
-    asyncio.run(session._replay_single_step("press", {}))
-    asyncio.run(session._replay_single_step("fill", {"value": "x"}))
-    asyncio.run(session._replay_single_step("select", {"value": "v"}))
-    asyncio.run(session._replay_single_step("hover", {}))
-    asyncio.run(session._replay_single_step("noop", {}))
+    asyncio.run(session._replay_single_step("wait", {"ms": 0}))
 
     assert calls == [
         ("fill", "#a", "x"),
@@ -373,10 +402,11 @@ def test_replay_single_step_covers_action_branches(monkeypatch):
         ("hover", "#c"),
         ("press", "Enter"),
     ]
-    assert sleeps
+    assert sleeps == [0]
 
     empty = _session(page=None)
-    asyncio.run(empty._replay_single_step("goto", {"url": "https://example.com"}))
+    with pytest.raises(RuntimeError, match="续录浏览器尚未打开"):
+        asyncio.run(empty._replay_single_step("goto", {"url": "https://example.com"}))
 
 
 def test_stop_is_noop_for_finished_sessions():

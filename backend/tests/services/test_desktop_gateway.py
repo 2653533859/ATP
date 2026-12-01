@@ -473,6 +473,8 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
             self.frames: list[Any] = []
 
         async def goto(self, url: str, **_kw: Any) -> None:
+            if url.endswith("/unavailable"):
+                raise RuntimeError("target unavailable")
             self.url = url
 
         async def reload(self, **_kw: Any) -> None:
@@ -594,6 +596,28 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
         assert wdata["workers"][1]["worker_id"] == "web-recorder-pod-1"
 
         remote_calls.clear()
+        failed = client.post(
+            "/api/v1/web-recordings",
+            json={"start_url": "http://localhost:5173/unavailable", "project_id": 1, "browser": "chromium"},
+        )
+        assert failed.status_code == 400
+        assert "target unavailable" in failed.json()["detail"]
+        assert rec_mgr.active_count() == 0
+        assert remote_calls == []
+
+        incomplete = client.post(
+            "/api/v1/web-recordings",
+            json={
+                "start_url": "http://localhost:5173/login",
+                "project_id": 1,
+                "replay_steps": [{"action": "unknown", "params": {}}],
+            },
+        )
+        assert incomplete.status_code == 400
+        assert "续录第 1 步" in incomplete.json()["detail"]
+        assert rec_mgr.active_count() == 0
+        assert remote_calls == []
+
         started = client.post(
             "/api/v1/web-recordings",
             json={"start_url": "http://localhost:5173/login", "project_id": 1, "browser": "chromium"},
@@ -604,7 +628,7 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
         assert sid.startswith("local-")
         assert sdata["recorder_mode"] == "desktop_local"
         assert sdata["headless"] is False
-        assert launch_calls and launch_calls[0]["headless"] is False
+        assert launch_calls and launch_calls[-1]["headless"] is False
         assert remote_calls == []  # Started locally with zero server calls!
 
         shot = client.post(f"/api/v1/web-recordings/{sid}/screenshot")

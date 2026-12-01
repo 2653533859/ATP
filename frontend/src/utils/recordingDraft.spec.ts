@@ -29,13 +29,37 @@ describe('recordingDraft', () => {
 
     expect(saved).not.toBeNull()
     expect(saved?.targetUrl).toBe('https://demo.example.com/login')
-    expect(saved?.steps[0].params.url).toBe('https://demo.example.com/login')
+    expect(saved?.steps[0].params.url).toBe('https://demo.example.com/login?token=%2A%2A%2A')
     expect(saved?.steps[1].params.value).toBe('')
 
     const loaded = loadLocalRecordingDraft(12, 'web')
     expect(loaded?.recordId).toBe(44)
     expect(loaded?.steps).toHaveLength(3)
     expect(loaded?.steps[1].params.value).toBe('')
+  })
+
+  it('preserves business URL state and redacts credentials in persisted steps and names', () => {
+    const start = 'https://user:password@demo.example.com/portal?tab=paid&access_token=QUERY#!/orders/42?view=details&api_key=HASH'
+    const returned = 'https://demo.example.com/return#access_token=RETURN&state=order'
+    const opaque = 'https://demo.example.com/return#opaque.credential.token='
+    saveLocalRecordingDraft({
+      kind: 'web',
+      projectId: 42,
+      steps: [start, returned, opaque].map((url) => ({
+        action: 'goto',
+        name: `打开 ${url}`,
+        params: { url },
+      })),
+    })
+
+    const loaded = loadLocalRecordingDraft(42, 'web')
+    const urls = loaded?.steps.map((step) => step.params.url)
+    expect(urls).toEqual([
+      'https://demo.example.com/portal?tab=paid&access_token=%2A%2A%2A#!/orders/42?view=details&api_key=%2A%2A%2A',
+      'https://demo.example.com/return#access_token=%2A%2A%2A&state=order',
+      'https://demo.example.com/return',
+    ])
+    expect(loaded?.steps.map((step) => step.name)).toEqual(urls?.map((url) => `打开 ${url}`))
   })
 
   it('clears draft when steps are empty or explicitly cleared', () => {

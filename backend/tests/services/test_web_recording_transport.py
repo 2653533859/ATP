@@ -375,6 +375,8 @@ def test_worker_returns_start_failure_and_not_ready_screenshot(monkeypatch):
     import app.web_recording_worker as worker_module
 
     class _FailingSession:
+        error = None
+
         def __init__(self, **kwargs):
             self.session_id = kwargs["session_id"]
 

@@ -19,7 +19,7 @@ from app.schemas.recording_record import (
     RecordingRecordOut,
     RecordingRecordUpdate,
 )
-from app.services.web_network_guard import sanitize_network_url
+from app.services.web_network_guard import sanitize_network_url, sanitize_recorded_navigation_url
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +81,11 @@ def sanitize_recording_steps(raw_steps: Any) -> list[dict[str, Any]]:
             if "text" in params:
                 params["text"] = ""
             params.pop("is_password", None)
-        if "url" in params and isinstance(params["url"], str):
-            params["url"] = sanitize_network_url(params["url"])
+        if isinstance(raw_url := params.get("url"), str):
+            clean_url = sanitize_recorded_navigation_url(raw_url)
+            params["url"] = clean_url
+            if raw_url:
+                name = str(raw.get("name") or action).strip().replace(raw_url, clean_url)[:255]
         result.append({"action": action, "name": name, "params": params})
     return result
 

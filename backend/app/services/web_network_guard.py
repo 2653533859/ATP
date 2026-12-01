@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
 
 from app.core.config import settings
 from app.core.url_security import validate_public_http_url
@@ -35,6 +35,43 @@ def sanitize_network_url(url: str) -> str:
             username = userinfo.split(":", 1)[0]
             netloc = f"{username}:***@{host}"
         return urlunsplit((parsed.scheme, netloc, parsed.path, query, ""))
+    except ValueError:
+        return "[invalid-url]"
+
+
+def _mask_recorded_url_query(query: str) -> str:
+    fields: list[str] = []
+    for field in query.split("&"):
+        key, has_value, _ = field.partition("=")
+        if has_value and _SENSITIVE_URL_PARAM_RE.search(unquote_plus(key)):
+            field = f"{key}=%2A%2A%2A"
+        fields.append(field)
+    return "&".join(fields)
+
+
+def sanitize_recorded_navigation_url(url: str) -> str:
+    """Keep the URL components needed for replay while masking credentials."""
+    try:
+        parsed = urlsplit(url)
+        fragment = parsed.fragment
+        if fragment.startswith(("/", "!/")):
+            route, has_query, query = fragment.partition("?")
+            if has_query:
+                fragment = f"{route}?{_mask_recorded_url_query(query)}"
+        elif re.match(r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}=[^&]+(?:&[a-zA-Z][a-zA-Z0-9_-]{0,63}=[^&]+)*$", fragment):
+            # OAuth redirects can place key/value pairs directly in the fragment.
+            fragment = _mask_recorded_url_query(fragment)
+        else:
+            fragment = ""
+        return urlunsplit(
+            (
+                parsed.scheme,
+                parsed.netloc.rsplit("@", 1)[-1],
+                parsed.path,
+                _mask_recorded_url_query(parsed.query),
+                fragment,
+            )
+        )
     except ValueError:
         return "[invalid-url]"
 

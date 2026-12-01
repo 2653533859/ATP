@@ -378,8 +378,9 @@ class DesktopDispatchWorker:
                         run_id,
                         exc,
                     )
-                    proto.fallback_job_to_server(job_id, lease_token=lease_token, reason=str(exc))
-                    return {"claimed": True, "job_id": job_id, "run_id": run_id, "status": "fallback_to_server"}
+                    fallback = proto.fallback_job_to_server(job_id, lease_token=lease_token, reason=str(exc))
+                    status = "cancelled" if fallback.get("fallback_status") == "cancelled" else "fallback_to_server"
+                    return {"claimed": True, "job_id": job_id, "run_id": run_id, "status": status}
             elif job_type == "ios_case_run":
                 wda_port = int(
                     payload.get("wda_local_port")

@@ -19,6 +19,9 @@ class _DB:
     async def get(self, model, _pk):
         return self.case if getattr(model, "__name__", "") == "TestCase" else None
 
+    async def execute(self, _statement):
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=list))
+
     async def commit(self):
         self.commits += 1
 

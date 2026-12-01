@@ -148,6 +148,62 @@ def test_preview_storage_cleanup_includes_additional_db_reference_types(monkeypa
     assert result.deletable_count == 0
 
 
+def test_cleanup_protects_current_dependencies_and_effective_snapshot_script_references(monkeypatch):
+    current_requirements = "scripts/cases/3/versions/current/requirements.txt"
+    snapshot_requirements = "scripts/cases/3/versions/v1/requirements.txt"
+    snapshot_script = "scripts/cases/3/versions/v1/script.py"
+    legacy_script = "scripts/cases/4/script.py"
+    stale_script = "scripts/cases/3/versions/unused/script.py"
+    unrelated_requirements = "scripts/cases/3/versions/unused/requirements.txt"
+    protected = [current_requirements, snapshot_requirements, snapshot_script, legacy_script]
+    disposable = [stale_script, unrelated_requirements]
+
+    monkeypatch.setattr(
+        storage_cleanup.minio_client,
+        "list_objects",
+        lambda prefix: [_FakeObject(path, None) for path in protected + disposable if path.startswith(prefix)],
+    )
+    deleted = []
+    monkeypatch.setattr(storage_cleanup.minio_client, "delete_file", deleted.append)
+
+    def create_session():
+        return _FakeSession(
+            responses=[
+                [],
+                [],
+                [(3, {"requirements_path": current_requirements})],
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+                [
+                    (
+                        21,
+                        {"script_path": stale_script},
+                        {
+                            "config": {"script_path": snapshot_script, "requirements_path": snapshot_requirements},
+                            "metadata": {"requirements_path": unrelated_requirements},
+                        },
+                    ),
+                    (22, {"script_path": legacy_script}, {}),
+                    (23, {"requirements_path": unrelated_requirements}, {"config": None}),
+                ],
+            ]
+        )
+
+    preview = storage_cleanup.preview_storage_cleanup(create_session(), prefixes=["scripts/"])
+    assert {item.object_name for item in preview.blocked_objects} == set(protected)
+    assert {item.object_name for item in preview.deletable_objects} == set(disposable)
+
+    result = storage_cleanup.execute_storage_cleanup(
+        create_session(), prefixes=["scripts/"], object_names=protected + disposable
+    )
+    assert result.skipped_referenced_count == len(protected)
+    assert deleted == disposable
+
+
 def test_preview_storage_cleanup_protects_run_summary_artifacts(monkeypatch):
     now = datetime(2026, 4, 3, tzinfo=timezone.utc)
     old = now - timedelta(days=31)
@@ -214,15 +270,7 @@ def test_performance_artifacts_are_scanned_blocked_and_repairable(monkeypatch):
         [],
         [],
         [],
-        [],
-        [],
-        [],
-        [(2, "performance/scripts/2/homepage.js")],
-        [(8, "performance/runs/8/missing-summary.json")],
-        [],
-        [],
-        [],
-    ]
+    ] * 2
     session = _FakeSession(
         responses=responses,
         get_map={("PerformanceRun", 8): performance_run},
@@ -276,15 +324,7 @@ def test_preview_and_execute_cleanup_remain_consistent(monkeypatch):
         [],
         [],
         [],
-        [(11, "screenshots/runs/1/blocked.png"), (12, "screenshots/runs/1/orphan.png")],
-        [],
-        [],
-        [],
-        [],
-        [],
-        [],
-        [],
-    ]
+    ] * 2
     step_blocked = types.SimpleNamespace(screenshot_url="screenshots/runs/1/blocked.png")
     step_orphan = types.SimpleNamespace(screenshot_url="screenshots/runs/1/orphan.png")
     get_map = {
@@ -368,14 +408,17 @@ def test_execute_storage_cleanup_repairs_case_and_suite_orphans(monkeypatch):
         }.get(prefix, []),
     )
 
-    case_row = types.SimpleNamespace(
-        config={"script_path": "scripts/cases/3/script.py", "apk_object_name": "apks/projects/7/build.apk"}
-    )
+    case_config = {
+        "script_path": "scripts/cases/3/script.py",
+        "requirements_path": "scripts/cases/3/requirements.txt",
+        "apk_object_name": "apks/projects/7/build.apk",
+    }
+    case_row = types.SimpleNamespace(config=case_config)
     suite_row = types.SimpleNamespace(parameterization={"type": "csv", "object_name": "scripts/suites/2/data.csv"})
     responses = [
         [],
         [],
-        [(3, {"script_path": "scripts/cases/3/script.py", "apk_object_name": "apks/projects/7/build.apk"})],
+        [(3, case_config)],
         [(2, {"type": "csv", "object_name": "scripts/suites/2/data.csv"})],
         [],
         [],
@@ -392,7 +435,7 @@ def test_execute_storage_cleanup_repairs_case_and_suite_orphans(monkeypatch):
         repair_orphan_references=True,
     )
 
-    assert result.repaired_reference_count == 3
+    assert result.repaired_reference_count == 4
     assert case_row.config == {}
     assert suite_row.parameterization == {"type": "csv"}
     assert session.commit_calls == 1

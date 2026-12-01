@@ -777,6 +777,7 @@ export interface CaseQueryParams {
 export interface CaseSavePayload {
   expected_updated_at?: string
   expected_config?: Record<string, unknown>
+  preserve_script_files?: boolean
   name: string
   description?: string
   summary?: string
@@ -2532,7 +2533,10 @@ export const apiSchemaAssetApi = {
 }
 
 export const runApi = {
-  list: (params?: { case_id?: number; project_id?: number; page?: number; page_size?: number }) =>
+  list: (params?: {
+    case_id?: number; project_id?: number; case_type?: CaseType; module_id?: number; keyword?: string
+    page?: number; page_size?: number
+  }) =>
     http.get<unknown, { items: RunDetailItem[]; total: number; page: number; page_size: number }>('/runs', { params }),
   get: (id: number) => http.get<unknown, RunDetailItem>(`/runs/${id}`),
   stop: (id: number) => http.post<unknown, RunDetailItem>(`/runs/${id}/stop`),
@@ -2621,9 +2625,10 @@ export const webRecordingApi = {
     http.post<unknown, WebRecordingItem>(
       '/web-recordings',
       data,
-      options?.recorderTarget
-        ? { headers: { 'X-ATP-Web-Recorder-Target': options.recorderTarget } }
-        : undefined,
+      {
+        timeout: 65_000,
+        ...(options?.recorderTarget ? { headers: { 'X-ATP-Web-Recorder-Target': options.recorderTarget } } : {}),
+      },
     ),
   get: (id: string) => http.get<unknown, WebRecordingItem>(`/web-recordings/${id}`),
   screenshot: (id: string) => http.post<unknown, Blob>(`/web-recordings/${id}/screenshot`, undefined, { responseType: 'blob' }),

@@ -866,7 +866,7 @@ def resolve_special_job_type(task_type: str, config: dict[str, Any] | None = Non
 
 
 async def request_cancel_dispatch_job(db: AsyncSession, job_id: int) -> ClientDispatchJob:
-    job = await db.get(ClientDispatchJob, job_id)
+    job = await db.get(ClientDispatchJob, job_id, with_for_update=True, populate_existing=True)
     if job is None:
         raise ClientNotFoundError("调度任务不存在")
     if job.status in _FINAL_JOB_STATUSES:
@@ -877,7 +877,7 @@ async def request_cancel_dispatch_job(db: AsyncSession, job_id: int) -> ClientDi
         job.status = ClientDispatchJobStatus.cancelled.value
         job.finished_at = _now()
         await _release_job_device_lease(db, job)
-        if job.target_run_id and job.job_type in {"case_run", "ios_case_run"}:
+        if job.target_run_id and job.job_type in {"case_run", "ios_case_run", "web_case_run"}:
             linked_run = await db.get(TestRun, job.target_run_id)
             if linked_run is not None and linked_run.status in {CaseRunStatus.pending, CaseRunStatus.running}:
                 linked_run.status = CaseRunStatus.cancelled
@@ -912,6 +912,7 @@ def _json_safe_dict(raw: dict[str, Any] | None) -> dict[str, Any]:
 async def _prepare_web_client_config(db: AsyncSession, project_id: int, cfg: dict[str, Any]) -> dict[str, Any]:
     """Expand page-object references and element-asset selectors for standalone desktop playback."""
     prepared = dict(cfg)
+    prepared.pop("_resolved_storage_state", None)
     raw_steps = list(prepared.get("steps") or [])
     if any(isinstance(step, dict) and step.get("action") == "page_object" for step in raw_steps):
         from app.worker.executors.web_lowcode_executor import _expand_page_object_steps
@@ -974,15 +975,14 @@ async def _prepare_web_client_config(db: AsyncSession, project_id: int, cfg: dic
 
     if prepared.get("use_storage_state") and project_id:
         try:
-            import json as _json
             from app.core.minio_client import read_bytes
-            from app.worker.executors.web_lowcode_executor import _sanitize_storage_state_name
+            from app.worker.executors.web_lowcode_executor import _decode_storage_state, _sanitize_storage_state_name
 
             storage_name = _sanitize_storage_state_name(prepared["use_storage_state"])
             obj_name = f"storage-states/projects/{project_id}/{storage_name}.json"
             state_bytes = await asyncio.get_running_loop().run_in_executor(None, read_bytes, obj_name)
             if state_bytes:
-                prepared["_resolved_storage_state"] = _json.loads(state_bytes.decode("utf-8"))
+                prepared["_resolved_storage_state"] = _decode_storage_state(state_bytes)
         except Exception as exc:
             logger.warning("Failed to preload storage state for desktop Web case: %s", exc)
     return prepared
@@ -1066,7 +1066,7 @@ async def fallback_dispatch_job_to_server(
 ) -> dict[str, Any]:
     """Re-route a claimed client ``web_case_run`` back to the server Celery queue."""
     await _get_client_node_or_raise(db, payload.client_id, user)
-    job = await db.get(ClientDispatchJob, job_id)
+    job = await db.get(ClientDispatchJob, job_id, with_for_update=True, populate_existing=True)
     if job is None:
         raise ClientNotFoundError("调度任务不存在")
     if job.target_client_id != payload.client_id:
@@ -1075,6 +1075,16 @@ async def fallback_dispatch_job_to_server(
         raise ClientConflictError("仅 Web 桌面任务支持自动回退服务端执行")
     if job.lease_token and payload.lease_token != job.lease_token:
         raise ClientConflictError("任务租约令牌不匹配")
+    run = await db.get(TestRun, job.target_run_id) if job.target_run_id else None
+    if job.cancel_requested or (run is not None and run.status == CaseRunStatus.cancelled):
+        job.status = ClientDispatchJobStatus.cancelled.value
+        job.finished_at = job.finished_at or _now()
+        job.error_message = "用户取消执行"
+        if run is not None and run.status in {CaseRunStatus.pending, CaseRunStatus.running}:
+            run.status = CaseRunStatus.cancelled
+            run.error_message = job.error_message
+        await db.commit()
+        return {"job_id": job.id, "run_id": job.target_run_id, "fallback_status": "cancelled", "server_queue": ""}
     if job.status not in {
         ClientDispatchJobStatus.queued.value,
         ClientDispatchJobStatus.claimed.value,
@@ -1092,20 +1102,17 @@ async def fallback_dispatch_job_to_server(
         "fallback_reason": payload.reason,
     }
 
-    run: TestRun | None = None
-    if job.target_run_id:
-        run = await db.get(TestRun, job.target_run_id)
-        if run is not None:
-            await db.execute(delete(StepResult).where(StepResult.run_id == run.id))
-            run.status = CaseRunStatus.pending
-            run.error_message = None
-            run.duration_ms = None
-            run.result_summary = {
-                **(run.result_summary or {}),
-                "execution_target": "server",
-                "fallback_from_client_id": payload.client_id,
-                "fallback_reason": payload.reason,
-            }
+    if run is not None:
+        await db.execute(delete(StepResult).where(StepResult.run_id == run.id))
+        run.status = CaseRunStatus.pending
+        run.error_message = None
+        run.duration_ms = None
+        run.result_summary = {
+            **(run.result_summary or {}),
+            "execution_target": "server",
+            "fallback_from_client_id": payload.client_id,
+            "fallback_reason": payload.reason,
+        }
     await db.commit()
 
     server_queue = "default"
@@ -1328,7 +1335,7 @@ async def recover_dispatch_job(
         cached["deduplicated"] = True
         return cached
 
-    job = await db.get(ClientDispatchJob, job_id)
+    job = await db.get(ClientDispatchJob, job_id, with_for_update=True, populate_existing=True)
     if job is None:
         raise ClientNotFoundError("调度任务不存在")
     if job.target_client_id != payload.client_id:
@@ -1384,20 +1391,25 @@ async def recover_dispatch_job(
                 special_run.duration_ms = payload.duration_ms
 
     if payload.final_status:
-        job.status = payload.final_status
+        final_status: str = payload.final_status
+        error_message = payload.error_message
+        if job.job_type == "web_case_run" and job.cancel_requested:
+            final_status = ClientDispatchJobStatus.cancelled.value
+            error_message = "用户取消执行"
+        job.status = final_status
         job.finished_at = now
-        if payload.error_message is not None:
-            job.error_message = payload.error_message
+        if error_message is not None:
+            job.error_message = error_message
         if job.target_run_id and is_case_job:
             run = await db.get(TestRun, job.target_run_id)
             if run is not None:
                 case_status = (
                     CaseRunStatus.passed
-                    if payload.final_status == "completed"
-                    else (CaseRunStatus.cancelled if payload.final_status == "cancelled" else CaseRunStatus.failed)
+                    if final_status == "completed"
+                    else (CaseRunStatus.cancelled if final_status == "cancelled" else CaseRunStatus.failed)
                 )
                 run.status = case_status
-                run.error_message = payload.error_message
+                run.error_message = error_message
                 if payload.duration_ms is not None:
                     run.duration_ms = payload.duration_ms
                 if payload.summary:
@@ -1613,20 +1625,27 @@ async def finish_client_run(db: AsyncSession, user: User, run_id: int, payload: 
     if run is None:
         raise ClientNotFoundError("测试执行记录不存在")
 
-    run.status = CaseRunStatus(payload.status)
+    run_status = CaseRunStatus(payload.status)
+    error_message = payload.error_message
+    if payload.dispatch_job_id:
+        job = await db.get(ClientDispatchJob, payload.dispatch_job_id, with_for_update=True)
+        if (
+            job is not None
+            and job.job_type == "web_case_run"
+            and job.target_run_id == run.id
+            and (job.cancel_requested or run.status == CaseRunStatus.cancelled)
+        ):
+            run_status = CaseRunStatus.cancelled
+            error_message = run.error_message or "用户取消执行"
+    run.status = run_status
     run.duration_ms = payload.duration_ms
-    run.error_message = payload.error_message
+    run.error_message = error_message
     run.result_summary = {**(run.result_summary or {}), **payload.result_summary}
 
-    final_job_status = (
-        ClientDispatchJobStatus.completed.value
-        if payload.status == "passed"
-        else (
-            ClientDispatchJobStatus.cancelled.value
-            if payload.status == "cancelled"
-            else ClientDispatchJobStatus.failed.value
-        )
-    )
+    final_job_status = {
+        CaseRunStatus.passed: ClientDispatchJobStatus.completed.value,
+        CaseRunStatus.cancelled: ClientDispatchJobStatus.cancelled.value,
+    }.get(run_status, ClientDispatchJobStatus.failed.value)
     await _finalize_linked_job(
         db,
         dispatch_job_id=payload.dispatch_job_id,
@@ -1634,7 +1653,7 @@ async def finish_client_run(db: AsyncSession, user: User, run_id: int, payload: 
         lease_token=payload.lease_token,
         final_job_status=final_job_status,
         result_summary=dict(run.result_summary or {}),
-        error_message=payload.error_message,
+        error_message=error_message,
     )
 
     response = {

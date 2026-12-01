@@ -1499,12 +1499,14 @@ async function openEdit(testCase: CaseSummaryItem) {
     message.warning(t('case.msg.read_only_role'))
     return
   }
+  if (testCase.case_type === 'web') {
+    webEditingCase.value = testCase
+    webDrawerOpen.value = true
+    return
+  }
   try {
     const detail = await caseApi.get(testCase.id)
-    if (testCase.case_type === 'web') {
-      webEditingCase.value = detail
-      webDrawerOpen.value = true
-    } else if (testCase.case_type === 'android') {
+    if (testCase.case_type === 'android') {
       androidEditingCase.value = detail
       androidDrawerOpen.value = true
     } else {

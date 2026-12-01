@@ -35,6 +35,7 @@ from atp_device_engine import (
     send_tap,
     send_text,
 )
+from atp_device_engine.web_recorder import LocalWebRecordingStartError
 from desktop.gateway.config import GatewayConfig, save_config, validate_server_url
 from desktop.gateway.dispatcher import DesktopDispatchWorker
 from desktop.gateway.proxy import apply_upstream_response_headers, build_upstream_headers
@@ -734,6 +735,8 @@ def create_gateway_app(
                 raise HTTPException(status_code=409, detail=f"local_recorder_unavailable: {exc}") from exc
             logger.warning("Local web recorder unavailable (%s); falling back to remote server", exc)
             return await _forward_http(request, "/api/v1/web-recordings")
+        except LocalWebRecordingStartError as exc:
+            raise HTTPException(status_code=400, detail=f"无法启动录制: {exc}") from exc
 
     async def _sync_local_recording_snapshot(request: Request, session_id: str) -> dict[str, Any]:
         session = local_recorder.get(session_id)
