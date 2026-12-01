@@ -734,11 +734,14 @@ describe('AndroidCaseDrawer low-code flow', () => {
     const vm = wrapper.vm as unknown as {
       editorLease: { lease_token?: string } | null
       buildConfig: () => Record<string, unknown>
-      handleClose: () => Promise<void>
+      handleSave: () => Promise<void>
     }
     expect(vm.editorLease?.lease_token).toBe('parent-lease-xyz')
     expect(vm.buildConfig().script_path).toBeUndefined()
-    await vm.handleClose()
+
+    await vm.handleSave()
+    expect(caseUpdate).toHaveBeenCalledWith(405, expect.objectContaining({ preserve_script_files: false }))
+    expect(caseUpdate.mock.calls[0][1].config).not.toHaveProperty('script_path')
     wrapper.unmount()
   })
 })

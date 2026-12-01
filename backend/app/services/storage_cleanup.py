@@ -12,7 +12,7 @@ from app.core import minio_client
 from app.core.config import settings
 from app.core.object_refs import collect_run_artifact_object_names, extract_object_name
 from app.models.apk import Apk
-from app.models.case import StepResult, TestCase, TestRun
+from app.models.case import CaseSnapshot, StepResult, TestCase, TestRun
 from app.models.compat_page_set import CompatPageResult
 from app.models.mobile_special import MobileIncident, MobileRunArtifact
 from app.models.performance import PerformanceRun, PerformanceTest
@@ -116,28 +116,45 @@ def _iter_case_script_references(session: Session) -> list[ObjectReference]:
     rows = session.execute(select(TestCase.id, TestCase.config)).all()
     references: list[ObjectReference] = []
     for case_id, config in rows:
-        object_name = extract_object_name((config or {}).get("script_path"))
-        if object_name:
-            references.append(
-                ObjectReference(
-                    reference_type="test_case",
-                    record_id=case_id,
-                    field_name="config.script_path",
-                    object_name=object_name,
-                    repairable=True,
+        for key in ("script_path", "requirements_path", "apk_object_name"):
+            raw = config.get(key) if isinstance(config, dict) else None
+            object_name = extract_object_name(raw) if isinstance(raw, str) else None
+            if object_name:
+                references.append(
+                    ObjectReference(
+                        reference_type="test_case",
+                        record_id=case_id,
+                        field_name=f"config.{key}",
+                        object_name=object_name,
+                        repairable=True,
+                    )
                 )
-            )
-        apk_object_name = extract_object_name((config or {}).get("apk_object_name"))
-        if apk_object_name:
-            references.append(
-                ObjectReference(
-                    reference_type="test_case",
-                    record_id=case_id,
-                    field_name="config.apk_object_name",
-                    object_name=apk_object_name,
-                    repairable=True,
+    return references
+
+
+def _iter_case_snapshot_script_references(session: Session) -> list[ObjectReference]:
+    rows = session.execute(select(CaseSnapshot.id, CaseSnapshot.config, CaseSnapshot.snapshot_data)).all()
+    references: list[ObjectReference] = []
+    for snapshot_id, legacy_config, snapshot_data in rows:
+        # 回滚使用快照正文中的配置，历史格式才从独立的 config 字段读取。
+        has_embedded_config = isinstance(snapshot_data, dict) and "config" in snapshot_data
+        config = snapshot_data["config"] if has_embedded_config else legacy_config
+        if not isinstance(config, dict):
+            continue
+        field_prefix = "snapshot_data.config" if has_embedded_config else "config"
+        for key in ("script_path", "requirements_path"):
+            raw = config.get(key)
+            object_name = extract_object_name(raw) if isinstance(raw, str) else None
+            if object_name:
+                references.append(
+                    ObjectReference(
+                        reference_type="case_snapshot",
+                        record_id=snapshot_id,
+                        field_name=f"{field_prefix}.{key}",
+                        object_name=object_name,
+                        repairable=False,
+                    )
                 )
-            )
     return references
 
 
@@ -285,6 +302,7 @@ def collect_db_references(session: Session, *, include_compat: bool = False) -> 
                         )
                     )
 
+    references.extend(_iter_case_snapshot_script_references(session))
     return references
 
 
@@ -462,12 +480,9 @@ def _repair_reference(session: Session, ref: ObjectReference) -> bool:
         if not test_case:
             return False
         config = dict(test_case.config or {})
-        if ref.field_name == "config.script_path":
-            config.pop("script_path", None)
-        elif ref.field_name == "config.apk_object_name":
-            config.pop("apk_object_name", None)
-        else:
+        if ref.field_name not in {"config.script_path", "config.requirements_path", "config.apk_object_name"}:
             return False
+        config.pop(ref.field_name.removeprefix("config."), None)
         test_case.config = config
         return True
     if ref.reference_type == "test_suite":

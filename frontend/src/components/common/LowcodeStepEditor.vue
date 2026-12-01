@@ -156,7 +156,12 @@
 
           <!-- assert_text -->
           <template v-else-if="step.action === 'assert_text'">
-            <a-form-item :label="t('case.lowcode_editor.assert_text')" :label-col="{ span: 3 }">
+            <a-form-item
+              :label="t('case.lowcode_editor.assert_text')"
+              :label-col="{ span: 3 }"
+              :validate-status="hasAssertionText(step) ? undefined : 'error'"
+              :help="hasAssertionText(step) ? undefined : t('case.lowcode_editor.assert_text_required')"
+            >
               <VariableReferenceInput
                   v-model="step.params.text"
                   :variables="availableVariables"
@@ -353,6 +358,10 @@ import VariableReferenceInput, { type VariableReference } from './VariableRefere
 type StepParams = Record<string, unknown>
 type ExternalStep = { action: string; name: string; params: StepParams }
 type WebAssertionAction = 'assert_text' | 'assert_visible'
+
+function hasAssertionText(step: StepDef) {
+  return typeof step.params.text === 'string' && Boolean(step.params.text.trim())
+}
 
 function isAssertionStep(action: string) {
   return action.startsWith('assert_') || action === 'visual_assert'

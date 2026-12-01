@@ -67,6 +67,7 @@ class TestCaseCreate(BaseModel):
 class TestCaseUpdate(BaseModel):
     expected_updated_at: datetime | None = None
     expected_config: dict | None = None
+    preserve_script_files: bool = False
     name: str | None = None
     description: str | None = None
     summary: str | None = None

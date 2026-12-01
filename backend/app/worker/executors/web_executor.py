@@ -75,6 +75,14 @@ async def run_web_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
         await _safe_publish(run.id, {"type": "completed", "run_id": run.id, "status": "error"})
         return
 
+    lowcode_only = [key for key in ("browser_matrix", "use_storage_state", "save_storage_state") if cfg.get(key)]
+    if lowcode_only:
+        run.status = RunStatus.error
+        run.error_message = f"脚本模式不支持 {', '.join(lowcode_only)}，请改用低代码模式或移除对应配置"
+        await db.commit()
+        await _safe_publish(run.id, {"type": "completed", "run_id": run.id, "status": "error"})
+        return
+
     browser = cfg.get("browser", "chromium")
     if browser not in {"chromium", "firefox", "webkit"}:
         run.status = RunStatus.error
@@ -94,6 +102,8 @@ async def run_web_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
 
     tmpdir = Path(tempfile.mkdtemp(prefix=f"atp_run_{run.id}_"))
     total_start = time.monotonic()
+    screenshot_dir = tmpdir / "screenshots"
+    final_status = RunStatus.error
 
     try:
         # ── 1. 下载脚本 ──────────────────────────────────────────
@@ -131,7 +141,6 @@ def browser_context_args(browser_context_args):
 
         # ── 3. 执行 pytest ────────────────────────────────────────
         report_file = tmpdir / "report.json"
-        screenshot_dir = tmpdir / "screenshots"
         screenshot_dir.mkdir()
 
         cmd = [
@@ -318,13 +327,14 @@ def browser_context_args(browser_context_args):
             if status != RunStatus.passed:
                 all_passed = False
 
-            duration_ms = int(test.get("duration", 0) * 1000)
+            phases = [test.get(phase) or {} for phase in ("setup", "call", "teardown")]
+            durations = [phase["duration"] for phase in phases if "duration" in phase]
+            duration_ms = int((sum(durations) if durations else test.get("duration", 0)) * 1000)
             error_message = None
             if outcome != "passed":
-                call = test.get("call") or {}
-                error_message = call.get("longrepr") or test.get("longrepr")
-                if isinstance(error_message, dict):
-                    error_message = str(error_message)
+                reason = next((phase["longrepr"] for phase in phases if phase.get("longrepr")), test.get("longrepr"))
+                if reason is not None:
+                    error_message = str(reason)
 
             # 收集截图（playwright-pytest 放在 --output 下子目录中）
             screenshot_url = None
@@ -374,9 +384,12 @@ def browser_context_args(browser_context_args):
                 },
             )
 
+        if proc.returncode not in (0, 1) or (proc.returncode == 1 and all_passed):
+            run.error_message = f"pytest 执行异常结束（退出码 {proc.returncode}）"
+        else:
+            final_status = RunStatus.passed if all_passed else RunStatus.failed
     except Exception as e:
         logger.exception(f"web_executor run {run.id} error: {e}")
-        all_passed = False
         run.error_message = str(e)[:500]
 
     finally:
@@ -398,7 +411,7 @@ def browser_context_args(browser_context_args):
         await asyncio.to_thread(clear_cancel_request, run.id)
 
     total_ms = int((time.monotonic() - total_start) * 1000)
-    run.status = RunStatus.passed if all_passed else RunStatus.failed
+    run.status = final_status
     run.duration_ms = total_ms
     run.result_summary = {
         **(run.result_summary or {}),

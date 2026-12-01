@@ -251,10 +251,15 @@ async def update_case(
     expected_updated_at = payload.pop("expected_updated_at", None)
     auto_approve = payload.pop("auto_approve", None)
     expected_config = payload.pop("expected_config", None)
+    preserve_script_files = (
+        payload.pop("preserve_script_files", False)
+        and case.case_type in {_cases.CaseType.web, _cases.CaseType.android}
+        and isinstance(payload.get("config"), dict)
+    )
     if expected_config is not None and expected_updated_at is None:
         raise HTTPException(status_code=422, detail="配置预览校验必须同时提供 expected_updated_at")
-    if expected_updated_at is not None:
-        # 先取得 SQLite 写锁或 PostgreSQL 行锁，再读取并校验预览版本。
+    if expected_updated_at is not None or preserve_script_files:
+        # 先锁定用例再读最新字段，避免配置编辑覆盖刚发布的脚本文件引用。
         await db.execute(
             sql_update(TestCase)
             .where(TestCase.id == case_id)
@@ -262,6 +267,7 @@ async def update_case(
             .execution_options(synchronize_session=False)
         )
         await db.refresh(case, attribute_names=list(TestCase.__table__.columns.keys()))
+    if expected_updated_at is not None:
         dt_curr = (
             case.updated_at.replace(tzinfo=timezone.utc)
             if case.updated_at and case.updated_at.tzinfo is None
@@ -276,6 +282,13 @@ async def update_case(
             raise HTTPException(status_code=409, detail="用例已被修改，请重新生成预览后再提交")
         if expected_config is not None and case.config != expected_config:
             raise HTTPException(status_code=409, detail="用例配置已被修改，请重新生成预览后再提交")
+    if preserve_script_files:
+        current_config = case.config or {}
+        for key in ("script_path", "requirements_path"):
+            if key in current_config:
+                payload["config"][key] = current_config[key]
+            else:
+                payload["config"].pop(key, None)
     if "config" in payload:
         _cases._validate_protocol_config(case.case_type, payload["config"])
     db.add(_cases._build_snapshot(case, await _cases._next_snapshot_version(db, case_id), current_user.id))

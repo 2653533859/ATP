@@ -142,6 +142,20 @@ def _patch_manager_route(monkeypatch, metadata, response):
     return deleted, calls
 
 
+def test_delete_preserves_session_route_when_worker_cannot_stop(monkeypatch):
+    deleted, calls = _patch_manager_route(
+        monkeypatch,
+        metadata={"owner_id": 7, "project_id": 3, "worker_id": "worker-a"},
+        response={"ok": False, "code": "worker_error", "error": "not stopped"},
+    )
+
+    with pytest.raises(transport.WebRecordingTransportError, match="not stopped"):
+        asyncio.run(transport.RemoteWebRecordingManager().delete("s1", 7))
+
+    assert calls == [("worker-a", "stop")]
+    assert deleted == []
+
+
 def test_get_async_redis_without_socket_timeout(monkeypatch):
     calls: list[tuple] = []
 

@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import WebRecorderModal from './WebRecorderModal.vue'
 
-const { recordingStart, recordingStop, recordingWorkers, recordingInteract, recordingDelete, messageWarning } = vi.hoisted(() => ({
+const { recordingStart, recordingStop, recordingGet, recordingWorkers, recordingInteract, recordingDelete, messageWarning } = vi.hoisted(() => ({
   recordingStart: vi.fn(),
   recordingStop: vi.fn(),
+  recordingGet: vi.fn(),
   recordingWorkers: vi.fn().mockResolvedValue({
     mode: 'local',
     ready: true,
@@ -22,7 +23,7 @@ vi.mock('@/api', () => ({
   webRecordingApi: {
     workers: recordingWorkers,
     start: recordingStart,
-    get: vi.fn(),
+    get: recordingGet,
     screenshot: vi.fn(),
     interact: recordingInteract,
     stop: recordingStop,
@@ -78,10 +79,67 @@ describe('WebRecorderModal', () => {
     await flushPromises()
 
     expect(recordingStop).toHaveBeenCalledWith('recording-1')
-    expect(vm.status).toBe('error')
+    expect(vm.status).toBe('recording')
     expect(vm.error).toBe('录制会话不存在')
     expect(wrapper.emitted('recorded')).toBeUndefined()
     expect(wrapper.emitted('close')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('retries transient poll failures without abandoning the live session', async () => {
+    vi.useFakeTimers()
+    const wrapper = mountRecorder()
+    const vm = wrapper.vm as any
+    try {
+      vm.recordingId = 'live-session'
+      vm.status = 'recording'
+      recordingGet.mockRejectedValueOnce(new Error('connection dropped'))
+      recordingGet.mockResolvedValueOnce({
+        id: 'live-session', status: 'recording', steps: [],
+        recorder_mode: 'desktop_local',
+      })
+
+      await vm.pollRecording()
+      expect(vm.status).toBe('recording')
+      expect(vm.pollError).toBe('connection dropped')
+      await vi.advanceTimersByTimeAsync(1600)
+      expect(recordingGet).toHaveBeenCalledTimes(2)
+      expect(vm.pollError).toBe('')
+      expect(vm.recordingId).toBe('live-session')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses the original session ID for cleanup when Stop fails while cancelling', async () => {
+    const wrapper = mountRecorder()
+    const vm = wrapper.vm as any
+    vm.recordingId = 'cannot-stop'
+    vm.status = 'recording'
+    recordingStop.mockRejectedValueOnce(new Error('connection dropped'))
+
+    await vm.handleClose()
+
+    expect(recordingDelete).toHaveBeenCalledWith('cannot-stop')
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(vm.recordingId).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('rejects a partial resume snapshot from an older recorder', async () => {
+    const wrapper = mountRecorder()
+    await wrapper.setProps({ replaySteps: [{ action: 'goto' }, { action: 'click' }] })
+    const vm = wrapper.vm as any
+    vm.startUrl = 'https://example.com'
+    recordingStart.mockResolvedValueOnce({ id: 'partial-session', status: 'recording', steps: [], replayed_step_count: 1 })
+
+    await vm.startRecording()
+
+    expect(recordingDelete).toHaveBeenCalledWith('partial-session')
+    expect(vm.status).toBe('error')
+    expect(vm.recordingId).toBeNull()
+    expect(wrapper.emitted('recorded')).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -213,6 +271,7 @@ describe('WebRecorderModal', () => {
       [{ action: 'click', name: '点击登录', params: { selector: '#login' } }],
       [15],
       88,
+      'chromium',
     ])
     wrapper.unmount()
   })

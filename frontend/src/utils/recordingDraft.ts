@@ -69,6 +69,34 @@ function redactUrl(raw: unknown): string | undefined {
   }
 }
 
+const sensitiveUrlParameter = /token|secret|password|passwd|api[_-]?key|authorization|cookie|signature|sig|credential/i
+
+function maskRecordedUrlQuery(query: string): string {
+  return query.split('&').map((field) => {
+    const index = field.indexOf('=')
+    if (index < 0) return field
+    const key = field.slice(0, index)
+    const decodedKey = new URLSearchParams(`${key}=`).keys().next().value ?? key
+    return sensitiveUrlParameter.test(decodedKey) ? `${key}=%2A%2A%2A` : field
+  }).join('&')
+}
+
+function sanitizeRecordedUrl(raw: string): string {
+  const [address, ...hashParts] = raw.trim().split('#')
+  const url = (address ?? '').replace(/^((?:https?:)?\/\/)[^/?#]*@/i, '$1')
+  const queryIndex = url.indexOf('?')
+  const sanitizedUrl = queryIndex < 0 ? url : `${url.slice(0, queryIndex)}?${maskRecordedUrlQuery(url.slice(queryIndex + 1))}`
+  if (!hashParts.length) return sanitizedUrl
+
+  const hash = hashParts.join('#')
+  if (hash.startsWith('/') || hash.startsWith('!/')) {
+    const hashQueryIndex = hash.indexOf('?')
+    if (hashQueryIndex < 0) return `${sanitizedUrl}#${hash}`
+    return `${sanitizedUrl}#${hash.slice(0, hashQueryIndex)}?${maskRecordedUrlQuery(hash.slice(hashQueryIndex + 1))}`
+  }
+  return /^[a-zA-Z][a-zA-Z0-9_-]{0,63}=[^&]+(?:&[a-zA-Z][a-zA-Z0-9_-]{0,63}=[^&]+)*$/.test(hash) ? `${sanitizedUrl}#${maskRecordedUrlQuery(hash)}` : sanitizedUrl
+}
+
 export function sanitizeStepsForLocalDraft(rawSteps: unknown): WebRecordingStep[] {
   if (!Array.isArray(rawSteps)) return []
   const sanitized: WebRecordingStep[] = []
@@ -77,7 +105,7 @@ export function sanitizeStepsForLocalDraft(rawSteps: unknown): WebRecordingStep[
     const raw = item as Record<string, unknown>
     const action = typeof raw.action === 'string' ? raw.action.trim() : ''
     if (!action) continue
-    const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : action
+    let name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : action
     const params =
       raw.params && typeof raw.params === 'object'
         ? { ...(raw.params as Record<string, unknown>) }
@@ -88,7 +116,10 @@ export function sanitizeStepsForLocalDraft(rawSteps: unknown): WebRecordingStep[
       delete params.is_password
     }
     if (typeof params.url === 'string') {
-      params.url = redactUrl(params.url) || ''
+      const rawUrl = params.url
+      const cleanUrl = sanitizeRecordedUrl(rawUrl)
+      params.url = cleanUrl
+      if (rawUrl) name = name.replace(rawUrl, () => cleanUrl)
     }
     sanitized.push({ action, name, params })
   }

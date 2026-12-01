@@ -337,6 +337,8 @@
       :initial-description="initialCaseDescription"
       :initial-steps="initialCaseSteps"
       :initial-asset-ids="initialCaseAssetIds"
+      :initial-browser="initialCaseBrowser"
+      :initial-draft-updated-at="initialDraftUpdatedAt"
       :recording-record-id="activeRecordingRecordId"
       @close="handleCaseDrawerClose"
       @saved="handleCaseSaved"
@@ -352,6 +354,26 @@
       @deleted="handleRecordDeleted"
       @loaded="syncRecordingRecords"
     />
+    <a-modal
+      v-model:open="runModalOpen"
+      :title="t('case.run_modal_title')"
+      :ok-text="t('ui_workbench.run_case')"
+      :confirm-loading="runLoading"
+      :ok-button-props="{ disabled: runEnvLoading }"
+      :mask-closable="false"
+      @ok="confirmRun"
+      @cancel="cancelRun"
+    >
+      <p>{{ t('case.run_modal_tip') }}</p>
+      <a-select
+        v-model:value="runEnvId"
+        :placeholder="t('case.no_environment')"
+        :options="runEnvOptions"
+        :loading="runEnvLoading"
+        allow-clear
+        style="width: 100%"
+      />
+    </a-modal>
     <a-modal
       v-model:open="baselineModalOpen"
       :title="t('ui_workbench.baseline_modal_title')"
@@ -392,6 +414,7 @@ import { formatLocalDateTime } from '@/utils/dateTime'
 import { useRoute, useRouter } from 'vue-router'
 import {
   caseApi,
+  environmentApi,
   projectApi,
   recordingRecordApi,
   runApi,
@@ -400,7 +423,6 @@ import {
   webVisualApi,
   type CaseDetailItem,
   type CaseSummaryItem,
-  type CaseType,
   type ModuleTreeItem,
   type ProjectItem,
   type RecordingRecordItem,
@@ -425,6 +447,7 @@ import {
 } from '@/utils/recordingDraft'
 import { canEditProjectByRole } from '@/utils/permissions'
 import { extractApiError } from '@/utils/apiError'
+import { buildEnvironmentOptions, buildRunDetailLocation, buildRunPayload } from '@/utils/caseExecution'
 import { useAuthStore } from '@/stores/auth'
 import { useClientApp } from '@/composables/useClientApp'
 
@@ -466,6 +489,12 @@ const loading = ref(false)
 const detailLoading = ref(false)
 const workerLoading = ref(false)
 const runLoading = ref(false)
+const runModalOpen = ref(false)
+const runEnvLoading = ref(false)
+const runEnvId = ref<number>()
+const runEnvOptions = ref<SelectOption<number>[]>([])
+const pendingRun = ref<{ caseId: number; projectId: number } | null>(null)
+let runSelectionSequence = 0
 const recorderOpen = ref(false)
 const recorderMode = ref<RecorderMode>('case')
 const recordedDraftSteps = ref<WebRecordingStep[]>([])
@@ -475,6 +504,8 @@ const editingCase = ref<CaseSummaryItem | null>(null)
 const initialCaseName = ref('')
 const initialCaseDescription = ref('')
 const initialCaseSteps = ref<WebRecordingStep[]>([])
+const initialCaseBrowser = ref<string>()
+const initialDraftUpdatedAt = ref<string>()
 const baselineModalOpen = ref(false)
 const baselineSaving = ref(false)
 const baselineFile = ref<File | null>(null)
@@ -505,7 +536,9 @@ const workerLabel = computed(() => {
 const workerHint = computed(() => workerStatus.value?.mode === 'worker' ? t('ui_workbench.worker_remote_hint') : t('ui_workbench.worker_local_hint'))
 const canRecord = computed(() => Boolean(canModify.value && workerReady.value))
 const selectedCase = computed(() => webCases.value.find((item) => item.id === selectedCaseId.value) || null)
-const selectedConfig = computed<Record<string, unknown>>(() => selectedCaseDetail.value?.config || {})
+const selectedConfig = computed<Record<string, unknown>>(() =>
+  selectedCaseDetail.value?.id === selectedCaseId.value ? (selectedCaseDetail.value?.config || {}) : {},
+)
 const selectedSteps = computed<WebRecordingStep[]>(() => Array.isArray(selectedConfig.value.steps) ? selectedConfig.value.steps as WebRecordingStep[] : [])
 const selectedViewport = computed(() => {
   const viewport = selectedConfig.value.viewport
@@ -589,6 +622,8 @@ const recoverableDraftBanner = computed(() => {
     return {
       id: serverDraft.id,
       title: serverDraft.title,
+      browser: serverDraft.browser || undefined,
+      localUpdatedAt: localDraftRecord.value?.recordId === serverDraft.id ? localDraftRecord.value.updatedAt : undefined,
       steps: serverDraft.steps,
       stepsCount: serverDraft.steps_count,
       assertionCount: serverDraft.assertion_count,
@@ -603,6 +638,8 @@ const recoverableDraftBanner = computed(() => {
     const assertionCount = local.steps.filter((step) => isAssertionAction(step.action)).length
     return {
       id: local.recordId ?? null,
+      browser: local.browser,
+      localUpdatedAt: local.updatedAt,
       title: local.title || local.targetUrl || t('ui_workbench.recorded_case_prefix'),
       steps: local.steps,
       stepsCount: local.steps.length,
@@ -631,11 +668,7 @@ async function loadRecordingRecords(projectId: number) {
 }
 
 function hydrateRecoverableWebDraft(projectId: number) {
-  const draft = loadLocalRecordingDraft(projectId, 'web', auth.user?.id)
-  localDraftRecord.value = draft
-  if (draft?.recordId && !activeRecordingRecordId.value) {
-    activeRecordingRecordId.value = draft.recordId
-  }
+  localDraftRecord.value = loadLocalRecordingDraft(projectId, 'web', auth.user?.id)
 }
 
 function ensureTargetModuleForRestore(): number | null {
@@ -655,6 +688,8 @@ function openDraftInCaseDrawer(payload: {
   steps: WebRecordingStep[]
   assetIds?: number[]
   title?: string
+  browser?: string
+  localUpdatedAt?: string
 }) {
   if (!payload.steps.length) return
   if (!ensureTargetModuleForRestore()) {
@@ -663,6 +698,8 @@ function openDraftInCaseDrawer(payload: {
   }
   editingCase.value = null
   activeRecordingRecordId.value = payload.recordId
+  initialCaseBrowser.value = payload.browser
+  initialDraftUpdatedAt.value = payload.localUpdatedAt
   initialCaseName.value = payload.title || t('ui_workbench.recorded_case_prefix')
   initialCaseDescription.value = t('ui_workbench.recorded_case_description', {
     count: payload.assetIds?.length || 0,
@@ -682,6 +719,8 @@ function restoreRecoverableDraft() {
     steps: recoverableDraftBanner.value.steps,
     assetIds: recoverableDraftBanner.value.assetIds,
     title: recoverableDraftBanner.value.title,
+    browser: recoverableDraftBanner.value.browser,
+    localUpdatedAt: recoverableDraftBanner.value.localUpdatedAt,
   })
 }
 
@@ -702,6 +741,10 @@ function handleRestoreFromHistory(record: RecordingRecordItem) {
     steps: record.steps,
     assetIds: record.asset_ids || [],
     title: record.title,
+    browser: record.browser || undefined,
+    localUpdatedAt: localDraftRecord.value?.recordId === recoverableRecordId && recoverableRecordId !== null
+      ? localDraftRecord.value?.updatedAt
+      : undefined,
   })
 }
 
@@ -711,6 +754,8 @@ async function openCaseById(caseId: number) {
     const detail = await caseApi.get(caseId)
     editingCase.value = detail
     activeRecordingRecordId.value = null
+    initialCaseBrowser.value = undefined
+    initialDraftUpdatedAt.value = undefined
     initialCaseName.value = ''
     initialCaseDescription.value = ''
     initialCaseSteps.value = []
@@ -776,38 +821,40 @@ async function loadModules(projectId: number) {
   }
 }
 
-async function loadRuns(projectId: number, caseIds: number[], sequence?: number) {
-  if (sequence !== undefined && sequence !== loadSequence) return
-  if (!caseIds.length) {
-    recentRuns.value = []
-    return
-  }
+async function loadRuns(projectId: number, moduleId: number | null, search: string, sequence: number) {
   try {
-    const result = await runApi.list({ project_id: projectId, page: 1, page_size: 100 })
-    if (sequence !== undefined && sequence !== loadSequence) return
-    recentRuns.value = result.items
-      .filter((run) => caseIds.includes(run.case_id))
-      .sort((left, right) => right.created_at.localeCompare(left.created_at))
+    const result = await runApi.list({
+      project_id: projectId,
+      case_type: 'web',
+      ...(moduleId ? { module_id: moduleId } : {}),
+      ...(search ? { keyword: search } : {}),
+      page: 1,
+      page_size: 100,
+    })
+    if (sequence === loadSequence) recentRuns.value = result.items
   } catch {
-    if (sequence === undefined || sequence === loadSequence) recentRuns.value = []
+    if (sequence === loadSequence) recentRuns.value = []
   }
 }
 
 async function loadCases(projectId: number) {
   const sequence = ++loadSequence
+  const moduleId = selectedModuleId.value
+  const search = keyword.value.trim()
   try {
-    const result = await caseApi.list({ project_id: projectId, module_id: selectedModuleId.value ?? undefined, case_type: 'web' as CaseType, keyword: keyword.value.trim() || undefined })
+    const result = await caseApi.list({ project_id: projectId, module_id: moduleId ?? undefined, case_type: 'web', keyword: search || undefined })
     if (sequence !== loadSequence) return
     webCases.value = result.filter((item) => item.case_type === 'web')
-    await loadRuns(projectId, webCases.value.map((item) => item.id), sequence)
-    if (sequence !== loadSequence) return
     const nextId = selectedCaseId.value && webCases.value.some((item) => item.id === selectedCaseId.value) ? selectedCaseId.value : webCases.value[0]?.id ?? null
     selectedCaseId.value = nextId
-    if (nextId) await loadCaseDetail(nextId, sequence)
-    else {
+    if (!nextId) {
       detailSequence += 1
+      detailLoading.value = false
       selectedCaseDetail.value = null
+      recentRuns.value = []
+      return
     }
+    await Promise.all([loadCaseDetail(nextId, sequence), loadRuns(projectId, moduleId, search, sequence)])
   } catch (error: unknown) {
     if (sequence === loadSequence) message.error(errorMessage(error, t('ui_workbench.load_failed')))
   }
@@ -837,6 +884,9 @@ function clearProjectData() {
   detailSequence += 1
   recordLoadSequence += 1
   projectDataSequence += 1
+  cancelRun()
+  caseDrawerOpen.value = false
+  recorderOpen.value = false
   moduleNameMap.value = {}
   webCases.value = []
   recentRuns.value = []
@@ -855,6 +905,8 @@ function clearProjectData() {
   workerStatusError.value = ''
   selectedCaseId.value = null
   selectedCaseDetail.value = null
+  detailLoading.value = false
+  loading.value = false
 }
 
 async function loadProjectData() {
@@ -932,6 +984,7 @@ function selectCase(item: CaseSummaryItem) {
 async function loadCaseDetail(caseId: number, caseSequence?: number) {
   if (caseSequence !== undefined && caseSequence !== loadSequence) return
   const sequence = ++detailSequence
+  if (selectedCaseDetail.value?.id !== caseId) selectedCaseDetail.value = null
   detailLoading.value = true
   try {
     const detail = await caseApi.get(caseId)
@@ -950,6 +1003,8 @@ function openCreateCase() {
   }
   editingCase.value = null
   activeRecordingRecordId.value = null
+  initialCaseBrowser.value = undefined
+  initialDraftUpdatedAt.value = undefined
   initialCaseName.value = ''
   initialCaseDescription.value = ''
   initialCaseSteps.value = []
@@ -961,6 +1016,8 @@ function openEditCase() {
   if (!selectedCase.value) return
   editingCase.value = selectedCase.value
   activeRecordingRecordId.value = null
+  initialCaseBrowser.value = undefined
+  initialDraftUpdatedAt.value = undefined
   initialCaseName.value = ''
   initialCaseDescription.value = ''
   initialCaseSteps.value = []
@@ -974,22 +1031,27 @@ function openRecorder(mode: RecorderMode) {
     return
   }
   recorderMode.value = mode
+  recordedDraftSteps.value = []
+  recordedAssetCount.value = 0
+  recordedAssetIds.value = []
   recorderOpen.value = true
 }
 
-function handleRecorded(steps: WebRecordingStep[], assetIds: number[], recordingRecordId?: number | null) {
+function handleRecorded(steps: WebRecordingStep[], assetIds: number[], recordingRecordId?: number | null, browser?: string) {
   recordedDraftSteps.value = steps.map((step) => ({ ...step, params: { ...step.params } }))
   recordedAssetCount.value = assetIds.length
   recordedAssetIds.value = [...assetIds]
-  if (recordingRecordId) {
-    activeRecordingRecordId.value = recordingRecordId
-  }
+  activeRecordingRecordId.value = recordingRecordId ?? null
+  const stoppedDraft = localDraftRecord.value?.recordId === activeRecordingRecordId.value
+    ? localDraftRecord.value
+    : null
   if (selectedProjectId.value && steps.length) {
     localDraftRecord.value = saveLocalRecordingDraft({
       kind: 'web',
       projectId: selectedProjectId.value,
       recordId: activeRecordingRecordId.value,
-      targetUrl: recordingUrl.value || undefined,
+      targetUrl: recordingUrl.value || stoppedDraft?.targetUrl,
+      browser: browser || stoppedDraft?.browser,
       assetIds,
       steps: recordedDraftSteps.value,
     }, auth.user?.id)
@@ -1001,14 +1063,11 @@ function handleRecorded(steps: WebRecordingStep[], assetIds: number[], recording
 function handleRecorderStopped(recording: WebRecordingItem) {
   const isBaselineCapture = recorderMode.value === 'baseline' || recording.source === 'assets'
   if (!isBaselineCapture) {
-    if (recording.recording_record_id) {
-      activeRecordingRecordId.value = recording.recording_record_id
-    }
     if (selectedProjectId.value && recording.steps?.length) {
       localDraftRecord.value = saveLocalRecordingDraft({
         kind: 'web',
         projectId: selectedProjectId.value,
-        recordId: recording.recording_record_id ?? activeRecordingRecordId.value,
+        recordId: recording.recording_record_id ?? null,
         targetUrl: recording.start_url,
         browser: recording.browser,
         assetIds: recording.asset_ids || [],
@@ -1037,6 +1096,8 @@ function handleRecorderClose() {
   initialCaseDescription.value = t('ui_workbench.recorded_case_description', { count: recordedAssetCount.value })
   initialCaseSteps.value = recordedDraftSteps.value
   initialCaseAssetIds.value = [...recordedAssetIds.value]
+  initialCaseBrowser.value = localDraftRecord.value?.browser
+  initialDraftUpdatedAt.value = localDraftRecord.value?.updatedAt
   editingCase.value = null
   caseDrawerOpen.value = true
   recordedDraftSteps.value = []
@@ -1077,23 +1138,45 @@ async function saveBaseline() {
 }
 
 async function runSelectedCase() {
-  if (!selectedCase.value || !canRunSelected.value) return
+  if (!selectedCase.value || !selectedProjectId.value || !canRunSelected.value) return
+  const selection = { caseId: selectedCase.value.id, projectId: selectedProjectId.value }
+  const sequence = ++runSelectionSequence
+  pendingRun.value = selection
+  runEnvId.value = undefined
+  runEnvOptions.value = []
+  runModalOpen.value = true
+  runEnvLoading.value = true
+  try {
+    const environments = await environmentApi.list(selection.projectId)
+    if (sequence === runSelectionSequence) runEnvOptions.value = buildEnvironmentOptions(environments)
+  } catch {
+    if (sequence === runSelectionSequence) message.warning(t('case.msg.load_env_failed'))
+  } finally {
+    if (sequence === runSelectionSequence) runEnvLoading.value = false
+  }
+}
+
+function cancelRun() {
+  runSelectionSequence += 1
+  runModalOpen.value = false
+  runEnvLoading.value = false
+  pendingRun.value = null
+}
+
+async function confirmRun() {
+  const selection = pendingRun.value
+  if (!selection || runLoading.value || runEnvLoading.value || !canModify.value || selection.projectId !== selectedProjectId.value) return
   runLoading.value = true
   try {
-    let result
+    const payload: Parameters<typeof caseApi.run>[1] = buildRunPayload(runEnvId.value)
     if (isClientMode.value) {
-      const payload: { execution_target: 'auto' | 'server'; client_id?: string } = {
-        execution_target: webPlaywrightAvailable.value ? webExecutionTarget.value : 'server',
-      }
-      if (clientInfo.value?.client_id) {
-        payload.client_id = clientInfo.value.client_id
-      }
-      result = await caseApi.run(selectedCase.value.id, payload)
-    } else {
-      result = await caseApi.run(selectedCase.value.id)
+      payload.execution_target = webPlaywrightAvailable.value ? webExecutionTarget.value : 'server'
+      if (clientInfo.value?.client_id) payload.client_id = clientInfo.value.client_id
     }
+    const result = await caseApi.run(selection.caseId, payload)
+    cancelRun()
     message.success(t('ui_workbench.run_started'))
-    await router.push({ name: 'run-detail', params: { runId: String(result.id) } })
+    await router.push(buildRunDetailLocation(result.id, selection.projectId))
   } catch (error: unknown) {
     message.error(errorMessage(error, t('ui_workbench.run_failed')))
   } finally {
@@ -1110,16 +1193,24 @@ function handleCaseDrawerClose() {
   }
 }
 
-function handleCaseSaved(_caseId?: number, keepOpen = false) {
-  if (!keepOpen) {
-    caseDrawerOpen.value = false
+function handleCaseSaved(
+  _caseId?: number,
+  keepOpen = false,
+  consumed?: { recordingRecordId: number | null; localDraftUpdatedAt?: string },
+) {
+  if (!keepOpen) caseDrawerOpen.value = false
+  if (consumed?.localDraftUpdatedAt && selectedProjectId.value) {
+    const current = loadLocalRecordingDraft(selectedProjectId.value, 'web', auth.user?.id)
+    if (current?.updatedAt === consumed.localDraftUpdatedAt && current.recordId === consumed.recordingRecordId) {
+      clearLocalRecordingDraft(selectedProjectId.value, 'web', auth.user?.id)
+    }
   }
   recordedAssetCount.value = 0
   recordedAssetIds.value = []
   initialCaseAssetIds.value = []
+  initialCaseBrowser.value = undefined
+  initialDraftUpdatedAt.value = undefined
   activeRecordingRecordId.value = null
-  localDraftRecord.value = null
-  clearLocalRecordingDraft(selectedProjectId.value, 'web', auth.user?.id)
   if (selectedProjectId.value) void loadProjectData()
 }
 

@@ -1436,7 +1436,10 @@ async function handleSave() {
     }
 
     if (isEdit.value && localCaseId.value) {
-      await caseApi.update(localCaseId.value, payload)
+      await caseApi.update(localCaseId.value, {
+        ...payload,
+        preserve_script_files: editMode.value === 'script',
+      })
       await markLinkedRecordingSaved(localCaseId.value)
       message.success(t('common.success'))
       emit('saved', localCaseId.value)

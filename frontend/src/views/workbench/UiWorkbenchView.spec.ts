@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import UiWorkbenchView from './UiWorkbenchView.vue'
 import type { RecordingRecordItem, WebRecordingStep } from '@/api'
-import { saveLocalRecordingDraft } from '@/utils/recordingDraft'
+import { loadLocalRecordingDraft, saveLocalRecordingDraft } from '@/utils/recordingDraft'
 
 const {
   baselineList,
@@ -12,6 +12,7 @@ const {
   caseList,
   caseRun,
   elementList,
+  environmentList,
   moduleList,
   pageObjectList,
   projectList,
@@ -26,6 +27,7 @@ const {
   caseList: vi.fn(),
   caseRun: vi.fn(),
   elementList: vi.fn(),
+  environmentList: vi.fn(),
   moduleList: vi.fn(),
   pageObjectList: vi.fn(),
   projectList: vi.fn(),
@@ -62,6 +64,7 @@ vi.mock('@/stores/auth', () => ({
 }))
 vi.mock('@/api', () => ({
   caseApi: { get: caseGet, list: caseList, run: caseRun },
+  environmentApi: { list: environmentList },
   projectApi: { getModules: moduleList, list: projectList },
   recordingRecordApi: { list: recordingRecordList },
   runApi: { list: runList },
@@ -138,6 +141,7 @@ beforeEach(() => {
   baselineList.mockResolvedValue([])
   recordingRecordList.mockResolvedValue([])
   workerStatus.mockResolvedValue({ mode: 'worker', ready: true, workers: [], registered_count: 1, available_count: 1 })
+  environmentList.mockResolvedValue([{ id: 9, name: 'QA' }])
   caseRun.mockResolvedValue({ id: 701 })
   routerPush.mockResolvedValue(undefined)
   routerReplace.mockResolvedValue(undefined)
@@ -167,13 +171,37 @@ describe('UiWorkbenchView', () => {
     wrapper.unmount()
   })
 
-  it('runs the selected Web case through the existing run detail flow', async () => {
+  it('chooses a project environment before starting the selected Web case', async () => {
     const wrapper = mountWorkbench()
     await flushPromises()
-    await (wrapper.vm as unknown as { runSelectedCase: () => Promise<void> }).runSelectedCase()
+    const vm = wrapper.vm as unknown as {
+      runSelectedCase: () => Promise<void>
+      confirmRun: () => Promise<void>
+      runEnvId: number | null
+    }
+    await vm.runSelectedCase()
+    expect(environmentList).toHaveBeenCalledWith(1)
+    expect(caseRun).not.toHaveBeenCalled()
 
-    expect(caseRun).toHaveBeenCalledWith(51)
-    expect(routerPush).toHaveBeenCalledWith({ name: 'run-detail', params: { runId: '701' } })
+    vm.runEnvId = 9
+    await vm.confirmRun()
+    expect(caseRun).toHaveBeenCalledWith(51, { env_id: 9 })
+    expect(routerPush).toHaveBeenCalledWith({ name: 'run-detail', params: { runId: 701 }, query: { project_id: '1' } })
+    wrapper.unmount()
+  })
+
+  it('keeps an unrelated local recording draft when saving a regular case', async () => {
+    const draft = saveLocalRecordingDraft({
+      kind: 'web', projectId: 1, updatedAt: 'local-draft',
+      steps: [{ action: 'click', name: '录制步骤', params: { selector: '#submit' } }],
+    })
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { handleCaseSaved: (id: number) => void }
+    vm.handleCaseSaved(51)
+    await flushPromises()
+
+    expect(loadLocalRecordingDraft(1, 'web')).toEqual(draft)
     wrapper.unmount()
   })
 
@@ -508,7 +536,7 @@ describe('UiWorkbenchView', () => {
     const wrapper = mountWorkbench()
     await flushPromises()
 
-    expect(runList).toHaveBeenCalledWith({ project_id: 1, page: 1, page_size: 100 })
+    expect(runList).toHaveBeenCalledWith({ project_id: 1, case_type: 'web', module_id: 7, page: 1, page_size: 100 })
     const vm = wrapper.vm as unknown as {
       caseDrawerOpen: boolean
       handleCaseSaved: (id?: number, keepOpen?: boolean) => void
@@ -539,9 +567,11 @@ describe('UiWorkbenchView', () => {
     const vm = wrapper.vm as unknown as {
       webExecutionTarget: 'auto' | 'server'
       runSelectedCase: () => Promise<void>
+      confirmRun: () => Promise<void>
     }
     expect(vm.webExecutionTarget).toBe('auto')
     await vm.runSelectedCase()
+    await vm.confirmRun()
     expect(caseRun).toHaveBeenLastCalledWith(51, {
       execution_target: 'auto',
       client_id: 'win-web-client-1',
@@ -550,6 +580,7 @@ describe('UiWorkbenchView', () => {
     // User manually switches back to server
     vm.webExecutionTarget = 'server'
     await vm.runSelectedCase()
+    await vm.confirmRun()
     expect(caseRun).toHaveBeenLastCalledWith(51, {
       execution_target: 'server',
       client_id: 'win-web-client-1',
@@ -564,6 +595,7 @@ describe('UiWorkbenchView', () => {
     })
     vm.webExecutionTarget = 'auto'
     await vm.runSelectedCase()
+    await vm.confirmRun()
     expect(caseRun).toHaveBeenLastCalledWith(51, {
       execution_target: 'server',
       client_id: 'win-web-client-1',

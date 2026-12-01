@@ -14,6 +14,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 from atp_device_engine.web_runner import check_playwright_runtime, resolve_chromium_executable
 
+_REPLAY_TOTAL_BUDGET_S = 25.0
+
 _RECORDING_SCRIPT = r"""
 (() => {
   if (window.__atpRecorderInstalled) return;
@@ -32,8 +34,10 @@ _RECORDING_SCRIPT = r"""
     if (!(element instanceof Element)) return '';
     const tag = element.tagName.toLowerCase();
 
-    const testId = element.getAttribute('data-testid') || element.getAttribute('data-test-id');
-    if (testId) return `[data-testid="${quote(testId)}"]`;
+    for (const attr of ['data-testid', 'data-test-id']) {
+      const testId = element.getAttribute(attr);
+      if (testId) return `[${attr}="${quote(testId)}"]`;
+    }
 
     if (element.id && !isDynamicId(element.id)) return `#${CSS.escape(element.id)}`;
 
@@ -155,10 +159,12 @@ _PAGE_ASSERTION_SCRIPT = r"""
   const isDynamicId = (id) => !id || /^(?:el-(?:id|tooltip|popper)-|rc[_-]|ant-|_|:r[0-9a-z]+:)/i.test(id);
   const buildUniqueSelector = (el) => {
     if (!(el instanceof Element)) return '';
-    const testId = el.getAttribute('data-testid') || el.getAttribute('data-test-id');
-    if (testId) {
-      const s = `[data-testid="${quote(testId)}"]`;
-      if (isUnique(s)) return s;
+    for (const attr of ['data-testid', 'data-test-id']) {
+      const testId = el.getAttribute(attr);
+      if (testId) {
+        const s = `[${attr}="${quote(testId)}"]`;
+        if (isUnique(s)) return s;
+      }
     }
     if (el.id && !isDynamicId(el.id)) {
       const s = `#${CSS.escape(el.id)}`;
@@ -169,7 +175,7 @@ _PAGE_ASSERTION_SCRIPT = r"""
   const cleanText = (el) => {
     if (!el) return '';
     const raw = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-    return raw.length >= 2 && raw.length <= 48 && !/^[\d\W_]+$/.test(raw) ? raw : '';
+    return raw.length >= 2 && raw.length <= 48 && /\p{L}/u.test(raw) ? raw : '';
   };
   let anchorSelector = '';
   for (const el of document.querySelectorAll('[data-testid], [data-test-id], main h1, h1, h2, [role="heading"], main, form')) {
@@ -196,6 +202,10 @@ _PAGE_ASSERTION_SCRIPT = r"""
 
 class LocalWebRecorderUnavailableError(RuntimeError):
     """Raised when local desktop Playwright Chromium cannot start Web recording."""
+
+
+class LocalWebRecordingStartError(RuntimeError):
+    """Raised when the browser starts but the requested page cannot be prepared."""
 
 
 def _sanitize_url(url: str) -> str:
@@ -289,6 +299,9 @@ class LocalWebRecordingSession:
             if hasattr(self._context, "add_init_script"):
                 await self._context.add_init_script(_RECORDING_SCRIPT)
             self._page = await self._context.new_page()
+        except asyncio.CancelledError:
+            await self.close()
+            raise
         except Exception as exc:
             await self.close()
             raise LocalWebRecorderUnavailableError(f"启动本地录制浏览器失败: {exc}") from exc
@@ -302,12 +315,13 @@ class LocalWebRecordingSession:
                 finally:
                     self._replaying_prefix = False
             else:
-                self._append_step("goto", f"打开 {self.start_url}", {"url": self.start_url})
+                from playwright.async_api import TimeoutError
+
                 try:
                     await self._page.goto(self.start_url, wait_until="domcontentloaded", timeout=12_000)
-                except Exception:
-                    with contextlib.suppress(Exception):
-                        await self._page.goto(self.start_url, wait_until="commit", timeout=10_000)
+                except TimeoutError:
+                    await self._page.goto(self.start_url, wait_until="commit", timeout=10_000)
+                self._append_step("goto", f"打开 {self.start_url}", {"url": self.start_url})
                 if self.auto_assert:
                     await self._capture_page_assertions()
 
@@ -328,38 +342,64 @@ class LocalWebRecordingSession:
             if hasattr(self._browser, "on"):
                 self._browser.on("disconnected", self._handle_browser_disconnect)
             self.status = "recording"
+        except asyncio.CancelledError:
+            self.finished_at = time.monotonic()
+            await self.close()
+            raise
         except Exception as exc:
             self.status = "error"
             self.error = str(exc)[:500]
             self.finished_at = time.monotonic()
             await self.close()
-            raise
+            raise LocalWebRecordingStartError(self.error) from exc
 
     async def _replay_recorded_prefix(self) -> None:
-        if self._page is None:
-            return
-        for step_data in self.replay_steps:
-            action = str(step_data.get("action") or "").strip()
-            params = dict(step_data.get("params") or {})
+        deadline = time.monotonic() + _REPLAY_TOTAL_BUDGET_S
+        for index, step in enumerate(self.replay_steps, start=1):
+            action = str(step.get("action") or "").strip()
             try:
-                if action == "goto" and params.get("url"):
-                    await self._page.goto(str(params["url"]), wait_until="domcontentloaded", timeout=15_000)
-                elif action == "click" and params.get("selector"):
-                    await self._page.click(str(params["selector"]), timeout=15_000)
-                elif action == "fill" and params.get("selector"):
-                    await self._page.fill(str(params["selector"]), str(params.get("value") or ""), timeout=15_000)
-                elif action == "select" and params.get("selector"):
-                    await self._page.select_option(
-                        str(params["selector"]), value=str(params.get("value") or ""), timeout=15_000
-                    )
-                elif action == "press" and params.get("key"):
-                    await self._page.keyboard.press(str(params["key"]))
-                elif action == "wait":
-                    ms = min(max(int(params.get("ms") or 500), 0), 10_000)
-                    await asyncio.sleep(ms / 1000.0)
-                self.replayed_step_count += 1
-            except Exception:
-                break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                async with asyncio.timeout(remaining):
+                    await self._replay_single_step(action, dict(step.get("params") or {}))
+            except TimeoutError as exc:
+                raise RuntimeError(f"续录第 {index} 步（{action}）超出回放时间预算") from exc
+            except Exception as exc:
+                raise RuntimeError(f"续录第 {index} 步（{action}）失败：{str(exc)[:300]}") from exc
+            self.replayed_step_count += 1
+
+    async def _replay_single_step(self, action: str, params: dict[str, Any]) -> None:
+        page = self._page
+        if page is None:
+            raise RuntimeError("续录浏览器尚未打开")
+        timeout_ms = min(max(int(params.get("timeout_ms") or 15_000), 1_000), 15_000)
+        selector = str(params.get("selector") or "").strip()
+
+        if action == "goto" and (url := str(params.get("url") or "").strip()):
+            await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+        elif action == "click" and selector:
+            await page.click(selector, timeout=timeout_ms)
+        elif action == "fill" and selector:
+            await page.fill(selector, str(params.get("value") or ""), timeout=timeout_ms)
+        elif action == "select" and selector:
+            await page.select_option(selector, value=str(params.get("value") or ""), timeout=timeout_ms)
+        elif action == "wait":
+            ms = min(max(int(params.get("ms", 1000)), 0), 10_000)
+            await asyncio.sleep(ms / 1000)
+        elif action == "hover" and selector:
+            await page.hover(selector, timeout=timeout_ms)
+        elif action == "press" and (key := str(params.get("key") or "").strip()):
+            if selector:
+                await page.press(selector, key, timeout=timeout_ms)
+            else:
+                await page.keyboard.press(key)
+        elif action == "assert_visible" and selector:
+            await page.locator(selector).wait_for(state="visible", timeout=min(timeout_ms, 5_000))
+        elif action == "assert_text" and (value := str(params.get("text") or "").strip()):
+            await page.get_by_text(value).first.wait_for(state="visible", timeout=min(timeout_ms, 5_000))
+        else:
+            raise ValueError(f"续录不支持该动作或缺少参数：{action or '空动作'}")
 
     async def screenshot(self) -> bytes:
         if (
@@ -735,7 +775,7 @@ class LocalWebRecorderManager:
             self.sessions[session.session_id] = session
         try:
             await session.start()
-        except Exception:
+        except (asyncio.CancelledError, Exception):
             self.sessions.pop(session.session_id, None)
             raise
         return session

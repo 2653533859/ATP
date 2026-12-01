@@ -4304,6 +4304,7 @@ export default {
         record_hint: '在弹出的浏览器窗口中操作，停止后追加到当前步骤',
         script_hint: '上传或编辑 pytest-playwright 脚本',
         save_before_script: '请先点击“创建用例”保存基本信息，保存后可上传或编辑测试脚本',
+        script_mode_config_warning: '脚本模式不使用浏览器矩阵和平台登录态。保存配置会移除这些设置。',
         script_tooltip: '脚本中每个 test_ 开头的函数对应报告中的一个步骤，需安装 pytest + pytest-playwright',
         recorder: {
           title: '录制 Web 用例步骤',
@@ -4343,6 +4344,8 @@ export default {
           resume_from_here: '运行至此步续录',
           resume_from_here_tip: '自动回放前置步骤至此步前，还原真实页面现场并继续录制',
           resume_apply_success: '已成功将现场续录的新步骤插入到用例中',
+          resume_incomplete: '仅回放了 {completed}/{total} 个前置步骤，无法开始续录。',
+          resume_no_replacement: '续录没有产生可替换的步骤，已保留原步骤。',
           auto_assert: '自动添加断言',
           auto_assert_hint: '在页面加载切换和停止录制时，自动为唯一可见标题或主锚点生成断言步骤',
           cloud_viewport_title: '云端虚拟浏览器 (直接点击画面即可交互)',
@@ -4375,6 +4378,7 @@ export default {
         msg: {
           load_failed_cancel: '加载用例详情失败，已取消编辑',
           config_missing_cancel: '用例详情缺少配置，已取消编辑',
+          assert_text_required: '请填写第 {index} 步的断言文本。',
           add_step_required: '请至少添加一个步骤',
         },
       },
@@ -4511,6 +4515,7 @@ export default {
       input_value_placeholder: '要输入的文本 (支持 {syntax})',
       assert_text: '断言文本',
       assert_text_placeholder: '页面应包含的文本内容',
+      assert_text_required: '请输入要断言的文本。',
       assert_visible_placeholder: '断言该元素可见',
       wait_time: '等待时间',
       screenshot_hint: '此步骤将截取当前页面截图',

@@ -1,10 +1,13 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { defineComponent, h } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import WebCaseDrawer from './WebCaseDrawer.vue'
 import CaseDatasetBinding from '@/components/common/CaseDatasetBinding.vue'
 import type { CaseSummaryItem } from '@/api'
+import { useAuthStore } from '@/stores/auth'
+import { loadLocalRecordingDraft, saveLocalRecordingDraft } from '@/utils/recordingDraft'
 
 const {
   caseCreate,
@@ -16,6 +19,7 @@ const {
   recordingRecordCreate,
   recordingRecordUpdate,
   scriptGet,
+  scriptSaveContent,
   scriptGetRequirements,
   scriptSaveRequirements,
   versionList,
@@ -31,6 +35,7 @@ const {
   recordingRecordCreate: vi.fn(),
   recordingRecordUpdate: vi.fn(),
   scriptGet: vi.fn(),
+  scriptSaveContent: vi.fn(),
   scriptGetRequirements: vi.fn(),
   scriptSaveRequirements: vi.fn(),
   versionList: vi.fn(),
@@ -55,7 +60,7 @@ vi.mock('@/api', () => ({
   scriptApi: {
     get: scriptGet,
     upload: vi.fn(),
-    saveContent: vi.fn(),
+    saveContent: scriptSaveContent,
     getRequirements: scriptGetRequirements,
     saveRequirements: scriptSaveRequirements,
   },
@@ -66,7 +71,7 @@ vi.mock('@/components/common/LowcodeStepEditor.vue', () => ({
   default: defineComponent({
     name: 'LowcodeStepEditor',
     props: ['modelValue'],
-    emits: ['update:modelValue'],
+    emits: ['update:modelValue', 'resume-recording'],
     setup(_props, { emit }) {
       return () => h('button', {
         'data-test': 'add-web-step',
@@ -122,7 +127,13 @@ vi.mock('@/components/common/RecordingHistoryDrawer.vue', () => ({
     },
   }),
 }))
-vi.mock('@/components/common/WebRecorderModal.vue', () => ({ default: defineComponent({ name: 'WebRecorderModal', setup: () => () => h('div') }) }))
+vi.mock('@/components/common/WebRecorderModal.vue', () => ({
+  default: defineComponent({
+    name: 'WebRecorderModal',
+    emits: ['close', 'stopped', 'recorded'],
+    setup: () => () => h('div'),
+  }),
+}))
 vi.mock('@/components/common/GeneratedScriptModal.vue', () => ({ default: defineComponent({ name: 'GeneratedScriptModal', setup: () => () => h('div') }) }))
 vi.mock('@/components/common/MonacoEditor.vue', () => ({ default: defineComponent({ name: 'MonacoEditor', setup: () => () => h('div') }) }))
 
@@ -158,14 +169,23 @@ const formStub = defineComponent({
   },
 })
 
+const draftUserId = 127
+
 function mountDrawer(editCase: { id: number } | null = null, draft: Record<string, unknown> = {}) {
+  const pinia = createPinia()
+  useAuthStore(pinia).user = { id: draftUserId, username: 'tester', email: '', role: 'editor' }
   return mount(WebCaseDrawer, {
     props: { open: true, moduleId: 7, projectId: 11, editCase: editCase as CaseSummaryItem | null, ...draft },
     global: {
+      plugins: [pinia],
       stubs: {
         AButton: buttonStub,
         ACheckbox: passthrough('ACheckbox'),
+        ACollapse: passthrough('ACollapse'),
+        ACollapsePanel: passthrough('ACollapsePanel'),
         ADrawer: drawerStub,
+        AEmpty: passthrough('AEmpty'),
+        AModal: passthrough('AModal'),
         AForm: formStub,
         AFormItem: passthrough('AFormItem'),
         AAlert: passthrough('AAlert'),
@@ -204,21 +224,235 @@ beforeEach(() => {
     { version: 2, row_count: 2 },
   ])
   caseCreate.mockResolvedValue({ id: 101 })
+  caseGet.mockReset()
   caseUpdate.mockResolvedValue({})
+  scriptGet.mockReset().mockResolvedValue({ exists: false, content: '' })
+  scriptGetRequirements.mockReset().mockResolvedValue({ exists: false, content: '' })
   localStorage.clear()
   recordingRecordCreate.mockResolvedValue({ id: 901 })
   recordingRecordUpdate.mockResolvedValue({ id: 901 })
 })
 
 describe('WebCaseDrawer low-code flow', () => {
+  it('blocks saves while edit details load and does not wait for script assets', async () => {
+    const steps = [{ action: 'assert_text', name: '标题', params: { text: 'Welcome' } }]
+    let resolveDetail: (detail: unknown) => void = () => undefined
+    caseGet.mockReturnValueOnce(new Promise((resolve) => { resolveDetail = resolve }))
+    assetList.mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = mountDrawer({ id: 101 })
+
+    const save = () => wrapper.findAll('button').find((button) => button.text() === 'case.drawer.save_config')!
+    expect(caseGet).toHaveBeenCalledExactlyOnceWith(101)
+    expect(save().attributes()).toHaveProperty('disabled')
+    await save().trigger('click')
+    expect(caseCreate).not.toHaveBeenCalled()
+    expect(caseUpdate).not.toHaveBeenCalled()
+
+    resolveDetail({ id: 101, name: '登录用例', config: { steps } })
+    await flushPromises()
+    expect(save().attributes()).not.toHaveProperty('disabled')
+    await save().trigger('click')
+    await flushPromises()
+    expect(caseUpdate).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
+      config: expect.objectContaining({ steps }),
+    }))
+    expect(caseCreate).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('rejects missing or whitespace assertion text before saving', async () => {
+    const wrapper = mountDrawer(null, {
+      initialSteps: [{ action: 'assert_text', name: '待补断言', params: { text: '  ' } }],
+    })
+    const save = wrapper.findAll('button').find((button) => button.text() === 'case.drawer.create_case')!
+    await save.trigger('click')
+    await flushPromises()
+    expect(warning).toHaveBeenCalledWith('case.drawer.web.msg.assert_text_required')
+    expect(caseCreate).not.toHaveBeenCalled()
+
+    wrapper.findComponent({ name: 'LowcodeStepEditor' }).vm.$emit('update:modelValue', [
+      { action: 'assert_text', name: '已补断言', params: { text: '{{WELCOME_TEXT}}' } },
+    ])
+    await save.trigger('click')
+    await flushPromises()
+    expect(caseCreate).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('keeps extended execution settings when saving a low-code case', async () => {
+    const variant = {
+      browser: 'firefox',
+      viewport: { width: 1024, height: 768 },
+      device: 'QA device',
+      locale: 'en-GB',
+      device_scale_factor: 1.5,
+    }
+    caseGet.mockResolvedValueOnce({
+      id: 101,
+      name: '浏览器矩阵',
+      dataset_id: 31,
+      config: {
+        _ai_generated: true,
+        user_agent: 'QA browser',
+        dataset_prepare_actions: [{ action: 'setup' }],
+        browser_matrix: [variant],
+        steps: [{ action: 'goto', name: '打开网页', params: { url: 'https://example.test' } }],
+      },
+    })
+    const wrapper = mountDrawer({ id: 101 })
+    await flushPromises()
+    await wrapper.findAll('button').find((button) => button.text() === 'case.drawer.save_config')!.trigger('click')
+    await flushPromises()
+    expect(caseUpdate).toHaveBeenCalledWith(101, expect.objectContaining({
+      config: expect.objectContaining({
+        _ai_generated: true,
+        user_agent: 'QA browser',
+        dataset_prepare_actions: [{ action: 'setup' }],
+        browser_matrix: [variant],
+      }),
+    }))
+    wrapper.unmount()
+  })
+
+  it('warns and removes historical browser matrix and storage state settings for script execution', async () => {
+    caseGet.mockResolvedValueOnce({
+      id: 101,
+      name: '脚本用例',
+      config: {
+        script_path: 'scripts/cases/101/script.py',
+        browser_matrix: [{ browser: 'firefox' }],
+        save_storage_state: 'login',
+        use_storage_state: 'previous-login',
+        locale: 'en-US',
+      },
+    })
+    const wrapper = mountDrawer({ id: 101 })
+    await flushPromises()
+    expect(wrapper.find('[message="case.drawer.web.script_mode_config_warning"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('case.drawer.web.matrix_label')
+    await wrapper.findAll('button').find((button) => button.text() === 'case.drawer.save_config')!.trigger('click')
+    await flushPromises()
+
+    const config = caseUpdate.mock.calls[0][1].config
+    expect(config).toMatchObject({ script_path: 'scripts/cases/101/script.py', locale: 'en-US' })
+    expect(config).not.toHaveProperty('browser_matrix')
+    expect(config).not.toHaveProperty('save_storage_state')
+    expect(config).not.toHaveProperty('use_storage_state')
+    wrapper.unmount()
+  })
+
+  it('prevents a config save from racing with a new script version', async () => {
+    const source = 'def test_case(page): pass'
+    const originalPath = 'scripts/cases/101/versions/old/script.py'
+    const savedPath = 'scripts/cases/101/versions/new/script.py'
+    caseGet.mockResolvedValueOnce({ id: 101, name: '脚本用例', config: { script_path: originalPath } })
+    scriptGet.mockResolvedValueOnce({ exists: true, content: source, script_path: originalPath })
+    let finishScriptSave: (result: unknown) => void = () => undefined
+    scriptSaveContent.mockReturnValueOnce(new Promise((resolve) => { finishScriptSave = resolve }))
+    const wrapper = mountDrawer({ id: 101 })
+    await flushPromises()
+
+    const saveConfig = () => wrapper.findAll('button').find((button) => button.text() === 'case.drawer.save_config')!
+    const saveScript = wrapper.findAll('button').find((button) => button.text() === 'case.drawer.save_script')!
+    await saveScript.trigger('click')
+    expect(scriptSaveContent).toHaveBeenCalledExactlyOnceWith(101, source)
+    expect(saveConfig().attributes()).toHaveProperty('disabled')
+    await saveConfig().trigger('click')
+    expect(caseUpdate).not.toHaveBeenCalled()
+
+    finishScriptSave({ script_path: savedPath, size: source.length })
+    await flushPromises()
+    expect(saveConfig().attributes()).not.toHaveProperty('disabled')
+    await saveConfig().trigger('click')
+    await flushPromises()
+    expect(caseUpdate).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
+      config: expect.objectContaining({ script_path: savedPath }),
+      preserve_script_files: true,
+    }))
+    wrapper.unmount()
+  })
+
+  it('preserves the original resume step when recording contains only a duplicate navigation', async () => {
+    const steps = [
+      { action: 'goto', name: '打开登录页', params: { url: 'https://example.test/login' } },
+      { action: 'click', name: '点击登录', params: { selector: 'button' } },
+    ]
+    const wrapper = mountDrawer(null, { initialSteps: steps })
+    const editor = wrapper.findComponent({ name: 'LowcodeStepEditor' })
+    editor.vm.$emit('resume-recording', 1)
+    await wrapper.vm.$nextTick()
+    const recorder = wrapper.findComponent({ name: 'WebRecorderModal' })
+    recorder.vm.$emit('stopped', { recording_record_id: 99, start_url: 'https://example.test/login' })
+    recorder.vm.$emit('recorded', [steps[0]], [21], 99)
+    await wrapper.vm.$nextTick()
+    expect(warning).toHaveBeenCalledWith('case.drawer.web.recorder.resume_no_replacement')
+    expect(editor.props('modelValue')).toEqual(steps)
+    expect(loadLocalRecordingDraft(11, 'web', draftUserId)).toBeNull()
+
+    await wrapper.findAll('button').find((button) => button.text() === 'case.drawer.create_case')!.trigger('click')
+    await flushPromises()
+    expect(recordingRecordUpdate).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('does not associate a stopped recording or remove another draft when saving existing steps', async () => {
+    const steps = [{ action: 'goto', name: '打开首页', params: { url: 'https://example.test' } }]
+    const draft = saveLocalRecordingDraft({ kind: 'web', projectId: 11, recordId: 201, steps }, draftUserId)
+    const wrapper = mountDrawer(null, { initialSteps: steps })
+    const recorder = wrapper.findComponent({ name: 'WebRecorderModal' })
+    recorder.vm.$emit('stopped', { recording_record_id: 202, asset_ids: [21] })
+    recorder.vm.$emit('close')
+    await wrapper.findAll('button').find((button) => button.text() === 'case.drawer.create_case')!.trigger('click')
+    await flushPromises()
+    expect(caseCreate).toHaveBeenCalledOnce()
+    expect(recordingRecordUpdate).not.toHaveBeenCalled()
+    expect(loadLocalRecordingDraft(11, 'web', draftUserId)).toMatchObject({
+      recordId: 201,
+      updatedAt: draft?.updatedAt,
+    })
+    wrapper.unmount()
+  })
+
+  it('clears the imported recording draft when its steps are saved', async () => {
+    const steps = [{ action: 'goto', name: '打开首页', params: { url: 'https://example.test' } }]
+    const wrapper = mountDrawer(null, { initialBrowser: 'firefox' })
+    const recorder = wrapper.findComponent({ name: 'WebRecorderModal' })
+    recorder.vm.$emit('stopped', { recording_record_id: 99, start_url: 'https://example.test', asset_ids: [21] })
+    recorder.vm.$emit('recorded', steps, [21], 99)
+    await wrapper.vm.$nextTick()
+    const timestamp = loadLocalRecordingDraft(11, 'web', draftUserId)?.updatedAt
+    expect(timestamp).toBeTruthy()
+    await wrapper.findAll('button').find((button) => button.text() === 'case.drawer.create_case')!.trigger('click')
+    await flushPromises()
+    expect(caseCreate).toHaveBeenCalledWith(expect.objectContaining({
+      config: expect.objectContaining({ browser: 'firefox', steps }),
+    }))
+    expect(recordingRecordUpdate).toHaveBeenCalledExactlyOnceWith(99, { status: 'saved', case_id: 101 })
+    expect(loadLocalRecordingDraft(11, 'web', draftUserId)).toBeNull()
+    expect(wrapper.emitted('saved')).toEqual([[101, false, { recordingRecordId: 99, localDraftUpdatedAt: timestamp }]])
+    wrapper.unmount()
+  })
+
+  it('preserves a newer local draft written while an older one was being saved', async () => {
+    const steps = [{ action: 'goto', name: '打开首页', params: { url: 'https://example.test' } }]
+    const oldTimestamp = '2026-12-01T00:00:00.000Z'
+    const newTimestamp = '2026-12-01T01:00:00.000Z'
+    saveLocalRecordingDraft({ kind: 'web', projectId: 11, recordId: 99, steps, updatedAt: newTimestamp }, draftUserId)
+    const wrapper = mountDrawer(null, { initialSteps: steps, recordingRecordId: 99, initialDraftUpdatedAt: oldTimestamp })
+    await wrapper.findAll('button').find((button) => button.text() === 'case.drawer.create_case')!.trigger('click')
+    await flushPromises()
+    expect(recordingRecordUpdate).toHaveBeenCalledOnce()
+    expect(loadLocalRecordingDraft(11, 'web', draftUserId)?.updatedAt).toBe(newTimestamp)
+    expect(wrapper.emitted('saved')).toEqual([[101, false, { recordingRecordId: 99, localDraftUpdatedAt: oldTimestamp }]])
+    wrapper.unmount()
+  })
+
   it('hydrates a recorded draft into a new web case', async () => {
     const wrapper = mountDrawer(null, {
       initialName: '录制登录流程',
       initialDescription: '由浏览器录制生成',
       initialSteps: [{ action: 'goto', name: '打开登录页', params: { url: 'https://example.test/login' } }],
     })
-    await wrapper.setProps({ open: false })
-    await wrapper.setProps({ open: true })
     await flushPromises()
     await wrapper.findAll('button').find((button) => button.text() === 'case.drawer.create_case')?.trigger('click')
     await flushPromises()
@@ -292,8 +526,6 @@ describe('WebCaseDrawer low-code flow', () => {
     })
 
     const wrapper = mountDrawer({ id: 101 })
-    await wrapper.setProps({ open: false })
-    await wrapper.setProps({ open: true })
     await flushPromises()
     await wrapper.findAll('button').find((button) => button.text() === 'case.drawer.save_config')?.trigger('click')
     await flushPromises()
@@ -323,8 +555,6 @@ describe('WebCaseDrawer low-code flow', () => {
       config: { steps: [{ action: 'goto', name: 'open', params: { url: 'https://example.test' } }], dataset_strategy: 'random' },
     })
     const wrapper = mountDrawer({ id: 101 })
-    await wrapper.setProps({ open: false })
-    await wrapper.setProps({ open: true })
     await flushPromises()
     await wrapper.findAll('button').find((button) => button.text() === 'case.drawer.save_config')?.trigger('click')
     await flushPromises()
@@ -466,8 +696,6 @@ describe('WebCaseDrawer low-code flow', () => {
     scriptGetRequirements.mockRejectedValueOnce(new Error('requirements timeout'))
 
     const wrapper = mountDrawer({ id: 201 })
-    await wrapper.setProps({ open: false })
-    await wrapper.setProps({ open: true })
     await flushPromises()
 
     const vm = wrapper.vm as any

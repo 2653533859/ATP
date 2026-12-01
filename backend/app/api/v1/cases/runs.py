@@ -11,7 +11,7 @@ from typing import Union
 
 import app.api.v1.cases as _cases
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import flag_modified
@@ -273,31 +273,43 @@ async def precheck_case(
 async def list_runs(
     case_id: int | None = Query(None),
     project_id: int | None = Query(None, description="按用例所属模块的项目过滤"),
-    case_type: CaseType | None = Query(None, description="按用例类型过滤"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     cursor: str | None = Query(None, description="Keyset 分页游标；传则忽略 page/page_size"),
     limit: int = Query(20, ge=1, le=100, description="Keyset 分页页大小"),
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
+    case_type: CaseType | None = None,
+    module_id: int | None = None,
+    keyword: str | None = None,
 ):
     visible_cases = (
         select(TestCase.id)
         .join(Module, TestCase.module_id == Module.id)
         .where(Module.project_id.in_(visible_project_ids(_)))
     )
+    if case_type is not None:
+        visible_cases = visible_cases.where(TestCase.case_type == case_type)
+    if module_id is not None:
+        visible_cases = visible_cases.where(TestCase.module_id == module_id)
+    if keyword:
+        like_keyword = f"%{keyword.strip()}%"
+        visible_cases = visible_cases.where(
+            or_(
+                TestCase.name.ilike(like_keyword),
+                TestCase.summary.ilike(like_keyword),
+                TestCase.case_code.ilike(like_keyword),
+            )
+        )
     base = select(TestRun).where(TestRun.case_id.in_(visible_cases))
     if case_id:
         base = base.where(TestRun.case_id == case_id)
-    if project_id or case_type is not None:
-        case_filter = select(TestCase.id)
-        if project_id:
-            case_filter = case_filter.join(Module, TestCase.module_id == Module.id).where(
-                Module.project_id == project_id
+    if project_id:
+        base = base.where(
+            TestRun.case_id.in_(
+                select(TestCase.id).join(Module, TestCase.module_id == Module.id).where(Module.project_id == project_id)
             )
-        if case_type is not None:
-            case_filter = case_filter.where(TestCase.case_type == case_type)
-        base = base.where(TestRun.case_id.in_(case_filter))
+        )
 
     if cursor is not None:
         cursor_ts, cursor_id = _decode_cursor(cursor)
@@ -320,7 +332,7 @@ async def list_runs(
         )
 
     total = await db.scalar(select(func.count()).select_from(base.subquery()))
-    query = base.order_by(TestRun.created_at.desc())
+    query = base.order_by(TestRun.created_at.desc(), TestRun.id.desc())
     query = query.offset((page - 1) * page_size).limit(page_size)
     result = await db.execute(query)
     return PaginatedRunsOut(
@@ -388,7 +400,7 @@ async def stop_web_run(
                 select(ClientDispatchJob)
                 .where(
                     ClientDispatchJob.target_run_id == run.id,
-                    ClientDispatchJob.job_type.in_(["case_run", "ios_case_run"]),
+                    ClientDispatchJob.job_type.in_(["case_run", "ios_case_run", "web_case_run"]),
                 )
                 .order_by(ClientDispatchJob.id.desc())
             )
@@ -410,6 +422,8 @@ async def stop_web_run(
             raise HTTPException(status_code=503, detail=f"无法发送{label}运行停止信号") from exc
     for job in dispatch_jobs:
         await request_cancel_dispatch_job(db, job.id)
+    if dispatch_jobs:
+        await db.refresh(run)
     child_runs = (
         (await db.execute(select(TestRun).where(TestRun.parent_run_id == run.id))).scalars().all()
         if hasattr(db, "execute")

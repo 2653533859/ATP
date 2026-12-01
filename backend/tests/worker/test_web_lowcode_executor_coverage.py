@@ -9,6 +9,8 @@ import tempfile
 import types
 from pathlib import Path
 
+import pytest
+
 from app.models.bootstrap import load_all_models
 
 load_all_models()
@@ -940,8 +942,10 @@ def test_run_web_lowcode_loads_storage_state(monkeypatch):
     )
     asyncio.run(wlc.run_web_lowcode(db2, run2, case2, {}))
     assert calls == ["storage-states/projects/5/login.json"]
-    assert "storage_state" not in events2.acquire_kwargs["context_options"]
-    assert run2.status == RunStatus.passed
+    assert events2.acquire_kwargs is None
+    assert run2.status == RunStatus.error
+    assert "无法加载登录态" in run2.error_message
+    assert events2.published[-1]["status"] == "error"
 
 
 def test_run_web_lowcode_full_success_uploads_artifacts(monkeypatch):
@@ -1182,6 +1186,7 @@ def test_await_with_cancel_cancellation_and_exceptions(monkeypatch):
         raise AssertionError("expected WebRunCancelled")
 
     assert "用户取消执行" in asyncio.run(run_cancelled())
+    monkeypatch.setattr(wlc, "is_cancel_requested", lambda run_id: False)
 
     class _BrokenBrowser:
         def is_connected(self):
@@ -1195,6 +1200,38 @@ def test_await_with_cancel_cancellation_and_exceptions(monkeypatch):
         raise AssertionError("expected ZeroDivisionError")
 
     assert "connection check exploded" in asyncio.run(run_broken())
+
+
+def test_await_with_cancel_skips_immediate_action_when_already_cancelled(monkeypatch):
+    monkeypatch.setattr(wlc, "is_cancel_requested", lambda run_id: True)
+    actions = []
+
+    async def execute():
+        actions.append("click")
+
+    with pytest.raises(wlc.WebRunCancelled, match="用户取消执行"):
+        asyncio.run(wlc._await_with_cancel(1, execute()))
+
+    assert actions == []
+
+
+def test_run_web_lowcode_checks_cancellation_during_finalization(monkeypatch):
+    events, _page, _context = _install_web_env(monkeypatch)
+    cancelled = False
+
+    async def _release_browser(*_args):
+        nonlocal cancelled
+        cancelled = True
+
+    monkeypatch.setattr(wlc, "release_browser_context", _release_browser)
+    monkeypatch.setattr(wlc, "is_cancel_requested", lambda _run_id: cancelled)
+    db, run, case = _run_entities([{"action": "click", "params": {"selector": "#a"}}])
+
+    asyncio.run(wlc.run_web_lowcode(db, run, case, {}))
+
+    assert run.status == RunStatus.cancelled
+    assert run.error_message == "用户取消执行"
+    assert events.published[-1]["status"] == "cancelled"
 
 
 def test_await_with_cancel_completes_after_polling(monkeypatch):
@@ -1263,6 +1300,34 @@ def test_safe_publish_swallows_errors(monkeypatch):
 
     monkeypatch.setattr(wlc, "publish_run_event", _boom)
     asyncio.run(wlc._safe_publish(1, {"type": "x"}))
+
+
+@pytest.mark.parametrize("text", ["", "  ", None])
+def test_assert_text_rejects_empty_expectations(text):
+    assert asyncio.run(wlc._execute_step(object(), "assert_text", {"text": text}, 100)) == {
+        "success": False,
+        "error": "文本断言不能为空",
+    }
+
+
+@pytest.mark.parametrize("action, expected", [("screenshot", RunStatus.failed), ("click", RunStatus.passed)])
+def test_run_web_lowcode_fails_only_required_screenshot(monkeypatch, action, expected):
+    events, page, _context = _install_web_env(monkeypatch)
+
+    async def _screenshot(**_kwargs):
+        raise RuntimeError("screenshot unavailable")
+
+    monkeypatch.setattr(page, "screenshot", _screenshot)
+    db, run, case = _run_entities([{"action": action, "params": {"selector": "#button"}}])
+
+    asyncio.run(wlc.run_web_lowcode(db, run, case, {}))
+
+    assert run.status == expected
+    assert db.added[0].status == expected
+    assert db.added[0].screenshot_url is None
+    assert events.published[-1]["status"] == expected.value
+    if action == "screenshot":
+        assert "截图生成或保存失败" in db.added[0].error_message
 
 
 def test_take_screenshot_handles_failure():
@@ -1373,22 +1438,25 @@ def test_run_web_lowcode_use_storage_state_without_project(monkeypatch):
         project_id=None,
     )
     asyncio.run(wlc.run_web_lowcode(db, run, case, {}))
-    assert run.status == RunStatus.passed
+    assert run.status == RunStatus.error
+    assert "用例所属项目不存在" in run.error_message
     assert calls == []
-    assert "storage_state" not in events.acquire_kwargs["context_options"]
+    assert events.acquire_kwargs is None
 
 
-def test_run_web_lowcode_use_storage_state_empty_bytes(monkeypatch):
+@pytest.mark.parametrize("content", [b"", b"{", b"[]", b"{}", b'{"cookies": {}}'])
+def test_run_web_lowcode_rejects_missing_or_invalid_storage_state(monkeypatch, content):
     events, _page, _ctx = _install_web_env(monkeypatch)
     calls = []
-    monkeypatch.setattr(wlc, "read_bytes", lambda name: calls.append(name) or b"")
+    monkeypatch.setattr(wlc, "read_bytes", lambda name: calls.append(name) or content)
     db, run, case = _run_entities(
         [{"action": "goto", "params": {"url": "https://demo"}}], cfg={"use_storage_state": "login"}
     )
     asyncio.run(wlc.run_web_lowcode(db, run, case, {}))
-    assert run.status == RunStatus.passed
+    assert run.status == RunStatus.error
+    assert "无法加载登录态" in run.error_message
     assert calls == ["storage-states/projects/5/login.json"]
-    assert "storage_state" not in events.acquire_kwargs["context_options"]
+    assert events.acquire_kwargs is None
 
 
 class _NoOnPage(_FakePage):

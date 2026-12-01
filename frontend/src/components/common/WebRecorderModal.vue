@@ -67,7 +67,7 @@
     />
     <a-alert
       v-else-if="!active && workerStatus"
-      :type="workerStatus.ready ? 'success' : 'error'"
+      :type="workerUnavailable ? 'error' : 'success'"
       show-icon
       :message="workerStatusMessage"
       :description="workerStatusDescription"
@@ -237,11 +237,11 @@
 
     <!-- 异常提示 -->
     <a-alert
-      v-if="error"
-      type="error"
+      v-if="error || pollError"
+      :type="error ? 'error' : 'warning'"
       show-icon
       :message="t('case.drawer.web.recorder.error')"
-      :description="error"
+      :description="error || pollError"
       style="margin: 16px 0 0"
     />
 
@@ -322,7 +322,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   close: []
-  recorded: [steps: WebRecordingStep[], assetIds: number[], recordingRecordId?: number | null]
+  recorded: [steps: WebRecordingStep[], assetIds: number[], recordingRecordId?: number | null, browser?: WebRecordingItem['browser']]
   stopped: [recording: WebRecordingItem]
   captured: [file: File, pageUrl: string]
 }>()
@@ -341,6 +341,8 @@ const assetIds = ref<number[]>([])
 const currentUrl = ref('')
 const evidence = ref<import('@/api').WebRecordingItem | null>(null)
 const error = ref('')
+const pollError = ref('')
+let consecutivePollFailures = 0
 const starting = ref(false)
 const stopping = ref(false)
 const capturing = ref(false)
@@ -398,11 +400,11 @@ async function refreshFrame() {
 }
 
 async function handleInteract(action: string, params: Record<string, unknown> = {}) {
-  if (unmounted || !recordingId.value || !active.value) return
+  if (unmounted || !recordingId.value || !active.value || stopping.value) return
   const epoch = sessionEpoch
   try {
     const res = await webRecordingApi.interact(recordingId.value, action, params)
-    if (unmounted || epoch !== sessionEpoch) return
+    if (unmounted || epoch !== sessionEpoch || !active.value) return
     if (res?.snapshot) {
       applyRecordingResult(res.snapshot)
     }
@@ -511,10 +513,19 @@ const recordingSource = computed<WebRecordingSource | undefined>(() => {
 })
 const active = computed(() => status.value === 'starting' || status.value === 'recording' || status.value === 'stopping')
 const isDesktopLocalPopup = computed(() => evidence.value?.recorder_mode === 'desktop_local')
-const workerUnavailable = computed(() => workerStatus.value?.mode === 'worker' && !workerStatus.value.ready)
+const workerUnavailable = computed(() => {
+  const state = workerStatus.value
+  if (!state) return false
+  const needsServer = isClientMode.value && (recorderTarget.value === 'server' || browser.value !== 'chromium' || !webPlaywrightAvailable.value)
+  if (needsServer && state.remote_ready != null) return !state.remote_ready
+  return state.mode === 'worker' && !state.ready
+})
 const workerStatusMessage = computed(() => {
   if (!workerStatus.value) return ''
-  if (workerStatus.value.mode !== 'worker') return t('case.drawer.web.recorder.worker_local_ready')
+  if (workerStatus.value.mode !== 'worker' && !workerUnavailable.value) return t('case.drawer.web.recorder.worker_local_ready')
+  if (workerStatus.value.mode === 'desktop_local') {
+    return t('case.drawer.web.recorder.worker_unavailable')
+  }
   if (workerStatus.value.ready) {
     return t('case.drawer.web.recorder.worker_ready', {
       registered: workerStatus.value.registered_count,
@@ -557,6 +568,8 @@ function reset() {
   recordingRecordId.value = null
   status.value = 'stopped'
   steps.value = []
+  pollError.value = ''
+  consecutivePollFailures = 0
   assetIds.value = []
   currentUrl.value = ''
   evidence.value = null
@@ -695,6 +708,7 @@ async function loadWorkerStatus() {
 }
 
 async function startRecording() {
+  if (starting.value || active.value) return
   if (!startUrl.value.trim()) {
     message.warning(t('case.drawer.web.recorder.start_url_required'))
     return
@@ -734,6 +748,12 @@ async function startRecording() {
       void webRecordingApi.delete(result.id).catch(() => {})
       return
     }
+    const replayTotal = payload.replay_steps?.length ?? 0
+    const completed = result.replayed_step_count ?? 0
+    if (replayTotal && completed !== replayTotal) {
+      await webRecordingApi.delete(result.id).catch(() => {})
+      throw new Error(result.error || t('case.drawer.web.recorder.resume_incomplete', { completed, total: replayTotal }))
+    }
     recordingId.value = result.id
     assetIds.value = []
     applyRecordingResult(result)
@@ -755,9 +775,13 @@ async function startRecording() {
 }
 
 function schedulePoll() {
-  clearPoll()
+  if (pollTimer) clearTimeout(pollTimer)
   if (unmounted || !recordingId.value || !active.value) return
-  pollTimer = setTimeout(() => void pollRecording(), 800)
+  const delay = 800 * 2 ** Math.min(consecutivePollFailures, 3)
+  pollTimer = setTimeout(() => {
+    pollTimer = null
+    void pollRecording()
+  }, delay)
 }
 
 async function pollRecording() {
@@ -765,57 +789,59 @@ async function pollRecording() {
   const epoch = sessionEpoch
   try {
     const result = await webRecordingApi.get(recordingId.value)
-    if (unmounted || epoch !== sessionEpoch) return
+    if (unmounted || epoch !== sessionEpoch || !active.value) return
+    consecutivePollFailures = 0
+    pollError.value = ''
     applyRecordingResult(result)
-    if (active.value) {
-      if (!isDesktopLocalPopup.value) {
-        void refreshFrame()
-      }
-      schedulePoll()
-    }
+    if (active.value && !isDesktopLocalPopup.value) void refreshFrame()
+    schedulePoll()
   } catch (e: unknown) {
-    if (unmounted || epoch !== sessionEpoch) return
-    error.value = recordingErrorMessage(e, t('case.drawer.web.recorder.error'))
-    status.value = 'error'
+    if (unmounted || epoch !== sessionEpoch || !active.value) return
+    consecutivePollFailures += 1
+    pollError.value = recordingErrorMessage(e, t('case.drawer.web.recorder.error'))
+    schedulePoll()
   }
 }
 
 async function stopRecording(closeAfter = false) {
+  if (stopping.value) return
   if (!recordingId.value) {
     if (closeAfter) emit('close')
     return
   }
+  const targetId = recordingId.value
   const epoch = ++sessionEpoch
   clearPoll()
   stopping.value = true
-  let stopSucceeded = false
+  error.value = ''
   try {
-    const result = await webRecordingApi.stop(recordingId.value)
+    const result = await webRecordingApi.stop(targetId)
     if (unmounted || epoch !== sessionEpoch) return
-    stopSucceeded = true
+    pollError.value = ''
     applyRecordingResult(result)
+    if (active.value) {
+      schedulePoll()
+      return
+    }
+    if (closeAfter || (props.autoApply && result.status === 'stopped' && !steps.value.length)) {
+      reset()
+      emit('close')
+    } else if (props.autoApply && result.status === 'stopped') {
+      applySteps()
+    }
   } catch (e: unknown) {
     if (unmounted || epoch !== sessionEpoch) return
     error.value = recordingErrorMessage(e, t('case.drawer.web.recorder.error'))
-    status.value = 'error'
+    if (closeAfter) {
+      await webRecordingApi.delete(targetId).catch(() => {})
+      if (unmounted || epoch !== sessionEpoch) return
+      reset()
+      emit('close')
+    } else {
+      schedulePoll()
+    }
   } finally {
-    if (!unmounted) {
-      stopping.value = false
-    }
-    if (!unmounted && epoch === sessionEpoch) {
-      if (props.autoApply && !closeAfter) {
-        if (stopSucceeded) {
-          if (steps.value.length) applySteps()
-          else {
-            reset()
-            emit('close')
-          }
-        }
-      } else if (closeAfter && stopSucceeded) {
-        reset()
-        emit('close')
-      }
-    }
+    if (!unmounted && epoch === sessionEpoch) stopping.value = false
   }
 }
 
@@ -847,6 +873,7 @@ function applySteps() {
     steps.value.map((step) => ({ ...step, params: { ...step.params } })),
     [...assetIds.value],
     recordingRecordId.value,
+    evidence.value?.browser ?? browser.value,
   )
   reset()
   emit('close')
@@ -856,6 +883,9 @@ async function handleClose() {
   if (active.value) {
     await stopRecording(true)
     return
+  }
+  if (recordingId.value && status.value !== 'stopped') {
+    void webRecordingApi.delete(recordingId.value).catch(() => {})
   }
   reset()
   emit('close')

@@ -4299,6 +4299,7 @@ export default {
         record_hint: 'Operate in the browser window; recorded steps will be appended here when stopped',
         script_hint: 'Upload or edit a pytest-playwright script',
         save_before_script: 'Click "Create case" to save basic information before uploading or editing a test script',
+        script_mode_config_warning: 'Script mode does not use the browser matrix or platform storage state. Saving removes these settings.',
         script_tooltip: 'Each function starting with test_ is mapped to one report step. Requires pytest + pytest-playwright.',
         recorder: {
           title: 'Record Web case steps',
@@ -4338,6 +4339,8 @@ export default {
           resume_from_here: 'Run to this step & resume recording',
           resume_from_here_tip: 'Replay preceding steps up to this point, restore live page, and continue recording',
           resume_apply_success: 'Successfully merged resume-recorded steps into the test case',
+          resume_incomplete: 'Replayed {completed} of {total} preceding steps. Recording could not resume.',
+          resume_no_replacement: 'No replacement steps were recorded. The original step was kept.',
           auto_assert: 'Auto assertions',
           auto_assert_hint: 'Automatically capture assertions for unique visible headings or page anchors on navigation and stop',
           cloud_viewport_title: 'Cloud Virtual Browser (Click on viewport to interact)',
@@ -4370,6 +4373,7 @@ export default {
         msg: {
           load_failed_cancel: 'Failed to load case details. Editing was canceled.',
           config_missing_cancel: 'Case details are missing config. Editing was canceled.',
+          assert_text_required: 'Enter the assertion text for step {index}.',
           add_step_required: 'Add at least one step',
         },
       },
@@ -4507,6 +4511,7 @@ export default {
       input_value_placeholder: 'Text to enter (supports {syntax})',
       assert_text: 'Assert text',
       assert_text_placeholder: 'Text that should appear on the page',
+      assert_text_required: 'Enter the text to assert.',
       assert_visible_placeholder: 'Assert this element is visible',
       wait_time: 'Wait time',
       screenshot_hint: 'This step will capture a screenshot of the current page',

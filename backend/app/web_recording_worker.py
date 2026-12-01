@@ -156,12 +156,24 @@ class WebRecordingWorker:
             source=payload.source,
         )
         try:
-            await session.start()
+            # Leave the API time to receive the failure after the browser has been closed.
+            command_budget = settings.WEB_RECORDER_COMMAND_TIMEOUT_SECONDS
+            deadline = float(command.get("start_deadline") or (time.time() + command_budget))
+            start_budget = min(command_budget, deadline - time.time()) - 0.5
+            if start_budget <= 0:
+                raise TimeoutError
+            async with asyncio.timeout(start_budget):
+                await session.start()
+        except asyncio.CancelledError:
+            async with self._sessions_lock:
+                self.pending_sessions.discard(session_id)
+            raise
         except Exception as exc:
             async with self._sessions_lock:
                 self.pending_sessions.discard(session_id)
-            logger.warning("Web recording session %s failed to start: %s", session_id, exc)
-            return {"ok": False, "code": "start_failed", "error": str(exc)[:500], "snapshot": session.snapshot()}
+            error = session.error or ("启动录制超时" if isinstance(exc, TimeoutError) else str(exc)[:500])
+            logger.warning("Web recording session %s failed to start: %s", session_id, error)
+            return {"ok": False, "code": "start_failed", "error": error}
 
         async with self._sessions_lock:
             self.pending_sessions.discard(session_id)

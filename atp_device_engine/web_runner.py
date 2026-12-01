@@ -133,7 +133,9 @@ def _execute_single_web_step(
         return {"success": True}
 
     if action == "assert_text":
-        text = str(params.get("text") or "")
+        text = params.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return {"success": False, "error": "文本断言不能为空"}
         try:
             page.locator(f"text={text}").wait_for(state="visible", timeout=timeout_ms)
             return {"success": True}
@@ -246,7 +248,12 @@ def _validate_local_web_capability(
     browser_name = str(cfg.get("browser") or "chromium").strip().lower()
     if browser_name != "chromium":
         raise LocalWebUnavailableError(f"桌面端仅内置 Chromium，{browser_name} 自动切换回服务端执行")
-    if cfg.get("use_storage_state") and not cfg.get("_resolved_storage_state"):
+    if cfg.get("browser_matrix") is not None or cfg.get("parameterized_matrix") or cfg.get("dataset_id"):
+        raise LocalWebUnavailableError("矩阵用例由服务端执行")
+    if cfg.get("save_storage_state"):
+        raise LocalWebUnavailableError("保存登录态需服务端执行")
+    storage_state = cfg.get("_resolved_storage_state")
+    if cfg.get("use_storage_state") and (not isinstance(storage_state, dict) or not storage_state):
         raise LocalWebUnavailableError("登录态快照需由服务端加载，已切换回服务端执行")
     for step in steps:
         action = str(step.get("action") or "").strip()
@@ -277,6 +284,10 @@ def execute_web_lowcode_case(
 ) -> RunSummary:
     """Execute a Web UI lowcode case locally using bundled Playwright Chromium."""
     cfg = dict(config or {})
+    if cancel_check is not None and cancel_check():
+        summary = RunSummary(status="cancelled", duration_ms=0, error_message="用户取消执行")
+        sink.on_finish(run_id, summary)
+        return summary
     exe_path = _validate_local_web_capability(steps, cfg, browsers_path)
 
     raw_viewport = cfg.get("viewport")
@@ -328,7 +339,7 @@ def execute_web_lowcode_case(
                 ctx_kwargs["user_agent"] = str(cfg["user_agent"])
             if cfg.get("device_scale_factor") is not None:
                 ctx_kwargs["device_scale_factor"] = float(cfg["device_scale_factor"])
-            if isinstance(cfg.get("_resolved_storage_state"), dict):
+            if cfg.get("use_storage_state"):
                 ctx_kwargs["storage_state"] = cfg["_resolved_storage_state"]
             context = browser.new_context(**ctx_kwargs)
             page = context.new_page()
@@ -397,6 +408,10 @@ def execute_web_lowcode_case(
                         screenshot_url = screenshot_uploader(idx, png_bytes)
                 except Exception:
                     screenshot_url = None
+            if action == "screenshot" and step_status == "passed" and not screenshot_url:
+                step_status = "failed"
+                step_error = "截图生成或保存失败"
+                all_passed = False
 
             step_duration_ms = int((time.monotonic() - step_start) * 1000)
             sink.on_step(
@@ -433,6 +448,9 @@ def execute_web_lowcode_case(
         except Exception:
             pass
 
+    if not was_cancelled and cancel_check is not None and cancel_check():
+        was_cancelled = True
+        error_message = "用户取消执行"
     duration_ms = int((time.monotonic() - total_start) * 1000)
     final_status = "cancelled" if was_cancelled else ("passed" if all_passed else "failed")
     summary = RunSummary(

@@ -572,3 +572,21 @@ async def test_web_recording_concurrent_get_and_stop_persists_once(tmp_path, mon
     finally:
         web_recordings.manager.sessions.pop(local_session.session_id, None)
         await engine.dispose()
+
+
+def test_recording_history_retains_navigation_state_but_not_credentials():
+    raw_urls = [
+        "https://user:password@demo.example.com/portal?tab=paid&access_token=QUERY#!/orders/42?view=details&api_key=HASH",
+        "https://demo.example.com/return#access_token=RETURN&state=order",
+        "https://demo.example.com/return#opaque.credential.token=",
+    ]
+    recovered = record_service.sanitize_recording_steps(
+        [{"action": "goto", "name": f"打开 {url}", "params": {"url": url}} for url in raw_urls]
+    )
+    urls = [step["params"]["url"] for step in recovered]
+    assert urls == [
+        "https://demo.example.com/portal?tab=paid&access_token=%2A%2A%2A#!/orders/42?view=details&api_key=%2A%2A%2A",
+        "https://demo.example.com/return#access_token=%2A%2A%2A&state=order",
+        "https://demo.example.com/return",
+    ]
+    assert [step["name"] for step in recovered] == [f"打开 {url}" for url in urls]

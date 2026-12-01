@@ -287,6 +287,8 @@ async def send_recording_command(worker_id: str, action: str, **payload: Any) ->
         **payload,
     }
     timeout = max(1, int(settings.WEB_RECORDER_COMMAND_TIMEOUT_SECONDS))
+    if action == "start":
+        command["start_deadline"] = time.time() + timeout
     # redis-py applies socket_timeout to the blocking BLPOP as well. Keep the
     # read timeout longer than the command window or a healthy Worker can be
     # disconnected before its reply arrives.
@@ -483,8 +485,9 @@ class RemoteWebRecordingManager:
     async def delete(self, session_id: str, owner_id: int) -> None:
         metadata = await self._route(session_id, owner_id)
         if not isinstance(metadata.get("final_snapshot"), dict):
-            with contextlib.suppress(WebRecordingTransportError):
-                await send_recording_command(str(metadata["worker_id"]), "stop", session_id=session_id)
+            response = await send_recording_command(str(metadata["worker_id"]), "stop", session_id=session_id)
+            if not response.get("ok") and response.get("code") != "not_found":
+                raise _transport_error(response, fallback="无法清理录制会话")
         await delete_session_metadata(session_id)
 
 

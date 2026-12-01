@@ -178,6 +178,61 @@ def test_update_case_snapshot_contains_standardized_payload(monkeypatch):
     assert db.added[0].snapshot_data["steps"][0]["action"] == "Send request"
 
 
+def test_update_web_case_preserves_latest_script_references(monkeypatch):
+    load_all_models()
+    case = _case()
+    case.case_type = CaseType.web
+    case.config = {"script_path": "old-script.py", "requirements_path": "removed-requirements.txt"}
+
+    class UpdatingDB(_SnapshotDB):
+        locked = False
+
+        async def execute(self, statement):
+            assert statement.is_update
+            self.locked = True
+
+        async def refresh(self, obj, *, attribute_names):
+            assert self.locked
+            assert "config" in attribute_names
+            obj.config = {"script_path": "current-script.py"}
+
+    db = UpdatingDB(case_obj=case)
+
+    async def get_detail(*args):
+        return case
+
+    async def next_version(*args):
+        return 2
+
+    async def noop(*args):
+        return None
+
+    monkeypatch.setattr(cases, "_get_case_detail_or_404", get_detail)
+    monkeypatch.setattr(cases, "_next_snapshot_version", next_version)
+    monkeypatch.setattr(cases, "_enforce_snapshot_retention", noop)
+    monkeypatch.setattr(cases, "_replace_case_steps", noop)
+
+    result = asyncio.run(
+        cases.update_case(
+            case_id=5,
+            body=TestCaseUpdate(
+                name="new-name",
+                preserve_script_files=True,
+                config={
+                    "script_path": "old-script.py",
+                    "requirements_path": "removed-requirements.txt",
+                    "browser": "webkit",
+                },
+            ),
+            db=db,
+            current_user=types.SimpleNamespace(id=9),
+        )
+    )
+
+    assert result.config == {"script_path": "current-script.py", "browser": "webkit"}
+    assert db.added[0].config == {"script_path": "current-script.py"}
+
+
 def test_rollback_case_restores_standardized_fields_and_steps(monkeypatch):
     load_all_models()
     case_obj = _case()

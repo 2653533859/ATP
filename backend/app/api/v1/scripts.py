@@ -7,16 +7,20 @@ DELETE /cases/{case_id}/script 删除脚本
 """
 
 import asyncio
+from hashlib import sha256
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from pydantic import BaseModel, Field
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
-from app.core.minio_client import ensure_bucket, upload_bytes, read_bytes, delete_file
+from app.core.minio_client import ensure_bucket, upload_bytes, read_bytes
 from app.models.case import TestCase, CaseType
 from app.models.project import Module
 from app.api.deps import assert_project_access, get_current_user
+from app.api.v1.cases.common import _build_snapshot, _enforce_snapshot_retention, _next_snapshot_version
 from app.models.user import User
 from app.models.user_project import ProjectRole
 from app.services.script_dependencies import validate_script_requirements
@@ -38,12 +42,32 @@ async def _assert_case_script_access(db: AsyncSession, user: User, case: TestCas
     await assert_project_access(db, user, module.project_id, role)
 
 
-def _script_object_name(case_id: int) -> str:
-    return f"scripts/cases/{case_id}/script.py"
+def _script_version_object_name(case_id: int, filename: str, content: bytes) -> str:
+    return f"scripts/cases/{case_id}/versions/{sha256(content).hexdigest()}/{filename}"
 
 
-def _requirements_object_name(case_id: int) -> str:
-    return f"scripts/cases/{case_id}/requirements.txt"
+async def _get_case_for_script_change(db: AsyncSession, case_id: int) -> TestCase:
+    # SELECT FOR UPDATE 在 SQLite 上无效，使用同配置保存入口的写锁。
+    await db.execute(
+        update(TestCase)
+        .where(TestCase.id == case_id)
+        .values(updated_at=TestCase.updated_at)
+        .execution_options(synchronize_session=False)
+    )
+    case = await db.get(TestCase, case_id, options=(selectinload(TestCase.steps),), populate_existing=True)
+    if not case:
+        raise HTTPException(status_code=404, detail="用例不存在")
+    return case
+
+
+async def _save_script_config(db: AsyncSession, case: TestCase, user: User, config: dict) -> None:
+    if config == (case.config or {}):
+        return
+    version = await _next_snapshot_version(db, case.id)
+    db.add(_build_snapshot(case, version, user.id))
+    await _enforce_snapshot_retention(db, case.id)
+    case.config = config
+    await db.commit()
 
 
 @router.put("/cases/{case_id}/script/requirements")
@@ -53,9 +77,7 @@ async def save_script_requirements(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    case = await db.get(TestCase, case_id)
-    if not case:
-        raise HTTPException(status_code=404, detail="用例不存在")
+    case = await _get_case_for_script_change(db, case_id)
     await _assert_case_script_access(db, current_user, case, ProjectRole.editor)
     if case.case_type not in (CaseType.web, CaseType.android):
         raise HTTPException(status_code=400, detail="仅脚本类用例支持依赖配置")
@@ -63,13 +85,11 @@ async def save_script_requirements(
         content = validate_script_requirements(body.content)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    object_name = _requirements_object_name(case_id)
+    content_bytes = content.encode("utf-8")
+    object_name = _script_version_object_name(case_id, "requirements.txt", content_bytes)
     await asyncio.to_thread(ensure_bucket)
-    await asyncio.to_thread(upload_bytes, object_name, content.encode("utf-8"), content_type="text/plain")
-    config = dict(case.config or {})
-    config["requirements_path"] = object_name
-    case.config = config
-    await db.commit()
+    await asyncio.to_thread(upload_bytes, object_name, content_bytes, content_type="text/plain")
+    await _save_script_config(db, case, current_user, {**(case.config or {}), "requirements_path": object_name})
     return {"requirements_path": object_name, "content": content}
 
 
@@ -103,9 +123,7 @@ async def upload_script(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    case = await db.get(TestCase, case_id)
-    if not case:
-        raise HTTPException(status_code=404, detail="用例不存在")
+    case = await _get_case_for_script_change(db, case_id)
     await _assert_case_script_access(db, current_user, case, ProjectRole.editor)
     if case.case_type not in (CaseType.web, CaseType.android):
         raise HTTPException(status_code=400, detail="仅脚本类用例支持上传脚本")
@@ -114,15 +132,11 @@ async def upload_script(
     if len(content) > _MAX_SCRIPT_SIZE:
         raise HTTPException(status_code=413, detail="脚本文件超过 1MB 限制")
 
-    object_name = _script_object_name(case_id)
+    object_name = _script_version_object_name(case_id, "script.py", content)
     await asyncio.to_thread(ensure_bucket)
     await asyncio.to_thread(upload_bytes, object_name, content, content_type="text/x-python")
 
-    # 将 script_path 写入 case.config
-    config = dict(case.config or {})
-    config["script_path"] = object_name
-    case.config = config
-    await db.commit()
+    await _save_script_config(db, case, current_user, {**(case.config or {}), "script_path": object_name})
 
     return {"script_path": object_name, "size": len(content)}
 
@@ -155,26 +169,11 @@ async def delete_script(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    case = await db.get(TestCase, case_id)
-    if not case:
-        raise HTTPException(status_code=404, detail="用例不存在")
+    case = await _get_case_for_script_change(db, case_id)
     await _assert_case_script_access(db, current_user, case, ProjectRole.editor)
 
-    script_path = (case.config or {}).get("script_path")
-    requirements_path = (case.config or {}).get("requirements_path")
-    if script_path or requirements_path:
-        config = dict(case.config)
-        if script_path:
-            try:
-                await asyncio.to_thread(delete_file, script_path)
-            except Exception:
-                pass
-            config.pop("script_path", None)
-        if requirements_path:
-            try:
-                await asyncio.to_thread(delete_file, requirements_path)
-            except Exception:
-                pass
-            config.pop("requirements_path", None)
-        case.config = config
-        await db.commit()
+    # 历史快照和克隆用例可继续引用这些对象，移除当前配置中的引用即可。
+    config = dict(case.config or {})
+    config.pop("script_path", None)
+    config.pop("requirements_path", None)
+    await _save_script_config(db, case, current_user, config)

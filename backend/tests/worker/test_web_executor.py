@@ -75,6 +75,8 @@ def healing(monkeypatch):
 
 @pytest.fixture()
 def fake_minio(monkeypatch):
+    monkeypatch.setattr(web_executor, "is_cancel_requested", lambda _run_id: False)
+    monkeypatch.setattr(web_executor, "clear_cancel_request", lambda _run_id: None)
     monkeypatch.setattr(web_executor, "download_file", lambda src, dst: Path(dst).write_text("# script"))
     monkeypatch.setattr(web_executor, "upload_file", lambda *a, **kw: None)
     monkeypatch.setattr(web_executor, "presigned_url", lambda obj: f"https://minio/{obj}")
@@ -84,7 +86,7 @@ def _run_stub():
     return _Obj(id=1, status=RunStatus.pending, result_summary=None)
 
 
-def _install_subprocess(monkeypatch, *, report=None, stdout="", stderr="", timeout=False):
+def _install_subprocess(monkeypatch, *, report=None, stdout="", stderr="", timeout=False, returncode=0):
     """fake subprocess.run：把 report 写入 --json-report-file，返回带 stdout/stderr 的 proc。"""
 
     def fake_run(cmd, **kwargs):
@@ -93,7 +95,7 @@ def _install_subprocess(monkeypatch, *, report=None, stdout="", stderr="", timeo
         if report is not None:
             report_path = next(a.split("=", 1)[1] for a in cmd if a.startswith("--json-report-file="))
             Path(report_path).write_text(json.dumps(report), encoding="utf-8")
-        return _Obj(returncode=0, stdout=stdout, stderr=stderr)
+        return _Obj(returncode=returncode, stdout=stdout, stderr=stderr)
 
     monkeypatch.setattr(web_executor.subprocess, "run", fake_run)
 
@@ -119,6 +121,26 @@ def test_web_executor_marks_timeout_as_error(monkeypatch, events, fake_minio, he
     assert run.status is RunStatus.error
     assert "超时" in run.error_message
     assert db.added[0].status is RunStatus.error
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("browser_matrix", [{"browser": "firefox"}]),
+        ("use_storage_state", "login"),
+        ("save_storage_state", True),
+    ],
+)
+def test_web_executor_rejects_unsupported_lowcode_config(monkeypatch, events, fake_minio, key, value):
+    monkeypatch.setattr(web_executor, "download_file", lambda *_: pytest.fail("unexpected script download"))
+    db = _FakeDB()
+    run = _run_stub()
+
+    asyncio.run(web_executor.run_web_case(db, run, _Obj(config={"script_path": "s.py", key: value}), {}))
+
+    assert run.status is RunStatus.error
+    assert key in run.error_message and "低代码模式" in run.error_message
+    assert events[-1]["status"] == "error"
 
 
 def test_web_executor_errors_when_no_test_functions(monkeypatch, events, fake_minio, healing):
@@ -170,10 +192,51 @@ def test_web_executor_all_passed_marks_run_passed(monkeypatch, events, fake_mini
     db = _FakeDB()
     run = _run_stub()
 
-    asyncio.run(web_executor.run_web_case(db, run, _Obj(config={"script_path": "s.py"}), {}))
+    config = {"script_path": "s.py", "browser_matrix": [], "use_storage_state": False, "save_storage_state": None}
+    asyncio.run(web_executor.run_web_case(db, run, _Obj(config=config), {}))
 
     assert run.status is RunStatus.passed
     assert events[-1]["status"] == "passed"
+
+
+@pytest.mark.parametrize("returncode", [1, 2, -9])
+def test_web_executor_reports_nonzero_exit_even_with_passing_results(
+    monkeypatch, events, fake_minio, healing, returncode
+):
+    report = {"tests": [{"nodeid": "test_case.py::test_ok", "outcome": "passed"}]}
+    _install_subprocess(monkeypatch, report=report, returncode=returncode)
+    db = _FakeDB()
+    run = _run_stub()
+
+    asyncio.run(web_executor.run_web_case(db, run, _Obj(config={"script_path": "s.py"}), {}))
+
+    assert db.added[0].status is RunStatus.passed
+    assert run.status is RunStatus.error
+    assert str(returncode) in run.error_message
+    assert events[-1]["status"] == "error"
+
+
+@pytest.mark.parametrize("failed_phase", ["setup", "teardown"])
+def test_web_executor_reads_pytest_json_report_phase_fields(monkeypatch, events, fake_minio, healing, failed_phase):
+    item = {
+        "nodeid": "test_case.py::test_fixture",
+        "outcome": "error",
+        "setup": {"duration": 0.25},
+        "call": {"duration": 0.50},
+        "teardown": {"duration": 0.125},
+    }
+    item[failed_phase]["longrepr"] = f"{failed_phase} fixture failed"
+    _install_subprocess(monkeypatch, report={"tests": [item]}, returncode=1)
+    db = _FakeDB()
+    run = _run_stub()
+
+    asyncio.run(web_executor.run_web_case(db, run, _Obj(config={"script_path": "s.py"}), {}))
+
+    step = db.added[0]
+    assert step.status is RunStatus.error
+    assert step.duration_ms == 875
+    assert step.error_message == f"{failed_phase} fixture failed"
+    assert run.status is RunStatus.failed
 
 
 def test_web_executor_enqueues_diagnosis_when_hook_requests(monkeypatch, events, fake_minio, healing):

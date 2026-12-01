@@ -30,6 +30,7 @@ import shutil
 import tempfile
 import time
 import uuid
+from collections.abc import Coroutine
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -68,7 +69,17 @@ class WebRunCancelled(Exception):
     """The user requested cooperative cancellation of a Web run."""
 
 
-async def _await_with_cancel(run_id: int, operation: Any, browser: Browser | None = None) -> Any:
+async def _raise_if_cancel_requested(run_id: int) -> None:
+    if await asyncio.to_thread(is_cancel_requested, run_id):
+        raise WebRunCancelled("用户取消执行")
+
+
+async def _await_with_cancel(run_id: int, operation: Coroutine[Any, Any, Any], browser: Browser | None = None) -> Any:
+    try:
+        await _raise_if_cancel_requested(run_id)
+    except BaseException:
+        operation.close()
+        raise
     task = asyncio.create_task(operation)
     try:
         while not task.done():
@@ -192,6 +203,18 @@ def _sanitize_storage_state_name(raw_name: Any) -> str:
     return name
 
 
+def _decode_storage_state(data: bytes) -> dict[str, Any]:
+    state = json.loads(data)
+    fields = ("cookies", "origins")
+    if (
+        not isinstance(state, dict)
+        or not any(field in state for field in fields)
+        or not all(isinstance(state.get(field, []), list) for field in fields)
+    ):
+        raise ValueError("登录态内容格式无效")
+    return state
+
+
 async def _mark_element_asset_failed(db: AsyncSession, asset: WebElementAsset | None, reason: str | None) -> None:
     if asset is None or not reason:
         return
@@ -219,6 +242,8 @@ async def _take_screenshot(page: Page, run_id: int, step_index: int) -> tuple[st
     """截图并上传到 MinIO，返回 (预签名 URL, 截图字节)"""
     try:
         screenshot_bytes = await page.screenshot(type="png")
+        if not screenshot_bytes:
+            return None, None
         obj_name = f"screenshots/runs/{run_id}/step_{step_index}.png"
         await asyncio.get_event_loop().run_in_executor(None, upload_bytes, obj_name, screenshot_bytes, "image/png")
         return presigned_url(obj_name), screenshot_bytes
@@ -251,7 +276,9 @@ async def _execute_step(
         return {"success": True}
 
     elif action == "assert_text":
-        text = params.get("text", "")
+        text = params.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return {"success": False, "error": "文本断言不能为空"}
         try:
             locator = page.locator(f"text={text}")
             await locator.wait_for(state="visible", timeout=timeout_ms)
@@ -790,6 +817,7 @@ async def run_web_lowcode(
     is_pooled: bool = False
 
     try:
+        await _raise_if_cancel_requested(run.id)
         context_options: dict[str, Any] = {
             "viewport": {"width": viewport_w, "height": viewport_h},
             "record_video_dir": str(video_dir),
@@ -802,23 +830,32 @@ async def run_web_lowcode(
         if cfg.get("user_agent"):
             context_options["user_agent"] = str(cfg["user_agent"])
         if cfg.get("use_storage_state"):
+            storage_error = None
             try:
                 storage_name = _sanitize_storage_state_name(cfg["use_storage_state"])
             except ValueError as exc:
+                storage_error = str(exc)
+            else:
+                if not case_project_id:
+                    storage_error = "无法加载登录态：用例所属项目不存在"
+                else:
+                    obj_name = f"storage-states/projects/{case_project_id}/{storage_name}.json"
+                    try:
+                        state_bytes = await asyncio.to_thread(read_bytes, obj_name)
+                        if not state_bytes:
+                            raise ValueError("登录态内容为空")
+                        context_options["storage_state"] = _decode_storage_state(state_bytes)
+                    except Exception as exc:
+                        logger.warning("Failed to load Web storage state '%s': %s", storage_name, exc)
+                        storage_error = f"无法加载登录态「{storage_name}」，请确认登录态存在且可读取"
+            await _raise_if_cancel_requested(run.id)
+            if storage_error:
                 run.status = RunStatus.error
-                run.error_message = str(exc)
+                run.error_message = storage_error
                 await db.commit()
+                await asyncio.to_thread(clear_cancel_request, run.id)
                 await _safe_publish(run.id, {"type": "completed", "run_id": run.id, "status": "error"})
                 return
-            if case_project_id:
-                obj_name = f"storage-states/projects/{case_project_id}/{storage_name}.json"
-                try:
-                    state_bytes = await asyncio.get_event_loop().run_in_executor(None, read_bytes, obj_name)
-                    if state_bytes:
-                        context_options["storage_state"] = json.loads(state_bytes.decode("utf-8"))
-                        logger.info("Loaded Web storage state '%s' for project %s", storage_name, case_project_id)
-                except Exception as exc:
-                    logger.warning("Failed to load Web storage state '%s': %s", storage_name, exc)
 
         browser_context, browser, pw, is_pooled = await acquire_browser_context(
             browser_name=browser_name,
@@ -915,14 +952,18 @@ async def run_web_lowcode(
                     else:
                         browser_live = bool(getattr(browser, "connected", True))
                     if browser_live and is_locator_failure(result.get("error")):
-                        healed_res = await runtime_locator_healer.attempt_heal_and_retry(
-                            page,
-                            action,
-                            params,
-                            step_timeout_ms,
-                            run_id=run.id,
-                            step_index=idx,
-                            execute_step_fn=_execute_step,
+                        healed_res = await _await_with_cancel(
+                            run.id,
+                            runtime_locator_healer.attempt_heal_and_retry(
+                                page,
+                                action,
+                                params,
+                                step_timeout_ms,
+                                run_id=run.id,
+                                step_index=idx,
+                                execute_step_fn=_execute_step,
+                            ),
+                            browser,
                         )
                         if healed_res and healed_res.get("success"):
                             result = healed_res
@@ -944,6 +985,10 @@ async def run_web_lowcode(
 
             # 每步都截图（失败时特别重要）
             screenshot_url, screenshot_bytes = await _take_screenshot(page, run.id, idx)
+            if action == "screenshot" and status == RunStatus.passed and not screenshot_url:
+                status = RunStatus.failed
+                error_message = "截图生成或保存失败"
+                all_passed = False
             if screenshot_bytes:
                 status_tag = f" [{status.value}]"
                 gif_frames.append((screenshot_bytes, f"步骤 {idx + 1}: {step_name}{status_tag}"))
@@ -989,6 +1034,7 @@ async def run_web_lowcode(
             if status == RunStatus.failed:
                 break
 
+        await _raise_if_cancel_requested(run.id)
     except WebRunCancelled as e:
         all_passed = False
         was_cancelled = True
@@ -1066,8 +1112,11 @@ async def run_web_lowcode(
             logger.warning("Trace upload failed for run %s: %s", run.id, e)
         finally:
             shutil.rmtree(video_dir, ignore_errors=True)
-            await asyncio.to_thread(clear_cancel_request, run.id)
 
+    if not was_cancelled and await asyncio.to_thread(is_cancel_requested, run.id):
+        all_passed = False
+        was_cancelled = True
+        run.error_message = "用户取消执行"
     total_ms = int((time.monotonic() - total_start) * 1000)
     if blocked_requests and all_passed:
         all_passed = False
@@ -1084,6 +1133,7 @@ async def run_web_lowcode(
         "blocked_requests": blocked_requests[-100:],
     }
     await db.commit()
+    await asyncio.to_thread(clear_cancel_request, run.id)
 
     await _safe_publish(
         run.id,

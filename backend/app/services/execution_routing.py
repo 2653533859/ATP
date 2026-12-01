@@ -282,8 +282,12 @@ def web_case_client_incompatibility_reason(case: Any) -> str | None:
     browser = str(cfg.get("browser") or "chromium").strip().lower()
     if browser != "chromium":
         return f"本地客户端仅内置 Chromium，{browser} 由服务端执行"
-    if cfg.get("parameterized_matrix") or cfg.get("dataset_id"):
+    if cfg.get("browser_matrix") is not None:
+        return "浏览器矩阵用例由服务端执行"
+    if getattr(case, "dataset_id", None) is not None or cfg.get("parameterized_matrix") or cfg.get("dataset_id"):
         return "参数化数据集矩阵用例由服务端执行"
+    if cfg.get("save_storage_state"):
+        return "保存登录态需服务端执行"
     for step in cfg.get("steps") or []:
         if not isinstance(step, dict):
             continue

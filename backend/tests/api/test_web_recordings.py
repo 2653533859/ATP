@@ -1090,7 +1090,7 @@ def web_recordings_module_session_from_snapshot(snapshot):
     return _session_from_snapshot(snapshot, owner_id=1)
 
 
-def test_recording_replay_single_step_handles_assertions_and_swallows_timeout():
+def test_recording_replay_single_step_handles_assertions_and_propagates_timeout():
     locator_calls = []
 
     class _Locator:
@@ -1106,7 +1106,10 @@ def test_recording_replay_single_step_handles_assertions_and_swallows_timeout():
 
     class _Page:
         def locator(self, selector):
-            return _Locator(selector, should_fail="missing" in selector)
+            return _Locator(selector)
+
+        def get_by_text(self, text):
+            return _Locator(f"text={text}", should_fail="missing" in text)
 
     session = WebRecordingSession(
         session_id="replay-assert-session",
@@ -1118,7 +1121,8 @@ def test_recording_replay_single_step_handles_assertions_and_swallows_timeout():
     )
 
     asyncio.run(session._replay_single_step("assert_visible", {"selector": "#title", "timeout_ms": 12000}))
-    asyncio.run(session._replay_single_step("assert_text", {"text": "missing text", "timeout_ms": 8000}))
+    with pytest.raises(TimeoutError, match="locator timeout"):
+        asyncio.run(session._replay_single_step("assert_text", {"text": "missing text", "timeout_ms": 8000}))
 
     assert locator_calls == [
         ("#title", "visible", 5000),
