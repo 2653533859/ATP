@@ -2,6 +2,7 @@ node_modules/
 dist-electron/
 release/
 resources/frontend-dist/
+resources/playwright-browsers/
 resources/python/
 resources/gateway-bin/*
 !resources/gateway-bin/.gitkeep
