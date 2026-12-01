@@ -1188,6 +1188,20 @@ function getCanvasCoords(e: MouseEvent) {
   }
 }
 
+function toPhysicalDeviceCoords(coords: { x: number; y: number; w: number; h: number }) {
+  const physW = realResolution.value.w
+  const physH = realResolution.value.h
+  if (physW > 0 && physH > 0 && coords.w > 0 && coords.h > 0 && (physW !== coords.w || physH !== coords.h)) {
+    return {
+      x: Math.round((coords.x / coords.w) * physW),
+      y: Math.round((coords.y / coords.h) * physH),
+      w: physW,
+      h: physH,
+    }
+  }
+  return coords
+}
+
 function sendWsTouch(action: 0 | 1 | 2, coords: { x: number; y: number; w: number; h: number }) {
   if (!hasControlLease.value) return false
   if (scrcpyWs && scrcpyWs.readyState === WebSocket.OPEN) {
@@ -1242,23 +1256,34 @@ async function onWindowMouseUp(e: MouseEvent) {
   const start = canvasDragStart
   canvasDragStart = null
   if (recording.value && pickAssertMode.value && start) {
-    void pickAssertionAtPoint({ x: start.x, y: start.y })
+    const physicalStart = toPhysicalDeviceCoords(start)
+    void pickAssertionAtPoint({ x: physicalStart.x, y: physicalStart.y })
     return
   }
-  const isTapGesture = Boolean(recording.value && start && Math.hypot(coords.x - start.x, coords.y - start.y) < 12)
+  const physicalStart = start ? toPhysicalDeviceCoords(start) : null
+  const physicalEnd = toPhysicalDeviceCoords(coords)
+  const isTapGesture = Boolean(recording.value && start && start.sent && Math.hypot(coords.x - start.x, coords.y - start.y) < 12)
   const preTapSnapshot = isTapGesture ? captureCurrentMirrorDataUrl() : null
+  const deviceId = props.device.id
+  // 录制态点击须在派发 TOUCH_UP 触发页面跳转前先完成 uiTarget 查询，否则可能抓到跳转后新页面的元素
+  const preTapRes = isTapGesture && physicalStart
+    ? await deviceApi
+        .uiTarget(deviceId, {
+          x: physicalStart.x,
+          y: physicalStart.y,
+          ...(props.projectId ? { include_fallback_bounds: true } : {}),
+        })
+        .catch(() => null)
+    : null
   const sent = sendWsTouch(1, coords)
-  if (!recording.value || !start || !start.sent || !sent) return
+  if (!recording.value || !start || !physicalStart || !start.sent || !sent) return
   if (Math.hypot(coords.x - start.x, coords.y - start.y) < 12) {
-    const deviceId = props.device.id
-    const res = await deviceApi
-      .uiTarget(deviceId, { x: start.x, y: start.y, ...(props.projectId ? { include_fallback_bounds: true } : {}) })
-      .catch(() => null)
+    const res = preTapRes
     const target = res?.target ?? null
-    appendRecordedStep('click', '镜像点击', buildAndroidRecordedClickParams(start, target))
+    appendRecordedStep('click', '镜像点击', buildAndroidRecordedClickParams(physicalStart, target))
     if (props.projectId && !target?.text && !target?.resourceId && !target?.contentDesc) {
       pendingQuickImagePrompt.value = {
-        point: { x: start.x, y: start.y },
+        point: { x: physicalStart.x, y: physicalStart.y },
         bounds: res?.fallback_bounds ?? null,
         targetStepIndex: recordedSteps.value.length - 1,
         snapshotDataUrl: preTapSnapshot,
@@ -1272,7 +1297,7 @@ async function onWindowMouseUp(e: MouseEvent) {
   } else {
     pendingQuickImagePrompt.value = null
     appendRecordedStep('swipe', '镜像滑动', buildAndroidRecordedSwipeParams(
-      start, coords, { width: start.w, height: start.h }, Math.max(100, Math.min(Date.now() - start.time, 1500)),
+      physicalStart, physicalEnd, { width: physicalStart.w, height: physicalStart.h }, Math.max(100, Math.min(Date.now() - start.time, 1500)),
     ))
     if (hoverInspectEnabled.value) {
       scheduleHierarchyRefresh(300)

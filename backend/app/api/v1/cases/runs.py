@@ -273,6 +273,7 @@ async def precheck_case(
 async def list_runs(
     case_id: int | None = Query(None),
     project_id: int | None = Query(None, description="按用例所属模块的项目过滤"),
+    case_type: CaseType | None = Query(None, description="按用例类型过滤"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     cursor: str | None = Query(None, description="Keyset 分页游标；传则忽略 page/page_size"),
@@ -288,12 +289,15 @@ async def list_runs(
     base = select(TestRun).where(TestRun.case_id.in_(visible_cases))
     if case_id:
         base = base.where(TestRun.case_id == case_id)
-    if project_id:
-        base = base.where(
-            TestRun.case_id.in_(
-                select(TestCase.id).join(Module, TestCase.module_id == Module.id).where(Module.project_id == project_id)
+    if project_id or case_type is not None:
+        case_filter = select(TestCase.id)
+        if project_id:
+            case_filter = case_filter.join(Module, TestCase.module_id == Module.id).where(
+                Module.project_id == project_id
             )
-        )
+        if case_type is not None:
+            case_filter = case_filter.where(TestCase.case_type == case_type)
+        base = base.where(TestRun.case_id.in_(case_filter))
 
     if cursor is not None:
         cursor_ts, cursor_id = _decode_cursor(cursor)

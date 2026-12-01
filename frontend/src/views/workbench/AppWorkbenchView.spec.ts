@@ -132,6 +132,7 @@ const globalStubs = {
   ASelect: passthrough('ASelect'),
   ASpin: passthrough('ASpin'),
   ATag: passthrough('ATag'),
+  ATooltip: passthrough('ATooltip'),
   RecordingHistoryDrawer: passthrough('RecordingHistoryDrawer'),
   AndroidOutlined: true,
   AppstoreOutlined: true,
@@ -739,6 +740,45 @@ describe('AppWorkbenchView device status polling', () => {
       createUrl.mockRestore()
       revokeUrl.mockRestore()
     }
+    wrapper.unmount()
+  })
+
+  it('filters android runs on server and shows device serial from result_summary plus disabled run reason', async () => {
+    runList.mockResolvedValueOnce({
+      items: [
+        {
+          id: 950,
+          case_id: 101,
+          case_name: 'Karing 登录',
+          status: 'passed',
+          environment: null,
+          result_summary: { device_serial: 'emulator-5554' },
+          created_at: '2026-08-25T10:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    })
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    expect(runList).toHaveBeenCalledWith({
+      project_id: 1,
+      case_type: 'android',
+      page: 1,
+      page_size: 20,
+    })
+    const vm = wrapper.vm as unknown as {
+      recentActivities: Array<{ key: string; device?: string | null }>
+      acquireLease: () => Promise<void>
+      runAndroidCaseDisabledReason: string
+    }
+    const caseAct = vm.recentActivities.find((item) => item.key === 'case-950')
+    expect(caseAct?.device).toBe('emulator-5554')
+
+    await vm.acquireLease()
+    expect(vm.runAndroidCaseDisabledReason).toContain('释放占用')
     wrapper.unmount()
   })
 })

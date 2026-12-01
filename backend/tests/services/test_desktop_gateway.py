@@ -646,3 +646,192 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
         assert srv.status_code == 200
         assert srv.json()["id"] == "srv-rec-1"
         assert ("POST", "/api/v1/web-recordings", "server") in remote_calls
+
+
+def test_desktop_dispatcher_rejects_empty_serial_or_empty_steps(tmp_path):
+    from desktop.gateway.config import GatewayConfig
+    from desktop.gateway.dispatcher import DesktopDispatchWorker
+    from desktop.gateway.sync import DesktopDeviceSyncService
+
+    captured: list[tuple[str, dict]] = []
+
+    def _remote_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/finish"):
+            captured.append((request.url.path, json.loads(request.read().decode("utf-8"))))
+            return httpx.Response(200, json={"ok": True})
+        if request.url.path.endswith("/progress"):
+            return httpx.Response(200, json={"cancel_requested": False})
+        return httpx.Response(200, json={})
+
+    cfg = GatewayConfig(
+        client_id="desktop-dispatch-guard",
+        machine_name="WIN-GUARD",
+        platform="win32",
+        server_url="https://atp.example.com",
+        local_token="tok",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+    )
+    sync_svc = DesktopDeviceSyncService(
+        cfg, driver=FakeAdbDriver(), remote_transport=httpx.MockTransport(_remote_handler)
+    )
+    sync_svc._session_cookies = {"atp_access_token": "jwt"}
+    worker = DesktopDispatchWorker(sync_svc, progress_interval_sec=5.0)
+    try:
+        res_no_serial = worker._execute_claimed_job_sync(
+            {
+                "id": 31,
+                "job_type": "case_run",
+                "lease_token": "lt-31",
+                "project_id": 1,
+                "target_run_id": 901,
+                "device_serial": "",
+                "payload": {"config": {"steps": [{"action": "wait", "params": {"ms": 10}}]}},
+            }
+        )
+        assert res_no_serial["status"] == "failed"
+
+        res_no_steps = worker._execute_claimed_job_sync(
+            {
+                "id": 32,
+                "job_type": "case_run",
+                "lease_token": "lt-32",
+                "project_id": 1,
+                "target_run_id": 902,
+                "device_serial": "DEV-01",
+                "payload": {"config": {"script_path": "tests/foo.py"}},
+            }
+        )
+        assert res_no_steps["status"] == "failed"
+    finally:
+        worker.close()
+
+    assert len(captured) == 2
+    assert captured[0][1]["status"] == "failed"
+    assert "设备序列号" in captured[0][1]["error_message"]
+    assert captured[1][1]["status"] == "failed"
+    assert "低代码步骤" in captured[1][1]["error_message"]
+
+
+def test_lowcode_runner_and_locator_assertions_wait_until_retry_and_last_cancel():
+    from atp_device_engine.lowcode_runner import execute_lowcode_case
+    from atp_device_engine.sink import ExecutionSink
+
+    xml_page = (
+        "<hierarchy>"
+        '<node index="0" text="其他项" resource-id="com.app:id/item" class="android.widget.TextView" bounds="[0,0][100,100]" visible-to-user="true" />'
+        '<node index="1" text="目标项" resource-id="com.app:id/item" class="android.widget.TextView" bounds="[100,200][300,400]" visible-to-user="true" />'
+        '<node index="2" text="隐藏文本" resource-id="com.app:id/hidden" class="android.widget.TextView" bounds="[0,0][50,50]" visible-to-user="false" />'
+        "</hierarchy>"
+    )
+    commands: list[tuple[str, ...]] = []
+
+    class _MockDriver:
+        def run(self, *args: str, timeout: int = 10) -> str | None:
+            commands.append(args)
+            if "uiautomator" in args and "dump" in args:
+                return "UI hierchary dumped to: /sdcard/window_dump.xml"
+            if "cat" in args:
+                return xml_page
+            if "wm" in args and "size" in args:
+                return "Physical size: 1080x2400"
+            return ""
+
+    class _CollectSink(ExecutionSink):
+        def __init__(self) -> None:
+            self.steps = []
+            self.summary = None
+
+        def on_step(self, run_id: int, event) -> None:
+            self.steps.append(event)
+
+        def on_finish(self, run_id: int, summary) -> None:
+            self.summary = summary
+
+    sink = _CollectSink()
+    summary = execute_lowcode_case(
+        _MockDriver(),  # type: ignore[arg-type]
+        serial="DEV-1",
+        run_id=501,
+        steps=[
+            {
+                "action": "click",
+                "name": "精确点击目标项",
+                "params": {"resourceId": "com.app:id/item", "text": "目标项"},
+            },
+            {
+                "action": "swipe",
+                "name": "跨分辨率缩放滑动",
+                "params": {"x1": 270, "y1": 600, "x2": 270, "y2": 300, "screenWidth": 540, "screenHeight": 1200},
+            },
+            {"action": "assert_text", "name": "可见文本存在", "params": {"text": "目标项"}},
+            {
+                "action": "assert_element",
+                "name": "可见数量检查",
+                "params": {"resourceId": "com.app:id/item", "count": 2},
+            },
+            {
+                "action": "assert_element",
+                "name": "隐藏节点不应命中",
+                "params": {"resourceId": "com.app:id/hidden", "expect": "absent"},
+            },
+            {
+                "action": "wait_until",
+                "name": "等待目标出现",
+                "params": {"text": "目标项", "condition": "visible", "timeout_ms": 500, "interval_ms": 100},
+            },
+        ],
+        sink=sink,
+    )
+    assert summary.status == "passed"
+    assert ("-s", "DEV-1", "shell", "input", "tap", "200", "300") in commands
+    assert ("-s", "DEV-1", "shell", "input", "swipe", "540", "1200", "540", "600", "300") in commands
+
+    # 隐藏文本在 XML 文本节点中可见性为 false，assert_text 不应误判通过
+    sink_hidden = _CollectSink()
+    res_hidden = execute_lowcode_case(
+        _MockDriver(),  # type: ignore[arg-type]
+        serial="DEV-1",
+        run_id=502,
+        steps=[{"action": "assert_text", "name": "隐藏文本失败", "params": {"text": "隐藏文本"}}],
+        sink=sink_hidden,
+    )
+    assert res_hidden.status == "failed"
+
+    # retry_count 重试并在最后一步取消时上报 skipped
+    attempts = {"n": 0}
+
+    def _flaky_or_cancel(serial: str, action: str, params: dict) -> dict:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            return {"success": False, "error": "transient"}
+        return {"success": True}
+
+    cancel_flag = {"step": 0}
+    sink_retry = _CollectSink()
+
+    def _cancel_on_second() -> bool:
+        return cancel_flag["step"] >= 1
+
+    original_on_step = sink_retry.on_step
+
+    def _track_step(run_id: int, event) -> None:
+        original_on_step(run_id, event)
+        cancel_flag["step"] += 1
+
+    sink_retry.on_step = _track_step  # type: ignore[method-assign]
+    res_retry = execute_lowcode_case(
+        _MockDriver(),  # type: ignore[arg-type]
+        serial="DEV-1",
+        run_id=503,
+        steps=[
+            {"action": "click", "name": "重试步骤", "retry_count": 1, "params": {"x": 1, "y": 1}},
+            {"action": "wait", "name": "末步被取消", "params": {"ms": 100}},
+        ],
+        sink=sink_retry,
+        cancel_check=_cancel_on_second,
+        custom_step_executor=_flaky_or_cancel,
+    )
+    assert attempts["n"] == 2
+    assert res_retry.status == "cancelled"
+    assert [s.status for s in sink_retry.steps] == ["passed", "skipped"]

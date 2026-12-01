@@ -2532,7 +2532,7 @@ export const apiSchemaAssetApi = {
 }
 
 export const runApi = {
-  list: (params?: { case_id?: number; project_id?: number; page?: number; page_size?: number }) =>
+  list: (params?: { case_id?: number; project_id?: number; case_type?: CaseType; page?: number; page_size?: number }) =>
     http.get<unknown, { items: RunDetailItem[]; total: number; page: number; page_size: number }>('/runs', { params }),
   get: (id: number) => http.get<unknown, RunDetailItem>(`/runs/${id}`),
   stop: (id: number) => http.post<unknown, RunDetailItem>(`/runs/${id}/stop`),

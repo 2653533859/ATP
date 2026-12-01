@@ -23,11 +23,12 @@
           <button
             type="button"
             class="worker-status-pill"
-            :class="{ active: localMode || workers.length, offline: !localMode && !workers.length }"
+            :class="{ active: hasLocalEngine || workers.length, offline: !hasLocalEngine && !workers.length }"
             @click="nodeModalOpen = true"
           >
-            <span class="live-dot" :class="{ muted: !localMode && !workers.length }" />
-            <span v-if="localMode">{{ t('app_workbench.local_execution') }}</span>
+            <span class="live-dot" :class="{ muted: !hasLocalEngine && !workers.length }" />
+            <span v-if="isDesktopClient">桌面端内置 ADB 就绪（{{ localDeviceCount }} 台本机设备）</span>
+            <span v-else-if="localMode">{{ t('app_workbench.local_execution') }}</span>
             <span v-else>{{ workers.length ? t('app_workbench.worker_online', { count: workers.length }) : t('app_workbench.worker_offline') }}</span>
             <span class="pill-action-hint">接入与模式 ↗</span>
           </button>
@@ -326,9 +327,11 @@
                 </div>
 
                 <div class="launch-actions">
-                  <a-button type="primary" :disabled="!canRunAndroidCase" :loading="runLoading" @click="runAndroidCase">
-                    <PlayCircleOutlined /> {{ t('app_workbench.run_case') }}
-                  </a-button>
+                  <a-tooltip :title="runAndroidCaseDisabledReason">
+                    <a-button type="primary" :disabled="!canRunAndroidCase" :loading="runLoading" @click="runAndroidCase">
+                      <PlayCircleOutlined /> {{ t('app_workbench.run_case') }}
+                    </a-button>
+                  </a-tooltip>
                   <a-button
                     v-if="selectedAndroidCase"
                     :disabled="!canModify"
@@ -336,58 +339,6 @@
                   >
                     <EditOutlined /> {{ t('app_workbench.edit_case') }}
                   </a-button>
-                </div>
-              </div>
-            </div>
-
-            <!-- 下方双卡并列：最近执行记录 + APK 资源，充实页面下半部分 -->
-            <div class="sub-deck-grid">
-              <div class="sub-deck-card">
-                <div class="sub-deck-head">
-                  <span class="sub-deck-title"><HistoryOutlined /> {{ t('app_workbench.activity_title') }}</span>
-                  <a-button type="link" size="small" @click="openSpecialReports">{{ t('app_workbench.view_all_runs') }}</a-button>
-                </div>
-                <div v-if="recentActivities.length" class="activity-list">
-                  <button v-for="activity in recentActivities.slice(0, 5)" :key="activity.key" type="button" class="activity-row" @click="openActivity(activity)">
-                    <span class="activity-mark" :class="`activity-${activity.kind}`"><MobileOutlined v-if="activity.kind === 'case'" /><ThunderboltOutlined v-else /></span>
-                    <span class="activity-main">
-                      <strong>{{ activity.name }}</strong>
-                      <small>{{ activity.device || t('app_workbench.device_unassigned') }} · {{ formatTime(activity.created_at) }}</small>
-                    </span>
-                    <span class="activity-status" :class="`activity-status-${activity.status}`">{{ runStatusLabel(activity.status) }}</span>
-                  </button>
-                </div>
-                <div v-else class="empty-inline-box">
-                  <HistoryOutlined class="empty-inline-icon" />
-                  <span class="empty-inline-hint">暂无运行记录，执行用例或专项任务后将在此展示</span>
-                </div>
-              </div>
-
-              <div class="sub-deck-card">
-                <div class="sub-deck-head">
-                  <span class="sub-deck-title"><AndroidOutlined /> {{ t('app_workbench.asset_title') }}</span>
-                  <a-button type="link" size="small" @click="openApks">{{ t('app_workbench.manage_apks') }}</a-button>
-                </div>
-                <div v-if="apks.length" class="apk-list">
-                  <div v-for="apk in apks.slice(0, 4)" :key="apk.id" class="apk-row">
-                    <span class="apk-mark"><AndroidOutlined /></span>
-                    <span class="apk-main">
-                      <strong>{{ apk.package_name || apk.filename }}</strong>
-                      <small>{{ apk.version_name ? `v${apk.version_name}` : t('app_workbench.version_unknown') }} · {{ formatSize(apk.file_size) }}</small>
-                    </span>
-                    <span class="apk-code">#{{ apk.id }}</span>
-                  </div>
-                </div>
-                <div v-else class="empty-inline-box">
-                  <AndroidOutlined class="empty-inline-icon" />
-                  <div class="empty-inline-text">
-                    <span class="empty-inline-hint">当前项目暂无 APK 资产</span>
-                    <a-button type="link" size="small" class="empty-inline-link" @click="openApks">+ 上传应用安装包</a-button>
-                  </div>
-                </div>
-                <div v-if="deviceFamilies.length" class="compatibility-strip">
-                  <div class="strip-label"><AppstoreOutlined /> {{ t('app_workbench.compatibility_title') }}</div>
-                  <span v-for="family in deviceFamilies" :key="family" class="compatibility-chip">{{ family }}</span>
                 </div>
               </div>
             </div>
@@ -450,62 +401,64 @@
                   </div>
                 </div>
                 <div class="launch-actions">
-                  <a-button type="primary" :disabled="!canRunSpecialTask" :loading="runLoading" @click="runSpecialTask">
-                    <PlayCircleOutlined /> {{ t('app_workbench.run_special') }}
-                  </a-button>
+                  <a-tooltip :title="runSpecialTaskDisabledReason">
+                    <a-button type="primary" :disabled="!canRunSpecialTask" :loading="runLoading" @click="runSpecialTask">
+                      <PlayCircleOutlined /> {{ t('app_workbench.run_special') }}
+                    </a-button>
+                  </a-tooltip>
                 </div>
               </div>
             </div>
+          </div>
 
-            <!-- 专项任务下方同样并列执行动态与 APK 资源 -->
-            <div class="sub-deck-grid">
-              <div class="sub-deck-card">
-                <div class="sub-deck-head">
-                  <span class="sub-deck-title"><HistoryOutlined /> {{ t('app_workbench.activity_title') }}</span>
-                  <a-button type="link" size="small" @click="openSpecialReports">{{ t('app_workbench.view_all_runs') }}</a-button>
-                </div>
-                <div v-if="recentActivities.length" class="activity-list">
-                  <button v-for="activity in recentActivities.slice(0, 5)" :key="activity.key" type="button" class="activity-row" @click="openActivity(activity)">
-                    <span class="activity-mark" :class="`activity-${activity.kind}`"><MobileOutlined v-if="activity.kind === 'case'" /><ThunderboltOutlined v-else /></span>
-                    <span class="activity-main">
-                      <strong>{{ activity.name }}</strong>
-                      <small>{{ activity.device || t('app_workbench.device_unassigned') }} · {{ formatTime(activity.created_at) }}</small>
-                    </span>
-                    <span class="activity-status" :class="`activity-status-${activity.status}`">{{ runStatusLabel(activity.status) }}</span>
-                  </button>
-                </div>
-                <div v-else class="empty-inline-box">
-                  <HistoryOutlined class="empty-inline-icon" />
-                  <span class="empty-inline-hint">暂无运行记录，执行用例或专项任务后将在此展示</span>
+          <!-- 共享下方双卡并列：最近执行记录 + APK 资源 -->
+          <div v-if="activeTab === 'case' || activeTab === 'special'" class="sub-deck-grid">
+            <div class="sub-deck-card">
+              <div class="sub-deck-head">
+                <span class="sub-deck-title"><HistoryOutlined /> {{ t('app_workbench.activity_title') }}</span>
+                <a-button type="link" size="small" @click="openSpecialReports">{{ t('app_workbench.view_all_runs') }}</a-button>
+              </div>
+              <div v-if="recentActivities.length" class="activity-list">
+                <button v-for="activity in recentActivities.slice(0, 5)" :key="activity.key" type="button" class="activity-row" @click="openActivity(activity)">
+                  <span class="activity-mark" :class="`activity-${activity.kind}`"><MobileOutlined v-if="activity.kind === 'case'" /><ThunderboltOutlined v-else /></span>
+                  <span class="activity-main">
+                    <strong>{{ activity.name }}</strong>
+                    <small>{{ activity.device || t('app_workbench.device_unassigned') }} · {{ formatTime(activity.created_at) }}</small>
+                  </span>
+                  <span class="activity-status" :class="`activity-status-${activity.status}`">{{ runStatusLabel(activity.status) }}</span>
+                </button>
+              </div>
+              <div v-else class="empty-inline-box">
+                <HistoryOutlined class="empty-inline-icon" />
+                <span class="empty-inline-hint">暂无运行记录，执行用例或专项任务后将在此展示</span>
+              </div>
+            </div>
+
+            <div class="sub-deck-card">
+              <div class="sub-deck-head">
+                <span class="sub-deck-title"><AndroidOutlined /> {{ t('app_workbench.asset_title') }}</span>
+                <a-button type="link" size="small" @click="openApks">{{ t('app_workbench.manage_apks') }}</a-button>
+              </div>
+              <div v-if="apks.length" class="apk-list">
+                <div v-for="apk in apks.slice(0, 4)" :key="apk.id" class="apk-row">
+                  <span class="apk-mark"><AndroidOutlined /></span>
+                  <span class="apk-main">
+                    <strong>{{ apk.package_name || apk.filename }}</strong>
+                    <small>{{ apk.version_name ? `v${apk.version_name}` : t('app_workbench.version_unknown') }} · {{ formatSize(apk.file_size) }}</small>
+                  </span>
+                  <span class="apk-code">#{{ apk.id }}</span>
                 </div>
               </div>
-
-              <div class="sub-deck-card">
-                <div class="sub-deck-head">
-                  <span class="sub-deck-title"><AndroidOutlined /> {{ t('app_workbench.asset_title') }}</span>
-                  <a-button type="link" size="small" @click="openApks">{{ t('app_workbench.manage_apks') }}</a-button>
+              <div v-else class="empty-inline-box">
+                <AndroidOutlined class="empty-inline-icon" />
+                <div class="empty-inline-text">
+                  <span class="empty-inline-hint">当前项目暂无 APK 资产</span>
+                  <a-button type="link" size="small" class="empty-inline-link" @click="openApks">+ 上传应用安装包</a-button>
                 </div>
-                <div v-if="apks.length" class="apk-list">
-                  <div v-for="apk in apks.slice(0, 4)" :key="apk.id" class="apk-row">
-                    <span class="apk-mark"><AndroidOutlined /></span>
-                    <span class="apk-main">
-                      <strong>{{ apk.package_name || apk.filename }}</strong>
-                      <small>{{ apk.version_name ? `v${apk.version_name}` : t('app_workbench.version_unknown') }} · {{ formatSize(apk.file_size) }}</small>
-                    </span>
-                    <span class="apk-code">#{{ apk.id }}</span>
-                  </div>
-                </div>
-                <div v-else class="empty-inline-box">
-                  <AndroidOutlined class="empty-inline-icon" />
-                  <div class="empty-inline-text">
-                    <span class="empty-inline-hint">当前项目暂无 APK 资产</span>
-                    <a-button type="link" size="small" class="empty-inline-link" @click="openApks">+ 上传应用安装包</a-button>
-                  </div>
-                </div>
-                <div v-if="deviceFamilies.length" class="compatibility-strip">
-                  <div class="strip-label"><AppstoreOutlined /> {{ t('app_workbench.compatibility_title') }}</div>
-                  <span v-for="family in deviceFamilies" :key="family" class="compatibility-chip">{{ family }}</span>
-                </div>
+              </div>
+              <div v-if="deviceFamilies.length" class="compatibility-strip">
+                <div class="strip-label"><AppstoreOutlined /> {{ t('app_workbench.compatibility_title') }}</div>
+                <span v-for="family in deviceFamilies" :key="family" class="compatibility-chip">{{ family }}</span>
               </div>
             </div>
           </div>
@@ -543,6 +496,8 @@
       :initial-steps="usingRecordedDraft ? recordedDraftSteps : null"
       :initial-device-serial="usingRecordedDraft ? recordedDeviceSerial : null"
       :recording-record-id="usingRecordedDraft ? activeRecordingRecordId : null"
+      :external-lease-token="lease?.lease_token ?? null"
+      :external-lease-device-id="lease?.device_id ?? null"
       @close="closeCaseDrawer"
       @saved="handleCaseSaved"
     />
@@ -568,8 +523,32 @@
     >
       <div class="node-modal-content">
         <a-tabs v-model:activeKey="nodeModalTab">
+          <!-- Tab 0: 桌面端内置引擎（仅 Electron 客户端显示） -->
+          <a-tab-pane v-if="isDesktopClient" key="desktop" tab="桌面端内置引擎">
+            <div class="mode-summary-banner">
+              <div class="mode-icon-wrap">
+                <DesktopOutlined class="mode-icon" />
+              </div>
+              <div class="mode-info">
+                <strong>桌面客户端本地直连模式</strong>
+                <p>当前客户端已内置 ADB 与本地执行网关，插入本机 USB 真机即可直接投屏、录制并执行用例，无需额外启动命令行 Worker。</p>
+              </div>
+              <a-tag :color="localDeviceCount > 0 ? 'green' : 'blue'">
+                {{ localDeviceCount > 0 ? `${localDeviceCount} 台本机设备在线` : '内置 ADB 就绪' }}
+              </a-tag>
+            </div>
+            <div class="quick-action-row">
+              <a-button type="primary" :loading="clientSyncing" @click="syncDesktopDevices">
+                <ReloadOutlined /> 立即同步本机设备
+              </a-button>
+              <a-button @click="refreshWorkers">
+                <ReloadOutlined /> 刷新远程节点
+              </a-button>
+            </div>
+          </a-tab-pane>
+
           <!-- Tab 1: Windows 本地 Worker 快速接入 -->
-          <a-tab-pane v-if="!localMode" key="worker" tab="Windows Worker 本地接入">
+          <a-tab-pane v-if="!localMode && !isDesktopClient" key="worker" tab="Windows Worker 本地接入">
             <div class="mode-summary-banner">
               <div class="mode-icon-wrap">
                 <DesktopOutlined class="mode-icon" />
@@ -753,6 +732,7 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import { extractApiError } from '@/utils/apiError'
 import { getRuntimeMode } from '@/runtimeMode'
+import { useClientApp } from '@/composables/useClientApp'
 import DeviceMirrorModal from '@/views/device/components/DeviceMirrorModal.vue'
 import AndroidCaseDrawer from '@/views/case/AndroidCaseDrawer.vue'
 import AndroidAgentPanel from '@/views/workbench/AndroidAgentPanel.vue'
@@ -761,6 +741,14 @@ import type { AndroidRecordedStepDraft } from '@/utils/androidRecording'
 
 type LaunchMode = 'case' | 'special'
 const localMode = getRuntimeMode()?.mode === 'local'
+const {
+  isClientMode: isDesktopClient,
+  localDeviceCount,
+  clientSyncing,
+  syncLocalDevicesNow,
+  refreshClientInfo,
+} = useClientApp()
+const hasLocalEngine = computed(() => localMode || isDesktopClient.value)
 
 const recordingRecords = ref<RecordingRecordItem[]>([])
 const historyDrawerOpen = ref(false)
@@ -866,7 +854,7 @@ const deletingDeviceId = ref<number | null>(null)
 const purgingOffline = ref(false)
 
 const nodeModalOpen = ref(false)
-const nodeModalTab = ref<'worker' | 'direct'>(localMode ? 'direct' : 'worker')
+const nodeModalTab = ref<'desktop' | 'worker' | 'direct'>(isDesktopClient.value ? 'desktop' : (localMode ? 'direct' : 'worker'))
 const workerScriptPlatform = ref<'windows' | 'unix'>(
   typeof navigator !== 'undefined' && /mac|linux/i.test(`${navigator.platform || ''} ${navigator.userAgent || ''}`) && !/windows/i.test(navigator.userAgent || '')
     ? 'unix'
@@ -1005,6 +993,15 @@ async function refreshWorkers() {
   }
 }
 
+async function syncDesktopDevices() {
+  try {
+    await syncLocalDevicesNow()
+    await scanDevices()
+  } catch (err: unknown) {
+    message.error(errorMessage(err, t('app_workbench.scan_failed')))
+  }
+}
+
 async function quickConnectWifiDevice() {
   if (!canManageDevices.value) return
   if (!wifiHostInput.value.trim()) {
@@ -1060,6 +1057,23 @@ const apkOptions = computed<SelectOption<number>[]>(() => [
 ])
 const canRunAndroidCase = computed(() => Boolean(canModify.value && selectedDevice.value?.status === 'online' && selectedAndroidCase.value?.is_ready_for_execution && !lease.value && !runLoading.value))
 const canRunSpecialTask = computed(() => Boolean(canModify.value && selectedSpecialTask.value && !lease.value && !runLoading.value))
+const runAndroidCaseDisabledReason = computed(() => {
+  if (canRunAndroidCase.value || runLoading.value) return ''
+  if (!canModify.value) return '当前项目为只读权限，无法触发执行'
+  if (lease.value) return '当前已占用设备，请先释放占用再执行'
+  if (!selectedDevice.value) return '请先在左侧设备列表选择一台在线设备'
+  if (selectedDevice.value.status !== 'online') return '当前选中设备处于离线状态，无法执行'
+  if (!selectedAndroidCase.value) return '请先选择要执行的 Android 用例'
+  if (!selectedAndroidCase.value.is_ready_for_execution) return '当前用例尚未配置可执行步骤或脚本'
+  return ''
+})
+const runSpecialTaskDisabledReason = computed(() => {
+  if (canRunSpecialTask.value || runLoading.value) return ''
+  if (!canModify.value) return '当前项目为只读权限，无法触发执行'
+  if (lease.value) return '当前已占用设备，请先释放占用再执行'
+  if (!selectedSpecialTask.value) return '请先选择专项任务'
+  return ''
+})
 const deviceFamilies = compatibilityFamilies
 
 const recentActivities = computed<ActivityItem[]>(() => {
@@ -1073,15 +1087,20 @@ const recentActivities = computed<ActivityItem[]>(() => {
       device: run.device_serial,
       created_at: run.created_at,
     })),
-    ...androidRuns.value.map((run) => ({
-      key: `case-${run.id}`,
-      kind: 'case' as const,
-      id: run.id,
-      name: run.case_name || t('app_workbench.case_run', { id: run.id }),
-      status: run.status,
-      device: run.environment,
-      created_at: run.created_at,
-    })),
+    ...androidRuns.value.map((run) => {
+      const summaryDevice = typeof (run.result_summary as Record<string, unknown> | null | undefined)?.device_serial === 'string'
+        ? String((run.result_summary as Record<string, unknown>).device_serial)
+        : null
+      return {
+        key: `case-${run.id}`,
+        kind: 'case' as const,
+        id: run.id,
+        name: run.case_name || t('app_workbench.case_run', { id: run.id }),
+        status: run.status,
+        device: summaryDevice || run.environment,
+        created_at: run.created_at,
+      }
+    }),
   ]
   return items.sort((left, right) => right.created_at.localeCompare(left.created_at)).slice(0, 8)
 })
@@ -1305,7 +1324,12 @@ async function loadAndroidRuns(projectId: number, sequence: number) {
     return
   }
   try {
-    const result = await runApi.list({ page: 1, page_size: 100 })
+    const result = await runApi.list({
+      project_id: projectId,
+      case_type: 'android' as CaseType,
+      page: 1,
+      page_size: 20,
+    })
     if (isCurrentProjectData(sequence, projectId)) {
       androidRuns.value = result.items
         .filter((run) => caseIds.has(run.case_id))
@@ -1808,6 +1832,11 @@ function releaseLeaseOnPageHide() {
 }
 
 onMounted(() => {
+  void refreshClientInfo().then(() => {
+    if (isDesktopClient.value && nodeModalTab.value === 'worker') {
+      nodeModalTab.value = 'desktop'
+    }
+  })
   void loadProjects()
   devicePolling.start()
   if (typeof window !== 'undefined') {

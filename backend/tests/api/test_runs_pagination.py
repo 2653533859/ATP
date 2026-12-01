@@ -234,3 +234,26 @@ def test_project_filter_adds_case_scope_subquery():
     assert "modules.project_id =" not in plain_sql
     assert scoped_sql.count("JOIN modules") == 2
     assert "modules.project_id =" in scoped_sql
+
+
+def test_case_type_filter_adds_case_type_predicate():
+    from app.models.case import CaseType
+
+    load_all_models()
+    db_filtered = _FakeDB(items=[_make_run(1)])
+    asyncio.run(
+        runs_module.list_runs(
+            case_id=None,
+            project_id=7,
+            case_type=CaseType.android,
+            page=1,
+            page_size=20,
+            cursor=None,
+            limit=20,
+            db=db_filtered,
+            _=None,
+        )
+    )
+    sql = str(db_filtered.statements[0])
+    assert "test_cases.case_type =" in sql
+    assert "modules.project_id =" in sql

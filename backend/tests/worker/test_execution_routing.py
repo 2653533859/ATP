@@ -143,3 +143,22 @@ def test_ios_only_suite_uses_ios_queue():
     suite = types.SimpleNamespace(case_ids=[{"case_id": 1}, {"case_id": 2}])
     queue = asyncio.run(resolve_suite_execution_queue(_DB([CaseType.ios, CaseType.ios]), suite))
     assert queue == "ios"
+
+
+def test_client_owned_android_script_case_rejected_before_dispatch(monkeypatch):
+    import pytest
+    from app.services import execution_routing
+    from app.services.device_resolution import DeviceResolutionError
+
+    async def _fake_resolve_dispatch(_db, **_kwargs):
+        return "client:desktop-01", {"_target_client_id": "desktop-01", "device_id": 1, "device_serial": "DEV-1"}
+
+    monkeypatch.setattr(execution_routing, "resolve_android_device_dispatch", _fake_resolve_dispatch)
+    case = types.SimpleNamespace(
+        case_type=CaseType.android,
+        config={"script_path": "tests/test_app.py", "device_id": 1},
+    )
+
+    with pytest.raises(DeviceResolutionError) as exc:
+        asyncio.run(execution_routing.resolve_android_case_dispatch_target(object(), case))
+    assert exc.value.code == "client_android_unsupported"

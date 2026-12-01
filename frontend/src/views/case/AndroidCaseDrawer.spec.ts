@@ -14,6 +14,7 @@ const {
   deviceList,
   apkList,
   datasetList,
+  projectGetModules,
   recordingRecordCreate,
   recordingRecordUpdate,
   versionList,
@@ -29,6 +30,7 @@ const {
   deviceList: vi.fn(),
   apkList: vi.fn(),
   datasetList: vi.fn(),
+  projectGetModules: vi.fn(),
   recordingRecordCreate: vi.fn(),
   recordingRecordUpdate: vi.fn(),
   versionList: vi.fn(),
@@ -63,8 +65,9 @@ vi.mock('@/api', () => ({
     autofillIos,
     exportAutojs,
   },
-  deviceApi: { list: deviceList },
+  deviceApi: { list: deviceList, groups: vi.fn().mockResolvedValue([]), acquireLease: vi.fn(), releaseLease: vi.fn(), heartbeatLease: vi.fn() },
   datasetApi: { list: datasetList, listVersions: versionList },
+  projectApi: { getModules: projectGetModules },
   recordingRecordApi: { create: recordingRecordCreate, update: recordingRecordUpdate },
   scriptApi: { get: vi.fn(), upload: vi.fn(), saveContent: vi.fn() },
 }))
@@ -240,6 +243,7 @@ beforeEach(() => {
   deviceList.mockResolvedValue([])
   apkList.mockResolvedValue([])
   datasetList.mockResolvedValue([])
+  projectGetModules.mockResolvedValue([{ id: 7, name: '默认模块', children: [] }])
   versionList.mockResolvedValue([
     { version: 3, row_count: 3 },
     { version: 2, row_count: 2 },
@@ -651,6 +655,90 @@ describe('AndroidCaseDrawer low-code flow', () => {
     autofillIos.mockClear()
     await vm.handleCreateIosCaseFromAutofill()
     expect(autofillIos).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('reuses parent externalLeaseToken without re-acquiring or releasing and strips stale script_path in lowcode mode', async () => {
+    deviceList.mockResolvedValue([
+      { id: 10, serial: 'emulator-5554', brand: 'Google', model: 'Pixel 7', status: 'online' },
+    ])
+    caseGet.mockResolvedValueOnce({
+      id: 405,
+      name: '旧混合用例',
+      summary: '摘要',
+      description: '',
+      module_id: 7,
+      tags: [],
+      priority: 'P1',
+      case_level: 'core',
+      automation_status: 'auto',
+      preconditions: [],
+      postconditions: [],
+      steps: [{ step_no: 1, action: '点击', test_data: null, expected_result: '成功', is_key_step: true, remarks: null }],
+      config: {
+        device_id: 10,
+        device_serial: 'emulator-5554',
+        steps: [{ action: 'click', name: '点击', params: { text: 'OK' } }],
+        script_path: 'tests/stale.py',
+      },
+    })
+    const wrapper = mount(AndroidCaseDrawer, {
+      props: {
+        open: true,
+        moduleId: 7,
+        projectId: 11,
+        editCase: { id: 405 },
+        externalLeaseToken: 'parent-lease-xyz',
+        externalLeaseDeviceId: 10,
+      },
+      global: {
+        stubs: {
+          AButton: buttonStub,
+          ACheckbox: passthrough('ACheckbox'),
+          ADrawer: drawerStub,
+          AForm: formStub,
+          AFormItem: passthrough('AFormItem'),
+          AAlert: passthrough('AAlert'),
+          ABadge: passthrough('ABadge'),
+          ACol: passthrough('ACol'),
+          ADivider: passthrough('ADivider'),
+          AInput: passthrough('AInput'),
+          AInputNumber: passthrough('AInputNumber'),
+          AInputSearch: passthrough('AInputSearch'),
+          AList: passthrough('AList'),
+          AListItem: passthrough('AListItem'),
+          AListItemMeta: passthrough('AListItemMeta'),
+          AModal: passthrough('AModal'),
+          ARadioButton: passthrough('ARadioButton'),
+          ARadioGroup: passthrough('ARadioGroup'),
+          ARow: passthrough('ARow'),
+          ASelect: passthrough('ASelect'),
+          ASelectOption: passthrough('ASelectOption'),
+          ASpace: passthrough('ASpace'),
+          ASpin: passthrough('ASpin'),
+          ASwitch: passthrough('ASwitch'),
+          ATag: passthrough('ATag'),
+          ATextarea: passthrough('ATextarea'),
+          AUpload: passthrough('AUpload'),
+          CheckCircleOutlined: true,
+          CodeOutlined: true,
+          HistoryOutlined: true,
+          UploadOutlined: true,
+        },
+      },
+    })
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      editorLease: { lease_token?: string } | null
+      buildConfig: () => Record<string, unknown>
+      handleClose: () => Promise<void>
+    }
+    expect(vm.editorLease?.lease_token).toBe('parent-lease-xyz')
+    expect(vm.buildConfig().script_path).toBeUndefined()
+    await vm.handleClose()
     wrapper.unmount()
   })
 })

@@ -243,7 +243,7 @@ async def resolve_android_case_dispatch_target(
             return DEFAULT_EXECUTION_QUEUE, {}
         return None, {}
 
-    from app.services.device_resolution import extract_target_device_spec
+    from app.services.device_resolution import DeviceResolutionError, extract_target_device_spec
 
     target_id, target_serial = extract_target_device_spec(cfg, merged_extra)
     if (not settings.ANDROID_MULTI_NODE_ENABLED or settings.ATP_LOCAL_MODE) and target_id is None and not target_serial:
@@ -254,10 +254,21 @@ async def resolve_android_case_dispatch_target(
         device_serial=target_serial,
     )
     if queue.startswith("client:"):
+        incompat_reason = android_case_client_incompatibility_reason(case)
+        if incompat_reason:
+            raise DeviceResolutionError("client_android_unsupported", incompat_reason)
         return queue, meta
     if not settings.ANDROID_MULTI_NODE_ENABLED or settings.ATP_LOCAL_MODE:
         return None, {}
     return queue, meta
+
+
+def android_case_client_incompatibility_reason(case: Any) -> str | None:
+    """Return a Chinese reason string when an Android case cannot execute on desktop USB client."""
+    cfg = getattr(case, "config", None) or {}
+    if not isinstance(cfg, dict) or "steps" not in cfg:
+        return "Python 脚本模式 Android 用例暂不支持桌面端直连设备执行，请改用低代码步骤或服务端 Worker"
+    return None
 
 
 _LOCAL_WEB_UNSUPPORTED_ACTIONS = frozenset({"visual_assert", "upload", "download", "save_storage_state"})

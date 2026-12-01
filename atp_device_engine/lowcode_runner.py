@@ -75,13 +75,32 @@ def _device_screen_size(driver: AdbDriver, serial: str) -> tuple[int, int] | Non
     return int(w_s), int(h_s)
 
 
-def _find_ui_center(driver: AdbDriver, serial: str, params: dict[str, Any]) -> tuple[int, int] | None:
-    text = params.get("text")
-    resource_id = params.get("resourceId") or params.get("resource_id")
-    content_desc = params.get("contentDesc") or params.get("content_desc")
-    if not any((text, resource_id, content_desc)):
-        return None
+def _iter_matching_nodes(root: ET.Element, params: dict[str, Any]) -> list[ET.Element]:
+    """Return visible UI nodes matching all specified locator attributes (AND logic)."""
+    resource_id = str(params.get("resourceId") or params.get("resource_id") or "").strip()
+    text = str(params.get("text") or "").strip()
+    content_desc = str(params.get("contentDesc") or params.get("content_desc") or "").strip()
+    class_name = str(params.get("className") or params.get("class_name") or "").strip()
+    if not any((resource_id, text, content_desc, class_name)):
+        return []
 
+    matches: list[ET.Element] = []
+    for node in root.iter("node"):
+        if node.attrib.get("visible-to-user") == "false":
+            continue
+        if resource_id and node.attrib.get("resource-id", "").strip() != resource_id:
+            continue
+        if text and node.attrib.get("text", "").strip() != text:
+            continue
+        if content_desc and node.attrib.get("content-desc", "").strip() != content_desc:
+            continue
+        if class_name and node.attrib.get("class", "").strip() != class_name:
+            continue
+        matches.append(node)
+    return matches
+
+
+def _parse_hierarchy_root(driver: AdbDriver, serial: str) -> ET.Element | None:
     raw_xml, _diag = dump_ui_hierarchy_xml(driver, serial, timeout=10)
     if not raw_xml:
         return None
@@ -89,22 +108,16 @@ def _find_ui_center(driver: AdbDriver, serial: str, params: dict[str, Any]) -> t
     if not xml_text:
         return None
     try:
-        root = ET.fromstring(xml_text)
+        return ET.fromstring(xml_text)
     except ET.ParseError:
         return None
 
-    for node in root.iter("node"):
-        if node.attrib.get("visible-to-user") == "false":
-            continue
-        matched = False
-        if resource_id and node.attrib.get("resource-id", "").strip() == str(resource_id).strip():
-            matched = True
-        elif text and node.attrib.get("text", "").strip() == str(text).strip():
-            matched = True
-        elif content_desc and node.attrib.get("content-desc", "").strip() == str(content_desc).strip():
-            matched = True
-        if not matched:
-            continue
+
+def _find_ui_center(driver: AdbDriver, serial: str, params: dict[str, Any]) -> tuple[int, int] | None:
+    root = _parse_hierarchy_root(driver, serial)
+    if root is None:
+        return None
+    for node in _iter_matching_nodes(root, params):
         bounds = parse_bounds(node.attrib.get("bounds"))
         if bounds:
             left, top, right, bottom = bounds
@@ -192,6 +205,20 @@ def _execute_adb_step(
                 return {"success": False, "error": "滑动坐标必须为数值"}
             if not all(math.isfinite(val) for val in floats):
                 return {"success": False, "error": "滑动坐标不能为 NaN/Inf"}
+            src_w = params.get("screenWidth", params.get("screen_width"))
+            src_h = params.get("screenHeight", params.get("screen_height"))
+            try:
+                src_w_val = float(src_w) if src_w is not None and not isinstance(src_w, bool) else 0.0
+                src_h_val = float(src_h) if src_h is not None and not isinstance(src_h, bool) else 0.0
+            except (TypeError, ValueError):
+                src_w_val = 0.0
+                src_h_val = 0.0
+            if src_w_val > 0 and src_h_val > 0:
+                target_size = _device_screen_size(driver, serial)
+                if target_size and target_size[0] > 0 and target_size[1] > 0:
+                    sx = target_size[0] / src_w_val
+                    sy = target_size[1] / src_h_val
+                    floats = [floats[0] * sx, floats[1] * sy, floats[2] * sx, floats[3] * sy]
             swipe_coords = (
                 int(round(floats[0])),
                 int(round(floats[1])),
@@ -210,12 +237,21 @@ def _execute_adb_step(
             "text": params.get("targetText") or params.get("target_text"),
             "resourceId": params.get("resourceId") or params.get("resource_id"),
             "contentDesc": params.get("contentDesc") or params.get("content_desc"),
+            "className": params.get("className") or params.get("class_name"),
         }
         if any(target_params.values()):
             click_res = _execute_adb_step(driver, serial, "click", target_params, cancel_check=cancel_check)
             if not click_res.get("success"):
                 return click_res
             time.sleep(0.2)
+        if params.get("clear"):
+            driver.run("-s", serial, "shell", "input", "keyevent", "123", timeout=5)
+            # 选中全部后删除，若设备不支持 keycombination 则退回长按退格
+            if driver.run("-s", serial, "shell", "input", "keycombination", "113", "29", timeout=5) is None:
+                driver.run("-s", serial, "shell", "input", "keyevent", "--longpress", "67", timeout=5)
+            else:
+                driver.run("-s", serial, "shell", "input", "keyevent", "67", timeout=5)
+            time.sleep(0.1)
         escaped = sanitize_adb_input_text(raw_text)
         ok = driver.run("-s", serial, "shell", "input", "text", escaped, timeout=10) is not None
         return {"success": ok, "error": None if ok else "ADB 输入文本失败"}
@@ -306,19 +342,68 @@ def _execute_adb_step(
         expected = str(params.get("text", "") or "")
         if not expected.strip():
             return {"success": False, "error": "文本断言缺少预期文本"}
-        raw_xml, _diag = dump_ui_hierarchy_xml(driver, serial, timeout=10)
-        if raw_xml and expected in raw_xml:
-            return {"success": True}
+        root = _parse_hierarchy_root(driver, serial)
+        if root is None:
+            return {"success": False, "error": "无法解析当前界面层级 XML"}
+        for node in root.iter("node"):
+            if node.attrib.get("visible-to-user") == "false":
+                continue
+            if expected in (node.attrib.get("text") or "") or expected in (node.attrib.get("content-desc") or ""):
+                return {"success": True}
         return {"success": False, "error": f"页面中未找到文本: {expected}"}
 
     if action == "assert_element":
-        rid = str(params.get("resourceId") or params.get("resource_id") or "").strip()
-        if not rid:
-            return {"success": False, "error": "元素断言缺少 resourceId"}
-        raw_xml, _diag = dump_ui_hierarchy_xml(driver, serial, timeout=10)
-        if raw_xml and rid in raw_xml:
-            return {"success": True}
-        return {"success": False, "error": f"未找到元素: {rid}"}
+        has_locator = any(
+            str(params.get(k) or "").strip()
+            for k in ("resourceId", "resource_id", "text", "contentDesc", "content_desc", "className", "class_name")
+        )
+        if not has_locator:
+            return {"success": False, "error": "元素断言缺少定位条件"}
+        root = _parse_hierarchy_root(driver, serial)
+        if root is None:
+            return {"success": False, "error": "无法解析当前界面层级 XML"}
+        matches = _iter_matching_nodes(root, params)
+        expect = str(params.get("expect") or "present").strip().lower()
+        if expect == "absent":
+            if len(matches) == 0:
+                return {"success": True, "data": {"matched_count": 0}}
+            return {"success": False, "error": f"期望元素不存在，但实际匹配到 {len(matches)} 个"}
+        raw_count = params.get("count")
+        if raw_count is not None and not isinstance(raw_count, bool):
+            expected_count = _bounded_int(raw_count, -1, minimum=0, maximum=10000)
+            if len(matches) == expected_count:
+                return {"success": True, "data": {"matched_count": len(matches)}}
+            return {"success": False, "error": f"元素匹配数量不符合预期: 期望 {expected_count}，实际 {len(matches)}"}
+        if len(matches) > 0:
+            return {"success": True, "data": {"matched_count": len(matches)}}
+        return {"success": False, "error": "未找到满足定位条件的元素"}
+
+    if action == "wait_until":
+        has_locator = any(
+            str(params.get(k) or "").strip()
+            for k in ("resourceId", "resource_id", "text", "contentDesc", "content_desc", "className", "class_name")
+        )
+        if not has_locator:
+            return {"success": False, "error": "条件等待缺少定位条件"}
+        condition = str(params.get("condition") or "visible").strip().lower()
+        timeout_ms = _bounded_int(params.get("timeout_ms", 10000), 10000, minimum=100, maximum=60000)
+        interval_ms = _bounded_int(params.get("interval_ms", 500), 500, minimum=100, maximum=5000)
+        deadline = time.monotonic() + (timeout_ms / 1000.0)
+        while True:
+            if cancel_check and cancel_check():
+                raise AndroidRunCancelledError("用户取消条件等待")
+            root = _parse_hierarchy_root(driver, serial)
+            matches = _iter_matching_nodes(root, params) if root is not None else []
+            satisfied = (len(matches) == 0) if condition == "absent" else (len(matches) > 0)
+            if satisfied:
+                return {"success": True, "data": {"condition": condition, "matched_count": len(matches)}}
+            remaining_sec = deadline - time.monotonic()
+            if remaining_sec <= 0:
+                desc = "消失" if condition == "absent" else "出现"
+                return {"success": False, "error": f"等待目标元素{desc}超时（{timeout_ms}ms）"}
+            sleep_sec = min(interval_ms / 1000.0, remaining_sec)
+            slice_sec = min(sleep_sec, _WAIT_SLICE_MS / 1000.0)
+            time.sleep(max(0.01, slice_sec))
 
     if action == "wait":
         remaining = _bounded_int(params.get("ms", 1000), 1000, minimum=0, maximum=60000)
@@ -364,6 +449,7 @@ def execute_lowcode_case(
         step_name = str(step_def.get("name") or f"{action or 'step'}_{idx}")
         params = replace_vars_in_params(dict(step_def.get("params") or {}), context_vars)
         error_strategy = str(step_def.get("on_error") or step_def.get("error_strategy") or "abort").strip().lower()
+        retry_count = _bounded_int(step_def.get("retry_count", 0), 0, minimum=0, maximum=3)
         step_start = time.monotonic()
 
         step_status = "passed"
@@ -371,34 +457,52 @@ def execute_lowcode_case(
         response_data: dict[str, Any] | None = None
         should_abort = False
 
-        try:
-            if custom_step_executor is not None:
-                res = custom_step_executor(serial, action, params)
-            else:
-                res = _execute_adb_step(driver, serial, action, params, cancel_check=cancel_check)
-            if cancel_check and cancel_check():
-                raise AndroidRunCancelledError("用户取消执行")
-            if res.get("success"):
-                raw_data = res.get("data")
-                response_data = dict(raw_data) if isinstance(raw_data, dict) else None
-            else:
+        for attempt in range(retry_count + 1):
+            if attempt > 0 and cancel_check and cancel_check():
+                step_status = "cancelled"
+                error_msg = "用户取消执行，本步骤未完成"
+                cancelled_at = idx
+                should_abort = True
+                break
+            try:
+                if custom_step_executor is not None:
+                    res = custom_step_executor(serial, action, params)
+                else:
+                    res = _execute_adb_step(driver, serial, action, params, cancel_check=cancel_check)
+                if cancel_check and cancel_check():
+                    raise AndroidRunCancelledError("用户取消执行")
+                if res.get("success"):
+                    raw_data = res.get("data")
+                    response_data = dict(raw_data) if isinstance(raw_data, dict) else None
+                    step_status = "passed"
+                    error_msg = None
+                    should_abort = False
+                    break
                 error_msg = str(res.get("error") or "步骤执行失败")
+                if attempt < retry_count:
+                    time.sleep(0.3)
+                    continue
                 if error_strategy in {"ignore", "skip"}:
                     step_status = "skipped"
+                    should_abort = False
                 else:
                     step_status = "failed"
                     all_passed = False
                     should_abort = error_strategy != "continue"
-        except AndroidRunCancelledError:
-            step_status = "cancelled"
-            error_msg = "用户取消执行，本步骤未完成"
-            cancelled_at = idx
-            should_abort = True
-        except Exception as exc:
-            error_msg = str(exc)[:1000]
-            step_status = "error"
-            all_passed = False
-            should_abort = error_strategy != "continue"
+            except AndroidRunCancelledError:
+                step_status = "cancelled"
+                error_msg = "用户取消执行，本步骤未完成"
+                cancelled_at = idx
+                should_abort = True
+                break
+            except Exception as exc:
+                error_msg = str(exc)[:1000]
+                if attempt < retry_count:
+                    time.sleep(0.3)
+                    continue
+                step_status = "error"
+                all_passed = False
+                should_abort = error_strategy != "continue"
 
         executed_steps += 1
         screenshot_url: str | None = None
@@ -428,8 +532,7 @@ def execute_lowcode_case(
         if should_abort:
             break
 
-    next_unexecuted = (cancelled_at + 1) if cancelled_at is not None else executed_steps
-    if cancelled_at is not None and next_unexecuted <= len(steps) - 1:
+    if cancelled_at is not None:
         start_skip = cancelled_at if executed_steps <= cancelled_at else cancelled_at + 1
         for skip_idx in range(start_skip, len(steps)):
             sdef = steps[skip_idx]

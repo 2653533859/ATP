@@ -1034,4 +1034,70 @@ describe('DeviceMirrorModal', () => {
       globalThis.WebSocket = OriginalWebSocket
     }
   })
+
+  it('resolves uiTarget with physical coordinates BEFORE dispatching TOUCH_UP during scrcpy recording', async () => {
+    vi.useFakeTimers()
+    const OriginalWebSocket = globalThis.WebSocket
+    const eventOrder: string[] = []
+    class OrderWs {
+      static OPEN = 1
+      readyState = 1
+      binaryType = 'arraybuffer'
+      onopen: (() => void) | null = null
+      onclose: (() => void) | null = null
+      onerror: (() => void) | null = null
+      onmessage: ((e: { data: unknown }) => void) | null = null
+      constructor() {
+        setTimeout(() => this.onopen?.(), 0)
+      }
+      send(data: string) {
+        if (data.includes('"action":1')) {
+          eventOrder.push('ws_touch_up')
+        }
+      }
+      close() {}
+    }
+    globalThis.WebSocket = OrderWs as unknown as typeof WebSocket
+    uiTargetMock.mockImplementationOnce(async () => {
+      eventOrder.push('ui_target')
+      return { target: { text: '去结算' } }
+    })
+
+    try {
+      const wrapper = mountModal({
+        open: true,
+        device: { id: 1, serial: 'DEV-SCALED', resolution: '1080x2400', status: 'online' },
+        recordable: true,
+        leaseToken: 'lease-order',
+      })
+      await vi.advanceTimersByTimeAsync(80)
+      await flushPromises()
+
+      const vm = wrapper.vm as unknown as {
+        isScrcpyLive: boolean
+        startRecording: () => void
+        recordedSteps: Array<{ action: string; params: Record<string, unknown> }>
+        onCanvasMouseDown: (e: MouseEvent) => void
+        onWindowMouseUp: (e: MouseEvent) => Promise<void>
+      }
+      const canvasEl = wrapper.find('canvas').element as HTMLCanvasElement
+      canvasEl.width = 540
+      canvasEl.height = 1200
+      canvasEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 540, height: 1200 } as DOMRect)
+      vm.isScrcpyLive = true
+      vm.startRecording()
+      vm.onCanvasMouseDown(new MouseEvent('mousedown', { clientX: 270, clientY: 600 }))
+      await vm.onWindowMouseUp(new MouseEvent('mouseup', { clientX: 270, clientY: 600 }))
+      await flushPromises()
+
+      expect(eventOrder).toEqual(['ui_target', 'ws_touch_up'])
+      expect(uiTargetMock).toHaveBeenCalledWith(1, { x: 540, y: 1200 })
+      expect(vm.recordedSteps[0].params.x).toBe(540)
+      expect(vm.recordedSteps[0].params.y).toBe(1200)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+      globalThis.WebSocket = OriginalWebSocket
+    }
+  })
 })

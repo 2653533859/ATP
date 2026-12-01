@@ -403,10 +403,6 @@
 
           <!-- assert_element -->
           <template v-else-if="step.action === 'assert_element'">
-            <a-form-item v-if="!strictReplay" :label="t('case.android_editor.resource_id')" :label-col="{ span: 3 }">
-              <a-input v-model:value="step.params.resourceId" placeholder="com.app:id/element" @input="emitUpdate" />
-            </a-form-item>
-            <template v-else>
             <a-row :gutter="12">
               <a-col :span="8">
                 <a-form-item :label="t('case.android_editor.resource_id')" :label-col="{ span: 8 }">
@@ -439,8 +435,7 @@
                 </a-form-item>
               </a-col>
             </a-row>
-            <div class="strict-hint">{{ t('case.android_editor.strict_locator_hint') }}</div>
-            </template>
+            <div v-if="strictReplay" class="strict-hint">{{ t('case.android_editor.strict_locator_hint') }}</div>
           </template>
 
           <!-- wait_until -->
@@ -954,17 +949,28 @@ function onActionChange(step: StepDef) {
   emitUpdate()
 }
 
-function appendStep(action: string, params: StepParams) {
+function appendStep(action: string, params: StepParams): number {
+  const newKey = keyCounter++
   steps.value = [
     ...steps.value,
     {
       action,
       name: t('case.step_editor.step_title', { index: steps.value.length + 1 }),
       params,
-      _key: keyCounter++,
+      _key: newKey,
     },
   ]
   emitUpdate()
+  return newKey
+}
+
+function rollbackStepByKey(stepKey: number) {
+  const next = steps.value.filter((item) => item._key !== stepKey)
+  if (next.length !== steps.value.length) {
+    steps.value = next
+    clearStepEphemeralState(stepKey)
+    emitUpdate()
+  }
 }
 
 function revokeScreenshotUrl() {
@@ -1179,12 +1185,16 @@ async function confirmQuickCoordClick() {
   if (!prompt || !props.deviceId) return
   quickImagePrompt.value = null
   const pt = { x: prompt.x, y: prompt.y }
-  appendStep('click', locatorParams(pt, null))
-  emit('visual-recorded')
-  await performLiveAction(
+  const stepKey = appendStep('click', locatorParams(pt, null))
+  const ok = await performLiveAction(
     () => deviceApi.tap(props.deviceId!, pt, props.leaseToken),
     t('case.android_editor.visual_click_added', pt),
   )
+  if (ok) {
+    emit('visual-recorded')
+  } else {
+    rollbackStepByKey(stepKey)
+  }
 }
 
 async function confirmInlineImageCrop() {
@@ -1473,7 +1483,13 @@ async function onScreenPointerUp(event: PointerEvent) {
   }
 
   if (distance < 12) {
-    const resolution = await resolveUiTarget(start)
+    let resolution: UiTargetResolution & { fallback_bounds?: UiNodeBounds | null } = { target: null }
+    recordingAction.value = true
+    try {
+      resolution = await resolveUiTarget(start)
+    } finally {
+      recordingAction.value = false
+    }
     const target = resolution.target
     const hasSemantic = Boolean(target?.text?.trim() || target?.resourceId?.trim() || target?.contentDesc?.trim())
     if (!hasSemantic && props.projectId && screenCanvasRef.value) {
@@ -1500,15 +1516,19 @@ async function onScreenPointerUp(event: PointerEvent) {
       message.warning(t(`case.android_editor.visual_locator_${locatorWarning}`))
     }
     const params = locatorParams(start, target)
-    appendStep('click', params)
-    emit('visual-recorded')
+    const stepKey = appendStep('click', params)
     const label = locatorLabel(target)
-    await performLiveAction(
+    const ok = await performLiveAction(
       () => deviceApi.tap(props.deviceId!, { x: start.x, y: start.y }, props.leaseToken),
       label
         ? t('case.android_editor.visual_click_locator_added', { locator: label })
         : t('case.android_editor.visual_click_added', { x: start.x, y: start.y }),
     )
+    if (ok) {
+      emit('visual-recorded')
+    } else {
+      rollbackStepByKey(stepKey)
+    }
     return
   }
 
@@ -1517,9 +1537,8 @@ async function onScreenPointerUp(event: PointerEvent) {
     end,
     { width: screenImageRef.value?.naturalWidth ?? 0, height: screenImageRef.value?.naturalHeight ?? 0 },
   )
-  appendStep('swipe', swipeParams)
-  emit('visual-recorded')
-  await performLiveAction(
+  const swipeKey = appendStep('swipe', swipeParams)
+  const swipeOk = await performLiveAction(
     () => deviceApi.swipe(props.deviceId!, {
       x1: start.x,
       y1: start.y,
@@ -1529,17 +1548,24 @@ async function onScreenPointerUp(event: PointerEvent) {
     }, props.leaseToken),
     t('case.android_editor.visual_swipe_added'),
   )
+  if (swipeOk) {
+    emit('visual-recorded')
+  } else {
+    rollbackStepByKey(swipeKey)
+  }
 }
 
-async function performLiveAction(action: () => Promise<unknown>, successMessage: string) {
+async function performLiveAction(action: () => Promise<unknown>, successMessage: string): Promise<boolean> {
   recordingAction.value = true
   try {
     await action()
     message.success(successMessage)
     await new Promise((resolve) => setTimeout(resolve, 350))
     await refreshScreenshot()
+    return true
   } catch {
     message.error(t('case.android_editor.visual_action_failed'))
+    return false
   } finally {
     recordingAction.value = false
   }
@@ -1563,6 +1589,7 @@ watch(
       void refreshScreenshot()
     }
   },
+  { immediate: true },
 )
 
 function onScreenPointerCancel(event: PointerEvent) {

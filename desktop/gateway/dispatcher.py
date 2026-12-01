@@ -416,14 +416,33 @@ class DesktopDispatchWorker:
                     cancel_event=cancel_event,
                 )
             elif not device_serial:
-                summary = execute_lowcode_case(
-                    self.sync_service.driver,
-                    serial="",
-                    run_id=run_id,
-                    steps=[],
-                    sink=sink,
-                    cancel_check=cancel_event.is_set,
+                summary = RunSummary(
+                    status="failed",
+                    duration_ms=0,
+                    error_message="缺少目标设备序列号，无法执行本地 Android 用例",
+                    summary={
+                        "device_serial": "",
+                        "executed_steps": 0,
+                        "total_steps": len(steps),
+                        "execution_mode": "desktop_usb_local",
+                    },
+                    idempotency_key=f"client-finish:{run_id}:failed",
                 )
+                sink.on_finish(run_id, summary)
+            elif not steps:
+                summary = RunSummary(
+                    status="failed",
+                    duration_ms=0,
+                    error_message="用例未包含可执行的低代码步骤",
+                    summary={
+                        "device_serial": device_serial,
+                        "executed_steps": 0,
+                        "total_steps": 0,
+                        "execution_mode": "desktop_usb_local",
+                    },
+                    idempotency_key=f"client-finish:{run_id}:failed",
+                )
+                sink.on_finish(run_id, summary)
             else:
                 summary = execute_lowcode_case(
                     self.sync_service.driver,

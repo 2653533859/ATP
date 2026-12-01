@@ -9,12 +9,23 @@
     <a-form :model="form" layout="vertical" ref="formRef">
       <a-divider orientation="left">{{ t('case.detail.basic_info') }}</a-divider>
       <a-row :gutter="16">
-        <a-col :span="16">
+        <a-col :span="10">
           <a-form-item :label="t('case.drawer.case_name')" name="name" :rules="[{ required: true, message: t('case.drawer.msg.name_required') }]">
             <a-input v-model:value="form.name" :placeholder="t('case.drawer.case_name')" />
           </a-form-item>
         </a-col>
-        <a-col :span="8">
+        <a-col :span="7">
+          <a-form-item :label="t('case.detail.module')">
+            <a-select
+              v-model:value="targetModuleId"
+              :options="moduleSelectOptions"
+              :loading="modulesLoading"
+              :placeholder="t('case.drawer.module_placeholder')"
+              allow-clear
+            />
+          </a-form-item>
+        </a-col>
+        <a-col :span="7">
           <a-form-item :label="t('case.detail.tags')">
             <a-select v-model:value="form.tags" mode="tags" :placeholder="t('case.drawer.tags_placeholder_simple')" :token-separators="[',']" />
           </a-form-item>
@@ -463,7 +474,7 @@ import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { CheckCircleOutlined, CodeOutlined, HistoryOutlined, UploadOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { apkApi, aiCaseGenerationApi, caseApi, deviceApi, type DeviceGroupItem, type DeviceItem, type DeviceLeaseItem, projectApi, recordingRecordApi, scriptApi, type CaseStepItem, type AndroidPrecheckResponse, type RecordingRecordItem } from '@/api'
+import { apkApi, aiCaseGenerationApi, caseApi, deviceApi, type DeviceGroupItem, type DeviceItem, type DeviceLeaseItem, type ModuleTreeItem, projectApi, recordingRecordApi, scriptApi, type CaseStepItem, type AndroidPrecheckResponse, type RecordingRecordItem } from '@/api'
 import CaseStepEditor from '@/components/case/CaseStepEditor.vue'
 import { buildAndroidStandardSteps } from '@/utils/androidStandardSteps'
 import type { AndroidRecordedStepDraft } from '@/utils/androidRecording'
@@ -503,6 +514,8 @@ const props = defineProps<{
   initialSteps?: AndroidRecordedStepDraft[] | null
   initialDeviceSerial?: string | null
   recordingRecordId?: number | null
+  externalLeaseToken?: string | null
+  externalLeaseDeviceId?: number | null
 }>()
 
 const emit = defineEmits<{ close: []; saved: [caseId?: number] }>()
@@ -548,6 +561,18 @@ const deviceGroups = ref<DeviceGroupItem[]>([])
 const devicesLoading = ref(false)
 const editorLease = ref<DeviceLeaseItem | null>(null)
 const editorLeaseLoading = ref(false)
+const ownsEditorLease = ref(false)
+const projectModules = ref<ModuleTreeItem[]>([])
+const modulesLoading = ref(false)
+const targetModuleId = ref<number | undefined>(undefined)
+const moduleSelectOptions = computed(() => {
+  const flatten = (nodes: ModuleTreeItem[], prefix = ''): Array<{ label: string; value: number }> =>
+    nodes.flatMap((node) => [
+      { label: prefix ? `${prefix}${node.name}` : node.name, value: node.id },
+      ...flatten(node.children ?? [], `${prefix}${node.name} / `),
+    ])
+  return flatten(projectModules.value)
+})
 let editorLeaseSeq = 0
 let editorLeaseHeartbeatTimer: ReturnType<typeof setInterval> | null = null
 const apks = ref<Array<{ id: number; filename: string; package_name?: string | null; version_name?: string; object_name?: string }>>([])
@@ -664,6 +689,7 @@ function resetDrawerState() {
   deviceMatrixEnabled.value = false
   cfg.record_video = false
   cfg.strict_replay = false
+  targetModuleId.value = props.moduleId ?? undefined
   lowcodeSteps.value = []
   managementSteps.value = []
   standardStepsDirty.value = false
@@ -702,6 +728,39 @@ async function loadDevices() {
     deviceGroups.value = []
   } finally {
     devicesLoading.value = false
+  }
+}
+
+async function loadProjectModules() {
+  if (!resolvedProjectId.value) {
+    projectModules.value = []
+    if (!targetModuleId.value && props.moduleId) {
+      targetModuleId.value = props.moduleId
+    }
+    return
+  }
+  modulesLoading.value = true
+  try {
+    const getModulesFn = projectApi?.getModules
+    if (typeof getModulesFn !== 'function') {
+      projectModules.value = []
+      if (!targetModuleId.value && props.moduleId) {
+        targetModuleId.value = props.moduleId
+      }
+      return
+    }
+    const tree = await getModulesFn(resolvedProjectId.value)
+    projectModules.value = Array.isArray(tree) ? tree : []
+    if (!targetModuleId.value) {
+      targetModuleId.value = props.moduleId ?? moduleSelectOptions.value[0]?.value
+    }
+  } catch {
+    projectModules.value = []
+    if (!targetModuleId.value && props.moduleId) {
+      targetModuleId.value = props.moduleId
+    }
+  } finally {
+    modulesLoading.value = false
   }
 }
 
@@ -758,10 +817,12 @@ async function handleSaveRequirements() {
 
 async function releaseEditorLease() {
   const current = editorLease.value
+  const shouldRelease = ownsEditorLease.value
   editorLease.value = null
   editorLeaseLoading.value = false
+  ownsEditorLease.value = false
   stopEditorLeaseHeartbeat()
-  if (!current?.lease_token) return
+  if (!shouldRelease || !current?.lease_token) return
   try {
     await deviceApi.releaseLease(current.device_id, current.lease_token)
   } catch {
@@ -783,12 +844,13 @@ function startEditorLeaseHeartbeat() {
 
 async function heartbeatEditorLease() {
   const current = editorLease.value
-  if (!current?.lease_token) return
+  if (!ownsEditorLease.value || !current?.lease_token) return
   try {
     const refreshed = await deviceApi.heartbeatLease(current.device_id, current.lease_token, 120)
     editorLease.value = { ...refreshed, lease_token: current.lease_token }
   } catch {
     stopEditorLeaseHeartbeat()
+    ownsEditorLease.value = false
     editorLease.value = null
     message.warning(t('case.android_editor.lease_expired'))
   }
@@ -798,6 +860,19 @@ async function syncEditorLease(deviceId: number | null) {
   const seq = ++editorLeaseSeq
   await releaseEditorLease()
   if (!props.open || !deviceId || seq !== editorLeaseSeq) return
+
+  if (props.externalLeaseToken && props.externalLeaseDeviceId === deviceId) {
+    ownsEditorLease.value = false
+    editorLease.value = {
+      device_id: deviceId,
+      owner_label: 'app-workbench',
+      acquired_at: '',
+      heartbeat_at: '',
+      expires_at: '',
+      lease_token: props.externalLeaseToken,
+    }
+    return
+  }
 
   editorLeaseLoading.value = true
   try {
@@ -809,10 +884,12 @@ async function syncEditorLease(deviceId: number | null) {
       if (lease.lease_token) await deviceApi.releaseLease(lease.device_id, lease.lease_token)
       return
     }
+    ownsEditorLease.value = true
     editorLease.value = lease
     startEditorLeaseHeartbeat()
   } catch (error) {
     if (seq === editorLeaseSeq) {
+      ownsEditorLease.value = false
       editorLease.value = null
       message.warning(String(error ?? t('case.android_editor.lease_failed')))
     }
@@ -940,6 +1017,7 @@ watch(
     resetDrawerState()
     void loadDevices()
     void loadApks()
+    void loadProjectModules()
 
     if (!props.editCase?.id) {
       if (props.recordingRecordId) {
@@ -964,6 +1042,7 @@ watch(
       form.summary = detail.summary ?? detail.name
       form.description = detail.description ?? ''
       form.tags = detail.tags ?? []
+      targetModuleId.value = detail.module_id ?? props.moduleId ?? undefined
       form.priority = detail.priority ?? 'P2'
       form.case_level = detail.case_level ?? 'regression'
       form.automation_status = detail.automation_status ?? 'auto'
@@ -1277,9 +1356,6 @@ function buildConfig() {
   if (editMode.value === 'lowcode') {
     config.steps = lowcodeSteps.value
     if (cfg.strict_replay) config.strict_replay = true
-    if (scriptPath.value) {
-      config.script_path = scriptPath.value
-    }
   } else if (scriptPath.value) {
     config.script_path = scriptPath.value
   }
@@ -1353,7 +1429,7 @@ async function handleSave() {
       preconditions: form.preconditions,
       postconditions: form.postconditions,
       steps: managementSteps.value,
-      module_id: (props.moduleId || (props.projectId ? (await projectApi.getModules(props.projectId).catch(() => []))[0]?.id : undefined)) ?? undefined,
+      module_id: (targetModuleId.value || props.moduleId || projectModules.value[0]?.id) ?? undefined,
       dataset_id: datasetBinding.value.datasetId,
       dataset_version: datasetBinding.value.datasetVersion,
       config: buildConfig(),

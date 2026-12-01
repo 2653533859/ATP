@@ -447,4 +447,44 @@ describe('AndroidStepEditor package suggestions', () => {
       URL.createObjectURL = originalCreateObjectUrl
     }
   })
+
+  it('auto-loads screenshot on mount and rolls back recorded tap step if device tap fails', async () => {
+    screenshot.mockResolvedValue(new Blob(['img'], { type: 'image/png' }))
+    uiTarget.mockResolvedValue({ target: { text: '登录' } })
+    tap.mockRejectedValueOnce(new Error('lease expired'))
+    const originalCreateObjectUrl = URL.createObjectURL
+    URL.createObjectURL = vi.fn(() => 'blob:auto-screen')
+    try {
+      const wrapper = mount(AndroidStepEditor, {
+        props: {
+          modelValue: [],
+          deviceId: 8,
+          projectId: 9,
+          leaseToken: 'lease-8',
+        },
+        global: { stubs: globalStubs },
+      })
+      await flushPromises()
+      expect(screenshot).toHaveBeenCalledWith(8)
+
+      const img = wrapper.find('.screen-canvas img').element as HTMLImageElement
+      Object.defineProperty(img, 'naturalWidth', { value: 1080 })
+      Object.defineProperty(img, 'naturalHeight', { value: 1920 })
+      img.getBoundingClientRect = () =>
+        ({ left: 0, top: 0, width: 540, height: 960, right: 540, bottom: 960 }) as DOMRect
+
+      const canvas = wrapper.find('.screen-canvas')
+      canvas.element.dispatchEvent(new MouseEvent('pointerdown', { clientX: 100, clientY: 200, bubbles: true }))
+      canvas.element.dispatchEvent(new MouseEvent('pointerup', { clientX: 100, clientY: 200, bubbles: true }))
+      await flushPromises()
+
+      const vm = wrapper.vm as unknown as { steps: Array<Record<string, unknown>> }
+      expect(tap).toHaveBeenCalledTimes(1)
+      expect(vm.steps).toEqual([])
+      expect(wrapper.emitted('visual-recorded')).toBeFalsy()
+      wrapper.unmount()
+    } finally {
+      URL.createObjectURL = originalCreateObjectUrl
+    }
+  })
 })
