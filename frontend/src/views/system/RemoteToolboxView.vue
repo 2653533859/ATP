@@ -107,14 +107,75 @@ import {
 import { message } from 'ant-design-vue'
 import {
   remoteToolboxApi,
+  type RemoteToolboxCheckItem,
   type RemoteToolboxCheckStatus,
   type RemoteToolboxOverview,
 } from '@/api'
+import { useClientApp } from '@/composables/useClientApp'
 
 const { t, locale } = useI18n()
 const router = useRouter()
+const { clientInfo, isClientMode, refreshClientInfo } = useClientApp()
 const loading = ref(false)
-const overview = ref<RemoteToolboxOverview | null>(null)
+const rawOverview = ref<RemoteToolboxOverview | null>(null)
+
+const overview = computed<RemoteToolboxOverview | null>(() => {
+  const base = rawOverview.value
+  if (!base) return null
+  if (!isClientMode.value || !clientInfo.value?.is_client) return base
+
+  const info = clientInfo.value
+  const localCaps = [
+    ...(info.adb_available ? ['adb'] : []),
+    'android',
+    ...(info.scrcpy_available ? ['scrcpy'] : []),
+    ...(info.web_playwright_available ? ['web_playwright'] : []),
+  ]
+  const localResourceId = info.client_id || 'desktop-local'
+  const localResource = {
+    id: localResourceId,
+    name: info.machine_name || localResourceId,
+    status: 'ok' as const,
+    summary: info.connected ? '桌面端本机在线' : '桌面端本机就绪',
+    metadata: {
+      capabilities: localCaps,
+    },
+  }
+
+  const nextChecks: RemoteToolboxCheckItem[] = base.checks.map((item) => {
+    if (item.key === 'android_worker') {
+      const hasLocal = item.resources.some((r) => r.id === localResourceId)
+      return {
+        ...item,
+        status: 'ok',
+        code: 'online',
+        resources: hasLocal ? item.resources : [...item.resources, localResource],
+      }
+    }
+    if (item.key === 'adb' && info.adb_available) {
+      const hasLocal = item.resources.some((r) => r.id === localResourceId)
+      return {
+        ...item,
+        status: 'ok',
+        code: 'adb_ready',
+        resources: hasLocal ? item.resources : [...item.resources, localResource],
+      }
+    }
+    return item
+  })
+
+  const nextStatus: RemoteToolboxOverview['status'] = nextChecks.some((c) => c.status === 'error')
+    ? 'error'
+    : nextChecks.some((c) => c.status === 'warning')
+      ? 'degraded'
+      : 'ok'
+
+  return {
+    ...base,
+    status: nextStatus,
+    checks: nextChecks,
+  }
+})
 
 const checkGroups = computed(() => [
   {
@@ -193,10 +254,14 @@ function metadataItems(metadata: Record<string, unknown>) {
 async function loadOverview() {
   loading.value = true
   try {
-    overview.value = await remoteToolboxApi.overview()
+    const [remoteRes] = await Promise.all([
+      remoteToolboxApi.overview(),
+      isClientMode.value ? refreshClientInfo() : Promise.resolve(null),
+    ])
+    rawOverview.value = remoteRes
   } catch {
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
-      overview.value = {
+      rawOverview.value = {
         status: 'ok',
         checked_at: new Date().toISOString(),
         checks: [

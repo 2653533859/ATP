@@ -122,4 +122,40 @@ describe('RemoteToolboxView', () => {
     vi.unstubAllGlobals()
     wrapper.unmount()
   })
+
+  it('upgrades android_worker and adb cards when desktop client gateway reports local ADB ready', async () => {
+    const { resetClientInfoState, setClientInfoState } = await import('@/composables/useClientApp')
+    setClientInfoState({
+      is_client: true,
+      mode: 'client',
+      client_id: 'desktop-win-99',
+      machine_name: 'QA-WIN-PC',
+      connected: true,
+      adb_available: true,
+      scrcpy_available: true,
+      web_playwright_available: true,
+    })
+    overview.mockResolvedValueOnce({
+      status: 'degraded',
+      checked_at: '2026-12-01T07:00:00Z',
+      checks: [
+        { key: 'postgres', category: 'infrastructure', status: 'ok', code: 'ok', latency_ms: 1.0, resources: [] },
+        { key: 'redis', category: 'infrastructure', status: 'ok', code: 'ok', latency_ms: 1.0, resources: [] },
+        { key: 'minio', category: 'infrastructure', status: 'ok', code: 'ok', latency_ms: 1.0, resources: [] },
+        { key: 'android_worker', category: 'execution', status: 'warning', code: 'no_worker', latency_ms: 5.0, resources: [] },
+        { key: 'adb', category: 'execution', status: 'warning', code: 'no_worker', latency_ms: 5.0, resources: [] },
+        { key: 'web_worker', category: 'execution', status: 'ok', code: 'online', latency_ms: 2.0, resources: [] },
+        { key: 'performance_node', category: 'execution', status: 'ok', code: 'online', latency_ms: 2.0, resources: [] },
+      ],
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('QA-WIN-PC')
+    expect(wrapper.text()).toContain('remote_toolbox.code.adb_ready')
+    expect(wrapper.text()).not.toContain('remote_toolbox.code.no_worker')
+    resetClientInfoState()
+    wrapper.unmount()
+  })
 })

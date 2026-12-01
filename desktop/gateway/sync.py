@@ -232,6 +232,8 @@ class DesktopDeviceSyncService:
 
     def _capabilities_list(self) -> list[str]:
         caps = ["android", "local_mirror"]
+        if getattr(self.driver, "adb_binary", None):
+            caps.append("adb")
         if resolve_scrcpy_server_jar(self.config.scrcpy_server_path) is not None:
             caps.append("scrcpy")
         if self.local_ios_devices or self._normalized_platform() == "darwin":

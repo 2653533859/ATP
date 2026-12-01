@@ -172,3 +172,47 @@ def test_overview_in_local_mode_avoids_remote_redis_and_minio_probes(monkeypatch
     assert checks["adb"].code == "adb_ready"
     assert checks["web_worker"].code == "local_mode"
     assert checks["performance_node"].code == "local_mode"
+
+
+def test_overview_recognizes_online_desktop_client_nodes_for_android_and_adb(monkeypatch):
+    async def ok_dep():
+        return health.DependencyCheck(status="ok", latency_ms=1.0, code="ok")
+
+    async def empty_workers():
+        return []
+
+    async def web():
+        return _check("web_worker")
+
+    async def perf(_db):
+        return _check("performance_node")
+
+    client_node = types.SimpleNamespace(
+        client_id="desktop-win-1",
+        platform="windows",
+        status="online",
+        capabilities=["android", "local_mirror", "adb", "scrcpy", "web_playwright"],
+        last_heartbeat_at=datetime.now(timezone.utc),
+    )
+
+    class _ClientDB:
+        async def execute(self, _statement):
+            return types.SimpleNamespace(scalars=lambda: types.SimpleNamespace(all=lambda: [client_node]))
+
+    monkeypatch.setattr(remote_toolbox.settings, "ATP_LOCAL_MODE", False)
+    monkeypatch.setattr(remote_toolbox, "_probe_postgres", ok_dep)
+    monkeypatch.setattr(remote_toolbox, "_probe_redis", ok_dep)
+    monkeypatch.setattr(remote_toolbox, "_probe_minio", ok_dep)
+    monkeypatch.setattr(remote_toolbox, "list_android_workers", empty_workers)
+    monkeypatch.setattr(remote_toolbox, "_load_web_check", web)
+    monkeypatch.setattr(remote_toolbox, "_load_performance_check", perf)
+
+    result = _run(remote_toolbox.get_remote_toolbox_overview(db=_ClientDB(), _engineer=types.SimpleNamespace()))
+    by_key = {item.key: item for item in result.checks}
+    assert result.status == "ok"
+    assert by_key["android_worker"].status == "ok"
+    assert by_key["android_worker"].code == "online"
+    assert by_key["android_worker"].resources[0].id == "desktop-win-1"
+    assert by_key["adb"].status == "ok"
+    assert by_key["adb"].code == "adb_ready"
+    assert by_key["adb"].resources[0].id == "desktop-win-1"

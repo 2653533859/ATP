@@ -16,6 +16,7 @@ from app.api.deps import require_engineer
 from app.api.v1.health import _probe_minio, _probe_postgres, _probe_redis
 from app.core.config import settings
 from app.core.database import get_db
+from app.models.desktop_client import ClientNode, ClientNodeStatus
 from app.models.performance_node import PerformanceNode
 from app.schemas.remote_toolbox import (
     RemoteToolboxCheck,
@@ -177,6 +178,88 @@ async def _load_android_checks() -> list[RemoteToolboxCheck]:
             ),
         ]
     return _android_checks(workers, started)
+
+
+async def _load_desktop_client_workers(db: AsyncSession) -> list[dict[str, Any]]:
+    """Return online ATP-Desktop client nodes formatted safely for execution diagnostics."""
+    if not callable(getattr(db, "execute", None)):
+        return []
+    try:
+        rows = (
+            (
+                await db.execute(
+                    select(ClientNode)
+                    .where(ClientNode.status == ClientNodeStatus.online.value)
+                    .order_by(ClientNode.last_heartbeat_at.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    except Exception:
+        return []
+    desktop_workers: list[dict[str, Any]] = []
+    for node in rows:
+        caps = [str(item).strip() for item in (node.capabilities or []) if isinstance(item, str) and item.strip()]
+        if "android" not in {c.lower() for c in caps}:
+            caps.insert(0, "android")
+        desktop_workers.append(
+            {
+                "worker_id": str(node.client_id),
+                "queues": [f"desktop:{node.platform or 'client'}"],
+                "capabilities": caps,
+            }
+        )
+    return desktop_workers
+
+
+def _merge_desktop_android_checks(
+    android_checks: list[RemoteToolboxCheck],
+    desktop_workers: list[dict[str, Any]],
+    started: float,
+) -> list[RemoteToolboxCheck]:
+    if not desktop_workers:
+        return android_checks
+    by_key = {item.key: item for item in android_checks}
+    worker_check = by_key.get("android_worker")
+    adb_check = by_key.get("adb")
+    desktop_resources = _android_checks(desktop_workers, started)[0].resources
+    existing_resources = list(worker_check.resources) if worker_check else []
+    existing_ids = {res.id for res in existing_resources}
+    merged_resources = existing_resources + [res for res in desktop_resources if res.id not in existing_ids]
+
+    desktop_adb_ready = any(
+        "adb" in {cap.lower() for cap in (worker.get("capabilities") or [])} for worker in desktop_workers
+    )
+    existing_adb_ready = bool(adb_check and adb_check.status == "ok")
+    adb_ready = existing_adb_ready or desktop_adb_ready
+    adb_resources = list(adb_check.resources) if existing_adb_ready and adb_check else []
+    adb_ids = {res.id for res in adb_resources}
+    if desktop_adb_ready:
+        adb_resources.extend(
+            res
+            for res in desktop_resources
+            if res.id not in adb_ids and "adb" in {str(c).lower() for c in res.metadata.get("capabilities", [])}
+        )
+
+    return [
+        RemoteToolboxCheck(
+            key="android_worker",
+            category="execution",
+            status="ok",
+            code="online",
+            latency_ms=worker_check.latency_ms if worker_check else 0.0,
+            resources=merged_resources,
+        ),
+        RemoteToolboxCheck(
+            key="adb",
+            category="execution",
+            status="ok" if adb_ready else "warning",
+            code="adb_ready" if adb_ready else "adb_capability_missing",
+            latency_ms=adb_check.latency_ms if adb_check else 0.0,
+            resources=adb_resources if adb_ready else [],
+        ),
+    ]
 
 
 async def _load_web_check() -> RemoteToolboxCheck:
@@ -353,14 +436,16 @@ async def get_remote_toolbox_overview(
             performance_check,
         ]
     else:
-        postgres, redis, minio, android_checks, web_check, performance_check = await asyncio.gather(
+        postgres, redis, minio, android_checks, desktop_workers, web_check, performance_check = await asyncio.gather(
             _probe_postgres(),
             _probe_redis(),
             _probe_minio(),
             _load_android_checks(),
+            _load_desktop_client_workers(db),
             _load_web_check(),
             _load_performance_check(db),
         )
+        android_checks = _merge_desktop_android_checks(android_checks, desktop_workers, perf_counter())
         checks = [
             _dependency_check("postgres", postgres),
             _dependency_check("redis", redis),
