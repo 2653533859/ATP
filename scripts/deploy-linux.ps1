@@ -161,7 +161,7 @@ try {
   Log-Info "打包已提交源码 ($currentCommit) 与前端产物..."
   Push-Location $RepoRoot
   try {
-    & git -C $RepoRoot archive --format=tar -o $sourceFileName $currentCommit backend deploy
+    & git -C $RepoRoot archive --format=tar -o $sourceFileName $currentCommit backend deploy atp_device_engine
     if ($LASTEXITCODE -ne 0) { throw "git archive 打包源码失败" }
 
     Push-Location $FrontendDir
@@ -217,6 +217,7 @@ try {
 FROM `${BASE_IMAGE}
 RUN cp /app/requirements.txt /tmp/base-requirements.txt 2>/dev/null || touch /tmp/base-requirements.txt
 COPY backend/ /app/
+COPY atp_device_engine/ /app/atp_device_engine/
 RUN if ! cmp -s /tmp/base-requirements.txt /app/requirements.txt; then pip install --no-cache-dir -r /app/requirements.txt; fi && rm -f /tmp/base-requirements.txt && chmod 0755 /app/docker-start.sh && find /app -type d -name __pycache__ -exec rm -rf {} +
 LABEL org.opencontainers.image.revision=$currentCommit
 ' > Dockerfile.overlay",

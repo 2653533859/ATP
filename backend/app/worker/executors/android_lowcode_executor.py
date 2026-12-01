@@ -77,9 +77,7 @@ from app.services.device_leases import (
 from app.services.device_resolution import DeviceResolutionError, extract_device_id, resolve_device_async
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.mobile_special.preflight import AndroidPreflightError, run_android_preflight
-from atp_device_engine.models import RunSummary, StepEvent
-from atp_device_engine.sink import ExecutionSink
-from app.services.direct_server_sink import DirectServerSink
+from app.services.direct_server_sink import DirectServerSink, ExecutionSink, RunSummary, StepEvent
 from app.services.step_outcome import (
     SKIP_REASON_LEASE_LOST,
     SKIP_REASON_UPSTREAM_ABORTED,

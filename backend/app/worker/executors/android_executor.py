@@ -25,9 +25,7 @@ from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from atp_device_engine.models import RunSummary, StepEvent
-from atp_device_engine.sink import ExecutionSink
-from app.services.direct_server_sink import DirectServerSink
+from app.services.direct_server_sink import DirectServerSink, ExecutionSink, RunSummary, StepEvent
 from app.core.minio_client import download_file, upload_file, presigned_url
 from app.services.adb_service import adb_subprocess_env
 from app.services.script_dependencies import extend_pythonpath, prepare_script_dependencies
