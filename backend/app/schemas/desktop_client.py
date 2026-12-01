@@ -124,8 +124,9 @@ class ClientDispatchEventsOut(BaseModel):
 
 
 class ClientDispatchJobCreateIn(BaseModel):
-    job_type: Literal["case_run", "ios_case_run", "mobile_special", "startup", "fluency", "stability"]
+    job_type: Literal["case_run", "ios_case_run", "web_case_run", "mobile_special", "startup", "fluency", "stability"]
     project_id: int = Field(..., ge=1)
+    client_id: str | None = Field(default=None, max_length=128)
     device_id: int | None = Field(default=None, ge=1)
     device_serial: str | None = Field(default=None, max_length=256)
     target_run_id: int | None = Field(default=None, ge=1)
@@ -204,6 +205,19 @@ class ClientDispatchRecoverOut(BaseModel):
     recovered_steps: int
     recovered_rounds: int
     deduplicated: bool = False
+
+
+class ClientDispatchFallbackIn(BaseModel):
+    client_id: str = Field(..., min_length=1, max_length=128)
+    lease_token: str = Field(..., min_length=1, max_length=96)
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
+class ClientDispatchFallbackOut(BaseModel):
+    job_id: int
+    run_id: int | None = None
+    fallback_status: str
+    server_queue: str
 
 
 class ClientRunCreateIn(BaseModel):

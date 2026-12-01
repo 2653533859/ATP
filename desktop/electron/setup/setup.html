@@ -155,8 +155,9 @@
         }
         const adbText = info.adb_available ? '可用' : '未检测到'
         const scrcpyText = info.scrcpy_available ? '就绪' : '缺少 scrcpy-server.jar'
+        const pwText = info.web_playwright_available ? 'Chromium 就绪' : '未检测到（自动切服务端）'
         const count = Array.isArray(info.local_serials) ? info.local_serials.length : 0
-        meta.textContent = `节点 ID: ${info.client_id} · ADB: ${adbText} · Scrcpy: ${scrcpyText} · 已检测 USB 设备 ${count} 台`
+        meta.textContent = `节点 ID: ${info.client_id} · ADB: ${adbText} · Scrcpy: ${scrcpyText} · Web浏览器: ${pwText} · USB 设备 ${count} 台`
       } catch (err) {
         meta.textContent = '无法读取本地网关状态'
       }

@@ -101,6 +101,16 @@
           <a-descriptions-item :label="t('run.labels.triggered_at')" :span="2">
             {{ formatTime(run.created_at) }}
           </a-descriptions-item>
+          <a-descriptions-item v-if="executionTargetInfo" :label="t('run.labels.execution_target', '执行节点')" :span="2">
+            <a-space size="small" wrap>
+              <a-tag :color="executionTargetInfo.target === 'client' ? 'green' : 'blue'">
+                {{ executionTargetInfo.target === 'client' ? '桌面客户端 (本机 Chromium)' : '服务端节点' }}
+              </a-tag>
+              <span v-if="executionTargetInfo.fallbackReason" style="font-size: 12px; color: var(--c-text-secondary)">
+                ({{ executionTargetInfo.fallbackReason }})
+              </span>
+            </a-space>
+          </a-descriptions-item>
           <a-descriptions-item v-if="run.parent_run_id != null" :label="t('run.labels.parent_run')">
             <router-link :to="{ name: 'run-detail', params: { id: run.parent_run_id } }">#{{ run.parent_run_id }}</router-link>
           </a-descriptions-item>
@@ -1264,6 +1274,14 @@ function stepVisualDiffUrl(step: RunStepItem): string | null {
 const isParameterizedParent = computed(() =>
   computeIsParameterizedParent(run.value?.result_summary as Record<string, unknown> | undefined),
 )
+const executionTargetInfo = computed(() => {
+  const summary = run.value?.result_summary as Record<string, unknown> | undefined
+  if (!summary) return null
+  const target = typeof summary.execution_target === 'string' ? summary.execution_target : ''
+  const fallbackReason = typeof summary.fallback_reason === 'string' ? summary.fallback_reason : ''
+  if (!target && !fallbackReason) return null
+  return { target: target || 'server', fallbackReason }
+})
 const iterationStats = computed(() =>
   readIterationStats(run.value?.result_summary as Record<string, unknown> | undefined),
 )

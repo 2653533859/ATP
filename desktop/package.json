@@ -51,7 +51,7 @@
       {
         "from": "resources",
         "to": ".",
-        "filter": ["scrcpy-server.jar", "frontend-dist/**/*"]
+        "filter": ["scrcpy-server.jar", "frontend-dist/**/*", "playwright-browsers/**/*"]
       }
     ],
     "win": {

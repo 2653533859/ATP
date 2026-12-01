@@ -69,9 +69,11 @@ test('resolveGatewayLaunchSpec prefers frozen gateway binary and discovers bundl
     const adbBin = path.join(tmpRes, 'bin', 'adb')
     const jarPath = path.join(tmpRes, 'scrcpy-server.jar')
     const feDist = path.join(tmpRes, 'frontend-dist')
+    const pwBrowsers = path.join(tmpRes, 'playwright-browsers')
     fs.mkdirSync(path.dirname(gwBin), { recursive: true })
     fs.mkdirSync(path.dirname(adbBin), { recursive: true })
     fs.mkdirSync(feDist, { recursive: true })
+    fs.mkdirSync(pwBrowsers, { recursive: true })
     fs.writeFileSync(gwBin, '')
     fs.writeFileSync(adbBin, '')
     fs.writeFileSync(jarPath, '')
@@ -96,6 +98,8 @@ test('resolveGatewayLaunchSpec prefers frozen gateway binary and discovers bundl
     assert.equal(overrides.ATP_ADB_HOME, path.join(tmpRes, 'bin'))
     assert.equal(overrides.ATP_SCRCPY_SERVER_PATH, jarPath)
     assert.equal(overrides.ATP_DESKTOP_FRONTEND_DIST, feDist)
+    assert.equal(overrides.ATP_DESKTOP_PLAYWRIGHT_BROWSERS_PATH, pwBrowsers)
+    assert.equal(overrides.PLAYWRIGHT_BROWSERS_PATH, pwBrowsers)
   } finally {
     fs.rmSync(tmpRes, { recursive: true, force: true })
   }

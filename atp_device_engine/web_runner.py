@@ -1,0 +1,451 @@
+"""Standalone local Playwright Web UI lowcode runner for ATP-Desktop."""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from atp_device_engine.lowcode_runner import replace_vars_in_params
+from atp_device_engine.models import RunSummary, StepEvent
+from atp_device_engine.sink import ExecutionSink
+
+_SERVER_ONLY_ACTIONS = frozenset({"visual_assert", "upload", "download", "save_storage_state", "page_object"})
+_WAIT_SLICE_MS = 250
+
+
+class LocalWebUnavailableError(RuntimeError):
+    """Raised before execution when local Playwright/Chromium cannot run the job."""
+
+
+class WebRunCancelledError(Exception):
+    """Raised when cooperative run cancellation is signaled."""
+
+
+def _frozen_resources_dir() -> Path | None:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent.parent
+    return None
+
+
+def _chromium_executable_candidates(browser_root: Path) -> list[Path]:
+    """Return possible Chromium executable paths inside one ``ms-playwright`` root."""
+    if not browser_root.is_dir():
+        return []
+    candidates: list[Path] = []
+    if sys.platform.startswith("win"):
+        patterns = ("chromium-*/chrome-win64/chrome.exe", "chromium-*/chrome-win/chrome.exe")
+    elif sys.platform == "darwin":
+        patterns = (
+            "chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            "chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
+        )
+    else:
+        patterns = ("chromium-*/chrome-linux*/chrome",)
+    for pattern in patterns:
+        candidates.extend(sorted(browser_root.glob(pattern), reverse=True))
+    return [path for path in candidates if path.is_file()]
+
+
+def resolve_playwright_browsers_dir(explicit_path: str | Path | None = None) -> Path | None:
+    """Resolve directory containing Playwright Chromium binaries (bundled first, then user cache)."""
+    candidates: list[Path] = []
+    if explicit_path:
+        candidates.append(Path(explicit_path))
+    for env_key in ("ATP_DESKTOP_PLAYWRIGHT_BROWSERS_PATH", "PLAYWRIGHT_BROWSERS_PATH"):
+        raw = (os.environ.get(env_key) or "").strip()
+        if raw:
+            candidates.append(Path(raw))
+
+    frozen_res = _frozen_resources_dir()
+    if frozen_res is not None:
+        candidates.append(frozen_res / "playwright-browsers")
+        candidates.append(Path(sys.executable).resolve().parent / "playwright-browsers")
+
+    repo_res = Path(__file__).resolve().parent.parent / "desktop" / "resources" / "playwright-browsers"
+    candidates.append(repo_res)
+
+    if sys.platform.startswith("win"):
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        candidates.append(local_app / "ms-playwright")
+    elif sys.platform == "darwin":
+        candidates.append(Path.home() / "Library" / "Caches" / "ms-playwright")
+    else:
+        xdg_cache = (os.environ.get("XDG_CACHE_HOME") or "").strip()
+        candidates.append((Path(xdg_cache) if xdg_cache else (Path.home() / ".cache")) / "ms-playwright")
+
+    for candidate in candidates:
+        if _chromium_executable_candidates(candidate):
+            return candidate
+    return None
+
+
+def resolve_chromium_executable(browsers_dir: str | Path | None = None) -> Path | None:
+    """Locate a concrete bundled or cached Chromium executable."""
+    root = resolve_playwright_browsers_dir(browsers_dir)
+    if root is None:
+        return None
+    matches = _chromium_executable_candidates(root)
+    return matches[0] if matches else None
+
+
+def check_playwright_runtime(browsers_dir: str | Path | None = None) -> tuple[bool, str | None, str | None]:
+    """Check whether local ``playwright`` package and Chromium binary are usable."""
+    if importlib.util.find_spec("playwright") is None:
+        return False, None, "未检测到本地 Playwright 运行时"
+    exe = resolve_chromium_executable(browsers_dir)
+    if exe is None:
+        return False, None, "未检测到内置或本地 Chromium 浏览器内核"
+    return True, str(exe), None
+
+
+def _execute_single_web_step(
+    page: Any,
+    *,
+    action: str,
+    params: dict[str, Any],
+    timeout_ms: int,
+    cancel_check: Callable[[], bool] | None,
+) -> dict[str, Any]:
+    if action == "goto":
+        url = str(params.get("url") or "").strip()
+        if not url:
+            return {"success": False, "error": "缺少跳转 URL"}
+        page.goto(url, timeout=timeout_ms, wait_until="domcontentloaded")
+        return {"success": True, "data": {"url": page.url}}
+
+    if action == "click":
+        selector = str(params.get("selector") or "").strip()
+        if not selector:
+            return {"success": False, "error": "点击步骤缺少选择器"}
+        page.click(selector, timeout=timeout_ms)
+        return {"success": True}
+
+    if action == "fill":
+        selector = str(params.get("selector") or "").strip()
+        value = str(params.get("value") or "")
+        if not selector:
+            return {"success": False, "error": "输入步骤缺少选择器"}
+        page.fill(selector, value, timeout=timeout_ms)
+        return {"success": True}
+
+    if action == "assert_text":
+        text = str(params.get("text") or "")
+        try:
+            page.locator(f"text={text}").wait_for(state="visible", timeout=timeout_ms)
+            return {"success": True}
+        except Exception:
+            body_text = page.inner_text("body")
+            if text in body_text:
+                return {"success": True}
+            return {"success": False, "error": f"页面中未找到文本: {text}"}
+
+    if action == "assert_visible":
+        selector = str(params.get("selector") or "").strip()
+        if not selector:
+            return {"success": False, "error": "可见断言步骤缺少选择器"}
+        try:
+            page.locator(selector).wait_for(state="visible", timeout=timeout_ms)
+            return {"success": True}
+        except Exception:
+            return {"success": False, "error": f"元素不可见: {selector}"}
+
+    if action == "wait":
+        try:
+            total_ms = max(0, int(params.get("ms", 1000)))
+        except (TypeError, ValueError):
+            total_ms = 1000
+        remaining = total_ms
+        while remaining > 0:
+            if cancel_check is not None and cancel_check():
+                raise WebRunCancelledError("用户取消执行")
+            chunk = min(remaining, _WAIT_SLICE_MS)
+            time.sleep(chunk / 1000.0)
+            remaining -= chunk
+        return {"success": True}
+
+    if action == "screenshot":
+        return {"success": True, "data": {"manual_screenshot": True}}
+
+    if action == "select":
+        selector = str(params.get("selector") or "").strip()
+        value = str(params.get("value") or "")
+        page.select_option(selector, value, timeout=timeout_ms)
+        return {"success": True}
+
+    if action == "press":
+        key = str(params.get("key") or "Enter")
+        selector = str(params.get("selector") or "").strip()
+        if selector:
+            page.press(selector, key, timeout=timeout_ms)
+        else:
+            page.keyboard.press(key)
+        return {"success": True}
+
+    if action == "hover":
+        selector = str(params.get("selector") or "").strip()
+        if not selector:
+            return {"success": False, "error": "悬停步骤缺少选择器"}
+        page.hover(selector, timeout=timeout_ms)
+        return {"success": True}
+
+    return {"success": False, "error": f"未知操作类型: {action}"}
+
+
+def _execute_step_with_fallbacks(
+    page: Any,
+    *,
+    action: str,
+    params: dict[str, Any],
+    timeout_ms: int,
+    cancel_check: Callable[[], bool] | None,
+) -> dict[str, Any]:
+    selectors = params.get("_asset_selectors")
+    try:
+        first_res = _execute_single_web_step(
+            page,
+            action=action,
+            params=params,
+            timeout_ms=timeout_ms,
+            cancel_check=cancel_check,
+        )
+    except WebRunCancelledError:
+        raise
+    except Exception as exc:
+        first_res = {"success": False, "error": str(exc).strip() or type(exc).__name__}
+
+    if first_res.get("success") or not isinstance(selectors, list) or len(selectors) <= 1:
+        return first_res
+
+    for idx, fallback_sel in enumerate(selectors[1:], start=1):
+        retry_params = {**params, "selector": fallback_sel}
+        try:
+            retry_res = _execute_single_web_step(
+                page,
+                action=action,
+                params=retry_params,
+                timeout_ms=timeout_ms,
+                cancel_check=cancel_check,
+            )
+        except WebRunCancelledError:
+            raise
+        except Exception as exc:
+            retry_res = {"success": False, "error": str(exc).strip() or type(exc).__name__}
+        if retry_res.get("success"):
+            retry_res["data"] = {**(retry_res.get("data") or {}), "fallback_locator_index": idx}
+            return retry_res
+    return first_res
+
+
+def _validate_local_web_capability(
+    steps: list[dict[str, Any]], cfg: dict[str, Any], browsers_dir: str | Path | None
+) -> Path:
+    browser_name = str(cfg.get("browser") or "chromium").strip().lower()
+    if browser_name != "chromium":
+        raise LocalWebUnavailableError(f"桌面端仅内置 Chromium，{browser_name} 自动切换回服务端执行")
+    if cfg.get("use_storage_state") and not cfg.get("_resolved_storage_state"):
+        raise LocalWebUnavailableError("登录态快照需由服务端加载，已切换回服务端执行")
+    for step in steps:
+        action = str(step.get("action") or "").strip()
+        if action in _SERVER_ONLY_ACTIONS:
+            raise LocalWebUnavailableError(f"步骤动作 {action} 依赖服务端资源，已切换回服务端执行")
+        raw_step_params = step.get("params")
+        step_params: dict[str, Any] = raw_step_params if isinstance(raw_step_params, dict) else {}
+        if step_params.get("element_asset_id") is not None and not step_params.get("selector"):
+            raise LocalWebUnavailableError("未展开的元素资产步骤需由服务端解析，已切换回服务端执行")
+
+    available, exe_path, reason = check_playwright_runtime(browsers_dir)
+    if not available or not exe_path:
+        raise LocalWebUnavailableError(reason or "本地 Playwright Chromium 不可用")
+    return Path(exe_path)
+
+
+def execute_web_lowcode_case(
+    *,
+    run_id: int,
+    steps: list[dict[str, Any]],
+    config: dict[str, Any],
+    sink: ExecutionSink,
+    extra_vars: dict[str, Any] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    screenshot_uploader: Callable[[int, bytes], str | None] | None = None,
+    browsers_path: str | Path | None = None,
+    playwright_factory: Callable[[], Any] | None = None,
+) -> RunSummary:
+    """Execute a Web UI lowcode case locally using bundled Playwright Chromium."""
+    cfg = dict(config or {})
+    exe_path = _validate_local_web_capability(steps, cfg, browsers_path)
+
+    raw_viewport = cfg.get("viewport")
+    viewport_cfg: dict[str, Any] = raw_viewport if isinstance(raw_viewport, dict) else {}
+    viewport_w = int(viewport_cfg.get("width") or 1280)
+    viewport_h = int(viewport_cfg.get("height") or 720)
+    try:
+        timeout_sec = max(1, int(cfg.get("timeout", 60)))
+    except (TypeError, ValueError):
+        timeout_sec = 60
+    step_timeout_ms = timeout_sec * 1000
+    headless = bool(cfg.get("headless", True))
+    context_vars = {str(k): str(v) for k, v in (extra_vars or {}).items() if v is not None}
+
+    if playwright_factory is None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except Exception as exc:
+            raise LocalWebUnavailableError(f"无法加载本地 Playwright: {exc}") from exc
+        playwright_factory = sync_playwright
+
+    total_start = time.monotonic()
+    network_events: list[dict[str, Any]] = []
+    console_events: list[dict[str, Any]] = []
+    all_passed = True
+    was_cancelled = False
+    error_message: str | None = None
+
+    try:
+        pw_cm = playwright_factory()
+        pw = pw_cm.__enter__()
+    except Exception as exc:
+        raise LocalWebUnavailableError(f"初始化本地 Playwright 引擎失败: {exc}") from exc
+
+    browser = None
+    context = None
+    try:
+        launch_kwargs: dict[str, Any] = {
+            "executable_path": str(exe_path),
+            "headless": headless,
+            "args": ["--no-sandbox"],
+        }
+        try:
+            browser = pw.chromium.launch(**launch_kwargs)
+            ctx_kwargs: dict[str, Any] = {"viewport": {"width": viewport_w, "height": viewport_h}}
+            if cfg.get("locale"):
+                ctx_kwargs["locale"] = str(cfg["locale"])
+            if cfg.get("user_agent"):
+                ctx_kwargs["user_agent"] = str(cfg["user_agent"])
+            if cfg.get("device_scale_factor") is not None:
+                ctx_kwargs["device_scale_factor"] = float(cfg["device_scale_factor"])
+            if isinstance(cfg.get("_resolved_storage_state"), dict):
+                ctx_kwargs["storage_state"] = cfg["_resolved_storage_state"]
+            context = browser.new_context(**ctx_kwargs)
+            page = context.new_page()
+        except Exception as exc:
+            raise LocalWebUnavailableError(f"启动本地 Chromium 浏览器失败: {exc}") from exc
+
+        if hasattr(page, "on"):
+
+            def _on_response(resp: Any) -> None:
+                if len(network_events) < 200:
+                    network_events.append({"type": "response", "status": resp.status, "url": resp.url})
+
+            def _on_console(msg: Any) -> None:
+                if len(console_events) < 200:
+                    console_events.append({"type": msg.type, "text": msg.text})
+
+            page.on("response", _on_response)
+            page.on("console", _on_console)
+
+        for idx, step_def in enumerate(steps):
+            if cancel_check is not None and cancel_check():
+                was_cancelled = True
+                all_passed = False
+                error_message = "用户取消执行"
+                break
+
+            step_start = time.monotonic()
+            action = str(step_def.get("action") or "").strip()
+            step_name = str(step_def.get("name") or f"{action}_{idx}")
+            raw_params = dict(step_def.get("params") or {})
+            params = replace_vars_in_params(raw_params, context_vars)
+            persisted_params = {k: v for k, v in params.items() if not str(k).startswith("_")}
+
+            step_status = "passed"
+            step_error: str | None = None
+            response_data: dict[str, Any] | None = None
+            try:
+                res = _execute_step_with_fallbacks(
+                    page,
+                    action=action,
+                    params=params,
+                    timeout_ms=step_timeout_ms,
+                    cancel_check=cancel_check,
+                )
+                response_data = res.get("data") if isinstance(res.get("data"), dict) else None
+                if not res.get("success"):
+                    step_status = "failed"
+                    step_error = str(res.get("error") or "步骤执行失败")[:2000]
+                    all_passed = False
+            except WebRunCancelledError as exc:
+                step_status = "error"
+                step_error = str(exc)
+                was_cancelled = True
+                all_passed = False
+                error_message = str(exc)
+            except Exception as exc:
+                step_status = "failed"
+                step_error = (str(exc).strip() or type(exc).__name__)[:2000]
+                all_passed = False
+
+            screenshot_url: str | None = None
+            if screenshot_uploader is not None:
+                try:
+                    png_bytes = page.screenshot(type="png")
+                    if png_bytes:
+                        screenshot_url = screenshot_uploader(idx, png_bytes)
+                except Exception:
+                    screenshot_url = None
+
+            step_duration_ms = int((time.monotonic() - step_start) * 1000)
+            sink.on_step(
+                run_id,
+                StepEvent(
+                    step_index=idx,
+                    name=step_name,
+                    status=step_status,
+                    duration_ms=step_duration_ms,
+                    request_data={"action": action, "params": persisted_params},
+                    response_data=response_data,
+                    screenshot_url=screenshot_url,
+                    error_message=step_error,
+                    idempotency_key=f"client-step:{run_id}:{idx}",
+                ),
+            )
+            if was_cancelled or step_status in {"failed", "error"}:
+                if step_status in {"failed", "error"} and not error_message:
+                    error_message = step_error
+                break
+    finally:
+        if context is not None:
+            try:
+                context.close()
+            except Exception:
+                pass
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception:
+                pass
+        try:
+            pw_cm.__exit__(None, None, None)
+        except Exception:
+            pass
+
+    duration_ms = int((time.monotonic() - total_start) * 1000)
+    final_status = "cancelled" if was_cancelled else ("passed" if all_passed else "failed")
+    summary = RunSummary(
+        status=final_status,
+        duration_ms=duration_ms,
+        error_message=error_message,
+        summary={
+            "execution_target": "client",
+            "browser": "chromium",
+            "chromium_executable": str(exe_path),
+            "network_events": network_events,
+            "console_events": console_events,
+        },
+    )
+    sink.on_finish(run_id, summary)
+    return summary

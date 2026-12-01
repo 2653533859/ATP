@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,14 +23,59 @@ def _adb_runtime_files(adb_path: Path) -> list[Path]:
     return files
 
 
+def _find_chromium_dir(explicit_path: Path | None = None) -> Path | None:
+    """Locate the Playwright Chromium directory (without firefox/webkit/headless bloat)."""
+    if explicit_path is not None and explicit_path.is_dir():
+        if explicit_path.name.startswith("chromium-"):
+            return explicit_path
+        matches = sorted(explicit_path.glob("chromium-*"), reverse=True)
+        for match in matches:
+            if match.is_dir():
+                return match
+
+    # Prefer the exact Chromium revision expected by the active Playwright Python package.
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as pw:
+            exe = Path(pw.chromium.executable_path)
+            if exe.is_file():
+                for parent in exe.parents:
+                    if parent.name.startswith("chromium-"):
+                        return parent
+    except Exception:
+        pass
+
+    roots: list[Path] = []
+    env_pw = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
+    if env_pw:
+        roots.append(Path(env_pw))
+    if sys.platform.startswith("win"):
+        roots.append(Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "ms-playwright")
+    elif sys.platform == "darwin":
+        roots.append(Path.home() / "Library" / "Caches" / "ms-playwright")
+    else:
+        roots.append(Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "ms-playwright")
+
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for match in sorted(root.glob("chromium-*"), reverse=True):
+            if match.is_dir():
+                return match
+    return None
+
+
 def stage_desktop_resources(
     *,
     repo_root: Path = REPO_ROOT,
     adb_path: Path | None = None,
     scrcpy_jar: Path | None = None,
     include_frontend_dist: bool = False,
+    include_playwright_browsers: bool = False,
+    playwright_browsers_path: Path | None = None,
 ) -> dict[str, str]:
-    """Copy scrcpy-server.jar and optional adb / frontend-dist into ``desktop/resources/``."""
+    """Copy scrcpy-server.jar and optional adb / frontend-dist / Playwright Chromium into ``desktop/resources/``."""
     res_dir = repo_root / "desktop" / "resources"
     bin_dir = res_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -62,6 +108,26 @@ def stage_desktop_resources(
             shutil.copytree(fe_src, fe_dst)
             staged["frontend_dist"] = str(fe_dst)
 
+    if include_playwright_browsers:
+        chromium_src = _find_chromium_dir(playwright_browsers_path)
+        if chromium_src is not None and chromium_src.is_dir():
+            pw_root = res_dir / "playwright-browsers"
+            pw_root.mkdir(parents=True, exist_ok=True)
+            chromium_dst = pw_root / chromium_src.name
+            for old_dir in list(pw_root.iterdir()):
+                if old_dir.is_dir() and old_dir.name != chromium_src.name:
+                    shutil.rmtree(old_dir, ignore_errors=True)
+            exe_marker = (
+                chromium_dst / "chrome-win64" / "chrome.exe"
+                if sys.platform.startswith("win")
+                else chromium_dst / "INSTALLATION_COMPLETE"
+            )
+            if not exe_marker.exists():
+                if chromium_dst.exists():
+                    shutil.rmtree(chromium_dst)
+                shutil.copytree(chromium_src, chromium_dst)
+            staged["playwright_chromium"] = str(chromium_dst)
+
     return staged
 
 
@@ -71,6 +137,8 @@ def build_gateway_binary(
     python_bin: str | None = None,
     stage_resources_only: bool = False,
     include_frontend_dist: bool = False,
+    include_playwright_browsers: bool = False,
+    playwright_browsers_path: Path | None = None,
     adb_path: Path | None = None,
 ) -> Path:
     """Build ``desktop/resources/gateway-bin/atp-desktop-gateway`` using PyInstaller."""
@@ -79,6 +147,8 @@ def build_gateway_binary(
         repo_root=repo_root,
         adb_path=adb_path,
         include_frontend_dist=include_frontend_dist,
+        include_playwright_browsers=include_playwright_browsers,
+        playwright_browsers_path=playwright_browsers_path,
     )
     if stage_resources_only:
         gateway_dir.mkdir(parents=True, exist_ok=True)
@@ -132,6 +202,10 @@ def build_gateway_binary(
         "PIL",
         "--hidden-import",
         "PIL.Image",
+        "--collect-submodules",
+        "playwright",
+        "--collect-data",
+        "playwright",
         str(entry),
     ]
     subprocess.run(cmd, check=True, cwd=str(repo_root))
@@ -164,12 +238,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--adb-path", default=None, help="Optional explicit path to adb executable")
     parser.add_argument("--stage-only", action="store_true", help="Only stage adb/scrcpy-server without PyInstaller")
     parser.add_argument("--include-frontend-dist", action="store_true", help="Bundle frontend/dist fallback copy")
+    parser.add_argument(
+        "--include-playwright-browsers",
+        action="store_true",
+        help="Bundle Playwright Chromium browser directory into desktop/resources/playwright-browsers",
+    )
+    parser.add_argument(
+        "--playwright-browsers-path",
+        default=None,
+        help="Optional explicit Playwright browsers or chromium-* directory path",
+    )
     args = parser.parse_args(argv)
 
     out = build_gateway_binary(
         python_bin=args.python,
         stage_resources_only=bool(args.stage_only),
         include_frontend_dist=bool(args.include_frontend_dist),
+        include_playwright_browsers=bool(args.include_playwright_browsers),
+        playwright_browsers_path=Path(args.playwright_browsers_path) if args.playwright_browsers_path else None,
         adb_path=Path(args.adb_path) if args.adb_path else None,
     )
     print(f"Staged ATP-Desktop resources in: {out}")

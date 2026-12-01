@@ -36,6 +36,8 @@ from app.schemas.desktop_client import (
     ClientDeviceRegisterOut,
     ClientDispatchClaimIn,
     ClientDispatchEventsOut,
+    ClientDispatchFallbackIn,
+    ClientDispatchFallbackOut,
     ClientDispatchJobCreateIn,
     ClientDispatchJobOut,
     ClientDispatchProgressIn,
@@ -307,6 +309,20 @@ async def recover_dispatch_job(
     try:
         res = await svc.recover_dispatch_job(db, current_user, job_id, body)
         return ClientDispatchRecoverOut(**res)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.post("/client-dispatch/{job_id}/fallback-server", response_model=ClientDispatchFallbackOut)
+async def fallback_dispatch_job_to_server(
+    job_id: int,
+    body: ClientDispatchFallbackIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    try:
+        res = await svc.fallback_dispatch_job_to_server(db, current_user, job_id, body)
+        return ClientDispatchFallbackOut(**res)
     except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
         raise _translate_service_error(exc) from exc
 

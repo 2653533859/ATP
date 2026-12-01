@@ -106,6 +106,23 @@ class DesktopProtocolClient:
             },
         )
 
+    def fallback_job_to_server(
+        self,
+        job_id: int,
+        *,
+        lease_token: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/client-dispatch/{job_id}/fallback-server",
+            json_body={
+                "client_id": self.client_id,
+                "lease_token": lease_token,
+                "reason": reason[:500],
+            },
+        )
+
     def recover_job(
         self,
         job_id: int,

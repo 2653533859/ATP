@@ -2323,7 +2323,7 @@ export const caseApi = {
   reject: (id: number, data?: { comment?: string }) => http.post<unknown, CaseDetailItem>(`/cases/${id}/reject`, data ?? {}),
   deprecate: (id: number, data?: { comment?: string }) => http.post<unknown, CaseDetailItem>(`/cases/${id}/deprecate`, data ?? {}),
   reactivate: (id: number, data?: { comment?: string }) => http.post<unknown, CaseDetailItem>(`/cases/${id}/reactivate`, data ?? {}),
-  run: (id: number, data?: { env_id?: number; extra_vars?: object }) =>
+  run: (id: number, data?: { env_id?: number; extra_vars?: object; execution_target?: 'auto' | 'client' | 'server'; client_id?: string }) =>
     http.post<unknown, CaseRunStartResponse>(`/cases/${id}/run`, data ?? {}),
   precheck: (id: number, data?: { device_id?: number; device_serial?: string; lease_token?: string | null; env_id?: number; extra_vars?: object; steps?: unknown[]; config?: object }) =>
     http.post<unknown, AndroidPrecheckResponse>(`/cases/${id}/precheck`, data ?? {}),

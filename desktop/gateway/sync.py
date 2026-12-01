@@ -17,6 +17,7 @@ from atp_device_engine import (
     DeviceInfo,
     IosDeviceInfo,
     LocalWalOutboxSink,
+    check_playwright_runtime,
     device_info_to_register_payload,
     discover_ios_devices,
 )
@@ -235,6 +236,9 @@ class DesktopDeviceSyncService:
             caps.append("scrcpy")
         if self.local_ios_devices or self._normalized_platform() == "darwin":
             caps.append("ios")
+        web_ok, _, _ = check_playwright_runtime(self.config.playwright_browsers_path)
+        if web_ok:
+            caps.append("web_playwright")
         return caps
 
     def _ios_payload_list(self) -> list[dict[str, Any]]:
@@ -350,6 +354,7 @@ class DesktopDeviceSyncService:
         return ok
 
     def info_snapshot(self) -> dict[str, Any]:
+        web_ok, web_exe, web_reason = check_playwright_runtime(self.config.playwright_browsers_path)
         return {
             "is_client": True,
             "mode": "client",
@@ -366,6 +371,9 @@ class DesktopDeviceSyncService:
             "pending_outbox_count": self.outbox.pending_count(),
             "adb_available": bool(self.driver.adb_binary),
             "scrcpy_available": resolve_scrcpy_server_jar(self.config.scrcpy_server_path) is not None,
+            "web_playwright_available": web_ok,
+            "playwright_browser_path": web_exe,
+            "web_playwright_reason": web_reason,
             "last_sync_at": self.last_sync_at,
             "last_error": self.last_error,
             "pending_cancel_job_ids": list(getattr(self, "_pending_cancel_job_ids", [])),

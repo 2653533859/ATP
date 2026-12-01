@@ -260,6 +260,91 @@ async def resolve_android_case_dispatch_target(
     return queue, meta
 
 
+_LOCAL_WEB_UNSUPPORTED_ACTIONS = frozenset({"visual_assert", "upload", "download", "save_storage_state"})
+
+
+def web_case_client_incompatibility_reason(case: Any) -> str | None:
+    """Return a Chinese reason string when a Web case must execute on server instead of client."""
+    cfg = getattr(case, "config", None) or {}
+    if not isinstance(cfg, dict) or "steps" not in cfg:
+        return "Python 脚本模式 Web 用例由服务端执行"
+    browser = str(cfg.get("browser") or "chromium").strip().lower()
+    if browser != "chromium":
+        return f"本地客户端仅内置 Chromium，{browser} 由服务端执行"
+    if cfg.get("parameterized_matrix") or cfg.get("dataset_id"):
+        return "参数化数据集矩阵用例由服务端执行"
+    for step in cfg.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        action = str(step.get("action") or "").strip()
+        if action in _LOCAL_WEB_UNSUPPORTED_ACTIONS:
+            return f"步骤动作 {action} 需服务端资源支持"
+    return None
+
+
+async def resolve_web_case_dispatch_target(
+    db: Any,
+    case: Any,
+    *,
+    execution_target: str | None = None,
+    preferred_client_id: str | None = None,
+    owner_id: int | None = None,
+) -> tuple[str | None, dict[str, Any]]:
+    """Resolve whether a Web case runs on desktop client or server Celery worker."""
+    if execution_target is None and not (preferred_client_id or "").strip():
+        return None, {}
+    target = (execution_target or "auto").strip().lower()
+    if target == "server" or settings.ATP_LOCAL_MODE:
+        return None, {"execution_target": "server"}
+
+    incompat_reason = web_case_client_incompatibility_reason(case)
+    if incompat_reason:
+        if target == "client":
+            from app.services.device_resolution import DeviceResolutionError
+
+            raise DeviceResolutionError("client_web_unsupported", incompat_reason)
+        return None, {"execution_target": "server", "fallback_reason": incompat_reason}
+
+    if not callable(getattr(db, "execute", None)):
+        return None, {"execution_target": "server", "fallback_reason": "服务端调度上下文不可用"}
+
+    from app.models.desktop_client import ClientNode, ClientNodeStatus
+
+    node: ClientNode | None = None
+    client_id = (preferred_client_id or "").strip()
+    if client_id:
+        node = (await db.execute(select(ClientNode).where(ClientNode.client_id == client_id))).scalar_one_or_none()
+    elif owner_id is not None:
+        node = (
+            await db.execute(
+                select(ClientNode)
+                .where(ClientNode.owner_id == owner_id, ClientNode.status == ClientNodeStatus.online.value)
+                .order_by(ClientNode.last_heartbeat_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    unavailable_reason: str | None = None
+    if node is None or node.status != ClientNodeStatus.online.value:
+        unavailable_reason = "桌面客户端当前离线，已切换回服务端执行"
+    elif "web_playwright" not in list(node.capabilities or []):
+        unavailable_reason = "桌面端未检测到本地 Playwright Chromium，已切换回服务端执行"
+
+    if unavailable_reason:
+        if target == "client":
+            from app.services.device_resolution import DeviceResolutionError
+
+            raise DeviceResolutionError("worker_offline", unavailable_reason)
+        return None, {"execution_target": "server", "fallback_reason": unavailable_reason}
+
+    assert node is not None
+    return f"client:{node.client_id}", {
+        "_target_client_id": node.client_id,
+        "platform": "web",
+        "execution_target": "client",
+    }
+
+
 def enqueue_task(task: Any, args: tuple[Any, ...], queue: str) -> None:
     """Publish a task using the default compatibility path or an explicit queue."""
     if settings.ATP_LOCAL_MODE:

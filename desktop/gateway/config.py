@@ -79,6 +79,7 @@ class GatewayConfig:
     listen_port: int = 0
     adb_path: str | None = None
     scrcpy_server_path: str | None = None
+    playwright_browsers_path: str | None = None
     heartbeat_interval_sec: float = 15.0
     config_path: Path = field(default_factory=lambda: default_data_dir() / "config.json")
     outbox_db_path: Path = field(default_factory=lambda: default_data_dir() / "outbox.db")
@@ -133,6 +134,14 @@ def load_or_create_config(
         if bundled_jar.is_file():
             env_jar = str(bundled_jar)
 
+    env_browsers = (
+        os.environ.get("ATP_DESKTOP_PLAYWRIGHT_BROWSERS_PATH") or os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or ""
+    ).strip()
+    if not env_browsers and frozen_res is not None:
+        bundled_browsers = frozen_res / "playwright-browsers"
+        if bundled_browsers.is_dir():
+            env_browsers = str(bundled_browsers)
+
     cfg = GatewayConfig(
         client_id=client_id,
         machine_name=str(raw.get("machine_name") or socket.gethostname()),
@@ -143,6 +152,8 @@ def load_or_create_config(
         scrcpy_server_path=scrcpy_server_path
         or env_jar
         or (str(raw.get("scrcpy_server_path")) if raw.get("scrcpy_server_path") else None),
+        playwright_browsers_path=env_browsers
+        or (str(raw.get("playwright_browsers_path")) if raw.get("playwright_browsers_path") else None),
         config_path=config_path,
         outbox_db_path=resolved_dir / "outbox.db",
         frontend_dist_dir=frontend_dist_dir or default_frontend_dist_dir(),
@@ -160,5 +171,6 @@ def save_config(cfg: GatewayConfig) -> None:
         "server_url": cfg.server_url,
         "adb_path": cfg.adb_path,
         "scrcpy_server_path": cfg.scrcpy_server_path,
+        "playwright_browsers_path": cfg.playwright_browsers_path,
     }
     cfg.config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

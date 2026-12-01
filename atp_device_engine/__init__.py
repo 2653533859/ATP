@@ -80,6 +80,14 @@ from atp_device_engine.special_runners import (
     execute_stability_test,
     execute_startup_test,
 )
+from atp_device_engine.web_runner import (
+    LocalWebUnavailableError,
+    WebRunCancelledError,
+    check_playwright_runtime,
+    execute_web_lowcode_case,
+    resolve_chromium_executable,
+    resolve_playwright_browsers_dir,
+)
 
 __all__ = [
     "AdbDriver",
@@ -99,6 +107,7 @@ __all__ = [
     "IosWdaError",
     "LocalWalHttpSink",
     "LocalWalOutboxSink",
+    "LocalWebUnavailableError",
     "PerfettoSupportInfo",
     "RoundResult",
     "RunSummary",
@@ -106,10 +115,12 @@ __all__ = [
     "ScrcpyDeviceStreamState",
     "ScrcpyStreamManager",
     "StepEvent",
+    "WebRunCancelledError",
     "build_perfetto_trace_config",
     "build_wda_forward_command",
     "capture_perfetto_trace",
     "capture_screenshot",
+    "check_playwright_runtime",
     "detect_perfetto_support",
     "device_info_to_register_payload",
     "discover_ios_devices",
@@ -121,6 +132,7 @@ __all__ = [
     "execute_perf_test",
     "execute_stability_test",
     "execute_startup_test",
+    "execute_web_lowcode_case",
     "inspect_ui_anchors",
     "inspect_ui_hierarchy",
     "inspect_ui_target",
@@ -142,6 +154,8 @@ __all__ = [
     "parse_ui_target_fallback_bounds",
     "parse_wm_size_output",
     "resolve_adb_binary",
+    "resolve_chromium_executable",
+    "resolve_playwright_browsers_dir",
     "resolve_scrcpy_server_jar",
     "sanitize_adb_input_text",
     "send_keyevent",

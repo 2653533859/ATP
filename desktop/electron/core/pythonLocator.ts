@@ -43,6 +43,13 @@ export function resolveBundledEnvOverrides(ctx: PythonCandidateEnv): Record<stri
     if (!overrides.ATP_DESKTOP_FRONTEND_DIST && fs.existsSync(path.join(frontendDistCandidate, 'index.html'))) {
       overrides.ATP_DESKTOP_FRONTEND_DIST = frontendDistCandidate
     }
+    const playwrightCandidate = path.join(root, 'playwright-browsers')
+    if (!overrides.ATP_DESKTOP_PLAYWRIGHT_BROWSERS_PATH && fs.existsSync(playwrightCandidate)) {
+      overrides.ATP_DESKTOP_PLAYWRIGHT_BROWSERS_PATH = playwrightCandidate
+      if (!overrides.PLAYWRIGHT_BROWSERS_PATH) {
+        overrides.PLAYWRIGHT_BROWSERS_PATH = playwrightCandidate
+      }
+    }
   }
   return overrides
 }

@@ -13,6 +13,9 @@ export interface DesktopClientRuntimeInfo {
   pending_outbox_count?: number
   adb_available?: boolean
   scrcpy_available?: boolean
+  web_playwright_available?: boolean
+  playwright_browser_path?: string | null
+  web_playwright_reason?: string | null
   last_sync_at?: string | null
   last_error?: string | null
 }

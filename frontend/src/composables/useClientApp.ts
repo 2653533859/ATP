@@ -30,6 +30,7 @@ export function useClientApp() {
   const isClientMode = computed(() => Boolean(clientInfo.value?.is_client || desktopBridge.value?.isDesktop))
   const localSerialSet = computed(() => new Set(clientInfo.value?.local_serials ?? []))
   const localDeviceCount = computed(() => localSerialSet.value.size)
+  const webPlaywrightAvailable = computed(() => Boolean(clientInfo.value?.web_playwright_available))
 
   function isLocalDevice(device: Pick<DeviceItem, 'serial' | 'client_id'> | null | undefined): boolean {
     if (!device || !isClientMode.value) return false
@@ -119,6 +120,7 @@ export function useClientApp() {
     clientSyncing,
     isClientMode,
     isElectronDesktop,
+    webPlaywrightAvailable,
     localDeviceCount,
     localSerialSet,
     isLocalDevice,

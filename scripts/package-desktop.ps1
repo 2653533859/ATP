@@ -2,8 +2,10 @@
 param(
   [switch]$SkipGatewayFreeze,
   [switch]$SkipFrontendBuild,
+  [switch]$SkipPlaywrightBrowsers,
   [string]$Target = 'dist:win:msi',
-  [string]$AdbPath = ''
+  [string]$AdbPath = '',
+  [string]$PlaywrightBrowsersPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,11 +31,17 @@ $gatewayArgs = @(
 if ($SkipGatewayFreeze) {
   $gatewayArgs += '--stage-only'
 }
+if (-not $SkipPlaywrightBrowsers) {
+  $gatewayArgs += '--include-playwright-browsers'
+}
+if (-not [string]::IsNullOrWhiteSpace($PlaywrightBrowsersPath)) {
+  $gatewayArgs += @('--playwright-browsers-path', $PlaywrightBrowsersPath)
+}
 if (-not [string]::IsNullOrWhiteSpace($AdbPath)) {
   $gatewayArgs += @('--adb-path', $AdbPath)
 }
 
-Write-Host '[package-desktop] Building/staging Python gateway, adb, and scrcpy-server...'
+Write-Host '[package-desktop] Building/staging Python gateway, adb, scrcpy-server, and Playwright Chromium...'
 & $PythonExe @gatewayArgs
 if ($LASTEXITCODE -ne 0) { throw "Gateway staging failed ($LASTEXITCODE)" }
 

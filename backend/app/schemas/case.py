@@ -196,6 +196,8 @@ class CaseWorkflowRequest(BaseModel):
 class RunTriggerRequest(BaseModel):
     env_id: int | None = None
     extra_vars: dict = Field(default_factory=dict)
+    execution_target: Literal["auto", "client", "server"] | None = None
+    client_id: str | None = Field(default=None, max_length=128)
 
 
 class StepResultOut(BaseModel):

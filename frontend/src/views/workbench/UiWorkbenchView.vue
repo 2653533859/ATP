@@ -238,6 +238,14 @@
                 <h3>{{ selectedCase.name }}</h3>
               </div>
               <a-space>
+                <a-select
+                  v-if="isClientMode"
+                  v-model:value="webExecutionTarget"
+                  size="small"
+                  style="min-width: 196px"
+                  data-testid="web-execution-target-select"
+                  :options="webExecutionTargetOptions"
+                />
                 <a-button size="small" @click="router.push({ name: 'case-detail', params: { caseId: selectedCase.id } })"><EyeOutlined /> {{ t('common.view_detail') }}</a-button>
                 <a-button size="small" :disabled="!canModify" @click="openEditCase"><SettingOutlined /> {{ t('ui_workbench.edit_case') }}</a-button>
                 <a-button type="primary" size="small" :disabled="!canRunSelected" :loading="runLoading" @click="runSelectedCase"><PlayCircleOutlined /> {{ t('ui_workbench.run_case') }}</a-button>
@@ -418,6 +426,7 @@ import {
 import { canEditProjectByRole } from '@/utils/permissions'
 import { extractApiError } from '@/utils/apiError'
 import { useAuthStore } from '@/stores/auth'
+import { useClientApp } from '@/composables/useClientApp'
 
 type SelectOption<T extends string | number> = { label: string; value: T }
 type RecorderMode = 'case' | 'baseline'
@@ -426,6 +435,17 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const { clientInfo, isClientMode, webPlaywrightAvailable, refreshClientInfo } = useClientApp()
+const webExecutionTarget = ref<'auto' | 'server'>('auto')
+const webExecutionTargetOptions = computed(() => [
+  {
+    label: webPlaywrightAvailable.value
+      ? t('ui_workbench.execution_target_local')
+      : t('ui_workbench.execution_target_fallback_tip'),
+    value: 'auto' as const,
+  },
+  { label: t('ui_workbench.execution_target_server'), value: 'server' as const },
+])
 
 const projects = ref<ProjectItem[]>([])
 const selectedProjectId = ref<number | null>(positiveInt(route.query.project_id))
@@ -1060,7 +1080,18 @@ async function runSelectedCase() {
   if (!selectedCase.value || !canRunSelected.value) return
   runLoading.value = true
   try {
-    const result = await caseApi.run(selectedCase.value.id)
+    let result
+    if (isClientMode.value) {
+      const payload: { execution_target: 'auto' | 'server'; client_id?: string } = {
+        execution_target: webPlaywrightAvailable.value ? webExecutionTarget.value : 'server',
+      }
+      if (clientInfo.value?.client_id) {
+        payload.client_id = clientInfo.value.client_id
+      }
+      result = await caseApi.run(selectedCase.value.id, payload)
+    } else {
+      result = await caseApi.run(selectedCase.value.id)
+    }
     message.success(t('ui_workbench.run_started'))
     await router.push({ name: 'run-detail', params: { runId: String(result.id) } })
   } catch (error: unknown) {
@@ -1102,7 +1133,12 @@ function openAssets(tab?: string) {
 function openRunDetail(runId: number) { void router.push({ name: 'run-detail', params: { runId: String(runId) } }) }
 function openRunList() { void router.push({ path: '/runs', query: selectedProjectId.value ? { project_id: String(selectedProjectId.value) } : {} }) }
 
-onMounted(() => { void loadProjects() })
+onMounted(() => {
+  void loadProjects()
+  if (isClientMode.value) {
+    void refreshClientInfo()
+  }
+})
 </script>
 
 <style scoped>

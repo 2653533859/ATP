@@ -20,7 +20,7 @@ from app.api.deps import assert_project_access, get_current_user
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.encryption import decrypt_env_vars
-from app.models.case import RunStatus, TestCase, TestRun
+from app.models.case import CaseType, RunStatus, TestCase, TestRun
 from app.models.environment import Environment, EnvVariable
 from app.models.project import Module
 from app.models.user import User
@@ -47,6 +47,7 @@ from app.services.execution_routing import (
     enqueue_case_run,
     http_status_for_device_resolution,
     resolve_android_case_dispatch_target,
+    resolve_web_case_dispatch_target,
 )
 from app.services.device_resolution import DeviceResolutionError
 from app.services.failure_diagnosis import generate_failure_diagnosis
@@ -140,8 +141,18 @@ async def trigger_run(
     merged_vars = {**global_vars, **env_vars, **body.extra_vars}
 
     queue_override: str | None = None
+    worker_meta: dict = {}
     try:
-        queue_override, worker_meta = await resolve_android_case_dispatch_target(db, case, merged_vars)
+        if case.case_type == CaseType.web:
+            queue_override, worker_meta = await resolve_web_case_dispatch_target(
+                db,
+                case,
+                execution_target=body.execution_target,
+                preferred_client_id=body.client_id,
+                owner_id=current_user.id,
+            )
+        else:
+            queue_override, worker_meta = await resolve_android_case_dispatch_target(db, case, merged_vars)
     except DeviceResolutionError as exc:
         raise HTTPException(
             status_code=http_status_for_device_resolution(exc.code),
@@ -150,12 +161,19 @@ async def trigger_run(
     if worker_meta:
         merged_vars = {**merged_vars, **worker_meta}
 
+    initial_summary: dict = {}
+    if worker_meta.get("execution_target"):
+        initial_summary["execution_target"] = worker_meta["execution_target"]
+    if worker_meta.get("fallback_reason"):
+        initial_summary["fallback_reason"] = worker_meta["fallback_reason"]
+
     run = TestRun(
         case_id=case_id,
         triggered_by=current_user.id,
         trace_id=_cases.get_trace_id() or None,
         status=RunStatus.pending,
         environment=env_name,
+        result_summary=initial_summary or None,
     )
     db.add(run)
     await db.commit()

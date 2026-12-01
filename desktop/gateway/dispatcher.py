@@ -16,6 +16,7 @@ from atp_device_engine import (
     DesktopProtocolClient,
     IosWdaClient,
     LocalWalHttpSink,
+    LocalWebUnavailableError,
     RunSummary,
     execute_fluency_test,
     execute_ios_lowcode_case,
@@ -23,6 +24,7 @@ from atp_device_engine import (
     execute_perf_test,
     execute_stability_test,
     execute_startup_test,
+    execute_web_lowcode_case,
 )
 from desktop.gateway.sync import DesktopDeviceSyncService
 
@@ -38,12 +40,14 @@ class DesktopDispatchWorker:
         *,
         custom_step_executor: Callable[[str, str, dict[str, Any]], dict[str, Any]] | None = None,
         wda_client_factory: Callable[[str, int], IosWdaClient] | None = None,
+        web_playwright_factory: Callable[[], Any] | None = None,
         progress_interval_sec: float = 5.0,
         long_poll_timeout_sec: float = 15.0,
     ) -> None:
         self.sync_service = sync_service
         self.custom_step_executor = custom_step_executor
         self.wda_client_factory = wda_client_factory
+        self.web_playwright_factory = web_playwright_factory
         self.progress_interval_sec = max(0.2, float(progress_interval_sec))
         self.long_poll_timeout_sec = max(0.5, min(float(long_poll_timeout_sec), 25.0))
 
@@ -354,7 +358,29 @@ class DesktopDispatchWorker:
             except Exception:
                 pass
 
-            if job_type == "ios_case_run":
+            if job_type == "web_case_run":
+                try:
+                    summary = execute_web_lowcode_case(
+                        run_id=run_id,
+                        steps=steps,
+                        config=cfg,
+                        sink=sink,
+                        extra_vars=extra_vars,
+                        cancel_check=cancel_event.is_set,
+                        screenshot_uploader=lambda idx, raw: self._upload_step_screenshot(run_id, idx, raw),
+                        browsers_path=self.sync_service.config.playwright_browsers_path,
+                        playwright_factory=self.web_playwright_factory,
+                    )
+                except LocalWebUnavailableError as exc:
+                    logger.warning(
+                        "Local Web execution unavailable for job %s (run %s), switching back to server: %s",
+                        job_id,
+                        run_id,
+                        exc,
+                    )
+                    proto.fallback_job_to_server(job_id, lease_token=lease_token, reason=str(exc))
+                    return {"claimed": True, "job_id": job_id, "run_id": run_id, "status": "fallback_to_server"}
+            elif job_type == "ios_case_run":
                 wda_port = int(
                     payload.get("wda_local_port")
                     or extra_vars.get("wda_local_port")
@@ -461,7 +487,7 @@ class DesktopDispatchWorker:
         proto = self._build_protocol_client()
         job = await asyncio.to_thread(
             proto.claim_job,
-            ["case_run", "ios_case_run", "mobile_special", "startup", "fluency", "stability"],
+            ["case_run", "ios_case_run", "web_case_run", "mobile_special", "startup", "fluency", "stability"],
         )
         if not job:
             return {"claimed": False}

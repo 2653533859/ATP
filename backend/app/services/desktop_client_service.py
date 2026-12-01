@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
 logger = logging.getLogger(__name__)
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import CursorResult, Result
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +43,7 @@ from app.schemas.desktop_client import (
     ClientDeviceHeartbeatIn,
     ClientDeviceRegisterIn,
     ClientDeviceSnapshotIn,
+    ClientDispatchFallbackIn,
     ClientDispatchJobCreateIn,
     ClientDispatchProgressIn,
     ClientDispatchRecoverIn,
@@ -657,6 +659,19 @@ async def enqueue_client_dispatch_job(
         lease_expires_val = ios_lease.expires_at
         job_payload.setdefault("ios_device_id", ios_dev.id)
         job_payload.setdefault("wda_local_port", ios_dev.wda_local_port or 8100)
+    elif payload.job_type == "web_case_run":
+        requested_client_id = str(payload.client_id or job_payload.get("client_id") or "").strip()
+        if not requested_client_id:
+            raise ClientConflictError("Web 客户端任务缺少目标 client_id")
+        node = (
+            await db.execute(select(ClientNode).where(ClientNode.client_id == requested_client_id))
+        ).scalar_one_or_none()
+        if node is None or node.status != ClientNodeStatus.online.value:
+            raise ClientConflictError("目标桌面客户端当前离线，无法派发 Web 任务")
+        target_client_id = node.client_id
+        device_serial_val = ""
+        lease_token_val = secrets.token_urlsafe(24)
+        lease_expires_val = _now() + timedelta(seconds=DEFAULT_CLIENT_LEASE_TTL_SECONDS)
     else:
         device = await db.get(Device, payload.device_id) if payload.device_id is not None else None
         if device is None:
@@ -894,6 +909,85 @@ def _json_safe_dict(raw: dict[str, Any] | None) -> dict[str, Any]:
     return safe
 
 
+async def _prepare_web_client_config(db: AsyncSession, project_id: int, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Expand page-object references and element-asset selectors for standalone desktop playback."""
+    prepared = dict(cfg)
+    raw_steps = list(prepared.get("steps") or [])
+    if any(isinstance(step, dict) and step.get("action") == "page_object" for step in raw_steps):
+        from app.worker.executors.web_lowcode_executor import _expand_page_object_steps
+
+        expanded, err = await _expand_page_object_steps(db, raw_steps, project_id)
+        if not err:
+            raw_steps = expanded
+
+    asset_ids: set[int] = set()
+    for step in raw_steps:
+        if not isinstance(step, dict):
+            continue
+        raw_params = step.get("params")
+        step_params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+        raw_aid = step_params.get("element_asset_id")
+        if raw_aid is not None:
+            try:
+                asset_ids.add(int(raw_aid))
+            except (TypeError, ValueError):
+                pass
+
+    assets_by_id: dict[int, list[str]] = {}
+    if asset_ids:
+        from app.models.web_assets import WebElementAsset
+        from app.worker.executors.web_lowcode_executor import _asset_selectors
+
+        rows = (
+            (
+                await db.execute(
+                    select(WebElementAsset).where(
+                        WebElementAsset.id.in_(asset_ids),
+                        WebElementAsset.project_id == project_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for row in rows:
+            selectors = _asset_selectors(row)
+            if selectors:
+                assets_by_id[int(row.id)] = selectors
+
+    resolved_steps: list[dict[str, Any]] = []
+    for step in raw_steps:
+        if not isinstance(step, dict):
+            continue
+        params = dict(step.get("params") or {})
+        raw_aid = params.get("element_asset_id")
+        if raw_aid is not None:
+            try:
+                sels = assets_by_id.get(int(raw_aid))
+                if sels:
+                    params.setdefault("selector", sels[0])
+                    params["_asset_selectors"] = sels
+            except (TypeError, ValueError):
+                pass
+        resolved_steps.append({**step, "params": params})
+    prepared["steps"] = resolved_steps
+
+    if prepared.get("use_storage_state") and project_id:
+        try:
+            import json as _json
+            from app.core.minio_client import read_bytes
+            from app.worker.executors.web_lowcode_executor import _sanitize_storage_state_name
+
+            storage_name = _sanitize_storage_state_name(prepared["use_storage_state"])
+            obj_name = f"storage-states/projects/{project_id}/{storage_name}.json"
+            state_bytes = await asyncio.get_running_loop().run_in_executor(None, read_bytes, obj_name)
+            if state_bytes:
+                prepared["_resolved_storage_state"] = _json.loads(state_bytes.decode("utf-8"))
+        except Exception as exc:
+            logger.warning("Failed to preload storage state for desktop Web case: %s", exc)
+    return prepared
+
+
 async def enqueue_client_case_dispatch(
     db: AsyncSession,
     *,
@@ -906,21 +1000,30 @@ async def enqueue_client_case_dispatch(
     platform: str = "android",
     extra_vars: dict[str, Any] | None = None,
 ) -> ClientDispatchJob:
-    """Create a queued ``ClientDispatchJob`` for an Android or client-owned iOS case."""
+    """Create a queued ``ClientDispatchJob`` for Android, client iOS, or client Web cases."""
     from app.worker.dispatch import is_web_lowcode_config
 
     cfg = dict(getattr(case, "config", None) or {})
-    is_ios = str(platform or "").lower() == "ios"
+    norm_platform = str(platform or "android").lower()
+    is_ios = norm_platform == "ios"
+    is_web = norm_platform == "web"
+    if is_web:
+        cfg = await _prepare_web_client_config(db, project_id, cfg)
+
+    job_type: Any = "web_case_run" if is_web else ("ios_case_run" if is_ios else "case_run")
+    target_client_id = str((extra_vars or {}).get("_target_client_id") or "").strip() or None
     job_payload: dict[str, Any] = {
         "run_id": run.id,
         "case_id": case.id,
         "case_name": getattr(case, "name", f"Case #{case.id}"),
         "project_id": project_id,
-        "platform": "ios" if is_ios else "android",
+        "platform": norm_platform if is_web or is_ios else "android",
         "execution_mode": "lowcode" if (is_ios or is_web_lowcode_config(cfg)) else "script",
         "config": cfg,
         "extra_vars": _json_safe_dict(extra_vars),
     }
+    if target_client_id:
+        job_payload["client_id"] = target_client_id
     if is_ios:
         if extra_vars and extra_vars.get("ios_device_id") is not None:
             job_payload["ios_device_id"] = int(extra_vars["ios_device_id"])
@@ -930,26 +1033,119 @@ async def enqueue_client_case_dispatch(
         db,
         user=user,
         payload=ClientDispatchJobCreateIn(
-            job_type="ios_case_run" if is_ios else "case_run",
+            job_type=job_type,
             project_id=project_id,
+            client_id=target_client_id if is_web else None,
             target_run_id=run.id,
-            device_id=None if is_ios else device_id,
-            device_serial=device_serial,
+            device_id=None if (is_ios or is_web) else device_id,
+            device_serial=None if is_web else device_serial,
             payload=job_payload,
             idempotency_key=f"case-run:{run.id}",
         ),
     )
-    run.result_summary = {
-        **(run.result_summary or {}),
+    summary_patch: dict[str, Any] = {
         "client_id": job.target_client_id,
-        "device_id": job.device_id,
-        "device_serial": job.device_serial,
-        "platform": "ios" if is_ios else "android",
+        "platform": norm_platform if is_web or is_ios else "android",
+        "execution_target": "client",
         "dispatch_job_id": job.id,
     }
+    if not is_web:
+        summary_patch["device_id"] = job.device_id
+        summary_patch["device_serial"] = job.device_serial
+    run.result_summary = {**(run.result_summary or {}), **summary_patch}
     await db.commit()
     await db.refresh(run)
     return job
+
+
+async def fallback_dispatch_job_to_server(
+    db: AsyncSession,
+    user: User,
+    job_id: int,
+    payload: ClientDispatchFallbackIn,
+) -> dict[str, Any]:
+    """Re-route a claimed client ``web_case_run`` back to the server Celery queue."""
+    await _get_client_node_or_raise(db, payload.client_id, user)
+    job = await db.get(ClientDispatchJob, job_id)
+    if job is None:
+        raise ClientNotFoundError("调度任务不存在")
+    if job.target_client_id != payload.client_id:
+        raise ClientPermissionError("该任务不属于当前桌面客户端")
+    if job.job_type != "web_case_run":
+        raise ClientConflictError("仅 Web 桌面任务支持自动回退服务端执行")
+    if job.lease_token and payload.lease_token != job.lease_token:
+        raise ClientConflictError("任务租约令牌不匹配")
+    if job.status not in {
+        ClientDispatchJobStatus.queued.value,
+        ClientDispatchJobStatus.claimed.value,
+        ClientDispatchJobStatus.running.value,
+    }:
+        raise ClientConflictError(f"任务当前状态为 {job.status}，无法切换回服务端")
+
+    now = _now()
+    job.status = ClientDispatchJobStatus.cancelled.value
+    job.finished_at = now
+    job.error_message = payload.reason
+    job.result_json = {
+        **(job.result_json or {}),
+        "fallback_to_server": True,
+        "fallback_reason": payload.reason,
+    }
+
+    run: TestRun | None = None
+    if job.target_run_id:
+        run = await db.get(TestRun, job.target_run_id)
+        if run is not None:
+            await db.execute(delete(StepResult).where(StepResult.run_id == run.id))
+            run.status = CaseRunStatus.pending
+            run.error_message = None
+            run.duration_ms = None
+            run.result_summary = {
+                **(run.result_summary or {}),
+                "execution_target": "server",
+                "fallback_from_client_id": payload.client_id,
+                "fallback_reason": payload.reason,
+            }
+    await db.commit()
+
+    server_queue = "default"
+    if run is not None:
+        import app.api.v1.cases as _cases
+        from app.models.case import CaseType
+        from app.services.execution_routing import enqueue_case_run
+
+        extra_vars = dict((job.payload_json or {}).get("extra_vars") or {})
+        extra_vars.pop("_target_client_id", None)
+        extra_vars["execution_target"] = "server"
+        server_queue = enqueue_case_run(
+            _cases.run_test_case,
+            run.id,
+            extra_vars,
+            run.trace_id,
+            CaseType.web,
+        )
+        try:
+            from app.core.redis_client import publish_run_event
+
+            await publish_run_event(
+                run.id,
+                {
+                    "type": "run_status",
+                    "run_id": run.id,
+                    "status": "pending",
+                    "execution_target": "server",
+                    "fallback_reason": payload.reason,
+                },
+            )
+        except Exception:
+            pass
+
+    return {
+        "job_id": job.id,
+        "run_id": run.id if run is not None else job.target_run_id,
+        "fallback_status": "requeued_to_server",
+        "server_queue": server_queue,
+    }
 
 
 async def enqueue_client_special_dispatch(
@@ -1141,7 +1337,7 @@ async def recover_dispatch_job(
         raise ClientConflictError("已取消的任务不能通过 recover 回写结果")
 
     recovered_steps = 0
-    is_case_job = job.job_type in {"case_run", "ios_case_run"}
+    is_case_job = job.job_type in {"case_run", "ios_case_run", "web_case_run"}
     if payload.steps and job.target_run_id and is_case_job:
         recovered_steps = await _upsert_step_results(db, job.target_run_id, payload.steps)
 

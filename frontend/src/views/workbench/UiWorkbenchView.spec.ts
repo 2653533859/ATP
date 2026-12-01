@@ -521,4 +521,55 @@ describe('UiWorkbenchView', () => {
     expect(vm.caseDrawerOpen).toBe(false)
     wrapper.unmount()
   })
+
+  it('routes Web execution to desktop client when Chromium is available and switches to server when selected or unavailable', async () => {
+    const { resetClientInfoState, setClientInfoState } = await import('@/composables/useClientApp')
+    setClientInfoState({
+      is_client: true,
+      mode: 'client',
+      client_id: 'win-web-client-1',
+      web_playwright_available: true,
+    })
+    caseRun.mockResolvedValue({ id: 901 })
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="web-execution-target-select"]').exists()
+    const vm = wrapper.vm as unknown as {
+      webExecutionTarget: 'auto' | 'server'
+      runSelectedCase: () => Promise<void>
+    }
+    expect(vm.webExecutionTarget).toBe('auto')
+    await vm.runSelectedCase()
+    expect(caseRun).toHaveBeenLastCalledWith(51, {
+      execution_target: 'auto',
+      client_id: 'win-web-client-1',
+    })
+
+    // User manually switches back to server
+    vm.webExecutionTarget = 'server'
+    await vm.runSelectedCase()
+    expect(caseRun).toHaveBeenLastCalledWith(51, {
+      execution_target: 'server',
+      client_id: 'win-web-client-1',
+    })
+
+    // If local Chromium becomes unavailable, auto-switches to server
+    setClientInfoState({
+      is_client: true,
+      mode: 'client',
+      client_id: 'win-web-client-1',
+      web_playwright_available: false,
+    })
+    vm.webExecutionTarget = 'auto'
+    await vm.runSelectedCase()
+    expect(caseRun).toHaveBeenLastCalledWith(51, {
+      execution_target: 'server',
+      client_id: 'win-web-client-1',
+    })
+
+    resetClientInfoState()
+    wrapper.unmount()
+  })
 })

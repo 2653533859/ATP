@@ -209,12 +209,21 @@ def test_desktop_packaging_contracts_and_resource_staging(tmp_path: Path):
     (fake_repo / "frontend" / "dist" / "index.html").write_text("<h1>ATP</h1>", encoding="utf-8")
     fake_adb = tmp_path / ("adb.exe" if Path(".").anchor else "adb")
     fake_adb.write_bytes(b"ADB")
+    fake_pw = tmp_path / "pw-src" / "chromium-1228"
+    (fake_pw / "chrome-win64").mkdir(parents=True)
+    (fake_pw / "chrome-win64" / "chrome.exe").write_bytes(b"CHROME")
 
     staged = mod.stage_desktop_resources(
         repo_root=fake_repo,
         adb_path=fake_adb,
         include_frontend_dist=True,
+        include_playwright_browsers=True,
+        playwright_browsers_path=fake_pw.parent,
     )
     assert "scrcpy_server_jar" in staged
     assert "frontend_dist" in staged
+    assert "playwright_chromium" in staged
     assert (fake_repo / "desktop" / "resources" / "scrcpy-server.jar").read_bytes() == b"JAR"
+    assert (
+        fake_repo / "desktop" / "resources" / "playwright-browsers" / "chromium-1228" / "chrome-win64" / "chrome.exe"
+    ).read_bytes() == b"CHROME"
