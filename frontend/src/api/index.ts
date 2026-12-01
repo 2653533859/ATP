@@ -2670,6 +2670,13 @@ export const desktopClientApi = {
   getInfo: () => http.get('/client/info'),
   syncNow: () => http.post('/client/sync-now', {}),
   updateConfig: (data: { server_url: string; machine_name?: string }) => http.put('/client/config', data),
+  uploadTemplate: (projectId: number, clientId: string, file: Blob, filename = 'template.png') => {
+    const formData = new FormData()
+    formData.append('project_id', String(projectId))
+    formData.append('client_id', clientId)
+    formData.append('file', file, filename)
+    return http.post('/client-templates', formData)
+  },
 }
 
 export const deviceApi = {

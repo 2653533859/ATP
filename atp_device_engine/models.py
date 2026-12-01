@@ -37,6 +37,7 @@ class StepEvent:
     request_data: dict[str, Any] | None = None
     response_data: dict[str, Any] | None = None
     screenshot_path: str | None = None
+    screenshot_url: str | None = None
     error_message: str | None = None
     idempotency_key: str = ""
 
@@ -69,6 +70,8 @@ class ArtifactRef:
     content_type: str = "application/octet-stream"
     size_bytes: int | None = None
     idempotency_key: str = ""
+    upload_id: str = ""
+    cleanup_after_sync: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -83,6 +86,10 @@ class RunSummary:
     error_message: str | None = None
     summary: dict[str, Any] = field(default_factory=dict)
     idempotency_key: str = ""
+    metrics: list[dict[str, Any]] = field(default_factory=list)
+    incidents: list[dict[str, Any]] = field(default_factory=list)
+    events: list[dict[str, Any]] = field(default_factory=list)
+    rounds: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

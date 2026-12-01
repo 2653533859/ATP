@@ -77,6 +77,9 @@ from app.services.device_leases import (
 from app.services.device_resolution import DeviceResolutionError, extract_device_id, resolve_device_async
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.mobile_special.preflight import AndroidPreflightError, run_android_preflight
+from atp_device_engine.models import RunSummary, StepEvent
+from atp_device_engine.sink import ExecutionSink
+from app.services.direct_server_sink import DirectServerSink
 from app.services.step_outcome import (
     SKIP_REASON_LEASE_LOST,
     SKIP_REASON_UPSTREAM_ABORTED,
@@ -933,10 +936,13 @@ async def run_android_lowcode(
     run: TestRun,
     case: TestCase,
     extra_vars: dict,
+    *,
+    sink: ExecutionSink | None = None,
 ) -> None:
     """Acquire a device lease, then execute one Android low-code case."""
+    active_sink: ExecutionSink = sink if sink is not None else DirectServerSink(run_id=run.id)
     try:
-        await _run_android_lowcode_with_lease(db, run, case, extra_vars)
+        await _run_android_lowcode_with_lease(db, run, case, extra_vars, sink=active_sink)
     finally:
         try:
             await asyncio.to_thread(clear_cancel_request, run.id)
@@ -949,6 +955,8 @@ async def _run_android_lowcode_with_lease(
     run: TestRun,
     case: TestCase,
     extra_vars: dict,
+    *,
+    sink: ExecutionSink | None = None,
 ) -> None:
     cfg = case.config or {}
     steps = cfg.get("steps", [])
@@ -966,7 +974,7 @@ async def _run_android_lowcode_with_lease(
     )
     # Keep validation errors in the core so they do not require a database lookup.
     if not steps or (device_id is None and not device_serial) or is_matrix_parent:
-        await _run_android_lowcode_steps(db, run, case, extra_vars)
+        await _run_android_lowcode_steps(db, run, case, extra_vars, sink=sink)
         return
 
     expected_worker = (extra_vars or {}).get("_expected_worker_id")
@@ -1063,7 +1071,7 @@ async def _run_android_lowcode_with_lease(
             lease_token=lease_token,
             ttl_seconds=lease_ttl,
         )
-        await _run_android_lowcode_steps(db, run, case, extra_vars, control=control)
+        await _run_android_lowcode_steps(db, run, case, extra_vars, control=control, sink=sink)
     except (DeviceLeaseConflict, LookupError) as exc:
         await _mark_run_error(db, run, f"设备租约冲突: {exc}")
     finally:
@@ -1108,8 +1116,10 @@ async def _run_android_lowcode_steps(
     extra_vars: dict,
     *,
     control: AndroidRunControl | None = None,
+    sink: ExecutionSink | None = None,
 ) -> None:
     """Android 低代码模式执行入口"""
+    active_sink: ExecutionSink = sink if sink is not None else DirectServerSink(run_id=run.id)
     cfg = case.config or {}
     evidence_redact_fields = cfg.get("dataset_redact_fields") or []
     is_matrix_parent = bool(
@@ -1466,6 +1476,19 @@ async def _run_android_lowcode_steps(
                 screenshot_url=screenshot_url,
             )
             await step_collector.add(step_result)
+            active_sink.on_step(
+                run.id,
+                StepEvent(
+                    step_index=idx,
+                    name=step_name,
+                    status=status.value,
+                    duration_ms=duration_ms,
+                    request_data=persisted_request_data,
+                    response_data=persisted_response_data,
+                    screenshot_url=screenshot_url,
+                    error_message=error_message,
+                ),
+            )
 
             await _safe_publish(
                 run.id,
@@ -1612,6 +1635,15 @@ async def _run_android_lowcode_steps(
         },
     }
     await db.commit()
+    active_sink.on_finish(
+        run.id,
+        RunSummary(
+            status=run.status.value,
+            duration_ms=total_ms,
+            error_message=run.error_message,
+            summary=dict(run.result_summary or {}),
+        ),
+    )
 
     await _safe_publish(
         run.id,

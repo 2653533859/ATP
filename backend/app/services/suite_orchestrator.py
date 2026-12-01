@@ -158,73 +158,111 @@ async def execute_case_run(
     case_run = await create_case_run(db, suite_run, case.id)
 
     try:
-        if route_to_worker:
-            from app.models.case import CaseType
-            from app.services.device_resolution import DeviceResolutionError
-            from app.services.execution_routing import (
-                enqueue_case_run,
-                resolve_android_case_dispatch_target,
-            )
+        from app.models.case import CaseType
+        from app.services.device_resolution import DeviceResolutionError
+        from app.services.execution_routing import enqueue_case_run, resolve_android_case_dispatch_target
 
-            if run_case_task is None:
-                from app.worker.tasks import run_test_case
-
-                run_case_task = run_test_case
-
-            queue_override: str | None = None
-            dispatch_vars = dict(extra_vars or {})
-            if (
-                getattr(case, "case_type", None) == CaseType.android
-                and settings.ANDROID_MULTI_NODE_ENABLED
-                and not settings.ATP_LOCAL_MODE
-            ):
-                try:
-                    queue_override, worker_meta = await resolve_android_case_dispatch_target(
-                        db,
-                        case,
-                        dispatch_vars,
-                    )
-                    if worker_meta:
-                        dispatch_vars = {**dispatch_vars, **worker_meta}
-                except DeviceResolutionError as exc:
-                    case_run.status = RunStatus.error
-                    case_run.error_message = f"{exc.code}: {exc.message}"
-                    await db.commit()
-                    return {
-                        "case_id": case.id,
-                        "run_id": case_run.id,
-                        "status": RunStatus.error.value,
-                        "error": case_run.error_message,
-                    }
-
-            await db.commit()
-            if queue_override:
-                enqueue_case_run(
-                    run_case_task,
-                    case_run.id,
+        queue_override: str | None = None
+        worker_meta: dict = {}
+        dispatch_vars = dict(extra_vars or {})
+        if getattr(case, "case_type", None) == CaseType.android and not settings.ATP_LOCAL_MODE:
+            try:
+                queue_override, worker_meta = await resolve_android_case_dispatch_target(
+                    db,
+                    case,
                     dispatch_vars,
-                    suite_run.trace_id,
-                    case.case_type,
-                    queue_override=queue_override,
                 )
-            else:
-                enqueue_case_run(run_case_task, case_run.id, dispatch_vars, suite_run.trace_id, case.case_type)
-            deadline = asyncio.get_running_loop().time() + max(1, settings.SUITE_CHILD_TASK_TIMEOUT_SECONDS)
-            while asyncio.get_running_loop().time() < deadline:
-                await asyncio.sleep(0.2)
-                await db.refresh(case_run)
-                if case_run.status in {
-                    RunStatus.passed,
-                    RunStatus.failed,
-                    RunStatus.error,
-                    RunStatus.skipped,
-                    RunStatus.cancelled,
-                }:
-                    break
-            else:
+                if worker_meta:
+                    dispatch_vars = {**dispatch_vars, **worker_meta}
+            except DeviceResolutionError as exc:
                 case_run.status = RunStatus.error
-                case_run.error_message = "专用 Worker 执行超时，请检查设备 Worker 是否在线并监听正确队列"
+                case_run.error_message = f"{exc.code}: {exc.message}"
                 await db.commit()
+                return {
+                    "case_id": case.id,
+                    "run_id": case_run.id,
+                    "status": RunStatus.error.value,
+                    "error": case_run.error_message,
+                }
+
+        is_client_dispatch = bool(queue_override and queue_override.startswith("client:"))
+        if route_to_worker or is_client_dispatch:
+            if is_client_dispatch:
+                from app.models.project import Module
+                from app.models.user import User
+                from app.services.desktop_client_service import (
+                    enqueue_client_case_dispatch,
+                    request_cancel_dispatch_job,
+                )
+
+                module = await db.get(Module, getattr(case, "module_id", None))
+                actor = await db.get(User, getattr(suite_run, "triggered_by", None))
+                if actor is None:
+                    raise RuntimeError("套件触发用户不存在，无法派发桌面端任务")
+                job = await enqueue_client_case_dispatch(
+                    db,
+                    user=actor,
+                    case=case,
+                    run=case_run,
+                    project_id=module.project_id if module else int(getattr(suite_run, "project_id", 0) or 0),
+                    device_id=int(worker_meta["device_id"]),
+                    extra_vars=dispatch_vars,
+                )
+                cancel_sent = False
+                deadline = asyncio.get_running_loop().time() + max(1, settings.SUITE_CHILD_TASK_TIMEOUT_SECONDS)
+                while asyncio.get_running_loop().time() < deadline:
+                    if not cancel_sent and is_group_cancelled("suite", suite_run.id, suite_run.identity_token):
+                        cancel_sent = True
+                        await request_cancel_dispatch_job(db, job.id)
+                    await asyncio.sleep(0.2)
+                    await db.refresh(case_run)
+                    if case_run.status in {
+                        RunStatus.passed,
+                        RunStatus.failed,
+                        RunStatus.error,
+                        RunStatus.skipped,
+                        RunStatus.cancelled,
+                    }:
+                        break
+                else:
+                    await request_cancel_dispatch_job(db, job.id)
+                    case_run.status = RunStatus.error
+                    case_run.error_message = "桌面端执行超时，请检查目标电脑 ATP-Desktop 是否在线"
+                    await db.commit()
+            else:
+                if run_case_task is None:
+                    from app.worker.tasks import run_test_case
+
+                    run_case_task = run_test_case
+
+                await db.commit()
+                if queue_override:
+                    enqueue_case_run(
+                        run_case_task,
+                        case_run.id,
+                        dispatch_vars,
+                        suite_run.trace_id,
+                        case.case_type,
+                        queue_override=queue_override,
+                    )
+                else:
+                    enqueue_case_run(run_case_task, case_run.id, dispatch_vars, suite_run.trace_id, case.case_type)
+                deadline = asyncio.get_running_loop().time() + max(1, settings.SUITE_CHILD_TASK_TIMEOUT_SECONDS)
+                while asyncio.get_running_loop().time() < deadline:
+                    await asyncio.sleep(0.2)
+                    await db.refresh(case_run)
+                    if case_run.status in {
+                        RunStatus.passed,
+                        RunStatus.failed,
+                        RunStatus.error,
+                        RunStatus.skipped,
+                        RunStatus.cancelled,
+                    }:
+                        break
+                else:
+                    case_run.status = RunStatus.error
+                    case_run.error_message = "专用 Worker 执行超时，请检查设备 Worker 是否在线并监听正确队列"
+                    await db.commit()
         else:
             if dispatch_case_fn is None:
                 from app.worker.case_dispatch import dispatch_case

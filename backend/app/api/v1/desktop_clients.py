@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import re
+import shutil
 from pathlib import Path
 import tempfile
 from uuid import uuid4
@@ -20,6 +23,9 @@ from app.models.project import Module
 from app.models.user import User
 from app.models.user_project import ProjectRole
 from app.schemas.desktop_client import (
+    ClientArtifactChunkCompleteIn,
+    ClientArtifactChunkStatusOut,
+    ClientArtifactChunkUploadOut,
     ClientArtifactUploadOut,
     ClientDeviceHeartbeatIn,
     ClientDeviceHeartbeatOut,
@@ -56,7 +62,28 @@ router = APIRouter(tags=["桌面客户端协议"])
 _ALLOWED_TEMPLATE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 _MAX_TEMPLATE_BYTES = 10 * 1024 * 1024
 _MAX_ARTIFACT_BYTES = 500 * 1024 * 1024
+_MAX_CHUNK_BYTES = 32 * 1024 * 1024
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
+_SAFE_UPLOAD_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def _artifact_chunk_dir(run_id: int, upload_id: str) -> Path:
+    if not _SAFE_UPLOAD_ID_RE.match(upload_id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="upload_id 格式非法")
+    return Path(tempfile.gettempdir()) / "atp_client_artifact_chunks" / f"run_{run_id}" / upload_id
+
+
+def _list_uploaded_chunk_indices(chunk_dir: Path) -> list[int]:
+    if not chunk_dir.exists():
+        return []
+    indices: list[int] = []
+    for p in chunk_dir.iterdir():
+        if p.is_file() and p.name.startswith("part_") and p.suffix == ".bin":
+            stem_idx = p.stem[5:]
+            if stem_idx.isdigit():
+                indices.append(int(stem_idx))
+    indices.sort()
+    return indices
 
 
 def _translate_service_error(exc: Exception) -> HTTPException:
@@ -339,6 +366,47 @@ async def finish_client_run(
         raise _translate_service_error(exc) from exc
 
 
+@router.post("/client-runs/{run_id}/steps/{step_index}/screenshot", response_model=ClientTemplateUploadOut)
+async def upload_client_run_step_screenshot(
+    run_id: int,
+    step_index: int,
+    client_id: str = Form(..., min_length=1, max_length=128),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    await _assert_run_project_editor(db, current_user, run_id)
+    try:
+        await svc.verify_client_ownership(db, client_id, current_user)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError) as exc:
+        raise _translate_service_error(exc) from exc
+
+    raw_name = Path(file.filename or f"step_{step_index}.png").name
+    ext = Path(raw_name).suffix.lower() or ".png"
+    if ext not in _ALLOWED_TEMPLATE_EXTENSIONS:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="仅支持 png/jpg/jpeg/webp 格式截图")
+
+    chunks: list[bytes] = []
+    total = 0
+    while chunk := await file.read(_UPLOAD_CHUNK_BYTES):
+        total += len(chunk)
+        if total > 20 * 1024 * 1024:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="单张步骤截图不能超过 20MB"
+            )
+        chunks.append(chunk)
+    data = b"".join(chunks)
+    if not data:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="截图内容不能为空")
+
+    object_name = f"screenshots/runs/{run_id}/step_{step_index}{ext}"
+    content_type = file.content_type or "image/png"
+    await asyncio.to_thread(minio_client.ensure_bucket)
+    await asyncio.to_thread(minio_client.upload_bytes, object_name, data, content_type)
+    url = await asyncio.to_thread(minio_client.presigned_url, object_name)
+    return ClientTemplateUploadOut(object_name=object_name, url=url, file_name=raw_name, file_size=len(data))
+
+
 @router.post("/client-templates", response_model=ClientTemplateUploadOut)
 async def upload_client_template(
     project_id: int = Form(..., ge=1),
@@ -475,6 +543,162 @@ async def upload_client_special_artifact(
             client_id=client_id,
             idempotency_key=idempotency_key,
             artifact_type=artifact_type,
+            object_name=object_name,
+            file_name=safe_name,
+            file_size=total,
+            url=url,
+        )
+        return ClientArtifactUploadOut(**res)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
+        raise _translate_service_error(exc) from exc
+
+
+@router.get("/client-special/{run_id}/artifacts/chunk/{upload_id}", response_model=ClientArtifactChunkStatusOut)
+async def get_client_special_artifact_chunks(
+    run_id: int,
+    upload_id: str,
+    client_id: str = Query(..., min_length=1, max_length=128),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    await _assert_special_run_project_editor(db, current_user, run_id)
+    try:
+        await svc.verify_client_ownership(db, client_id, current_user)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError) as exc:
+        raise _translate_service_error(exc) from exc
+    chunk_dir = _artifact_chunk_dir(run_id, upload_id)
+    return ClientArtifactChunkStatusOut(
+        upload_id=upload_id,
+        run_id=run_id,
+        uploaded_chunks=_list_uploaded_chunk_indices(chunk_dir),
+    )
+
+
+@router.post("/client-special/{run_id}/artifacts/chunk", response_model=ClientArtifactChunkUploadOut)
+async def upload_client_special_artifact_chunk(
+    run_id: int,
+    client_id: str = Form(..., min_length=1, max_length=128),
+    upload_id: str = Form(..., min_length=1, max_length=128),
+    chunk_index: int = Form(..., ge=0),
+    total_chunks: int = Form(..., ge=1, le=5000),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    if chunk_index >= total_chunks:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="chunk_index 不能大于等于 total_chunks")
+    await _assert_special_run_project_editor(db, current_user, run_id)
+    try:
+        await svc.verify_client_ownership(db, client_id, current_user)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError) as exc:
+        raise _translate_service_error(exc) from exc
+
+    chunk_dir = _artifact_chunk_dir(run_id, upload_id)
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+    part_path = chunk_dir / f"part_{chunk_index:06d}.bin"
+    tmp_part = chunk_dir / f".part_{chunk_index:06d}_{uuid4().hex}.tmp"
+    existing_staged_bytes = sum(
+        p.stat().st_size
+        for p in chunk_dir.iterdir()
+        if p.is_file() and p.name.startswith("part_") and p.suffix == ".bin" and p != part_path
+    )
+    size_bytes = 0
+    try:
+        with tmp_part.open("wb") as out_f:
+            while chunk := await file.read(_UPLOAD_CHUNK_BYTES):
+                size_bytes += len(chunk)
+                if size_bytes > _MAX_CHUNK_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail="单个分片不能超过 32MB",
+                    )
+                if existing_staged_bytes + size_bytes > _MAX_ARTIFACT_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail="累计分片总大小不能超过 500MB",
+                    )
+                out_f.write(chunk)
+        if size_bytes == 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="分片内容不能为空")
+        tmp_part.replace(part_path)
+    finally:
+        tmp_part.unlink(missing_ok=True)
+
+    return ClientArtifactChunkUploadOut(
+        upload_id=upload_id,
+        chunk_index=chunk_index,
+        total_chunks=total_chunks,
+        size_bytes=size_bytes,
+        uploaded_chunks=_list_uploaded_chunk_indices(chunk_dir),
+    )
+
+
+@router.post("/client-special/{run_id}/artifacts/complete", response_model=ClientArtifactUploadOut)
+async def complete_client_special_artifact_chunks(
+    run_id: int,
+    body: ClientArtifactChunkCompleteIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+):
+    task = await _assert_special_run_project_editor(db, current_user, run_id)
+    try:
+        await svc.verify_client_ownership(db, body.client_id, current_user)
+    except (svc.ClientPermissionError, svc.ClientNotFoundError) as exc:
+        raise _translate_service_error(exc) from exc
+
+    cached = await svc.get_idempotent_artifact_result(db, run_id, body.idempotency_key)
+    if cached is not None:
+        return ClientArtifactUploadOut(**cached)
+
+    chunk_dir = _artifact_chunk_dir(run_id, body.upload_id)
+    missing = [idx for idx in range(body.total_chunks) if not (chunk_dir / f"part_{idx:06d}.bin").exists()]
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"分片不完整，缺少分片索引: {missing[:10]}",
+        )
+
+    safe_name = Path(body.file_name or "artifact.bin").name
+    ext = Path(safe_name).suffix
+    object_name = f"mobile-special/projects/{task.project_id}/runs/{run_id}/{uuid4().hex}{ext}"
+    tmp_path: Path | None = None
+    total = 0
+    digest = hashlib.sha256()
+    try:
+        with tempfile.NamedTemporaryFile(delete=False) as assembled:
+            tmp_path = Path(assembled.name)
+            for idx in range(body.total_chunks):
+                part = chunk_dir / f"part_{idx:06d}.bin"
+                with part.open("rb") as part_f:
+                    while block := part_f.read(_UPLOAD_CHUNK_BYTES):
+                        total += len(block)
+                        if total > _MAX_ARTIFACT_BYTES:
+                            raise HTTPException(
+                                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                                detail="合并后产物不能超过 500MB",
+                            )
+                        digest.update(block)
+                        assembled.write(block)
+        if body.expected_sha256 and digest.hexdigest().lower() != body.expected_sha256.strip().lower():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="产物 SHA-256 校验失败")
+
+        content_type = body.content_type or "application/octet-stream"
+        await asyncio.to_thread(minio_client.ensure_bucket)
+        await asyncio.to_thread(minio_client.upload_file, object_name, tmp_path, content_type)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+    shutil.rmtree(chunk_dir, ignore_errors=True)
+    url = await asyncio.to_thread(minio_client.presigned_url, object_name)
+    try:
+        res = await svc.record_client_special_artifact(
+            db,
+            user=current_user,
+            run_id=run_id,
+            client_id=body.client_id,
+            idempotency_key=body.idempotency_key,
+            artifact_type=ArtifactType(body.artifact_type),
             object_name=object_name,
             file_name=safe_name,
             file_size=total,

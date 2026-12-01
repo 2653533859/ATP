@@ -88,6 +88,53 @@ async def resolve_android_device_queue(
     return queue
 
 
+async def resolve_client_device_target(
+    db: Any,
+    *,
+    device_id: int | None = None,
+    device_serial: str | None = None,
+) -> tuple[str, dict[str, Any]] | None:
+    """Return ``('client:<client_id>', meta)`` when the target device is desktop-owned, else None."""
+    if (device_id is None and not device_serial) or not callable(getattr(db, "execute", None)):
+        return None
+
+    from app.models.desktop_client import ClientNode, ClientNodeStatus
+    from app.services.device_resolution import DeviceResolutionError, resolve_device_async
+
+    try:
+        probe_device = await resolve_device_async(
+            db,
+            device_id=device_id,
+            serial=device_serial,
+            require_claimed=False,
+        )
+    except DeviceResolutionError:
+        return None
+
+    if probe_device is None or getattr(probe_device, "connection_mode", None) != "client_owned":
+        return None
+
+    client_id = str(getattr(probe_device, "client_id", None) or "").strip()
+    if not client_id:
+        raise DeviceResolutionError(
+            "worker_offline",
+            f"设备 {probe_device.serial} 尚未绑定桌面客户端，无法执行",
+        )
+    node = (await db.execute(select(ClientNode).where(ClientNode.client_id == client_id))).scalar_one_or_none()
+    if node is None or node.status != ClientNodeStatus.online.value:
+        raise DeviceResolutionError(
+            "worker_offline",
+            f"设备 {probe_device.serial} 所属桌面端 '{client_id}' 当前离线，无法执行",
+        )
+    return f"client:{client_id}", {
+        "_target_client_id": client_id,
+        "connection_mode": "client_owned",
+        "device_id": int(probe_device.id),
+        "device_serial": str(probe_device.serial),
+        "owner_id": node.owner_id,
+    }
+
+
 async def resolve_android_device_dispatch(
     db: Any,
     *,
@@ -95,6 +142,10 @@ async def resolve_android_device_dispatch(
     device_serial: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Resolve ``(queue, worker_meta)`` for an Android device, converting Redis errors to 503 codes."""
+    client_target = await resolve_client_device_target(db, device_id=device_id, device_serial=device_serial)
+    if client_target is not None:
+        return client_target
+
     if not settings.ANDROID_MULTI_NODE_ENABLED or settings.ATP_LOCAL_MODE:
         return ANDROID_EXECUTION_QUEUE, {}
 
@@ -156,17 +207,20 @@ async def resolve_android_case_dispatch_target(
             return DEFAULT_EXECUTION_QUEUE, {}
         return None, {}
 
-    if not settings.ANDROID_MULTI_NODE_ENABLED or settings.ATP_LOCAL_MODE:
-        return None, {}
-
     from app.services.device_resolution import extract_target_device_spec
 
     target_id, target_serial = extract_target_device_spec(cfg, merged_extra)
+    if (not settings.ANDROID_MULTI_NODE_ENABLED or settings.ATP_LOCAL_MODE) and target_id is None and not target_serial:
+        return None, {}
     queue, meta = await resolve_android_device_dispatch(
         db,
         device_id=target_id,
         device_serial=target_serial,
     )
+    if queue.startswith("client:"):
+        return queue, meta
+    if not settings.ANDROID_MULTI_NODE_ENABLED or settings.ATP_LOCAL_MODE:
+        return None, {}
     return queue, meta
 
 

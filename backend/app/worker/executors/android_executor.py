@@ -25,6 +25,9 @@ from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from atp_device_engine.models import RunSummary, StepEvent
+from atp_device_engine.sink import ExecutionSink
+from app.services.direct_server_sink import DirectServerSink
 from app.core.minio_client import download_file, upload_file, presigned_url
 from app.services.adb_service import adb_subprocess_env
 from app.services.script_dependencies import extend_pythonpath, prepare_script_dependencies
@@ -75,7 +78,10 @@ async def run_android_case(
     run: TestRun,
     case: TestCase,
     extra_vars: dict,
+    *,
+    sink: ExecutionSink | None = None,
 ) -> None:
+    active_sink: ExecutionSink = sink if sink is not None else DirectServerSink(run_id=run.id)
     cfg = case.config or {}
     script_path = cfg.get("script_path")
     if not script_path:
@@ -369,6 +375,16 @@ def device_serial():
             )
             db.add(step_result)
             await db.commit()
+            active_sink.on_step(
+                run.id,
+                StepEvent(
+                    step_index=0,
+                    name=step_result.name,
+                    status=RunStatus.error.value,
+                    duration_ms=step_result.duration_ms,
+                    error_message=err_msg,
+                ),
+            )
             await _safe_publish(
                 run.id,
                 {
@@ -389,6 +405,10 @@ def device_serial():
             run.error_message = err_msg
             run.duration_ms = step_result.duration_ms
             await db.commit()
+            active_sink.on_finish(
+                run.id,
+                RunSummary(status=RunStatus.error.value, duration_ms=step_result.duration_ms, error_message=err_msg),
+            )
             await _safe_publish(run.id, {"type": "completed", "run_id": run.id, "status": "error"})
             return
 
@@ -411,6 +431,16 @@ def device_serial():
             )
             db.add(step_result)
             await db.commit()
+            active_sink.on_step(
+                run.id,
+                StepEvent(
+                    step_index=0,
+                    name=step_result.name,
+                    status=RunStatus.error.value,
+                    duration_ms=step_result.duration_ms,
+                    error_message=device_lost_msg,
+                ),
+            )
             await _safe_publish(
                 run.id,
                 {
@@ -431,6 +461,14 @@ def device_serial():
             run.error_message = device_lost_msg[:500]
             run.duration_ms = step_result.duration_ms
             await db.commit()
+            active_sink.on_finish(
+                run.id,
+                RunSummary(
+                    status=RunStatus.error.value,
+                    duration_ms=step_result.duration_ms,
+                    error_message=device_lost_msg[:500],
+                ),
+            )
             await _safe_publish(run.id, {"type": "completed", "run_id": run.id, "status": "error"})
             return
 
@@ -454,6 +492,16 @@ def device_serial():
             )
             db.add(step_result)
             await db.commit()
+            active_sink.on_step(
+                run.id,
+                StepEvent(
+                    step_index=0,
+                    name=step_result.name,
+                    status=RunStatus.error.value,
+                    duration_ms=step_result.duration_ms,
+                    error_message=step_result.error_message,
+                ),
+            )
             await _safe_publish(
                 run.id,
                 {
@@ -528,6 +576,18 @@ def device_serial():
             needs_healing = apply_healing_hook(step_result)
             db.add(step_result)
             await db.commit()
+            active_sink.on_step(
+                run.id,
+                StepEvent(
+                    step_index=idx,
+                    name=step_result.name,
+                    status=status.value,
+                    duration_ms=duration_ms,
+                    response_data=step_result.response_data,
+                    screenshot_url=screenshot_url,
+                    error_message=error_message,
+                ),
+            )
             if needs_healing:
                 enqueue_diagnosis(step_result.id)
 
@@ -567,6 +627,15 @@ def device_serial():
     run.status = RunStatus.passed if all_passed else RunStatus.failed
     run.duration_ms = total_ms
     await db.commit()
+    active_sink.on_finish(
+        run.id,
+        RunSummary(
+            status=run.status.value,
+            duration_ms=total_ms,
+            error_message=run.error_message,
+            summary=dict(getattr(run, "result_summary", None) or {}),
+        ),
+    )
 
     # iter3 多 step 综合诊断
     await maybe_enqueue_run_healing(db, run)

@@ -177,8 +177,11 @@ class ClientDispatchRecoverIn(BaseModel):
     client_id: str = Field(..., min_length=1, max_length=128)
     idempotency_key: str = Field(..., min_length=1, max_length=128)
     final_status: Literal["completed", "failed", "cancelled"] | None = None
+    duration_ms: int | None = None
     steps: list[ClientRunStepItemIn] = Field(default_factory=list)
     rounds: list[dict[str, Any]] = Field(default_factory=list)
+    metrics: list["ClientSpecialMetricIn"] = Field(default_factory=list)
+    incidents: list["ClientSpecialIncidentIn"] = Field(default_factory=list)
     summary: dict[str, Any] = Field(default_factory=dict)
     error_message: str | None = None
 
@@ -284,6 +287,18 @@ class ClientSpecialIncidentIn(BaseModel):
     artifact_path: str | None = Field(default=None, max_length=512)
 
 
+class ClientSpecialEventIn(BaseModel):
+    event_type: str = Field(..., min_length=1, max_length=64)
+    phase: str | None = Field(default=None, max_length=64)
+    action: str | None = Field(default=None, max_length=128)
+    level: str | None = Field(default="info", max_length=16)
+    message: str | None = None
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    result: dict[str, Any] = Field(default_factory=dict)
+    duration_ms: int | None = None
+    event_time: datetime | None = None
+
+
 class ClientSpecialFinishIn(BaseModel):
     client_id: str = Field(..., min_length=1, max_length=128)
     idempotency_key: str = Field(..., min_length=1, max_length=128)
@@ -292,8 +307,35 @@ class ClientSpecialFinishIn(BaseModel):
     summary: dict[str, Any] = Field(default_factory=dict)
     metrics: list[ClientSpecialMetricIn] = Field(default_factory=list)
     incidents: list[ClientSpecialIncidentIn] = Field(default_factory=list)
+    events: list[ClientSpecialEventIn] = Field(default_factory=list)
     dispatch_job_id: int | None = None
     lease_token: str | None = None
+
+
+class ClientArtifactChunkStatusOut(BaseModel):
+    upload_id: str
+    run_id: int
+    total_chunks: int | None = None
+    uploaded_chunks: list[int] = Field(default_factory=list)
+
+
+class ClientArtifactChunkUploadOut(BaseModel):
+    upload_id: str
+    chunk_index: int
+    total_chunks: int
+    size_bytes: int
+    uploaded_chunks: list[int] = Field(default_factory=list)
+
+
+class ClientArtifactChunkCompleteIn(BaseModel):
+    client_id: str = Field(..., min_length=1, max_length=128)
+    upload_id: str = Field(..., min_length=1, max_length=128)
+    artifact_type: Literal["csv", "json", "screenshot", "raw_log", "trace", "replay"]
+    file_name: str = Field(..., min_length=1, max_length=256)
+    total_chunks: int = Field(..., ge=1, le=5000)
+    idempotency_key: str = Field(..., min_length=1, max_length=128)
+    content_type: str | None = Field(default=None, max_length=128)
+    expected_sha256: str | None = Field(default=None, max_length=128)
 
 
 class ClientArtifactUploadOut(BaseModel):
@@ -320,6 +362,10 @@ class ClientTaskOut(BaseModel):
     task_type: str
     device_id: int | None = None
     device_serial: str | None = None
+    app_package: str | None = None
+    apk_id: int | None = None
     cron_expression: str | None = None
     schedule_enabled: bool
+    last_run_at: datetime | None = None
+    next_run_at: datetime | None = None
     config: dict[str, Any] = Field(default_factory=dict)

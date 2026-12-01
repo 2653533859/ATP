@@ -30,7 +30,9 @@ from atp_device_engine import (
     send_text,
 )
 from desktop.gateway.config import GatewayConfig, save_config, validate_server_url
+from desktop.gateway.dispatcher import DesktopDispatchWorker
 from desktop.gateway.proxy import apply_upstream_response_headers, build_upstream_headers
+from desktop.gateway.scheduler import DesktopTaskScheduler
 from desktop.gateway.sync import DesktopDeviceSyncService
 
 logger = logging.getLogger(__name__)
@@ -129,16 +131,29 @@ def create_gateway_app(
         driver=driver,
         remote_transport=remote_transport,
     )
+    dispatch_worker = DesktopDispatchWorker(sync_service)
+    task_scheduler = DesktopTaskScheduler(dispatch_worker)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         stop_event = asyncio.Event()
         sync_task: asyncio.Task[None] | None = None
+        dispatch_task: asyncio.Task[None] | None = None
+        scheduler_task: asyncio.Task[None] | None = None
 
         async def _sync_loop() -> None:
             while not stop_event.is_set():
                 try:
-                    await sync_service.sync_once()
+                    info = await sync_service.sync_once()
+                    cancel_ids = info.get("pending_cancel_job_ids")
+                    if isinstance(cancel_ids, list) and cancel_ids:
+                        dispatch_worker.trigger_cancel(cancel_ids)
+                    if (
+                        info.get("connected")
+                        and info.get("authenticated")
+                        and int(info.get("pending_outbox_count") or 0) > 0
+                    ):
+                        await asyncio.to_thread(dispatch_worker.flush_outbox_due)
                 except Exception:
                     logger.warning("Gateway background sync iteration failed", exc_info=True)
                 try:
@@ -149,16 +164,19 @@ def create_gateway_app(
         if enable_background_loop:
             await sync_service.refresh_local_adb()
             sync_task = asyncio.create_task(_sync_loop())
+            dispatch_task = asyncio.create_task(dispatch_worker.run_loop(stop_event))
+            scheduler_task = asyncio.create_task(task_scheduler.run_loop(stop_event))
         try:
             yield
         finally:
             stop_event.set()
-            if sync_task is not None:
-                sync_task.cancel()
-                try:
-                    await sync_task
-                except (asyncio.CancelledError, Exception):
-                    pass
+            for bg_task in (sync_task, dispatch_task, scheduler_task):
+                if bg_task is not None:
+                    bg_task.cancel()
+                    try:
+                        await bg_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
             try:
                 await sync_service.logout_cleanly()
             except Exception:
@@ -168,6 +186,8 @@ def create_gateway_app(
     app = FastAPI(title="ATP-Desktop Local Gateway", version="1.0.0", lifespan=lifespan)
     app.state.gateway_config = config
     app.state.sync_service = sync_service
+    app.state.dispatch_worker = dispatch_worker
+    app.state.task_scheduler = task_scheduler
     app.state.scrcpy_manager = stream_mgr
 
     @app.middleware("http")
@@ -228,7 +248,10 @@ def create_gateway_app(
     @app.get("/api/v1/client/info")
     async def get_client_info(request: Request) -> dict[str, Any]:
         _capture_client_auth_from_request(sync_service, request)
-        return sync_service.info_snapshot()
+        snapshot = sync_service.info_snapshot()
+        snapshot["active_job_id"] = dispatch_worker.active_job_id
+        snapshot["scheduled_task_count"] = len(task_scheduler.cached_tasks)
+        return snapshot
 
     @app.get("/api/v1/client/config")
     async def get_client_config() -> dict[str, Any]:
@@ -259,6 +282,26 @@ def create_gateway_app(
         _verify_local_token(request, config.local_token)
         _capture_client_auth_from_request(sync_service, request)
         return await sync_service.sync_once()
+
+    @app.post("/api/v1/client/dispatch-poll")
+    async def trigger_dispatch_poll(request: Request) -> dict[str, Any]:
+        _verify_local_token(request, config.local_token)
+        _capture_client_auth_from_request(sync_service, request)
+        return await dispatch_worker.poll_and_execute_once()
+
+    @app.post("/api/v1/client/tasks-sync")
+    async def trigger_client_tasks_sync(request: Request) -> dict[str, Any]:
+        _verify_local_token(request, config.local_token)
+        _capture_client_auth_from_request(sync_service, request)
+        tasks = await task_scheduler.sync_tasks()
+        return {"count": len(tasks), "tasks": tasks}
+
+    @app.post("/api/v1/client/outbox-flush")
+    async def trigger_outbox_flush(request: Request) -> dict[str, Any]:
+        _verify_local_token(request, config.local_token)
+        _capture_client_auth_from_request(sync_service, request)
+        flushed = await asyncio.to_thread(dispatch_worker.flush_outbox_due)
+        return {"flushed": flushed, "pending_outbox_count": sync_service.outbox.pending_count()}
 
     @app.post("/api/v1/client/logout")
     async def logout_desktop_client(request: Request) -> dict[str, Any]:

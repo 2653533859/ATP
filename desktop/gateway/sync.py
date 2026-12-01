@@ -211,6 +211,10 @@ class DesktopDeviceSyncService:
                     data = resp.json()
                     if isinstance(data, dict) and isinstance(data.get("devices"), list):
                         self.update_device_mappings(data["devices"])
+                    if isinstance(data, dict) and isinstance(data.get("cancel_job_ids"), list):
+                        self._pending_cancel_job_ids = [int(jid) for jid in data["cancel_job_ids"]]
+                    else:
+                        self._pending_cancel_job_ids = []
                     self._registered_serial_snapshot = snapshot
                     self.connected = True
                     self.authenticated = True
@@ -263,4 +267,5 @@ class DesktopDeviceSyncService:
             "scrcpy_available": resolve_scrcpy_server_jar(self.config.scrcpy_server_path) is not None,
             "last_sync_at": self.last_sync_at,
             "last_error": self.last_error,
+            "pending_cancel_job_ids": list(getattr(self, "_pending_cancel_job_ids", [])),
         }

@@ -161,7 +161,27 @@ async def trigger_run(
     await db.commit()
     await db.refresh(run)
 
-    if queue_override:
+    if queue_override and queue_override.startswith("client:"):
+        from app.services.desktop_client_service import (
+            ClientConflictError,
+            ClientNotFoundError,
+            ClientPermissionError,
+            enqueue_client_case_dispatch,
+        )
+
+        try:
+            await enqueue_client_case_dispatch(
+                db,
+                user=current_user,
+                case=case,
+                run=run,
+                project_id=module.project_id if module else 0,
+                device_id=int(worker_meta["device_id"]),
+                extra_vars=merged_vars,
+            )
+        except (ClientPermissionError, ClientNotFoundError, ClientConflictError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    elif queue_override:
         enqueue_case_run(
             _cases.run_test_case,
             run.id,
@@ -333,9 +353,25 @@ async def stop_web_run(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    from app.models.desktop_client import ClientDispatchJob
+    from app.services.desktop_client_service import request_cancel_dispatch_job
+
     run = await _get_run_with_access(db, current_user, run_id, ProjectRole.editor)
     case = await db.get(TestCase, run.case_id)
+    dispatch_jobs = list(
+        (
+            await db.execute(
+                select(ClientDispatchJob)
+                .where(ClientDispatchJob.target_run_id == run.id, ClientDispatchJob.job_type == "case_run")
+                .order_by(ClientDispatchJob.id.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
     label = _stoppable_run_label(case)
+    if label is None and dispatch_jobs:
+        label = "Desktop Android "
     if label is None:
         raise HTTPException(status_code=409, detail="仅 Web 用例与 Android 低代码用例运行支持此停止入口")
     if run.status not in {RunStatus.pending, RunStatus.running}:
@@ -343,7 +379,10 @@ async def stop_web_run(
     try:
         await asyncio.to_thread(request_cancel, run.id)
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"无法发送{label}运行停止信号") from exc
+        if not dispatch_jobs:
+            raise HTTPException(status_code=503, detail=f"无法发送{label}运行停止信号") from exc
+    for job in dispatch_jobs:
+        await request_cancel_dispatch_job(db, job.id)
     child_runs = (
         (await db.execute(select(TestRun).where(TestRun.parent_run_id == run.id))).scalars().all()
         if hasattr(db, "execute")

@@ -529,21 +529,42 @@ def check_mobile_special_schedules():
             tasks = result.scalars().all()
 
             from app.core.config import settings
+            from app.models.user import User
             from app.services.android_worker_registry import (
                 AndroidWorkerRegistryError,
                 get_android_worker,
                 worker_execution_queue,
             )
+            from app.services.desktop_client_service import ClientConflictError, enqueue_client_special_dispatch
             from app.services.device_resolution import DeviceResolutionError, resolve_device_async
+            from app.services.execution_routing import resolve_client_device_target
 
             for task in tasks:
                 cfg_snapshot = dict(task.config_json or {})
                 target_queue: str | None = None
+                target_client_id: str | None = None
+                client_owner_id: int | None = None
                 dispatch_error: str | None = None
                 resolved_dev_id = task.device_id
                 resolved_serial = cfg_snapshot.get("device_serial")
 
-                if settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE:
+                client_target: tuple[str, dict[str, Any]] | None = None
+                try:
+                    client_target = await resolve_client_device_target(
+                        db,
+                        device_id=resolved_dev_id,
+                        device_serial=str(resolved_serial) if resolved_serial else None,
+                    )
+                except DeviceResolutionError as exc:
+                    dispatch_error = f"{exc.code}: {exc.message}"
+
+                if client_target is not None:
+                    _q, cmeta = client_target
+                    resolved_dev_id = int(cmeta["device_id"])
+                    resolved_serial = str(cmeta["device_serial"])
+                    target_client_id = str(cmeta["_target_client_id"])
+                    client_owner_id = task.updated_by or task.created_by or cmeta.get("owner_id")
+                elif dispatch_error is None and settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE:
                     try:
                         dev = await resolve_device_async(
                             db,
@@ -601,6 +622,30 @@ def check_mobile_special_schedules():
 
                 if dispatch_error:
                     logger.warning("Scheduled mobile special task %s rejected: %s", task.id, dispatch_error)
+                elif target_client_id and resolved_dev_id is not None:
+                    dispatch_user = await db.get(User, client_owner_id) if client_owner_id else None
+                    if dispatch_user is None:
+                        dispatch_user = (await db.execute(select(User).limit(1))).scalar_one_or_none()
+                    if dispatch_user is not None:
+                        try:
+                            await enqueue_client_special_dispatch(
+                                db,
+                                user=dispatch_user,
+                                task=task,
+                                run=run,
+                                device_id=int(resolved_dev_id),
+                            )
+                            logger.info(
+                                "Schedule triggered task %s -> run %s for desktop client %s",
+                                task.id,
+                                run.id,
+                                target_client_id,
+                            )
+                        except ClientConflictError as exc:
+                            run.status = RunStatus.failed
+                            run.finished_at = datetime.now(timezone.utc)
+                            run.summary_json = {"error_message": str(exc)}
+                            await db.commit()
                 elif target_queue:
                     run_mobile_special_task.apply_async(args=(run.id,), queue=target_queue)
                     logger.info(f"Schedule triggered task {task.id} -> run {run.id} on {target_queue}")

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
+
+logger = logging.getLogger(__name__)
 
 from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult, Result
@@ -28,6 +31,7 @@ from app.models.mobile_special import (
     MobileIncident,
     MobileMetricSample,
     MobileRunArtifact,
+    MobileRunEvent,
     MobileSpecialRun,
     MobileSpecialTask,
     RunStatus as MobileRunStatus,
@@ -46,7 +50,10 @@ from app.schemas.desktop_client import (
     ClientRunStepItemIn,
     ClientRunStepsIn,
     ClientSpecialCreateIn,
+    ClientSpecialEventIn,
     ClientSpecialFinishIn,
+    ClientSpecialIncidentIn,
+    ClientSpecialMetricIn,
 )
 from app.services.device_leases import (
     DeviceLeaseConflict,
@@ -645,7 +652,41 @@ async def report_dispatch_progress(
 
     await db.commit()
     await db.refresh(job)
+    if job.target_run_id and job.job_type in {"mobile_special", "startup", "fluency", "stability"}:
+        await _safe_publish_mobile_event(
+            job.target_run_id,
+            {
+                "type": str(payload.progress.get("type") or "sampling"),
+                "run_id": job.target_run_id,
+                **payload.progress,
+            },
+        )
     return job
+
+
+async def _safe_publish_mobile_event(run_id: int, payload: dict[str, Any]) -> None:
+    try:
+        from app.core.redis_client import publish_run_event
+
+        await publish_run_event(run_id, payload, run_type="mobile")
+    except Exception:
+        pass
+
+
+def resolve_special_job_type(task_type: str, config: dict[str, Any] | None = None) -> str:
+    """Map MobileSpecialTask type and config to a desktop dispatch job_type."""
+    cfg = config or {}
+    if task_type == "fluency":
+        return "fluency"
+    if task_type == "stability":
+        return "stability"
+    if (
+        str(cfg.get("test_mode") or "").lower() == "startup"
+        or cfg.get("startup_mode")
+        or int(cfg.get("startup_rounds") or 0) > 0
+    ):
+        return "startup"
+    return "mobile_special"
 
 
 async def request_cancel_dispatch_job(db: AsyncSession, job_id: int) -> ClientDispatchJob:
@@ -661,9 +702,130 @@ async def request_cancel_dispatch_job(db: AsyncSession, job_id: int) -> ClientDi
         job.finished_at = _now()
         if job.device_id and job.lease_token:
             await release_device_lease(db, job.device_id, job.lease_token)
+        if job.target_run_id and job.job_type == "case_run":
+            linked_run = await db.get(TestRun, job.target_run_id)
+            if linked_run is not None and linked_run.status in {CaseRunStatus.pending, CaseRunStatus.running}:
+                linked_run.status = CaseRunStatus.cancelled
+                linked_run.error_message = "用户在执行开始前取消"
+        elif job.target_run_id:
+            special_run = await db.get(MobileSpecialRun, job.target_run_id)
+            if special_run is not None and special_run.status in {
+                MobileRunStatus.pending,
+                MobileRunStatus.running,
+            }:
+                special_run.status = MobileRunStatus.stopped
+                special_run.finished_at = job.finished_at
+                special_run.summary_json = {**(special_run.summary_json or {}), "error_message": "用户在执行开始前取消"}
     await db.commit()
     await db.refresh(job)
     dispatch_notifier.notify(job.target_client_id)
+    return job
+
+
+def _json_safe_dict(raw: dict[str, Any] | None) -> dict[str, Any]:
+    safe: dict[str, Any] = {}
+    for key, val in (raw or {}).items():
+        if isinstance(val, (str, int, float, bool)) or val is None:
+            safe[str(key)] = val
+        elif isinstance(val, (list, dict)):
+            safe[str(key)] = val
+        else:
+            safe[str(key)] = str(val)
+    return safe
+
+
+async def enqueue_client_case_dispatch(
+    db: AsyncSession,
+    *,
+    user: User,
+    case: TestCase,
+    run: TestRun,
+    project_id: int,
+    device_id: int,
+    extra_vars: dict[str, Any] | None = None,
+) -> ClientDispatchJob:
+    """Create a queued ``ClientDispatchJob`` for an Android case targeting a desktop USB device."""
+    from app.worker.dispatch import is_web_lowcode_config
+
+    cfg = dict(getattr(case, "config", None) or {})
+    job_payload = {
+        "run_id": run.id,
+        "case_id": case.id,
+        "case_name": getattr(case, "name", f"Case #{case.id}"),
+        "project_id": project_id,
+        "execution_mode": "lowcode" if is_web_lowcode_config(cfg) else "script",
+        "config": cfg,
+        "extra_vars": _json_safe_dict(extra_vars),
+    }
+    job = await enqueue_client_dispatch_job(
+        db,
+        user=user,
+        payload=ClientDispatchJobCreateIn(
+            job_type="case_run",
+            project_id=project_id,
+            target_run_id=run.id,
+            device_id=device_id,
+            payload=job_payload,
+            idempotency_key=f"case-run:{run.id}",
+        ),
+    )
+    run.result_summary = {
+        **(run.result_summary or {}),
+        "client_id": job.target_client_id,
+        "device_id": job.device_id,
+        "device_serial": job.device_serial,
+        "dispatch_job_id": job.id,
+    }
+    await db.commit()
+    await db.refresh(run)
+    return job
+
+
+async def enqueue_client_special_dispatch(
+    db: AsyncSession,
+    *,
+    user: User,
+    task: MobileSpecialTask,
+    run: MobileSpecialRun,
+    device_id: int,
+    apk_object_name: str | None = None,
+) -> ClientDispatchJob:
+    """Create a queued ``ClientDispatchJob`` for a mobile special run on a desktop USB device."""
+    cfg = dict(run.config_snapshot or task.config_json or {})
+    task_type_val = getattr(task.task_type, "value", str(task.task_type))
+    job_type = resolve_special_job_type(task_type_val, cfg)
+    job_payload: dict[str, Any] = {
+        "run_id": run.id,
+        "task_id": task.id,
+        "task_name": task.name,
+        "task_type": task_type_val,
+        "project_id": task.project_id,
+        "app_package": run.app_package or task.app_package or cfg.get("app_package"),
+        "apk_id": run.apk_id or task.apk_id,
+        "apk_object_name": apk_object_name,
+        "config": cfg,
+    }
+    job = await enqueue_client_dispatch_job(
+        db,
+        user=user,
+        payload=ClientDispatchJobCreateIn(
+            job_type=cast(Any, job_type),
+            project_id=task.project_id,
+            target_run_id=run.id,
+            device_id=device_id,
+            payload=job_payload,
+            idempotency_key=f"mobile-special-run:{run.id}",
+        ),
+    )
+    run.summary_json = {
+        **(run.summary_json or {}),
+        "client_id": job.target_client_id,
+        "device_id": job.device_id,
+        "device_serial": job.device_serial,
+        "dispatch_job_id": job.id,
+    }
+    await db.commit()
+    await db.refresh(run)
     return job
 
 
@@ -730,6 +892,66 @@ async def _finalize_linked_job(
         await release_device_lease(db, job.device_id, job.lease_token)
 
 
+async def _persist_special_telemetry(
+    db: AsyncSession,
+    *,
+    run_id: int,
+    metrics: list[ClientSpecialMetricIn],
+    incidents: list[ClientSpecialIncidentIn],
+    events: list[ClientSpecialEventIn],
+    now: datetime,
+) -> None:
+    """Persist buffered metrics, incidents, and timeline events for a MobileSpecialRun."""
+    for metric in metrics:
+        db.add(
+            MobileMetricSample(
+                run_id=run_id,
+                sample_time=_as_utc(metric.sample_time) or now,
+                metric_type=MetricType(metric.metric_type),
+                metric_value=metric.metric_value,
+                source=metric.source,
+                extra_json=dict(metric.extra),
+            )
+        )
+    for incident in incidents:
+        db.add(
+            MobileIncident(
+                run_id=run_id,
+                incident_type=IncidentType(incident.incident_type),
+                event_time=_as_utc(incident.event_time) or now,
+                title=incident.title,
+                detail=incident.detail,
+                process_name=incident.process_name,
+                thread_name=incident.thread_name,
+                artifact_path=incident.artifact_path,
+            )
+        )
+    if events:
+        max_seq_row = (
+            await db.execute(
+                select(func.coalesce(func.max(MobileRunEvent.sequence), 0)).where(MobileRunEvent.run_id == run_id)
+            )
+        ).scalar_one()
+        seq = int(max_seq_row or 0)
+        for ev in events:
+            seq += 1
+            db.add(
+                MobileRunEvent(
+                    run_id=run_id,
+                    sequence=seq,
+                    event_time=_as_utc(ev.event_time) or now,
+                    event_type=ev.event_type,
+                    phase=ev.phase,
+                    action=ev.action,
+                    level=ev.level,
+                    message=ev.message,
+                    parameters_json=dict(ev.parameters),
+                    result_json=dict(ev.result),
+                    duration_ms=ev.duration_ms,
+                )
+            )
+
+
 async def recover_dispatch_job(
     db: AsyncSession, user: User, job_id: int, payload: ClientDispatchRecoverIn
 ) -> dict[str, Any]:
@@ -752,6 +974,7 @@ async def recover_dispatch_job(
     if payload.steps and job.target_run_id and job.job_type == "case_run":
         recovered_steps = await _upsert_step_results(db, job.target_run_id, payload.steps)
 
+    now = _now()
     existing_result = dict(job.result_json or {})
     existing_rounds = list(existing_result.get("rounds") or [])
     seen_round_keys = {
@@ -771,9 +994,31 @@ async def recover_dispatch_job(
         existing_result["summary"] = payload.summary
     job.result_json = existing_result
 
+    special_run: MobileSpecialRun | None = None
+    if job.target_run_id and job.job_type != "case_run":
+        special_run = await db.get(MobileSpecialRun, job.target_run_id)
+        if special_run is not None:
+            if payload.metrics or payload.incidents:
+                await _persist_special_telemetry(
+                    db,
+                    run_id=special_run.id,
+                    metrics=payload.metrics,
+                    incidents=payload.incidents,
+                    events=[],
+                    now=now,
+                )
+            merged_summary = dict(special_run.summary_json or {})
+            if existing_rounds:
+                merged_summary["rounds"] = existing_rounds
+            if payload.summary:
+                merged_summary.update(payload.summary)
+            special_run.summary_json = merged_summary
+            if payload.duration_ms is not None:
+                special_run.duration_ms = payload.duration_ms
+
     if payload.final_status:
         job.status = payload.final_status
-        job.finished_at = _now()
+        job.finished_at = now
         if payload.error_message is not None:
             job.error_message = payload.error_message
         if job.target_run_id and job.job_type == "case_run":
@@ -786,20 +1031,18 @@ async def recover_dispatch_job(
                 )
                 run.status = case_status
                 run.error_message = payload.error_message
+                if payload.duration_ms is not None:
+                    run.duration_ms = payload.duration_ms
                 if payload.summary:
                     run.result_summary = payload.summary
-        elif job.target_run_id:
-            special_run = await db.get(MobileSpecialRun, job.target_run_id)
-            if special_run is not None:
-                sp_status = (
-                    MobileRunStatus.completed
-                    if payload.final_status == "completed"
-                    else (MobileRunStatus.stopped if payload.final_status == "cancelled" else MobileRunStatus.failed)
-                )
-                special_run.status = sp_status
-                special_run.finished_at = _now()
-                if payload.summary:
-                    special_run.summary_json = payload.summary
+        elif special_run is not None:
+            sp_status = (
+                MobileRunStatus.completed
+                if payload.final_status == "completed"
+                else (MobileRunStatus.stopped if payload.final_status == "cancelled" else MobileRunStatus.failed)
+            )
+            special_run.status = sp_status
+            special_run.finished_at = now
 
         if job.device_id and job.lease_token:
             await release_device_lease(db, job.device_id, job.lease_token)
@@ -813,6 +1056,18 @@ async def recover_dispatch_job(
     }
     await _save_idempotent_response(db, scope, payload.idempotency_key, response)
     await db.commit()
+    if payload.final_status and special_run is not None:
+        await _safe_publish_mobile_event(
+            special_run.id,
+            {
+                "type": "completed",
+                "run_id": special_run.id,
+                "status": special_run.status.value,
+                "duration_ms": special_run.duration_ms,
+                "summary": dict(special_run.summary_json or {}),
+                "progress": 100,
+            },
+        )
     return response
 
 
@@ -864,6 +1119,12 @@ async def create_client_run(db: AsyncSession, user: User, payload: ClientRunCrea
     if payload.idempotency_key:
         await _save_idempotent_response(db, scope, payload.idempotency_key, response)
     await db.commit()
+    try:
+        from app.core.redis_client import publish_run_event
+
+        await publish_run_event(run.id, {"type": "run_status", "run_id": run.id, "status": "running"})
+    except Exception:
+        pass
     return response
 
 
@@ -884,7 +1145,94 @@ async def upsert_client_run_steps(
     response = {"run_id": run.id, "upserted": upserted, "deduplicated": False}
     await _save_idempotent_response(db, scope, payload.idempotency_key, response)
     await db.commit()
+    try:
+        from app.core.redis_client import publish_run_event
+
+        for step in payload.steps:
+            await publish_run_event(
+                run.id,
+                {
+                    "type": "step_result",
+                    "run_id": run.id,
+                    "step": {
+                        "step_index": step.step_index,
+                        "name": step.name,
+                        "status": step.status,
+                        "duration_ms": step.duration_ms,
+                        "request_data": step.request_data,
+                        "response_data": step.response_data,
+                        "screenshot_url": step.screenshot_url,
+                        "error_message": step.error_message,
+                    },
+                },
+            )
+    except Exception:
+        pass
     return response
+
+
+async def _finalize_client_run_notifications(db: AsyncSession, run: TestRun) -> None:
+    """Build case HTML report when enabled and dispatch project notifications on run finish."""
+    from app.models.group_run_child import GroupRunChild
+
+    suite_child = (
+        await db.execute(
+            select(GroupRunChild.id)
+            .where(GroupRunChild.child_kind == "case", GroupRunChild.child_id == run.id)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if suite_child is not None:
+        return
+
+    case = await db.get(TestCase, run.case_id)
+    module = await db.get(Module, case.module_id) if case is not None else None
+    if case is None or module is None:
+        return
+
+    try:
+        from app.services.notifier import email_html_report_enabled, send_notifications
+
+        report_html: str | None = None
+        if await email_html_report_enabled(db, module.project_id):
+            try:
+                from app.api.v1.exports import _build_report_html
+
+                steps = list(
+                    (
+                        await db.execute(
+                            select(StepResult).where(StepResult.run_id == run.id).order_by(StepResult.step_index.asc())
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                case_type_val = getattr(case.case_type, "value", str(case.case_type))
+                report_html = await _build_report_html(run, steps, case.name, case_type_val)
+            except Exception as exc:
+                logger.warning("Desktop client run HTML report build failed for run %s: %s", run.id, exc)
+
+        status_val = run.status.value
+        await send_notifications(
+            db,
+            module.project_id,
+            {
+                "title": f"桌面端用例「{case.name}」执行完成",
+                "status": status_val,
+                "total": 1,
+                "passed": 1 if status_val == "passed" else 0,
+                "failed": 1 if status_val == "failed" else 0,
+                "error": 1 if status_val == "error" else 0,
+                "duration_ms": run.duration_ms or 0,
+                "trigger_type": "desktop_client",
+                "entity_type": "case",
+                "case_id": case.id,
+                "run_id": run.id,
+            },
+            report_html=report_html,
+        )
+    except Exception as exc:
+        logger.warning("Desktop client run notification failed for run %s: %s", run.id, exc)
 
 
 async def finish_client_run(db: AsyncSession, user: User, run_id: int, payload: ClientRunFinishIn) -> dict[str, Any]:
@@ -934,6 +1282,21 @@ async def finish_client_run(db: AsyncSession, user: User, run_id: int, payload: 
     }
     await _save_idempotent_response(db, scope, payload.idempotency_key, response)
     await db.commit()
+    try:
+        from app.core.redis_client import publish_run_event
+
+        await publish_run_event(
+            run.id,
+            {
+                "type": "completed",
+                "run_id": run.id,
+                "status": run.status.value,
+                "duration_ms": run.duration_ms,
+            },
+        )
+    except Exception:
+        pass
+    await _finalize_client_run_notifications(db, run)
     return response
 
 
@@ -1011,30 +1374,14 @@ async def finish_client_special_run(
     run.duration_ms = payload.duration_ms
     run.summary_json = {**(run.summary_json or {}), **payload.summary}
 
-    for metric in payload.metrics:
-        db.add(
-            MobileMetricSample(
-                run_id=run.id,
-                sample_time=_as_utc(metric.sample_time) or now,
-                metric_type=MetricType(metric.metric_type),
-                metric_value=metric.metric_value,
-                source=metric.source,
-                extra_json=dict(metric.extra),
-            )
-        )
-    for incident in payload.incidents:
-        db.add(
-            MobileIncident(
-                run_id=run.id,
-                incident_type=IncidentType(incident.incident_type),
-                event_time=_as_utc(incident.event_time) or now,
-                title=incident.title,
-                detail=incident.detail,
-                process_name=incident.process_name,
-                thread_name=incident.thread_name,
-                artifact_path=incident.artifact_path,
-            )
-        )
+    await _persist_special_telemetry(
+        db,
+        run_id=run.id,
+        metrics=payload.metrics,
+        incidents=payload.incidents,
+        events=payload.events,
+        now=now,
+    )
 
     final_job_status = (
         ClientDispatchJobStatus.completed.value
@@ -1067,6 +1414,17 @@ async def finish_client_special_run(
     }
     await _save_idempotent_response(db, scope, payload.idempotency_key, response)
     await db.commit()
+    await _safe_publish_mobile_event(
+        run.id,
+        {
+            "type": "completed",
+            "run_id": run.id,
+            "status": run.status.value,
+            "duration_ms": run.duration_ms,
+            "summary": dict(run.summary_json or {}),
+            "progress": 100,
+        },
+    )
     return response
 
 
@@ -1140,8 +1498,12 @@ async def list_client_scheduled_tasks(db: AsyncSession, user: User, client_id: s
             "task_type": task.task_type.value,
             "device_id": task.device_id,
             "device_serial": device_map[task.device_id].serial if task.device_id in device_map else None,
+            "app_package": task.app_package,
+            "apk_id": task.apk_id,
             "cron_expression": task.cron_expression,
             "schedule_enabled": task.schedule_enabled,
+            "last_run_at": task.last_run_at,
+            "next_run_at": task.next_run_at,
             "config": dict(task.config_json or {}),
         }
         for task in tasks

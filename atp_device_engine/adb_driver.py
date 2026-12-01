@@ -133,20 +133,45 @@ class AdbDriver:
             env["ADB_SERVER_SOCKET"] = self.adb_server_socket
         return env
 
+    def _subprocess_kwargs(self) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {"env": self._subprocess_env()}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        return kwargs
+
     def run(self, *args: str, timeout: int = 10) -> str | None:
         try:
             proc = subprocess.run(
                 [self.adb_binary, *args],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
-                env=self._subprocess_env(),
+                **self._subprocess_kwargs(),
             )
             if proc.returncode != 0:
                 return None
             return proc.stdout.strip()
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
             return None
+
+    def run_status(self, *args: str, timeout: int = 15) -> tuple[bool, str]:
+        """Execute an ADB subcommand and return ``(ok, combined_output)``."""
+        try:
+            proc = subprocess.run(
+                [self.adb_binary, *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                **self._subprocess_kwargs(),
+            )
+            combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+            return proc.returncode == 0, combined
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
+            return False, str(exc)
 
     def run_bytes(self, *args: str, timeout: int = 10) -> bytes | None:
         """Execute an ADB subcommand and return raw binary stdout."""
@@ -155,13 +180,19 @@ class AdbDriver:
                 [self.adb_binary, *args],
                 capture_output=True,
                 timeout=timeout,
-                env=self._subprocess_env(),
+                **self._subprocess_kwargs(),
             )
             if proc.returncode != 0 or not proc.stdout:
                 return None
             return proc.stdout
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
             return None
+
+    def popen(self, *args: str, **kwargs: Any) -> subprocess.Popen[bytes]:
+        """Start an ADB subprocess using resolved binary and platform-safe flags."""
+        merged = self._subprocess_kwargs()
+        merged.update(kwargs)
+        return subprocess.Popen([self.adb_binary, *args], **merged)
 
     def get_device_props(self, serial: str) -> dict[str, Any]:
         model = self.run("-s", serial, "shell", "getprop", "ro.product.model")

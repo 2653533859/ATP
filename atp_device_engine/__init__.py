@@ -16,6 +16,7 @@ from atp_device_engine.client_protocol import (
     DesktopProtocolClient,
     device_info_to_register_payload,
 )
+from atp_device_engine.lowcode_runner import AndroidRunCancelledError, execute_lowcode_case
 from atp_device_engine.mirror import (
     capture_screenshot,
     dump_ui_hierarchy_xml,
@@ -41,16 +42,40 @@ from atp_device_engine.models import (
     RunSummary,
     StepEvent,
 )
+from atp_device_engine.perfetto import (
+    PerfettoSupportInfo,
+    build_perfetto_trace_config,
+    capture_perfetto_trace,
+    detect_perfetto_support,
+)
 from atp_device_engine.scrcpy import (
     ScrcpyClientStream,
     ScrcpyDeviceStreamState,
     ScrcpyStreamManager,
     resolve_scrcpy_server_jar,
 )
-from atp_device_engine.sink import ExecutionSink, InMemorySink, LocalWalOutboxSink
+from atp_device_engine.sink import ExecutionSink, InMemorySink, LocalWalHttpSink, LocalWalOutboxSink
+from atp_device_engine.special_parsers import (
+    parse_am_start_timing,
+    parse_batterystats,
+    parse_cpuinfo,
+    parse_gfxinfo_framestats,
+    parse_logcat_anr,
+    parse_logcat_crash,
+    parse_meminfo,
+    parse_pid,
+    parse_proc_status_memory,
+)
+from atp_device_engine.special_runners import (
+    execute_fluency_test,
+    execute_perf_test,
+    execute_stability_test,
+    execute_startup_test,
+)
 
 __all__ = [
     "AdbDriver",
+    "AndroidRunCancelledError",
     "ArtifactRef",
     "CLIENT_OFFLINE_TIMEOUT_SECONDS",
     "CLIENT_PROTOCOL_VERSION",
@@ -61,23 +86,42 @@ __all__ = [
     "DispatchJobPayload",
     "ExecutionSink",
     "InMemorySink",
+    "LocalWalHttpSink",
     "LocalWalOutboxSink",
+    "PerfettoSupportInfo",
     "RoundResult",
     "RunSummary",
     "ScrcpyClientStream",
     "ScrcpyDeviceStreamState",
     "ScrcpyStreamManager",
     "StepEvent",
+    "build_perfetto_trace_config",
+    "capture_perfetto_trace",
     "capture_screenshot",
+    "detect_perfetto_support",
     "device_info_to_register_payload",
     "dump_ui_hierarchy_xml",
     "encode_screenshot",
+    "execute_fluency_test",
+    "execute_lowcode_case",
+    "execute_perf_test",
+    "execute_stability_test",
+    "execute_startup_test",
     "inspect_ui_anchors",
     "inspect_ui_hierarchy",
     "inspect_ui_target",
     "list_packages",
     "parse_adb_devices_output",
+    "parse_am_start_timing",
+    "parse_batterystats",
+    "parse_cpuinfo",
     "parse_dumpsys_battery",
+    "parse_gfxinfo_framestats",
+    "parse_logcat_anr",
+    "parse_logcat_crash",
+    "parse_meminfo",
+    "parse_pid",
+    "parse_proc_status_memory",
     "parse_ui_anchors",
     "parse_ui_hierarchy_nodes",
     "parse_ui_target",

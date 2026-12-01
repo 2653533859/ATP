@@ -65,15 +65,15 @@ flowchart LR
 - [ ] 验证 Windows + macOS（Intel/Apple Silicon）本地 USB Android 真机 60FPS H.264 投屏、触控与元素抓取零公网视频流量（已完成 Mock USB + Scrcpy WS/镜像零公网流量闭环测试，待实机真连验证）
 
 ### Phase 3：UI 用例本地执行 + 秒级远程下发 + 实时取消
-- [ ] 将 `android_lowcode_executor` / `android_executor` 接入 `ExecutionSink` 抽象（服务端用 `DirectServerSink`，桌面端用 `LocalWalHttpSink`）
-- [ ] 桌面端启动长轮询唤醒 + 降级轮询器，`cases.run` / `suites.run` 按设备 `client_id` 自动分流至 `client_dispatch_jobs`
-- [ ] 打通 `client-runs` 分阶段步骤与截图回传、`client-templates` 上传及完结自动生成报告与通知
-- [ ] 打通 `cancel_requested` 信号联动，支持 Web 端秒级中止桌面端正在执行的本地真机任务
+- [x] 将 `android_lowcode_executor` / `android_executor` 接入 `ExecutionSink` 抽象（服务端用 `DirectServerSink`，桌面端用 `LocalWalHttpSink`）
+- [x] 桌面端启动长轮询唤醒 + 降级轮询器，`cases.run` / `suites.run` 按设备 `client_id` 自动分流至 `client_dispatch_jobs`
+- [x] 打通 `client-runs` 分阶段步骤与截图回传、`client-templates` 上传及完结自动生成报告与通知
+- [x] 打通 `cancel_requested` 信号联动，支持 Web 端秒级中止桌面端正在执行的本地真机任务
 
 ### Phase 4：移动专项全能力 + 断网无损 `recover`
-- [ ] 冷热启动 / 流畅度（Perfetto Trace）/ 稳定性（Fastbot/Monkey）执行器接入 `atp_device_engine` 与 `LocalWalHttpSink`
-- [ ] 完善大视频 / Perfetto Trace 断点分阶段回传与本地 SQLite WAL Outbox 网络恢复自动 `recover`
-- [ ] 接入 `GET /api/v1/client-tasks` 实现本地客户端定时专项任务同步与结果回写
+- [x] 冷热启动 / 流畅度（Perfetto Trace）/ 稳定性（Fastbot/Monkey）执行器接入 `atp_device_engine` 与 `LocalWalHttpSink`
+- [x] 完善大视频 / Perfetto Trace 断点分阶段回传与本地 SQLite WAL Outbox 网络恢复自动 `recover`
+- [x] 接入 `GET /api/v1/client-tasks` 实现本地客户端定时专项任务同步与结果回写
 
 ### Phase 5：全平台安装包交付 & 旧接入方案退场（含 iOS 跟进）
 - [ ] 打通 Windows（`.exe` / `.msi`）与 macOS（`.dmg`）安装包自动构建，内嵌 Python 引擎与 `adb` / `scrcpy-server` 零依赖分发
@@ -87,4 +87,6 @@ flowchart LR
 | 日期 | 阶段 | 完成内容 | 测试与质量门禁证据 | 备注 |
 |---|---|---|---|---|
 | 2026-11-30 | Phase 1 | 完成 `atp_device_engine/` 独立包、模型与 `20261130_0095` 迁移、Schemas/Service、`desktop_clients` 纯 HTTPS 路由、Beat 巡检及 `desktop/README.md` 骨架 | `alembic heads` 单头 `20261130_0095`；迁移+引擎+API 组合 19 passed；3 个新测试文件 standalone 均通过；`ruff check`/`format` 通过；`mypy` 265 个文件 0 错误 | 已提交 `e3c14c7c` 并部署线上 `192.168.3.196` |
-| 2026-11-30 | Phase 2 | 完成 `atp_device_engine`（`mirror.py`、`scrcpy.py`）、`desktop/gateway/`（本地引擎网关与同源 Cookie 重写反代）、`desktop/electron/`（主进程、托盘、配置页、独立悬浮投屏窗、Preload）、后端 `GET /api/v1/client/info` 及前端 `useClientApp` / 顶栏与设备投屏状态联动 | Python `test_desktop_gateway` 2 passed、`test_atp_device_engine` 4 passed、`test_desktop_client_protocol_api` 3 passed；`ruff check` / `format` 通过；`mypy` 274 个文件 0 错误；`desktop` `tsc` + Node 测试 4 passed；前端 `vue-tsc && vite build` 与 Vitest 5 个测试文件 51 passed | 待提交推送后即可在本地连接 Windows/macOS 真机进行端到端联调 |
+| 2026-11-30 | Phase 2 | 完成 `atp_device_engine`（`mirror.py`、`scrcpy.py`）、`desktop/gateway/`（本地引擎网关与同源 Cookie 重写反代）、`desktop/electron/`（主进程、托盘、配置页、独立悬浮投屏窗、Preload）、后端 `GET /api/v1/client/info` 及前端 `useClientApp` / 顶栏与设备投屏状态联动 | Python `test_desktop_gateway` 2 passed、`test_atp_device_engine` 4 passed、`test_desktop_client_protocol_api` 3 passed；`ruff check` / `format` 通过；`mypy` 274 个文件 0 错误；`desktop` `tsc` + Node 测试 4 passed；前端 `vue-tsc && vite build` 与 Vitest 5 个测试文件 51 passed | 已提交 `77013ce7` 并部署线上 `192.168.3.196` |
+| 2026-11-30 | Phase 3 | 完成 `DirectServerSink` 接入 `android_lowcode_executor`/`android_executor`、纯引擎 `lowcode_runner` + `LocalWalHttpSink`、`execution_routing`/`cases.run`/`suites.run` 按 `client_owned` 自动下发至 `client_dispatch_jobs`、桌面端长轮询 `DesktopDispatchWorker` 与取消 watcher、`/client-runs/{run_id}/steps/{step_index}/screenshot` 与独立运行 HTML 报告/通知、`runs/{run_id}/stop` 与套件级 `cancel_requested` 联动 | Pytest 7 文件 93 passed（含 `test_phase3_dispatch_and_runs_api` 2 passed、`test_phase3_client_execution` 3 passed、`test_desktop_client_protocol_api` 3 passed、`test_desktop_gateway` 2 passed 及 Android 执行器/控制回归 83 passed，新文件 standalone 均通过）；`ruff check`/`format` 通过；`mypy` 277 个文件 0 错误；前端 `vue-tsc && vite build` 与 Vitest 3 文件 13 passed | 待提交推送并部署后衔接 Phase 4 专项全能力 |
+| 2026-11-30 | Phase 4 | 完成 `atp_device_engine` 独立专项解析与执行器（冷/温/热启动 `execute_startup_test`、性能采样 `execute_perf_test`、流畅度与 `Perfetto` 抓包 `execute_fluency_test`、Monkey/Fastbot 稳定性 `execute_stability_test`）、`LocalWalHttpSink` 分片断点续传（`/client-special/{run_id}/artifacts/chunk` + SHA-256 校验）与离线负 ID WAL 映射补传、`mobile-special` 按 `client_owned` 自动分流/取消/定时同步及桌面端 `DesktopTaskScheduler` | Pytest 12 文件 **114 passed**（`test_phase4_special_runners_and_wal` 4 passed standalone、`test_phase4_special_dispatch_and_recovery_api` 3 passed standalone 及 Phase 1-3 + 移动专项回归全过）；`ruff check`/`format`（26 文件）全通过；`mypy` 281 个文件 0 错误 | 待提交推送并部署后衔接 Phase 5 全平台安装包与旧方案退场 |

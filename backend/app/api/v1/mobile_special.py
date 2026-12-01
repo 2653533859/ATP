@@ -97,12 +97,24 @@ async def _resolve_mobile_run_target(
     device_serial: str | None,
 ) -> tuple[int | None, str | None, str | None, int | None]:
     """Validate target device and live worker BEFORE persisting a pending MobileSpecialRun."""
+    from app.services.device_resolution import DeviceResolutionError, resolve_device_async
+    from app.services.execution_routing import http_status_for_device_resolution, resolve_client_device_target
+
+    try:
+        client_target = await resolve_client_device_target(db, device_id=device_id, device_serial=device_serial)
+    except DeviceResolutionError as exc:
+        raise HTTPException(
+            status_code=http_status_for_device_resolution(exc.code),
+            detail=f"{exc.code}: {exc.message}",
+        ) from exc
+    if client_target is not None:
+        queue_name, meta = client_target
+        return int(meta["device_id"]), str(meta["device_serial"]), queue_name, None
+
     if not settings.ANDROID_MULTI_NODE_ENABLED or settings.ATP_LOCAL_MODE:
         return device_id, device_serial, None, None
 
     from app.services.android_worker_registry import AndroidWorkerRegistryError, get_android_worker
-    from app.services.device_resolution import DeviceResolutionError, resolve_device_async
-    from app.services.execution_routing import http_status_for_device_resolution
 
     try:
         device = await resolve_device_async(
@@ -136,9 +148,11 @@ async def _enqueue_mobile_run_or_fail(
     db: AsyncSession,
     *,
     worker_id: str | None = None,
+    user=None,
+    task: MobileSpecialTask | None = None,
 ) -> None:
     resolved_worker_id = worker_id
-    if settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE and not resolved_worker_id:
+    if not resolved_worker_id:
         resolved_dev_id, resolved_serial, resolved_worker_id, _gen = await _resolve_mobile_run_target(
             db,
             device_id=run.device_id,
@@ -148,6 +162,40 @@ async def _enqueue_mobile_run_or_fail(
             run.device_id = resolved_dev_id
         if resolved_serial and not run.device_serial:
             run.device_serial = resolved_serial
+
+    if resolved_worker_id and resolved_worker_id.startswith("client:") and run.device_id is not None:
+        from app.services.desktop_client_service import ClientConflictError, enqueue_client_special_dispatch
+
+        special_task = task or await db.get(MobileSpecialTask, run.task_id)
+        if special_task is None or user is None:
+            raise HTTPException(status_code=404, detail="Task not found")
+        apk_obj = None
+        if run.apk_id:
+            apk = await db.get(Apk, run.apk_id)
+            apk_obj = apk.object_name if apk is not None else None
+        try:
+            await enqueue_client_special_dispatch(
+                db,
+                user=user,
+                task=special_task,
+                run=run,
+                device_id=int(run.device_id),
+                apk_object_name=apk_obj,
+            )
+            return
+        except ClientConflictError as exc:
+            run.status = RunStatus.failed
+            run.finished_at = datetime.now(timezone.utc)
+            run.summary_json = {"error_message": str(exc)}
+            await db.commit()
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception as exc:
+            err_msg = f"桌面客户端任务派发失败: {str(exc)[:300]}"
+            run.status = RunStatus.failed
+            run.finished_at = datetime.now(timezone.utc)
+            run.summary_json = {"error_message": err_msg}
+            await db.commit()
+            raise HTTPException(status_code=503, detail=err_msg) from exc
 
     try:
         _enqueue_mobile_run(run.id, worker_id=resolved_worker_id)
@@ -420,7 +468,7 @@ async def trigger_task_run(
         device_id=selected_device_id,
         device_serial=config.get("device_serial"),
     )
-    if resolved_worker_id:
+    if resolved_worker_id and not resolved_worker_id.startswith("client:"):
         config["_expected_worker_id"] = resolved_worker_id
         if expected_gen is not None:
             config["_expected_generation"] = expected_gen
@@ -443,7 +491,7 @@ async def trigger_task_run(
     await db.commit()
     await db.refresh(run)
 
-    await _enqueue_mobile_run_or_fail(run, db, worker_id=resolved_worker_id)
+    await _enqueue_mobile_run_or_fail(run, db, worker_id=resolved_worker_id, user=current_user, task=task)
     task.last_run_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(run)
@@ -468,10 +516,36 @@ async def stop_run(
             detail=execution_action_rejection_detail("android", current_status, "stop", decision),
         )
 
+    from app.models.desktop_client import ClientDispatchJob, ClientDispatchJobStatus
+    from app.services import desktop_client_service as desktop_svc
+
+    client_jobs = (
+        (
+            await db.execute(
+                select(ClientDispatchJob).where(
+                    ClientDispatchJob.target_run_id == run.id,
+                    ClientDispatchJob.job_type != "case_run",
+                    ClientDispatchJob.status.in_(
+                        [
+                            ClientDispatchJobStatus.queued.value,
+                            ClientDispatchJobStatus.claimed.value,
+                            ClientDispatchJobStatus.running.value,
+                        ]
+                    ),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for job in client_jobs:
+        await desktop_svc.request_cancel_dispatch_job(db, job.id)
+
     try:
         await asyncio.to_thread(request_cancel, run.id)
     except Exception as exc:
-        raise HTTPException(status_code=503, detail="无法发送停止信号，请稍后重试") from exc
+        if not client_jobs:
+            raise HTTPException(status_code=503, detail="无法发送停止信号，请稍后重试") from exc
 
     run.status = RunStatus.stopped
     run.finished_at = datetime.now(timezone.utc)
@@ -510,7 +584,7 @@ async def replay_run(
         device_id=source_run.device_id,
         device_serial=source_run.device_serial or config.get("device_serial"),
     )
-    if resolved_worker_id:
+    if resolved_worker_id and not resolved_worker_id.startswith("client:"):
         config["_expected_worker_id"] = resolved_worker_id
         if expected_gen is not None:
             config["_expected_generation"] = expected_gen
@@ -533,7 +607,7 @@ async def replay_run(
     await db.commit()
     await db.refresh(replay)
 
-    await _enqueue_mobile_run_or_fail(replay, db, worker_id=resolved_worker_id)
+    await _enqueue_mobile_run_or_fail(replay, db, worker_id=resolved_worker_id, user=current_user, task=task)
     return replay
 
 
