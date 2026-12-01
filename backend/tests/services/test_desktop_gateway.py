@@ -515,8 +515,11 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
         async def close(self) -> None:
             return None
 
+    launch_calls: list[dict[str, Any]] = []
+
     class _FakeAsyncChromium:
-        async def launch(self, **_kw: Any) -> _FakeAsyncBrowser:
+        async def launch(self, **kw: Any) -> _FakeAsyncBrowser:
+            launch_calls.append(dict(kw))
             return _FakeAsyncBrowser()
 
     class _FakeAsyncPW:
@@ -600,6 +603,8 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
         sid = sdata["id"]
         assert sid.startswith("local-")
         assert sdata["recorder_mode"] == "desktop_local"
+        assert sdata["headless"] is False
+        assert launch_calls and launch_calls[0]["headless"] is False
         assert remote_calls == []  # Started locally with zero server calls!
 
         shot = client.post(f"/api/v1/web-recordings/{sid}/screenshot")

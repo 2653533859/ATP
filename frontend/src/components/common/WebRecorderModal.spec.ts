@@ -318,6 +318,8 @@ describe('WebRecorderModal', () => {
       expect.objectContaining({ start_url: 'https://example.com/', browser: 'chromium' }),
       { recorderTarget: 'auto' },
     )
+    await flushPromises()
+    expect(wrapper.find('.desktop-popup-panel').exists()).toBe(true)
 
     vm.status = 'stopped'
     vm.recordingId = null

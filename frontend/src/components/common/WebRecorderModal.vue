@@ -115,8 +115,33 @@
           <a-button size="small" type="primary" @click="handleNavigate">{{ t('case.drawer.web.recorder.navigate_go') }}</a-button>
         </div>
 
-        <!-- 交互视口画布 -->
+        <!-- 本地弹出真实 Chromium 窗口提示 / 云端交互视口画布 -->
         <div
+          v-if="isDesktopLocalPopup"
+          class="viewport-screen-wrap desktop-popup-panel"
+        >
+          <div class="desktop-popup-guide">
+            <DesktopOutlined class="desktop-popup-icon" />
+            <h3>已弹出本地 Chromium 浏览器窗口</h3>
+            <p>
+              请在弹出的真实浏览器窗口中直接操作目标页面（点击、输入、登录、跳转），每一步操作都会实时同步到右侧步骤列表；
+              直接关闭弹出浏览器窗口或点击下方「结束录制」即可完成并生成步骤。
+            </p>
+            <a-space size="small" wrap>
+              <a-button size="small" @click="refreshFrame">截取当前页面预览</a-button>
+              <a-button size="small" @click="handleInteract('reload')">刷新页面</a-button>
+            </a-space>
+          </div>
+          <img
+            v-if="frameUrl"
+            :src="frameUrl"
+            class="desktop-preview-thumb"
+            alt="Desktop Browser Preview"
+            draggable="false"
+          />
+        </div>
+        <div
+          v-else
           ref="viewportRef"
           tabindex="0"
           class="viewport-screen-wrap"
@@ -139,12 +164,7 @@
             <a-spin :tip="t('case.drawer.web.recorder.starting')" />
           </div>
           <div class="viewport-crosshair-badge">
-            <DesktopOutlined />
-            {{
-              evidence?.recorder_mode === 'desktop_local'
-                ? '桌面本机浏览器 (内置 Chromium)'
-                : t('case.drawer.web.recorder.cloud_viewport_title')
-            }}
+            <DesktopOutlined /> {{ t('case.drawer.web.recorder.cloud_viewport_title') }}
           </div>
         </div>
 
@@ -490,6 +510,7 @@ const recordingSource = computed<WebRecordingSource | undefined>(() => {
   return undefined
 })
 const active = computed(() => status.value === 'starting' || status.value === 'recording' || status.value === 'stopping')
+const isDesktopLocalPopup = computed(() => evidence.value?.recorder_mode === 'desktop_local')
 const workerUnavailable = computed(() => workerStatus.value?.mode === 'worker' && !workerStatus.value.ready)
 const workerStatusMessage = computed(() => {
   if (!workerStatus.value) return ''
@@ -719,7 +740,9 @@ async function startRecording() {
     currentUrl.value = result.current_url ?? result.start_url
     navInputUrl.value = currentUrl.value
     schedulePoll()
-    scheduleFrame(400)
+    if (!isDesktopLocalPopup.value) {
+      scheduleFrame(400)
+    }
   } catch (e: unknown) {
     if (unmounted || epoch !== sessionEpoch) return
     error.value = recordingErrorMessage(e, t('case.drawer.web.recorder.error'))
@@ -745,7 +768,9 @@ async function pollRecording() {
     if (unmounted || epoch !== sessionEpoch) return
     applyRecordingResult(result)
     if (active.value) {
-      void refreshFrame()
+      if (!isDesktopLocalPopup.value) {
+        void refreshFrame()
+      }
       schedulePoll()
     }
   } catch (e: unknown) {
@@ -1115,5 +1140,51 @@ onBeforeUnmount(() => {
   color: #389e0d;
   background: #f6ffed;
   border-color: #b7eb8f;
+}
+
+.desktop-popup-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px;
+  min-height: 360px;
+  background: var(--c-bg-body);
+  text-align: center;
+}
+
+.desktop-popup-guide {
+  max-width: 460px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.desktop-popup-icon {
+  font-size: 32px;
+  color: var(--c-primary);
+}
+
+.desktop-popup-guide h3 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--c-text);
+}
+
+.desktop-popup-guide p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--c-text-secondary);
+}
+
+.desktop-preview-thumb {
+  max-width: 100%;
+  max-height: 220px;
+  border-radius: 8px;
+  border: 1px solid var(--c-border);
+  object-fit: contain;
 }
 </style>

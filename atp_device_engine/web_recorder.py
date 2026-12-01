@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -221,6 +222,7 @@ class LocalWebRecordingSession:
     replay_steps: list[dict[str, Any]] = field(default_factory=list)
     auto_assert: bool = True
     source: str = "workbench"
+    headless: bool = False
     browsers_path: str | Path | None = None
     playwright_factory: Callable[[], Any] | None = None
 
@@ -234,6 +236,7 @@ class LocalWebRecordingSession:
     failed_requests: list[dict[str, Any]] = field(default_factory=list)
     error_responses: list[dict[str, Any]] = field(default_factory=list)
     asset_ids: list[int] = field(default_factory=list)
+    assets_persisted: bool = False
     artifacts: dict[str, dict[str, Any]] = field(default_factory=dict)
     artifact_error: str | None = None
     replayed_step_count: int = 0
@@ -272,7 +275,7 @@ class LocalWebRecordingSession:
                 self._playwright_cm = async_playwright()
             self._playwright = await self._playwright_cm.start()
             launch_kwargs: dict[str, Any] = {
-                "headless": True,
+                "headless": bool(self.headless),
                 "args": ["--no-sandbox"],
             }
             if exe_path:
@@ -281,6 +284,10 @@ class LocalWebRecordingSession:
             self._context = await self._browser.new_context(
                 viewport={"width": self.viewport_width, "height": self.viewport_height},
             )
+            if hasattr(self._context, "expose_binding"):
+                await self._context.expose_binding("atpRecordEvent", self._handle_binding)
+            if hasattr(self._context, "add_init_script"):
+                await self._context.add_init_script(_RECORDING_SCRIPT)
             self._page = await self._context.new_page()
         except Exception as exc:
             await self.close()
@@ -304,20 +311,22 @@ class LocalWebRecordingSession:
                 if self.auto_assert:
                     await self._capture_page_assertions()
 
-            await self._page.expose_binding("atpRecordEvent", self._handle_binding)
-            await self._page.add_init_script(_RECORDING_SCRIPT)
+            if not hasattr(self._context, "expose_binding"):
+                await self._page.expose_binding("atpRecordEvent", self._handle_binding)
+            if not hasattr(self._context, "add_init_script"):
+                await self._page.add_init_script(_RECORDING_SCRIPT)
             with contextlib.suppress(Exception):
                 await self._page.evaluate(_RECORDING_SCRIPT)
             for frame in getattr(self._page, "frames", []):
                 if frame is not getattr(self._page, "main_frame", None):
                     with contextlib.suppress(Exception):
                         await frame.evaluate(_RECORDING_SCRIPT)
-            if hasattr(self._page, "on"):
-                self._page.on("framenavigated", self._handle_navigation)
-                self._page.on("console", self._handle_console)
-                self._page.on("pageerror", self._handle_page_error)
-                self._page.on("response", self._handle_response)
-                self._page.on("requestfailed", self._handle_request_failed)
+            self._attach_page_listeners(self._page)
+            if hasattr(self._context, "on"):
+                self._context.on("page", self._handle_new_page)
+                self._context.on("close", self._handle_context_close)
+            if hasattr(self._browser, "on"):
+                self._browser.on("disconnected", self._handle_browser_disconnect)
             self.status = "recording"
         except Exception as exc:
             self.status = "error"
@@ -469,8 +478,53 @@ class LocalWebRecordingSession:
                 self.last_page_title = str(ctx.get("title") or "").strip()[:120]
                 self.last_dom_summary = str(ctx.get("summary") or "").strip()[:1200]
 
-    def _handle_navigation(self, frame: Any) -> None:
-        if self._page is None or frame != getattr(self._page, "main_frame", None):
+    def _attach_page_listeners(self, page: Any) -> None:
+        if page is None or not hasattr(page, "on"):
+            return
+        page.on("framenavigated", lambda frame: self._handle_navigation(frame, page))
+        page.on("console", self._handle_console)
+        page.on("pageerror", self._handle_page_error)
+        page.on("response", self._handle_response)
+        page.on("requestfailed", self._handle_request_failed)
+        page.on("close", lambda _p=None: self._handle_page_close(page))
+
+    def _handle_new_page(self, page: Any) -> None:
+        self._page = page
+        self._attach_page_listeners(page)
+        with contextlib.suppress(RuntimeError):
+            loop = asyncio.get_running_loop()
+            loop.create_task(self._inject_script_on_page(page))
+
+    async def _inject_script_on_page(self, page: Any) -> None:
+        with contextlib.suppress(Exception):
+            await page.evaluate(_RECORDING_SCRIPT)
+
+    def _schedule_stop_on_window_close(self) -> None:
+        if self.status not in {"starting", "recording"}:
+            return
+        with contextlib.suppress(RuntimeError):
+            loop = asyncio.get_running_loop()
+            loop.create_task(self.stop())
+
+    def _handle_page_close(self, closed_page: Any = None) -> None:
+        if self._context is not None and hasattr(self._context, "pages"):
+            remaining = [
+                p for p in self._context.pages if p is not closed_page and not getattr(p, "is_closed", lambda: False)()
+            ]
+            if remaining:
+                self._page = remaining[-1]
+                return
+        self._schedule_stop_on_window_close()
+
+    def _handle_context_close(self, _context: Any = None) -> None:
+        self._schedule_stop_on_window_close()
+
+    def _handle_browser_disconnect(self, _browser: Any = None) -> None:
+        self._schedule_stop_on_window_close()
+
+    def _handle_navigation(self, frame: Any, page: Any = None) -> None:
+        target_page = page or self._page
+        if target_page is None or frame != getattr(target_page, "main_frame", None):
             return
         url = str(getattr(frame, "url", "") or "")
         if not url.startswith(("http://", "https://")):
@@ -597,6 +651,7 @@ class LocalWebRecordingSession:
             "page_title": self.last_page_title,
             "dom_summary": self.last_dom_summary,
             "recorder_mode": "desktop_local",
+            "headless": bool(self.headless),
         }
 
 
@@ -652,7 +707,13 @@ class LocalWebRecorderManager:
         replay_steps: list[dict[str, Any]] | None = None,
         auto_assert: bool = True,
         source: str = "workbench",
+        headless: bool | None = None,
     ) -> LocalWebRecordingSession:
+        resolved_headless = (
+            bool(headless)
+            if headless is not None
+            else (os.environ.get("ATP_DESKTOP_RECORDER_HEADLESS") or "").strip().lower() in {"1", "true", "yes", "on"}
+        )
         async with self.lock:
             self._prune_finished()
             if self.active_count() >= self.capacity:
@@ -667,6 +728,7 @@ class LocalWebRecorderManager:
                 replay_steps=list(replay_steps or []),
                 auto_assert=auto_assert,
                 source=source,
+                headless=resolved_headless,
                 browsers_path=self.browsers_path,
                 playwright_factory=self.playwright_factory,
             )

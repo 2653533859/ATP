@@ -714,6 +714,9 @@ def create_gateway_app(
         source = str(body_json.get("source") or "workbench")
 
         try:
+            headless_override = (
+                bool(body_json["headless"]) if "headless" in body_json and body_json["headless"] is not None else None
+            )
             session = await local_recorder.start(
                 start_url=start_url,
                 project_id=project_id,
@@ -723,6 +726,7 @@ def create_gateway_app(
                 replay_steps=replay_steps,
                 auto_assert=auto_assert,
                 source=source,
+                headless=headless_override,
             )
             return JSONResponse(content=session.snapshot())
         except LocalWebRecorderUnavailableError as exc:
@@ -731,11 +735,47 @@ def create_gateway_app(
             logger.warning("Local web recorder unavailable (%s); falling back to remote server", exc)
             return await _forward_http(request, "/api/v1/web-recordings")
 
+    async def _sync_local_recording_snapshot(request: Request, session_id: str) -> dict[str, Any]:
+        session = local_recorder.get(session_id)
+        snapshot = session.snapshot()
+        if (
+            session.status in {"stopped", "error"}
+            and not session.assets_persisted
+            and config.server_url
+            and snapshot.get("project_id") is not None
+        ):
+            try:
+                headers = [
+                    (k, v)
+                    for k, v in build_upstream_headers(request)
+                    if k.lower() not in {"content-type", "content-length"}
+                ]
+                async with sync_service.acquire_remote_client() as client:
+                    sync_resp = await client.post(
+                        "/api/v1/web-recordings/import-local",
+                        json=snapshot,
+                        headers=headers,
+                        timeout=15.0,
+                    )
+                if sync_resp.status_code < 400:
+                    persisted = sync_resp.json()
+                    if isinstance(persisted, dict):
+                        if isinstance(persisted.get("asset_ids"), list):
+                            session.asset_ids = list(persisted["asset_ids"])
+                        if persisted.get("recording_record_id") is not None:
+                            session.recording_record_id = int(persisted["recording_record_id"])
+                        session.assets_persisted = bool(persisted.get("assets_persisted", True))
+                        snapshot = session.snapshot()
+            except Exception as exc:
+                logger.warning("Failed to persist local web recording %s to remote server: %s", session_id, exc)
+        return snapshot
+
     @app.get("/api/v1/web-recordings/{session_id}")
     async def local_or_proxy_get_web_recording(request: Request, session_id: str) -> Response:
         if not local_recorder.has_session(session_id):
             return await _forward_http(request, request.url.path)
-        return JSONResponse(content=local_recorder.get(session_id).snapshot())
+        _capture_client_auth_from_request(sync_service, request)
+        return JSONResponse(content=await _sync_local_recording_snapshot(request, session_id))
 
     @app.post("/api/v1/web-recordings/{session_id}/screenshot")
     async def local_or_proxy_web_recording_screenshot(request: Request, session_id: str) -> Response:
@@ -769,36 +809,7 @@ def create_gateway_app(
         _capture_client_auth_from_request(sync_service, request)
         session = local_recorder.get(session_id)
         await session.stop()
-        snapshot = session.snapshot()
-        if config.server_url and snapshot.get("project_id") is not None:
-            try:
-                headers = [
-                    (k, v)
-                    for k, v in build_upstream_headers(request)
-                    if k.lower() not in {"content-type", "content-length"}
-                ]
-                async with sync_service.acquire_remote_client() as client:
-                    sync_resp = await client.post(
-                        "/api/v1/web-recordings/import-local",
-                        json=snapshot,
-                        headers=headers,
-                        timeout=15.0,
-                    )
-                if sync_resp.status_code < 400:
-                    persisted = sync_resp.json()
-                    if isinstance(persisted, dict):
-                        if isinstance(persisted.get("asset_ids"), list):
-                            session.asset_ids = list(persisted["asset_ids"])
-                        if persisted.get("recording_record_id") is not None:
-                            session.recording_record_id = int(persisted["recording_record_id"])
-                        snapshot = {
-                            **snapshot,
-                            "asset_ids": session.asset_ids,
-                            "recording_record_id": session.recording_record_id,
-                            "assets_persisted": bool(persisted.get("assets_persisted", True)),
-                        }
-            except Exception as exc:
-                logger.warning("Failed to persist local web recording %s to remote server: %s", session_id, exc)
+        snapshot = await _sync_local_recording_snapshot(request, session_id)
         return JSONResponse(content=snapshot)
 
     @app.delete("/api/v1/web-recordings/{session_id}", status_code=204)
