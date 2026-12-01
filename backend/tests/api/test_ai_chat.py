@@ -124,3 +124,71 @@ def test_ai_chat_rejects_unrelated_project_before_loading_model(monkeypatch):
 
     assert exc_info.value.status_code == 403
     assert checked == [77]
+
+
+def test_ai_chat_stream_forwards_reasoning_and_tokens_for_openai_responses(monkeypatch):
+    from app.services.ai_case import llm_client
+
+    config = SimpleNamespace(
+        id=1,
+        provider="openai_responses",
+        api_key_encrypted="enc",
+        enabled=True,
+        model_name="deepseek-v4.1-flash",
+        endpoint="http://127.0.0.1:7864/v1",
+        default_params={},
+        daily_limit=1000,
+        monthly_limit=50000,
+    )
+    db = cast(AsyncSession, _DB(llm_config=config))
+
+    class _FakeResp:
+        headers = {"content-type": "text/event-stream"}
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            for line in [
+                'data: {"type": "response.reasoning_summary_text.delta", "delta": "thinking..."}',
+                'data: {"type": "response.output_text.delta", "delta": "你好"}',
+                'data: {"type": "response.output_text.delta", "delta": "世界"}',
+                "data: [DONE]",
+            ]:
+                yield line
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    class _FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, *_args, **_kwargs):
+            return _FakeResp()
+
+    monkeypatch.setattr(llm_client.httpx, "AsyncClient", lambda *a, **kw: _FakeClient())
+    monkeypatch.setattr(ai_chat, "decrypt", lambda _x: "secret")
+
+    async def mock_limit(*_args, **_kwargs):
+        return True
+
+    monkeypatch.setattr(ai_chat, "check_and_incr_daily_limit", mock_limit)
+
+    request = AiChatRequest(query="hello")
+
+    async def run_test():
+        response = await ai_chat.chat_stream(request, db, _user())
+        return [chunk async for chunk in response.body_iterator]
+
+    body = "".join(asyncio.run(run_test()))
+    assert 'data: {"reasoning": "thinking..."}' in body
+    assert 'data: {"token": "你好"}' in body
+    assert 'data: {"token": "世界"}' in body
+    assert "data: [DONE]" in body

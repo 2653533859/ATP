@@ -142,6 +142,7 @@ describe('HermesAssistantView', () => {
   it('streams project-aware response with tool events and executes confirmed action', async () => {
     streamAiChat.mockImplementation(async (_payload, onToken, _signal, callbacks) => {
       callbacks?.onToolEvent?.({ tool: 'failed_tasks', label: '失败任务', summary: '1 条' })
+      callbacks?.onReasoning?.('先核对失败运行日志')
       callbacks?.onActionProposal?.({
         action: 'run_case',
         title: '执行测试用例 #11',
@@ -167,6 +168,7 @@ describe('HermesAssistantView', () => {
 
     expect(streamAiChat).toHaveBeenCalled()
     expect(wrapper.text()).toContain('失败任务 · 1 条')
+    expect(wrapper.text()).toContain('先核对失败运行日志')
     expect(wrapper.text()).toContain('执行测试用例 #11')
 
     const confirmBtn = wrapper.findAll('button').find((b) => b.text().includes('确认执行'))

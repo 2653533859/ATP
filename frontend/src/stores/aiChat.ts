@@ -6,6 +6,7 @@ export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   text: string
+  reasoning?: string
   time: string
   toolEvents?: AiChatToolEvent[]
   actionProposal?: AiChatActionProposal

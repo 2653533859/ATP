@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import secrets
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -212,22 +213,55 @@ def create_gateway_app(
         query = request.url.query
         url = f"{upstream_path}?{query}" if query else upstream_path
         headers = build_upstream_headers(request)
-        try:
-            async with sync_service.acquire_remote_client() as client:
-                upstream_resp = await client.request(
+        accept_header = (request.headers.get("accept") or "").lower()
+        is_sse_request = "text/event-stream" in accept_header or upstream_path.endswith("/stream")
+        req_timeout: float | httpx.Timeout = (
+            httpx.Timeout(connect=15.0, read=300.0, write=60.0, pool=15.0) if is_sse_request else 60.0
+        )
+
+        async with sync_service.acquire_remote_client() as client:
+            try:
+                upstream_req = client.build_request(
                     method=request.method,
                     url=url,
                     headers=headers,
                     content=body if body else None,
-                    timeout=60.0,
+                    timeout=req_timeout,
                 )
-        except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"upstream_unreachable: 无法连接服务端 ({exc})") from exc
+                upstream_resp = await client.send(upstream_req, stream=True)
+            except httpx.HTTPError as exc:
+                raise HTTPException(status_code=502, detail=f"upstream_unreachable: 无法连接服务端 ({exc})") from exc
 
-        set_cookies = upstream_resp.headers.get_list("set-cookie")
-        if set_cookies:
-            sync_service.capture_set_cookie_headers(set_cookies)
-            sync_service.authenticated = True
+            set_cookies = upstream_resp.headers.get_list("set-cookie")
+            if set_cookies:
+                sync_service.capture_set_cookie_headers(set_cookies)
+                sync_service.authenticated = True
+
+            content_type = (upstream_resp.headers.get("content-type") or "").lower()
+            if "text/event-stream" in content_type:
+
+                async def _iter_sse() -> AsyncIterator[bytes]:
+                    try:
+                        async for chunk in upstream_resp.aiter_bytes():
+                            if chunk:
+                                yield chunk
+                    finally:
+                        await upstream_resp.aclose()
+
+                sse_resp = StreamingResponse(
+                    _iter_sse(),
+                    status_code=upstream_resp.status_code,
+                    media_type=upstream_resp.headers.get("content-type"),
+                )
+                apply_upstream_response_headers(sse_resp, upstream_resp.headers.raw)
+                return sse_resp
+
+            try:
+                content = await upstream_resp.aread()
+            except httpx.HTTPError as exc:
+                raise HTTPException(status_code=502, detail=f"upstream_unreachable: 无法连接服务端 ({exc})") from exc
+            finally:
+                await upstream_resp.aclose()
 
         if upstream_path == "/api/v1/auth/logout" and upstream_resp.status_code < 400:
             await sync_service.logout_cleanly()
@@ -237,14 +271,14 @@ def create_gateway_app(
 
         if upstream_path == "/api/v1/devices" and request.method == "GET" and upstream_resp.status_code == 200:
             try:
-                parsed = upstream_resp.json()
+                parsed = json.loads(content.decode("utf-8"))
                 if isinstance(parsed, list):
                     sync_service.update_device_mappings(parsed)
             except Exception:
                 pass
 
         resp = Response(
-            content=upstream_resp.content,
+            content=content,
             status_code=upstream_resp.status_code,
             media_type=upstream_resp.headers.get("content-type"),
         )

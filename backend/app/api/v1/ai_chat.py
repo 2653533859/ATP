@@ -39,7 +39,9 @@ from app.services.ai_case.agent_chat import (
     normalize_case_type,
     split_stream_action_tag,
 )
-from app.services.ai_case.llm_client import LLMRequest, stream_llm
+from app.services.ai_case.llm_client import LLMRequest, stream_llm, stream_llm_events
+
+_DEFAULT_STREAM_LLM = stream_llm
 from app.services.ai_governance import check_and_incr_daily_limit, llm_extra_params
 from app.services.audit import write_audit_log
 from app.services.local_artifact_cleanup import case_run_ids, delete_run_artifacts
@@ -172,8 +174,22 @@ async def chat_stream(
         buffer = ""
         inside_action_tag = False
         try:
-            async for token in stream_llm(request):
-                buffer += token
+            if stream_llm is _DEFAULT_STREAM_LLM:
+                event_iter = stream_llm_events(request)
+            else:
+
+                async def _compat_events():
+                    async for token in stream_llm(request):
+                        yield ("token", token)
+
+                event_iter = _compat_events()
+
+            async for kind, chunk in event_iter:
+                if kind == "reasoning":
+                    if chunk:
+                        yield f"data: {json.dumps({'reasoning': chunk}, ensure_ascii=False)}\n\n"
+                    continue
+                buffer += chunk
                 if inside_action_tag:
                     continue
                 emit_text, remainder, entered_tag = split_stream_action_tag(buffer)

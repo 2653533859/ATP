@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from app.services.ai_case.llm_client import LLMRequest, call_llm
+from app.services.ai_case.llm_client import LLMRequest, call_llm, stream_llm, stream_llm_events
 from app.services.ai_case.prompts import build_user_prompt, parse_llm_json_array
 
 
@@ -256,3 +256,102 @@ def test_call_llm_openai_compatible_provider_requires_and_uses_custom_endpoint(m
     assert response.text == "compatible"
     assert captured.captured["url"] == "http://llm.example.test/v1/chat/completions"
     assert captured.captured["headers"]["Authorization"] == "Bearer third-party-token"
+
+
+class _FakeStreamResponse:
+    def __init__(self, lines, headers=None):
+        self._lines = list(lines)
+        self.headers = headers or {"content-type": "text/event-stream; charset=utf-8"}
+
+    def raise_for_status(self):
+        return None
+
+    async def aiter_lines(self):
+        for line in self._lines:
+            yield line
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return None
+
+
+class _FakeStreamAsyncClient:
+    def __init__(self, lines):
+        self._lines = lines
+        self.captured: dict = {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return None
+
+    def stream(self, method, url, json=None, headers=None):
+        self.captured = {"method": method, "url": url, "json": json, "headers": headers}
+        return _FakeStreamResponse(self._lines)
+
+
+def _patch_stream_httpx(monkeypatch, lines):
+    fake_client = _FakeStreamAsyncClient(lines)
+    monkeypatch.setattr("app.services.ai_case.llm_client.httpx.AsyncClient", lambda *a, **kw: fake_client)
+    return fake_client
+
+
+def test_stream_llm_events_openai_responses_streams_reasoning_and_tokens(monkeypatch):
+    sse_lines = [
+        "event: response.reasoning_summary_text.delta",
+        'data: {"type": "response.reasoning_summary_text.delta", "delta": "step 1 "}',
+        "event: response.reasoning_text.delta",
+        'data: {"type": "response.reasoning_text.delta", "delta": "step 2"}',
+        "event: response.output_text.delta",
+        'data: {"type": "response.output_text.delta", "delta": "你好"}',
+        "event: response.output_text.delta",
+        'data: {"type": "response.output_text.delta", "delta": "，世界"}',
+        'data: {"type": "response.completed", "response": {"output": []}}',
+    ]
+    captured = _patch_stream_httpx(monkeypatch, sse_lines)
+    req = LLMRequest(
+        provider="openai_responses",
+        api_key="sk-resp",
+        model_name="deepseek-v4.1-flash",
+        prompt="hello",
+        system_prompt="sys",
+        endpoint="http://127.0.0.1:7864/v1",
+    )
+
+    async def _collect():
+        events = [item async for item in stream_llm_events(req)]
+        tokens = [tok async for tok in stream_llm(req)]
+        return events, tokens
+
+    events, tokens = asyncio.run(_collect())
+    assert captured.captured["url"] == "http://127.0.0.1:7864/v1/responses"
+    assert captured.captured["json"]["stream"] is True
+    assert events == [
+        ("reasoning", "step 1 "),
+        ("reasoning", "step 2"),
+        ("token", "你好"),
+        ("token", "，世界"),
+    ]
+    assert tokens == ["你好", "，世界"]
+
+
+def test_stream_llm_events_claude_streams_thinking_and_text(monkeypatch):
+    sse_lines = [
+        'data: {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "hmm"}}',
+        'data: {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "answer "}}',
+        'data: {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "ok"}}',
+        'data: {"type": "message_stop"}',
+    ]
+    captured = _patch_stream_httpx(monkeypatch, sse_lines)
+    req = LLMRequest(provider="claude", api_key="sk-ant", model_name="claude-sonnet", prompt="hi")
+
+    async def _run():
+        return [item async for item in stream_llm_events(req)]
+
+    events = asyncio.run(_run())
+    assert captured.captured["url"].endswith("/v1/messages")
+    assert captured.captured["json"]["stream"] is True
+    assert events == [("reasoning", "hmm"), ("token", "answer "), ("token", "ok")]

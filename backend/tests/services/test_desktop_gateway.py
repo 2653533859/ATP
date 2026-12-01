@@ -311,3 +311,104 @@ def test_gateway_remote_client_pool_and_trust_env(tmp_path: Path, monkeypatch) -
 
     asyncio.run(_verify_pool())
     sync_svc.outbox.close()
+
+
+def test_desktop_gateway_streams_sse_responses_incrementally(tmp_path: Path) -> None:
+    import asyncio
+    import socket
+    import threading
+    import uvicorn
+    from desktop.gateway.app import create_gateway_app
+    from desktop.gateway.config import GatewayConfig
+
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>ATP SPA</body></html>", encoding="utf-8")
+
+    server_loop_ready = threading.Event()
+    server_loop: list[asyncio.AbstractEventLoop] = []
+    release_second_chunk = threading.Event()
+
+    class _SseByteStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"token": "part1"}\n\n'
+            deadline = asyncio.get_running_loop().time() + 3.0
+            while not release_second_chunk.is_set():
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise TimeoutError("chunk1 was buffered instead of flushed to client")
+                await asyncio.sleep(0.01)
+            yield b'data: {"token": "part2"}\n\ndata: [DONE]\n\n'
+
+    class _StreamingMockTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache"},
+                stream=_SseByteStream(),
+            )
+
+    cfg = GatewayConfig(
+        client_id="desktop-sse-test",
+        machine_name="SSE-PC",
+        platform="win32",
+        server_url="https://atp.example.com",
+        local_token="secret-local-token",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+        frontend_dist_dir=dist_dir,
+    )
+    app = create_gateway_app(
+        cfg,
+        remote_transport=_StreamingMockTransport(),
+        adb_driver=FakeAdbDriver(),
+        scrcpy_manager=FakeScrcpyManager(),  # type: ignore[arg-type]
+        enable_background_loop=False,
+    )
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+
+    def _run_server() -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        server_loop.append(loop)
+        server_loop_ready.set()
+        loop.run_until_complete(server.serve())
+
+    thread = threading.Thread(target=_run_server, daemon=True)
+    thread.start()
+    assert server_loop_ready.wait(timeout=3.0)
+
+    try:
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=5.0) as client:
+            for _ in range(50):
+                try:
+                    if client.get("/api/v1/client/info").status_code == 200:
+                        break
+                except Exception:
+                    import time
+
+                    time.sleep(0.02)
+
+            with client.stream(
+                "POST",
+                "/api/v1/ai/chat/stream",
+                json={"query": "hello"},
+                headers={"X-Requested-With": "XMLHttpRequest"},
+            ) as resp:
+                assert resp.status_code == 200
+                it = resp.iter_bytes()
+                chunk1 = next(it)
+                assert b"part1" in chunk1
+                # Proof of non-buffering: chunk1 arrives BEFORE chunk2 is allowed to be produced
+                release_second_chunk.set()
+                rest = b"".join(it)
+                assert b"part2" in rest
+                assert b"[DONE]" in rest
+    finally:
+        server.should_exit = True
+        thread.join(timeout=3.0)

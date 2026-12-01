@@ -114,6 +114,10 @@
 
                 <!-- 气泡正文 -->
                 <div class="msg-bubble">
+                  <details v-if="msg.role === 'assistant' && msg.reasoning" class="reasoning-box">
+                    <summary>思考过程</summary>
+                    <pre class="reasoning-text">{{ msg.reasoning }}</pre>
+                  </details>
                   <div v-if="msg.role === 'user'" class="user-text">{{ msg.text }}</div>
                   <div v-else class="markdown-body" v-html="renderMarkdown(msg.text)" />
                 </div>
@@ -170,8 +174,12 @@
                   </span>
                 </div>
                 <div class="msg-bubble">
+                  <details v-if="streamingReasoning" class="reasoning-box" :open="!streamingText">
+                    <summary>{{ streamingText ? '思考过程' : '思考中...' }}</summary>
+                    <pre class="reasoning-text">{{ streamingReasoning }}</pre>
+                  </details>
                   <div v-if="streamingText" class="markdown-body" v-html="renderMarkdown(streamingText)" />
-                  <span v-else class="typing-dots"><span /><span /><span /></span>
+                  <span v-else-if="!streamingReasoning" class="typing-dots"><span /><span /><span /></span>
                 </div>
               </div>
             </div>
@@ -302,6 +310,7 @@ const contextOpen = ref(true)
 const inputText = ref('')
 const isStreaming = ref(false)
 const streamingText = ref('')
+const streamingReasoning = ref('')
 const streamingToolEvents = ref<AiChatToolEvent[]>([])
 const messagesRef = ref<HTMLElement | null>(null)
 let abortController: AbortController | null = null
@@ -457,6 +466,7 @@ async function handleSend() {
 
   isStreaming.value = true
   streamingText.value = ''
+  streamingReasoning.value = ''
   streamingToolEvents.value = []
   abortController = new AbortController()
   let pendingProposal: AiChatActionProposal | undefined
@@ -480,10 +490,17 @@ async function handleSend() {
         onActionProposal: (proposal) => {
           pendingProposal = { ...proposal, status: 'pending' }
         },
+        onReasoning: (chunk) => {
+          streamingReasoning.value += chunk
+          scrollToBottom()
+        },
       },
     )
 
     const msg = chatStore.appendMessage('assistant', finalText || streamingText.value || '（无输出）')
+    if (streamingReasoning.value.trim()) {
+      msg.reasoning = streamingReasoning.value
+    }
     if (streamingToolEvents.value.length) {
       msg.toolEvents = [...streamingToolEvents.value]
     }
@@ -495,6 +512,7 @@ async function handleSend() {
     const isAbort = err instanceof Error && err.name === 'AbortError'
     if (isAbort && streamingText.value) {
       const msg = chatStore.appendMessage('assistant', `${streamingText.value}\n\n*(已中断)*`)
+      if (streamingReasoning.value.trim()) msg.reasoning = streamingReasoning.value
       if (streamingToolEvents.value.length) msg.toolEvents = [...streamingToolEvents.value]
       chatStore.saveToStorage()
     } else if (!isAbort) {
@@ -505,6 +523,7 @@ async function handleSend() {
   } finally {
     isStreaming.value = false
     streamingText.value = ''
+    streamingReasoning.value = ''
     streamingToolEvents.value = []
     abortController = null
     scrollToBottom()
@@ -1057,6 +1076,32 @@ onBeforeUnmount(() => {
 
 .failure-meta {
   font-size: 12px;
+  color: var(--c-text-secondary);
+}
+
+.reasoning-box {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--c-bg-body);
+  border: 1px solid var(--c-border-subtle);
+  font-size: 12px;
+  color: var(--c-text-secondary);
+}
+
+.reasoning-box summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 500;
+}
+
+.reasoning-text {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--c-text-secondary);
 }
 </style>

@@ -35,6 +35,7 @@ export interface AiChatStreamPayload {
 export interface AiChatStreamCallbacks {
   onToolEvent?: (event: AiChatToolEvent) => void
   onActionProposal?: (proposal: AiChatActionProposal) => void
+  onReasoning?: (reasoning: string) => void
 }
 
 export async function executeAiChatAction(data: {
@@ -95,12 +96,13 @@ export async function streamAiChat(
 
     for (const line of lines) {
       const trimmed = line.trim()
-      if (!trimmed || !trimmed.startsWith('data: ')) continue
-      const dataStr = trimmed.slice(6)
+      if (!trimmed || !trimmed.startsWith('data:')) continue
+      const dataStr = trimmed.slice(5).trim()
       if (dataStr === '[DONE]') break
       try {
         const parsed = JSON.parse(dataStr) as {
           token?: string
+          reasoning?: string
           error?: string
           tool_event?: AiChatToolEvent
           action_proposal?: AiChatActionProposal
@@ -113,6 +115,9 @@ export async function streamAiChat(
         }
         if (parsed.action_proposal) {
           callbacks?.onActionProposal?.(parsed.action_proposal)
+        }
+        if (parsed.reasoning) {
+          callbacks?.onReasoning?.(parsed.reasoning)
         }
         if (parsed.token) {
           fullText += parsed.token
