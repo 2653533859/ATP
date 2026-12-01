@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import logging
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import httpx
 
@@ -48,6 +49,9 @@ class DesktopDispatchWorker:
 
         self._lock = threading.Lock()
         self._flush_lock = threading.Lock()
+        self._sync_client_lock = threading.Lock()
+        self._sync_client: httpx.Client | None = None
+        self._sync_client_base_url: str = ""
         self.active_job_id: int | None = None
         self._active_cancel_event: threading.Event | None = None
 
@@ -70,10 +74,45 @@ class DesktopDispatchWorker:
             "base_url": self.sync_service.config.server_url,
             "timeout": timeout,
             "follow_redirects": False,
+            "trust_env": self.sync_service._trust_env(),
+            "limits": httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=60.0),
         }
         if self.sync_service.remote_transport is not None:
             kwargs["transport"] = self.sync_service.remote_transport
         return httpx.Client(**kwargs)
+
+    @contextmanager
+    def _acquire_sync_httpx_client(self, *, timeout: float = 20.0) -> Iterator[httpx.Client]:
+        if "_build_sync_httpx_client" in self.__dict__:
+            with self._build_sync_httpx_client(timeout=timeout) as custom_client:
+                yield custom_client
+            return
+        target_url = (self.sync_service.config.server_url or "").strip().rstrip("/")
+        with self._sync_client_lock:
+            if self._sync_client is None or self._sync_client.is_closed or self._sync_client_base_url != target_url:
+                if self._sync_client is not None and not self._sync_client.is_closed:
+                    try:
+                        self._sync_client.close()
+                    except Exception:
+                        pass
+                self._sync_client = self._build_sync_httpx_client(timeout=60.0)
+                self._sync_client_base_url = target_url
+            client = self._sync_client
+        try:
+            yield client
+        finally:
+            if not client.is_closed:
+                client.cookies.clear()
+
+    def close(self) -> None:
+        with self._sync_client_lock:
+            if self._sync_client is not None and not self._sync_client.is_closed:
+                try:
+                    self._sync_client.close()
+                except Exception:
+                    pass
+            self._sync_client = None
+            self._sync_client_base_url = ""
 
     def _request_fn(self) -> Callable[..., Any]:
         def _do_request(
@@ -89,7 +128,7 @@ class DesktopDispatchWorker:
             headers = self.sync_service._remote_auth_headers()
             cookies = dict(self.sync_service._session_cookies)
             req_timeout = 60.0 if files else 20.0
-            with self._build_sync_httpx_client(timeout=req_timeout) as client:
+            with self._acquire_sync_httpx_client(timeout=req_timeout) as client:
                 resp = client.request(
                     method,
                     api_path,
@@ -99,6 +138,7 @@ class DesktopDispatchWorker:
                     files=files,
                     headers=headers,
                     cookies=cookies,
+                    timeout=req_timeout,
                 )
                 resp.raise_for_status()
                 if not resp.content:
@@ -116,13 +156,14 @@ class DesktopDispatchWorker:
     def _upload_step_screenshot(self, run_id: int, step_index: int, png_bytes: bytes) -> str | None:
         headers = self.sync_service._remote_auth_headers()
         cookies = dict(self.sync_service._session_cookies)
-        with self._build_sync_httpx_client(timeout=30.0) as client:
+        with self._acquire_sync_httpx_client(timeout=30.0) as client:
             resp = client.post(
                 f"/api/v1/client-runs/{run_id}/steps/{step_index}/screenshot",
                 data={"client_id": self.sync_service.config.client_id},
                 files={"file": (f"step_{step_index}.png", png_bytes, "image/png")},
                 headers=headers,
                 cookies=cookies,
+                timeout=30.0,
             )
             if resp.status_code >= 400:
                 return None

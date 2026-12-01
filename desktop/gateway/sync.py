@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import logging
+import os
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
-from typing import Any
+from typing import Any, AsyncIterator
 
 import httpx
 
@@ -56,16 +58,62 @@ class DesktopDeviceSyncService:
         self._auth_header: str | None = None
         self._registered_serial_snapshot: tuple[Any, ...] | None = None
         self._sync_lock = asyncio.Lock()
+        self._shared_client: httpx.AsyncClient | None = None
+        self._shared_client_base_url: str = ""
+        self._shared_client_loop: asyncio.AbstractEventLoop | None = None
+
+    @staticmethod
+    def _trust_env() -> bool:
+        return os.environ.get("ATP_DESKTOP_TRUST_ENV", "").strip().lower() in {"1", "true", "yes", "on"}
 
     def build_remote_client(self, *, timeout: float = 15.0) -> httpx.AsyncClient:
         kwargs: dict[str, Any] = {
             "base_url": self.config.server_url,
             "timeout": timeout,
             "follow_redirects": False,
+            "trust_env": self._trust_env(),
+            "limits": httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=60.0),
         }
         if self.remote_transport is not None:
             kwargs["transport"] = self.remote_transport
         return httpx.AsyncClient(**kwargs)
+
+    @asynccontextmanager
+    async def acquire_remote_client(self) -> AsyncIterator[httpx.AsyncClient]:
+        """Yield a pooled Keep-Alive ``httpx.AsyncClient`` bound to current loop and ``server_url``."""
+        loop = asyncio.get_running_loop()
+        target_url = (self.config.server_url or "").strip().rstrip("/")
+        if (
+            self._shared_client is None
+            or self._shared_client.is_closed
+            or self._shared_client_base_url != target_url
+            or self._shared_client_loop is not loop
+        ):
+            if self._shared_client is not None and not self._shared_client.is_closed:
+                if self._shared_client_loop is loop:
+                    try:
+                        await self._shared_client.aclose()
+                    except Exception:
+                        pass
+            self._shared_client = self.build_remote_client(timeout=60.0)
+            self._shared_client_base_url = target_url
+            self._shared_client_loop = loop
+        try:
+            yield self._shared_client
+        finally:
+            if self._shared_client is not None and not self._shared_client.is_closed:
+                # Keep cookie state strictly driven by browser/session headers per request.
+                self._shared_client.cookies.clear()
+
+    async def close_remote_client(self) -> None:
+        if self._shared_client is not None and not self._shared_client.is_closed:
+            try:
+                await self._shared_client.aclose()
+            except Exception:
+                pass
+        self._shared_client = None
+        self._shared_client_base_url = ""
+        self._shared_client_loop = None
 
     def capture_request_auth(self, *, cookie_header: str | None, authorization: str | None) -> None:
         """Capture user session cookie / bearer token seen by the same-origin proxy."""
@@ -101,6 +149,8 @@ class DesktopDeviceSyncService:
         self._auth_header = None
         self.authenticated = False
         self._registered_serial_snapshot = None
+        if self._shared_client is not None and not self._shared_client.is_closed:
+            self._shared_client.cookies.clear()
 
     def _remote_auth_headers(self) -> dict[str, str]:
         headers = {"X-Requested-With": "XMLHttpRequest"}
@@ -160,8 +210,8 @@ class DesktopDeviceSyncService:
             self.connected = False
             return False
         try:
-            async with self.build_remote_client(timeout=5.0) as client:
-                resp = await client.get("/health")
+            async with self.acquire_remote_client() as client:
+                resp = await client.get("/health", timeout=5.0)
                 self.connected = resp.status_code < 500
                 if not self.connected:
                     self.last_error = f"服务端健康检查异常: HTTP {resp.status_code}"
@@ -219,7 +269,7 @@ class DesktopDeviceSyncService:
                 return self.info_snapshot()
 
             try:
-                async with self.build_remote_client(timeout=15.0) as client:
+                async with self.acquire_remote_client() as client:
                     if self._registered_serial_snapshot != snapshot:
                         payload = {
                             "client_id": self.config.client_id,
@@ -234,6 +284,7 @@ class DesktopDeviceSyncService:
                             json=payload,
                             headers=self._remote_auth_headers(),
                             cookies=self._session_cookies,
+                            timeout=15.0,
                         )
                     else:
                         payload = {
@@ -247,6 +298,7 @@ class DesktopDeviceSyncService:
                             json=payload,
                             headers=self._remote_auth_headers(),
                             cookies=self._session_cookies,
+                            timeout=15.0,
                         )
 
                     if resp.status_code in {401, 403}:
@@ -282,12 +334,13 @@ class DesktopDeviceSyncService:
             return False
         ok = False
         try:
-            async with self.build_remote_client(timeout=8.0) as client:
+            async with self.acquire_remote_client() as client:
                 resp = await client.post(
                     "/api/v1/client-devices/logout",
                     json={"client_id": self.config.client_id, "serials": serials},
                     headers=self._remote_auth_headers(),
                     cookies=self._session_cookies,
+                    timeout=8.0,
                 )
                 ok = resp.status_code < 400
         except Exception as exc:

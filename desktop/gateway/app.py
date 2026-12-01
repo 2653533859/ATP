@@ -163,7 +163,6 @@ def create_gateway_app(
                     pass
 
         if enable_background_loop:
-            await sync_service.refresh_local_adb()
             sync_task = asyncio.create_task(_sync_loop())
             dispatch_task = asyncio.create_task(dispatch_worker.run_loop(stop_event))
             scheduler_task = asyncio.create_task(task_scheduler.run_loop(stop_event))
@@ -182,6 +181,11 @@ def create_gateway_app(
                 await sync_service.logout_cleanly()
             except Exception:
                 pass
+            try:
+                await sync_service.close_remote_client()
+            except Exception:
+                pass
+            dispatch_worker.close()
             stream_mgr.cleanup_all()
 
     app = FastAPI(title="ATP-Desktop Local Gateway", version="1.0.0", lifespan=lifespan)
@@ -209,12 +213,13 @@ def create_gateway_app(
         url = f"{upstream_path}?{query}" if query else upstream_path
         headers = build_upstream_headers(request)
         try:
-            async with sync_service.build_remote_client(timeout=60.0) as client:
+            async with sync_service.acquire_remote_client() as client:
                 upstream_resp = await client.request(
                     method=request.method,
                     url=url,
                     headers=headers,
                     content=body if body else None,
+                    timeout=60.0,
                 )
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail=f"upstream_unreachable: 无法连接服务端 ({exc})") from exc

@@ -278,3 +278,36 @@ def test_desktop_gateway_local_interception_and_reverse_proxy(tmp_path: Path) ->
         logout_resp = client.post("/api/v1/client/logout", headers={"X-Local-Token": "secret-local-token"})
         assert logout_resp.status_code == 200
         assert logout_resp.json()["logged_out_remote"] is True
+
+
+def test_gateway_remote_client_pool_and_trust_env(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    from desktop.gateway.config import GatewayConfig
+    from desktop.gateway.sync import DesktopDeviceSyncService
+
+    cfg = GatewayConfig(
+        client_id="desktop-pool-test",
+        machine_name="POOL-PC",
+        platform="win32",
+        server_url="http://127.0.0.1:8080",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+    )
+    sync_svc = DesktopDeviceSyncService(cfg, driver=FakeAdbDriver())
+    assert sync_svc._trust_env() is False
+    monkeypatch.setenv("ATP_DESKTOP_TRUST_ENV", "1")
+    assert sync_svc._trust_env() is True
+    monkeypatch.delenv("ATP_DESKTOP_TRUST_ENV")
+
+    async def _verify_pool() -> None:
+        async with sync_svc.acquire_remote_client() as c1:
+            assert c1.trust_env is False
+        async with sync_svc.acquire_remote_client() as c2:
+            assert c2 is c1  # Persistent Keep-Alive client reused on same loop & server_url
+        cfg.server_url = "http://127.0.0.1:9090"
+        async with sync_svc.acquire_remote_client() as c3:
+            assert c3 is not c1  # Rebuilt when server_url changes
+        await sync_svc.close_remote_client()
+
+    asyncio.run(_verify_pool())
+    sync_svc.outbox.close()
