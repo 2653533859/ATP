@@ -23,9 +23,28 @@ load_all_models()
 # ==================== 1. 接入点列表与下载脚本 ====================
 
 
-def test_list_device_agents_returns_items(monkeypatch):
+def test_list_device_agents_returns_empty_when_legacy_disabled():
     from app.api.v1 import device_agents
 
+    user = User(id=1, username="tester")
+    res = device_agents.list_device_agents(current_user=user)
+    assert res == {"items": [], "deprecated": True}
+
+
+def test_download_agent_script_returns_410_when_legacy_disabled():
+    from app.api.v1 import device_agents
+
+    user = User(id=1, username="tester")
+    with pytest.raises(HTTPException) as exc_info:
+        device_agents.download_agent_script(current_user=user)
+    assert exc_info.value.status_code == 410
+
+
+def test_list_device_agents_returns_items(monkeypatch):
+    from app.api.v1 import device_agents
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "LEGACY_DEVICE_AGENT_ENABLED", True)
     mock_items = [
         {
             "id": 1,
@@ -45,7 +64,9 @@ def test_list_device_agents_returns_items(monkeypatch):
 
 def test_download_agent_script_returns_file(monkeypatch, tmp_path):
     from app.api.v1 import device_agents
+    from app.core.config import settings
 
+    monkeypatch.setattr(settings, "LEGACY_DEVICE_AGENT_ENABLED", True)
     fake_script = tmp_path / "device_agent.py"
     fake_script.write_text("#!/usr/bin/env python3\nprint('agent')", encoding="utf-8")
     monkeypatch.setattr(device_agents, "AGENT_SCRIPT_PATH", fake_script)

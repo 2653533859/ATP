@@ -176,7 +176,9 @@ async def trigger_run(
                 case=case,
                 run=run,
                 project_id=module.project_id if module else 0,
-                device_id=int(worker_meta["device_id"]),
+                device_id=int(worker_meta["device_id"]) if worker_meta.get("device_id") is not None else None,
+                device_serial=str(worker_meta.get("device_serial") or "") or None,
+                platform=str(worker_meta.get("platform") or "android"),
                 extra_vars=merged_vars,
             )
         except (ClientPermissionError, ClientNotFoundError, ClientConflictError) as exc:
@@ -362,7 +364,10 @@ async def stop_web_run(
         (
             await db.execute(
                 select(ClientDispatchJob)
-                .where(ClientDispatchJob.target_run_id == run.id, ClientDispatchJob.job_type == "case_run")
+                .where(
+                    ClientDispatchJob.target_run_id == run.id,
+                    ClientDispatchJob.job_type.in_(["case_run", "ios_case_run"]),
+                )
                 .order_by(ClientDispatchJob.id.desc())
             )
         )
@@ -371,7 +376,7 @@ async def stop_web_run(
     )
     label = _stoppable_run_label(case)
     if label is None and dispatch_jobs:
-        label = "Desktop Android "
+        label = "Desktop iOS " if any(j.job_type == "ios_case_run" for j in dispatch_jobs) else "Desktop Android "
     if label is None:
         raise HTTPException(status_code=409, detail="仅 Web 用例与 Android 低代码用例运行支持此停止入口")
     if run.status not in {RunStatus.pending, RunStatus.running}:

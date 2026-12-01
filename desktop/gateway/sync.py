@@ -10,7 +10,14 @@ from typing import Any
 
 import httpx
 
-from atp_device_engine import AdbDriver, DeviceInfo, LocalWalOutboxSink, device_info_to_register_payload
+from atp_device_engine import (
+    AdbDriver,
+    DeviceInfo,
+    IosDeviceInfo,
+    LocalWalOutboxSink,
+    device_info_to_register_payload,
+    discover_ios_devices,
+)
 from atp_device_engine.scrcpy import resolve_scrcpy_server_jar
 from desktop.gateway.config import GatewayConfig
 
@@ -36,6 +43,9 @@ class DesktopDeviceSyncService:
         self.local_serials: set[str] = set()
         self.device_id_to_serial: dict[int, str] = {}
         self.serial_to_device_id: dict[str, int] = {}
+        self.local_ios_devices: list[IosDeviceInfo] = []
+        self.local_ios_udids: set[str] = set()
+        self.ios_wda_ports: dict[str, int] = {}
 
         self.connected: bool = False
         self.authenticated: bool = False
@@ -44,7 +54,7 @@ class DesktopDeviceSyncService:
 
         self._session_cookies: dict[str, str] = {}
         self._auth_header: str | None = None
-        self._registered_serial_snapshot: tuple[tuple[str, str], ...] | None = None
+        self._registered_serial_snapshot: tuple[Any, ...] | None = None
         self._sync_lock = asyncio.Lock()
 
     def build_remote_client(self, *, timeout: float = 15.0) -> httpx.AsyncClient:
@@ -135,6 +145,14 @@ class DesktopDeviceSyncService:
         devices = await asyncio.to_thread(self.driver.scan_devices)
         self.local_devices = devices
         self.local_serials = {dev.serial for dev in devices if dev.status != "offline"}
+        try:
+            ios_devices = await asyncio.to_thread(discover_ios_devices)
+        except Exception:
+            ios_devices = []
+        self.local_ios_devices = ios_devices
+        self.local_ios_udids = {dev.udid for dev in ios_devices if dev.status != "offline"}
+        for ios_dev in ios_devices:
+            self.ios_wda_ports.setdefault(ios_dev.udid, ios_dev.wda_local_port)
         return devices
 
     async def check_server_health(self) -> bool:
@@ -153,10 +171,42 @@ class DesktopDeviceSyncService:
             self.last_error = f"无法连接服务端: {exc}"
             return False
 
+    def _normalized_platform(self) -> str:
+        raw = (self.config.platform or "").lower()
+        if raw.startswith("win"):
+            return "windows"
+        if raw == "darwin":
+            return "darwin"
+        return "linux"
+
+    def _capabilities_list(self) -> list[str]:
+        caps = ["android", "local_mirror"]
+        if resolve_scrcpy_server_jar(self.config.scrcpy_server_path) is not None:
+            caps.append("scrcpy")
+        if self.local_ios_devices or self._normalized_platform() == "darwin":
+            caps.append("ios")
+        return caps
+
+    def _ios_payload_list(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "udid": dev.udid,
+                "status": "online" if dev.status != "offline" else "offline",
+                "name": dev.name,
+                "model": dev.model,
+                "os_version": dev.os_version,
+                "wda_local_port": self.ios_wda_ports.get(dev.udid, dev.wda_local_port),
+            }
+            for dev in self.local_ios_devices
+        ]
+
     async def sync_once(self) -> dict[str, Any]:
         async with self._sync_lock:
             devices = await self.refresh_local_adb()
-            snapshot = tuple(sorted((dev.serial, dev.status) for dev in devices))
+            snapshot = (
+                tuple(sorted((dev.serial, dev.status) for dev in devices)),
+                tuple(sorted((dev.udid, dev.status) for dev in self.local_ios_devices)),
+            )
 
             if not self.config.server_url:
                 self.connected = False
@@ -174,14 +224,10 @@ class DesktopDeviceSyncService:
                         payload = {
                             "client_id": self.config.client_id,
                             "machine_name": self.config.machine_name,
-                            "platform": self.config.platform,
-                            "protocol_version": "1.0",
-                            "capabilities": {
-                                "android": True,
-                                "scrcpy": resolve_scrcpy_server_jar(self.config.scrcpy_server_path) is not None,
-                                "local_mirror": True,
-                            },
+                            "platform": self._normalized_platform(),
+                            "capabilities": self._capabilities_list(),
                             "devices": [device_info_to_register_payload(dev) for dev in devices],
+                            "ios_devices": self._ios_payload_list(),
                         }
                         resp = await client.post(
                             "/api/v1/client-devices/register",
@@ -192,8 +238,9 @@ class DesktopDeviceSyncService:
                     else:
                         payload = {
                             "client_id": self.config.client_id,
-                            "serials": [dev.serial for dev in devices],
                             "devices": [device_info_to_register_payload(dev) for dev in devices],
+                            "ios_devices": self._ios_payload_list(),
+                            "capabilities": self._capabilities_list(),
                         }
                         resp = await client.post(
                             "/api/v1/client-devices/heartbeat",
@@ -261,6 +308,7 @@ class DesktopDeviceSyncService:
             "connected": self.connected,
             "authenticated": self.authenticated,
             "local_serials": sorted(self.local_serials),
+            "local_ios_udids": sorted(self.local_ios_udids),
             "local_device_ids": {str(dev_id): serial for dev_id, serial in self.device_id_to_serial.items()},
             "pending_outbox_count": self.outbox.pending_count(),
             "adb_available": bool(self.driver.adb_binary),

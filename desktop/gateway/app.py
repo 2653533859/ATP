@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from atp_device_engine import (
     AdbDriver,
+    IosWdaClient,
     ScrcpyStreamManager,
     capture_screenshot,
     inspect_ui_anchors,
@@ -310,6 +311,18 @@ def create_gateway_app(
         stream_mgr.cleanup_all()
         logged_out = await sync_service.logout_cleanly()
         return {"ok": True, "logged_out_remote": logged_out}
+
+    @app.get("/api/v1/ios-devices/{udid}/screenshot")
+    async def local_ios_wda_screenshot(request: Request, udid: str) -> Response:
+        if udid not in sync_service.local_ios_udids:
+            return await _forward_http(request, request.url.path)
+        port = sync_service.ios_wda_ports.get(udid, 8100)
+        wda = IosWdaClient(f"http://127.0.0.1:{port}", timeout=8.0)
+        try:
+            png_bytes = await asyncio.to_thread(wda.screenshot)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"本地 WDA 截图失败: {exc}") from exc
+        return Response(content=png_bytes, media_type="image/png", headers={"X-ATP-Transport": "desktop_ios_usb_local"})
 
     @app.get("/api/v1/devices/{device_id}/screenshot")
     async def local_or_proxy_screenshot(

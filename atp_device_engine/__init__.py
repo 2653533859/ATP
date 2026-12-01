@@ -16,6 +16,14 @@ from atp_device_engine.client_protocol import (
     DesktopProtocolClient,
     device_info_to_register_payload,
 )
+from atp_device_engine.ios_driver import (
+    IosDeviceInfo,
+    IosWdaClient,
+    IosWdaError,
+    build_wda_forward_command,
+    discover_ios_devices,
+)
+from atp_device_engine.ios_runner import execute_ios_lowcode_case
 from atp_device_engine.lowcode_runner import AndroidRunCancelledError, execute_lowcode_case
 from atp_device_engine.mirror import (
     capture_screenshot,
@@ -86,6 +94,9 @@ __all__ = [
     "DispatchJobPayload",
     "ExecutionSink",
     "InMemorySink",
+    "IosDeviceInfo",
+    "IosWdaClient",
+    "IosWdaError",
     "LocalWalHttpSink",
     "LocalWalOutboxSink",
     "PerfettoSupportInfo",
@@ -96,13 +107,16 @@ __all__ = [
     "ScrcpyStreamManager",
     "StepEvent",
     "build_perfetto_trace_config",
+    "build_wda_forward_command",
     "capture_perfetto_trace",
     "capture_screenshot",
     "detect_perfetto_support",
     "device_info_to_register_payload",
+    "discover_ios_devices",
     "dump_ui_hierarchy_xml",
     "encode_screenshot",
     "execute_fluency_test",
+    "execute_ios_lowcode_case",
     "execute_lowcode_case",
     "execute_perf_test",
     "execute_stability_test",

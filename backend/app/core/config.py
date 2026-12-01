@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     APP_AUTH_COOKIE_SECURE: bool = False
     APP_AUTH_COOKIE_SAMESITE: str = "lax"
     APP_AUTO_CREATE_TABLES: bool = False
+    LEGACY_DEVICE_AGENT_ENABLED: bool = False
     ATP_LOCAL_MODE: bool = False
     CLOUD_SYNC_ENABLED: bool = False
     CLOUD_SYNC_URL: str = ""

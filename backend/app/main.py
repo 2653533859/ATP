@@ -169,16 +169,17 @@ async def lifespan(app: FastAPI):
     from app.services.execution_dispatch import start_dispatcher, stop_dispatcher
 
     start_dispatcher()
-    try:
-        from app.device_agents.adb_keeper import adb_keeper
-        from app.device_agents.tunnel_hub import tunnel_hub
+    if settings.LEGACY_DEVICE_AGENT_ENABLED:
+        try:
+            from app.device_agents.adb_keeper import adb_keeper
+            from app.device_agents.tunnel_hub import tunnel_hub
 
-        tunnel_hub.set_keeper(adb_keeper)
-        tunnel_hub.startup_reset()
-        adb_keeper.configure(tunnel_hub.desired_ports)
-        adb_keeper.start_in_loop()
-    except Exception:
-        logger.warning("Device agent tunnel hub startup failed", exc_info=True)
+            tunnel_hub.set_keeper(adb_keeper)
+            tunnel_hub.startup_reset()
+            adb_keeper.configure(tunnel_hub.desired_ports)
+            adb_keeper.start_in_loop()
+        except Exception:
+            logger.warning("Device agent tunnel hub startup failed", exc_info=True)
     try:
         yield
     finally:
@@ -216,14 +217,15 @@ async def lifespan(app: FastAPI):
                 await asyncio.get_running_loop().run_in_executor(None, run_async, close_all_browsers())
             except Exception:
                 logger.warning("Browser pool shutdown failed", exc_info=True)
-        try:
-            from app.device_agents.adb_keeper import adb_keeper
-            from app.device_agents.tunnel_hub import tunnel_hub
+        if settings.LEGACY_DEVICE_AGENT_ENABLED:
+            try:
+                from app.device_agents.adb_keeper import adb_keeper
+                from app.device_agents.tunnel_hub import tunnel_hub
 
-            await tunnel_hub.shutdown()
-            adb_keeper.stop()
-        except Exception:
-            logger.warning("Device agent tunnel hub shutdown failed", exc_info=True)
+                await tunnel_hub.shutdown()
+                adb_keeper.stop()
+            except Exception:
+                logger.warning("Device agent tunnel hub shutdown failed", exc_info=True)
         try:
             scrcpy_manager.cleanup_all()
         except Exception:

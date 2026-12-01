@@ -487,29 +487,30 @@
           </div>
         </a-tab-pane>
 
-        <!-- Tab 2: 工位代理接入指引 -->
-        <a-tab-pane key="workstation" tab="工位代理接入指引（B机代理）">
+        <!-- Tab 2: ATP-Desktop 客户端接入指引 -->
+        <a-tab-pane key="workstation" tab="ATP-Desktop 客户端接入（推荐）">
           <div class="remote-connect-pane">
             <p class="guide-intro">
-              在插有手机的工位电脑（B 机）上运行「设备接入助手」脚本，插在 B 机上的 Android 设备会通过反向隧道自动注册到本平台，全功能可用（屏幕镜像、自动化执行、专项巡检）。
+              旧版反向隧道与外置 Celery Worker 已下线。请在插有手机的 Windows / macOS 电脑上直接安装并运行 <strong>ATP-Desktop</strong>（内置 Python 执行引擎、adb 与 scrcpy-server），纯 HTTPS 主动对接控制面，投屏与执行全部在本地 USB 闭环完成。
             </p>
             <div class="guide-steps">
               <div class="guide-step-item">
                 <div class="step-num">1</div>
                 <div class="step-body">
-                  <strong>准备环境</strong>
-                  <p>B 机安装 Python 3.8+ 与 Android platform-tools (adb)，手机通过 USB 连接 B 机并开启「USB 调试」。</p>
+                  <strong>安装并启动 ATP-Desktop</strong>
+                  <p>运行 Windows（<code>.exe</code> / <code>.msi</code>）或 macOS（<code>.dmg</code>）桌面安装包；macOS 接入 iPhone 可配合本地 <code>pymobiledevice3</code> / WDA。</p>
                 </div>
               </div>
 
               <div class="guide-step-item">
                 <div class="step-num">2</div>
                 <div class="step-body">
-                  <strong>下载接入助手脚本</strong>
-                  <p>下载纯 Python 标准库实现的轻量设备接入代理脚本：</p>
-                  <div style="margin-top: 6px">
-                    <a-button type="primary" size="small" @click="downloadAgentScript">
-                      <DownloadOutlined /> 下载 device_agent.py
+                  <strong>填写当前平台服务端地址并登录</strong>
+                  <p>在 ATP-Desktop 设置页填写服务端地址后使用你的账号登录：</p>
+                  <div class="code-box">
+                    <code>{{ currentOrigin }}</code>
+                    <a-button type="link" size="small" @click="copyText(currentOrigin)">
+                      <CopyOutlined /> 复制地址
                     </a-button>
                   </div>
                 </div>
@@ -518,22 +519,8 @@
               <div class="guide-step-item">
                 <div class="step-num">3</div>
                 <div class="step-body">
-                  <strong>在 B 机命令行运行代理脚本</strong>
-                  <p>执行以下命令启动反向隧道接入（自动捕获并映射插在 B 机上的 Android 设备）：</p>
-                  <div class="code-box">
-                    <code>python device_agent.py --server {{ currentOrigin }} --name 工位B</code>
-                    <a-button type="link" size="small" @click="copyText(`python device_agent.py --server ${currentOrigin} --name 工位B`)">
-                      <CopyOutlined /> 复制命令
-                    </a-button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="guide-step-item">
-                <div class="step-num">4</div>
-                <div class="step-body">
-                  <strong>手机授权并同步</strong>
-                  <p>首次接入时手机若弹出「允许 USB 调试」请勾选并点击允许。之后回到本页点击【同步 ADB】即可看到远程工位设备！</p>
+                  <strong>插上 USB 手机自动注册认领</strong>
+                  <p>手机开启「USB 调试」后接入本机，ATP-Desktop 会自动扫描并通过 HTTPS 认领归属到你的账号，随后即可直接在本页投屏与运行用例/专项。</p>
                 </div>
               </div>
             </div>
@@ -558,7 +545,6 @@ import {
   DisconnectOutlined,
   WifiOutlined,
   CopyOutlined,
-  DownloadOutlined,
 } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
@@ -684,10 +670,6 @@ function formatBps(bps?: number) {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} Mbps`
   if (value >= 1_000) return `${Math.round(value / 1_000)} Kbps`
   return `${value} bps`
-}
-
-function downloadAgentScript() {
-  window.open('/api/v1/device-agents/agent-script', '_blank')
 }
 
 function openRemoteConnectModal() {

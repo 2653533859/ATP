@@ -29,13 +29,21 @@ def default_data_dir() -> Path:
     return base / "atp-desktop"
 
 
+def _frozen_resources_dir() -> Path | None:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent.parent
+    return None
+
+
 def default_frontend_dist_dir() -> Path:
     """Resolve ``frontend/dist`` path across dev checkout and packaged bundles."""
     override = (os.environ.get("ATP_DESKTOP_FRONTEND_DIST") or "").strip()
     if override:
         return Path(override)
     repo_root = Path(__file__).resolve().parent.parent.parent
+    frozen_res = _frozen_resources_dir()
     candidates = [
+        *([] if frozen_res is None else [frozen_res / "frontend-dist"]),
         repo_root / "desktop" / "resources" / "frontend-dist",
         repo_root / "frontend" / "dist",
     ]
@@ -111,14 +119,29 @@ def load_or_create_config(
 
     token = (local_token or os.environ.get("ATP_DESKTOP_LOCAL_TOKEN") or "").strip() or secrets.token_urlsafe(24)
 
+    frozen_res = _frozen_resources_dir()
+    env_adb = (os.environ.get("ATP_DESKTOP_ADB_PATH") or "").strip()
+    if not env_adb and frozen_res is not None:
+        exe_name = "adb.exe" if sys.platform.startswith("win") else "adb"
+        bundled_adb = frozen_res / "bin" / exe_name
+        if bundled_adb.is_file():
+            env_adb = str(bundled_adb)
+
+    env_jar = (os.environ.get("ATP_SCRCPY_SERVER_PATH") or "").strip()
+    if not env_jar and frozen_res is not None:
+        bundled_jar = frozen_res / "scrcpy-server.jar"
+        if bundled_jar.is_file():
+            env_jar = str(bundled_jar)
+
     cfg = GatewayConfig(
         client_id=client_id,
         machine_name=str(raw.get("machine_name") or socket.gethostname()),
         platform=sys.platform,
         server_url=normalized_url,
         local_token=token,
-        adb_path=adb_path or (str(raw.get("adb_path")) if raw.get("adb_path") else None),
+        adb_path=adb_path or env_adb or (str(raw.get("adb_path")) if raw.get("adb_path") else None),
         scrcpy_server_path=scrcpy_server_path
+        or env_jar
         or (str(raw.get("scrcpy_server_path")) if raw.get("scrcpy_server_path") else None),
         config_path=config_path,
         outbox_db_path=resolved_dir / "outbox.db",

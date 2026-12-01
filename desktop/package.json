@@ -13,7 +13,10 @@
     "test": "tsc -p tsconfig.json && node --test tests/*.test.mjs",
     "dev": "tsc -p tsconfig.json && electron .",
     "dist:win": "tsc -p tsconfig.json && electron-builder --win",
-    "dist:mac": "tsc -p tsconfig.json && electron-builder --mac"
+    "dist:win:msi": "tsc -p tsconfig.json && electron-builder --win nsis msi",
+    "dist:mac": "tsc -p tsconfig.json && electron-builder --mac",
+    "dist:mac:arm64": "tsc -p tsconfig.json && electron-builder --mac --arm64",
+    "dist:mac:x64": "tsc -p tsconfig.json && electron-builder --mac --x64"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
@@ -31,14 +34,41 @@
       "dist-electron/**/*",
       "electron/setup/**/*",
       "gateway/**/*",
-      "resources/**/*"
+      "!release/**"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/gateway-bin",
+        "to": "gateway-bin",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "resources/bin",
+        "to": "bin",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "resources",
+        "to": ".",
+        "filter": ["scrcpy-server.jar", "frontend-dist/**/*"]
+      }
     ],
     "win": {
-      "target": ["nsis"]
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "msi", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
     },
     "mac": {
       "category": "public.app-category.developer-tools",
-      "target": ["dmg"]
+      "target": [
+        { "target": "dmg", "arch": ["x64", "arm64"] },
+        { "target": "zip", "arch": ["x64", "arm64"] }
+      ]
     }
   }
 }

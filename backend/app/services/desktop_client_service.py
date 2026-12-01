@@ -23,6 +23,7 @@ from app.models.desktop_client import (
     ClientNodeStatus,
 )
 from app.models.device import Device, DeviceLease, DeviceStatus
+from app.models.ios import IosDevice, IosDeviceLease, IosDeviceStatus
 from app.models.project import Module
 from app.models.mobile_special import (
     ArtifactType,
@@ -44,6 +45,7 @@ from app.schemas.desktop_client import (
     ClientDispatchJobCreateIn,
     ClientDispatchProgressIn,
     ClientDispatchRecoverIn,
+    ClientIosDeviceSnapshotIn,
     ClientRegisterIn,
     ClientRunCreateIn,
     ClientRunFinishIn,
@@ -61,6 +63,12 @@ from app.services.device_leases import (
     heartbeat_device_lease,
     lease_is_active,
     release_device_lease,
+)
+from app.services.ios_device_leases import (
+    IosDeviceLeaseConflict,
+    acquire_ios_device_lease,
+    heartbeat_ios_device_lease,
+    release_ios_device_lease,
 )
 
 CLIENT_HEARTBEAT_TIMEOUT_SECONDS = 45
@@ -351,6 +359,76 @@ async def _sync_client_device_snapshots(
     return synced
 
 
+async def _has_active_ios_lease(db: AsyncSession, ios_device_id: int, now: datetime) -> bool:
+    lease = (
+        await db.execute(select(IosDeviceLease).where(IosDeviceLease.device_id == ios_device_id))
+    ).scalar_one_or_none()
+    if lease is None:
+        return False
+    exp = _as_utc(lease.expires_at)
+    return exp is not None and exp > now
+
+
+async def _sync_client_ios_device_snapshots(
+    db: AsyncSession,
+    *,
+    node: ClientNode,
+    snapshots: list[ClientIosDeviceSnapshotIn],
+    now: datetime,
+    mark_missing_offline: bool,
+) -> list[IosDevice]:
+    seen_udids: set[str] = set()
+    synced: list[IosDevice] = []
+    client_prefix = f"client://{node.client_id}/wda/"
+    for snap in snapshots:
+        seen_udids.add(snap.udid)
+        row = (await db.execute(select(IosDevice).where(IosDevice.udid == snap.udid))).scalar_one_or_none()
+        leased = False
+        if row is not None and row.id is not None:
+            leased = await _has_active_ios_lease(db, row.id, now)
+            current_url = str(row.appium_server_url or "")
+            if leased and not current_url.startswith(f"client://{node.client_id}/"):
+                raise ClientConflictError(f"iOS 设备 {snap.udid} 正在执行其他任务且租约未过期，暂不可接管")
+        if row is None:
+            row = IosDevice(udid=snap.udid, appium_server_url=f"{client_prefix}{snap.udid}")
+            db.add(row)
+        row.name = snap.name or row.name or snap.udid
+        row.model = snap.model or row.model
+        row.platform_version = snap.os_version or row.platform_version
+        row.wda_local_port = snap.wda_local_port or row.wda_local_port or 8100
+        row.appium_server_url = f"{client_prefix}{snap.udid}"
+        row.status = IosDeviceStatus.busy if (leased and snap.status != "offline") else IosDeviceStatus(snap.status)
+        row.last_seen_at = now
+        synced.append(row)
+
+    if mark_missing_offline:
+        attached = (
+            (
+                await db.execute(
+                    select(IosDevice).where(IosDevice.appium_server_url.like(f"client://{node.client_id}/%"))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for ios_dev in attached:
+            if ios_dev.udid not in seen_udids and not await _has_active_ios_lease(db, ios_dev.id, now):
+                ios_dev.status = IosDeviceStatus.offline
+                ios_dev.last_seen_at = now
+
+    await db.flush()
+    return synced
+
+
+async def _release_job_device_lease(db: AsyncSession, job: ClientDispatchJob) -> None:
+    if job.device_id and job.lease_token:
+        await release_device_lease(db, job.device_id, job.lease_token)
+    elif job.job_type == "ios_case_run" and job.lease_token:
+        ios_dev_id = (job.payload_json or {}).get("ios_device_id")
+        if ios_dev_id:
+            await release_ios_device_lease(db, int(ios_dev_id), job.lease_token)
+
+
 async def register_client_node(db: AsyncSession, user: User, payload: ClientRegisterIn) -> ClientNode:
     existing = (
         await db.execute(select(ClientNode).where(ClientNode.client_id == payload.client_id))
@@ -405,6 +483,10 @@ async def register_client_devices(
     devices = await _sync_client_device_snapshots(
         db, node=node, user=user, snapshots=payload.devices, now=now, mark_missing_offline=True
     )
+    if payload.ios_devices:
+        await _sync_client_ios_device_snapshots(
+            db, node=node, snapshots=payload.ios_devices, now=now, mark_missing_offline=True
+        )
     await db.commit()
     for dev in devices:
         await db.refresh(dev)
@@ -454,6 +536,10 @@ async def heartbeat_client_devices(db: AsyncSession, user: User, payload: Client
         await _sync_client_device_snapshots(
             db, node=node, user=user, snapshots=payload.devices, now=now, mark_missing_offline=False
         )
+    if payload.ios_devices:
+        await _sync_client_ios_device_snapshots(
+            db, node=node, snapshots=payload.ios_devices, now=now, mark_missing_offline=False
+        )
 
     online_count = int(
         (
@@ -496,6 +582,23 @@ async def logout_client_devices(db: AsyncSession, user: User, client_id: str) ->
         dev.status = DeviceStatus.offline
         dev.last_seen_at = now
 
+    ios_devices = list(
+        (await db.execute(select(IosDevice).where(IosDevice.appium_server_url.like(f"client://{client_id}/%"))))
+        .scalars()
+        .all()
+    )
+    for ios_dev in ios_devices:
+        ios_lease = (
+            await db.execute(select(IosDeviceLease).where(IosDeviceLease.device_id == ios_dev.id))
+        ).scalar_one_or_none()
+        if ios_lease is not None and (user.role == UserRole.admin or ios_lease.owner_id == user.id):
+            if await release_ios_device_lease(db, ios_dev.id, ios_lease.lease_token):
+                released += 1
+        if ios_dev.status != IosDeviceStatus.offline:
+            offlined += 1
+        ios_dev.status = IosDeviceStatus.offline
+        ios_dev.last_seen_at = now
+
     await db.commit()
     return {
         "client_id": client_id,
@@ -516,40 +619,86 @@ async def enqueue_client_dispatch_job(
         if existing is not None:
             return existing
 
-    device = await db.get(Device, payload.device_id)
-    if device is None:
-        raise ClientNotFoundError("目标设备不存在")
-    if device.connection_mode != "client_owned" or not device.client_id:
-        raise ClientConflictError("目标设备未接入桌面客户端，无法下发客户端任务")
+    target_client_id: str
+    device_id_val: int | None = None
+    device_serial_val: str = ""
+    lease_token_val: str | None = None
+    lease_expires_val: datetime | None = None
+    job_payload = dict(payload.payload)
 
-    node = (await db.execute(select(ClientNode).where(ClientNode.client_id == device.client_id))).scalar_one_or_none()
-    if node is None or node.status != ClientNodeStatus.online.value:
-        raise ClientConflictError("目标桌面客户端当前离线，无法派发任务")
+    if payload.job_type == "ios_case_run":
+        ios_dev_id = job_payload.get("ios_device_id")
+        ios_udid = payload.device_serial or str(job_payload.get("device_serial") or "")
+        ios_dev: IosDevice | None = None
+        if ios_dev_id is not None:
+            ios_dev = await db.get(IosDevice, int(ios_dev_id))
+        elif ios_udid:
+            ios_dev = (await db.execute(select(IosDevice).where(IosDevice.udid == ios_udid))).scalar_one_or_none()
+        if ios_dev is None or not str(ios_dev.appium_server_url or "").startswith("client://"):
+            raise ClientConflictError("目标 iOS 设备未接入桌面客户端，无法下发任务")
+        target_client_id = str(ios_dev.appium_server_url)[len("client://") :].split("/", 1)[0].strip()
+        node = (
+            await db.execute(select(ClientNode).where(ClientNode.client_id == target_client_id))
+        ).scalar_one_or_none()
+        if node is None or node.status != ClientNodeStatus.online.value:
+            raise ClientConflictError("目标桌面客户端当前离线，无法派发 iOS 任务")
+        try:
+            ios_lease = await acquire_ios_device_lease(
+                db,
+                ios_dev.id,
+                owner_id=user.id,
+                owner_label=f"client-job:{payload.job_type}",
+                ttl_seconds=DEFAULT_CLIENT_LEASE_TTL_SECONDS,
+            )
+        except IosDeviceLeaseConflict as exc:
+            raise ClientConflictError(str(exc)) from exc
+        device_serial_val = ios_dev.udid
+        lease_token_val = ios_lease.lease_token
+        lease_expires_val = ios_lease.expires_at
+        job_payload.setdefault("ios_device_id", ios_dev.id)
+        job_payload.setdefault("wda_local_port", ios_dev.wda_local_port or 8100)
+    else:
+        device = await db.get(Device, payload.device_id) if payload.device_id is not None else None
+        if device is None:
+            raise ClientNotFoundError("目标设备不存在")
+        if device.connection_mode != "client_owned" or not device.client_id:
+            raise ClientConflictError("目标设备未接入桌面客户端，无法下发客户端任务")
 
-    try:
-        lease = await acquire_device_lease(
-            db,
-            device.id,
-            owner_id=user.id,
-            owner_label=f"client-job:{payload.job_type}",
-            ttl_seconds=DEFAULT_CLIENT_LEASE_TTL_SECONDS,
-        )
-    except DeviceLeaseConflict as exc:
-        raise ClientConflictError(str(exc)) from exc
+        node = (
+            await db.execute(select(ClientNode).where(ClientNode.client_id == device.client_id))
+        ).scalar_one_or_none()
+        if node is None or node.status != ClientNodeStatus.online.value:
+            raise ClientConflictError("目标桌面客户端当前离线，无法派发任务")
+
+        try:
+            lease = await acquire_device_lease(
+                db,
+                device.id,
+                owner_id=user.id,
+                owner_label=f"client-job:{payload.job_type}",
+                ttl_seconds=DEFAULT_CLIENT_LEASE_TTL_SECONDS,
+            )
+        except DeviceLeaseConflict as exc:
+            raise ClientConflictError(str(exc)) from exc
+        target_client_id = device.client_id
+        device_id_val = device.id
+        device_serial_val = device.serial
+        lease_token_val = lease.lease_token
+        lease_expires_val = lease.expires_at
 
     job = ClientDispatchJob(
         job_type=payload.job_type,
         project_id=payload.project_id,
         target_run_id=payload.target_run_id,
-        target_client_id=device.client_id,
-        device_id=device.id,
-        device_serial=device.serial,
+        target_client_id=target_client_id,
+        device_id=device_id_val,
+        device_serial=device_serial_val,
         triggered_by=user.id,
         status=ClientDispatchJobStatus.queued.value,
         cancel_requested=False,
-        lease_token=lease.lease_token,
-        lease_expires_at=lease.expires_at,
-        payload_json=dict(payload.payload),
+        lease_token=lease_token_val,
+        lease_expires_at=lease_expires_val,
+        payload_json=job_payload,
         progress_json={},
         result_json={},
         idempotency_key=payload.idempotency_key,
@@ -557,7 +706,7 @@ async def enqueue_client_dispatch_job(
     db.add(job)
     await db.commit()
     await db.refresh(job)
-    dispatch_notifier.notify(device.client_id)
+    dispatch_notifier.notify(target_client_id)
     return job
 
 
@@ -647,6 +796,18 @@ async def report_dispatch_progress(
             job.lease_expires_at = lease.expires_at
         except DeviceLeaseConflict as exc:
             raise ClientConflictError(str(exc)) from exc
+    elif job.job_type == "ios_case_run" and job.lease_token:
+        ios_dev_id = (job.payload_json or {}).get("ios_device_id")
+        if ios_dev_id:
+            try:
+                ios_lease = await heartbeat_ios_device_lease(
+                    db, int(ios_dev_id), job.lease_token, ttl_seconds=payload.extend_lease_seconds
+                )
+                job.lease_expires_at = ios_lease.expires_at
+            except IosDeviceLeaseConflict as exc:
+                raise ClientConflictError(str(exc)) from exc
+        else:
+            job.lease_expires_at = now + timedelta(seconds=payload.extend_lease_seconds)
     else:
         job.lease_expires_at = now + timedelta(seconds=payload.extend_lease_seconds)
 
@@ -700,9 +861,8 @@ async def request_cancel_dispatch_job(db: AsyncSession, job_id: int) -> ClientDi
     if job.status == ClientDispatchJobStatus.queued.value:
         job.status = ClientDispatchJobStatus.cancelled.value
         job.finished_at = _now()
-        if job.device_id and job.lease_token:
-            await release_device_lease(db, job.device_id, job.lease_token)
-        if job.target_run_id and job.job_type == "case_run":
+        await _release_job_device_lease(db, job)
+        if job.target_run_id and job.job_type in {"case_run", "ios_case_run"}:
             linked_run = await db.get(TestRun, job.target_run_id)
             if linked_run is not None and linked_run.status in {CaseRunStatus.pending, CaseRunStatus.running}:
                 linked_run.status = CaseRunStatus.cancelled
@@ -741,30 +901,40 @@ async def enqueue_client_case_dispatch(
     case: TestCase,
     run: TestRun,
     project_id: int,
-    device_id: int,
+    device_id: int | None = None,
+    device_serial: str | None = None,
+    platform: str = "android",
     extra_vars: dict[str, Any] | None = None,
 ) -> ClientDispatchJob:
-    """Create a queued ``ClientDispatchJob`` for an Android case targeting a desktop USB device."""
+    """Create a queued ``ClientDispatchJob`` for an Android or client-owned iOS case."""
     from app.worker.dispatch import is_web_lowcode_config
 
     cfg = dict(getattr(case, "config", None) or {})
-    job_payload = {
+    is_ios = str(platform or "").lower() == "ios"
+    job_payload: dict[str, Any] = {
         "run_id": run.id,
         "case_id": case.id,
         "case_name": getattr(case, "name", f"Case #{case.id}"),
         "project_id": project_id,
-        "execution_mode": "lowcode" if is_web_lowcode_config(cfg) else "script",
+        "platform": "ios" if is_ios else "android",
+        "execution_mode": "lowcode" if (is_ios or is_web_lowcode_config(cfg)) else "script",
         "config": cfg,
         "extra_vars": _json_safe_dict(extra_vars),
     }
+    if is_ios:
+        if extra_vars and extra_vars.get("ios_device_id") is not None:
+            job_payload["ios_device_id"] = int(extra_vars["ios_device_id"])
+        if device_serial:
+            job_payload["device_serial"] = device_serial
     job = await enqueue_client_dispatch_job(
         db,
         user=user,
         payload=ClientDispatchJobCreateIn(
-            job_type="case_run",
+            job_type="ios_case_run" if is_ios else "case_run",
             project_id=project_id,
             target_run_id=run.id,
-            device_id=device_id,
+            device_id=None if is_ios else device_id,
+            device_serial=device_serial,
             payload=job_payload,
             idempotency_key=f"case-run:{run.id}",
         ),
@@ -774,6 +944,7 @@ async def enqueue_client_case_dispatch(
         "client_id": job.target_client_id,
         "device_id": job.device_id,
         "device_serial": job.device_serial,
+        "platform": "ios" if is_ios else "android",
         "dispatch_job_id": job.id,
     }
     await db.commit()
@@ -888,8 +1059,7 @@ async def _finalize_linked_job(
     job.result_json = {**(job.result_json or {}), **result_summary}
     if error_message is not None:
         job.error_message = error_message
-    if job.device_id and job.lease_token:
-        await release_device_lease(db, job.device_id, job.lease_token)
+    await _release_job_device_lease(db, job)
 
 
 async def _persist_special_telemetry(
@@ -971,7 +1141,8 @@ async def recover_dispatch_job(
         raise ClientConflictError("已取消的任务不能通过 recover 回写结果")
 
     recovered_steps = 0
-    if payload.steps and job.target_run_id and job.job_type == "case_run":
+    is_case_job = job.job_type in {"case_run", "ios_case_run"}
+    if payload.steps and job.target_run_id and is_case_job:
         recovered_steps = await _upsert_step_results(db, job.target_run_id, payload.steps)
 
     now = _now()
@@ -995,7 +1166,7 @@ async def recover_dispatch_job(
     job.result_json = existing_result
 
     special_run: MobileSpecialRun | None = None
-    if job.target_run_id and job.job_type != "case_run":
+    if job.target_run_id and not is_case_job:
         special_run = await db.get(MobileSpecialRun, job.target_run_id)
         if special_run is not None:
             if payload.metrics or payload.incidents:
@@ -1021,7 +1192,7 @@ async def recover_dispatch_job(
         job.finished_at = now
         if payload.error_message is not None:
             job.error_message = payload.error_message
-        if job.target_run_id and job.job_type == "case_run":
+        if job.target_run_id and is_case_job:
             run = await db.get(TestRun, job.target_run_id)
             if run is not None:
                 case_status = (
@@ -1044,8 +1215,7 @@ async def recover_dispatch_job(
             special_run.status = sp_status
             special_run.finished_at = now
 
-        if job.device_id and job.lease_token:
-            await release_device_lease(db, job.device_id, job.lease_token)
+        await _release_job_device_lease(db, job)
 
     response = {
         "job_id": job.id,
@@ -1535,6 +1705,19 @@ async def reconcile_desktop_clients_and_jobs(
                 if dev.status != DeviceStatus.offline:
                     dev.status = DeviceStatus.offline
                     offlined_devices += 1
+            attached_ios = (
+                (
+                    await db.execute(
+                        select(IosDevice).where(IosDevice.appium_server_url.like(f"client://{node.client_id}/%"))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for ios_dev in attached_ios:
+                if ios_dev.status != IosDeviceStatus.offline:
+                    ios_dev.status = IosDeviceStatus.offline
+                    offlined_devices += 1
 
     active_jobs = (
         (
@@ -1562,8 +1745,7 @@ async def reconcile_desktop_clients_and_jobs(
         job.finished_at = current
         if not job.error_message:
             job.error_message = "Client lease expired"
-        if job.device_id and job.lease_token:
-            await release_device_lease(db, job.device_id, job.lease_token)
+        await _release_job_device_lease(db, job)
         expired_jobs += 1
 
     await db.commit()

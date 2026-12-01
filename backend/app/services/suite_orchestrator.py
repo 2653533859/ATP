@@ -165,7 +165,7 @@ async def execute_case_run(
         queue_override: str | None = None
         worker_meta: dict = {}
         dispatch_vars = dict(extra_vars or {})
-        if getattr(case, "case_type", None) == CaseType.android and not settings.ATP_LOCAL_MODE:
+        if getattr(case, "case_type", None) in {CaseType.android, CaseType.ios} and not settings.ATP_LOCAL_MODE:
             try:
                 queue_override, worker_meta = await resolve_android_case_dispatch_target(
                     db,
@@ -205,7 +205,9 @@ async def execute_case_run(
                     case=case,
                     run=case_run,
                     project_id=module.project_id if module else int(getattr(suite_run, "project_id", 0) or 0),
-                    device_id=int(worker_meta["device_id"]),
+                    device_id=int(worker_meta["device_id"]) if worker_meta.get("device_id") is not None else None,
+                    device_serial=str(worker_meta.get("device_serial") or "") or None,
+                    platform=str(worker_meta.get("platform") or "android"),
                     extra_vars=dispatch_vars,
                 )
                 cancel_sent = False

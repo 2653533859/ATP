@@ -13,9 +13,11 @@ import httpx
 from atp_device_engine import (
     DEFAULT_LEASE_TTL_SECONDS,
     DesktopProtocolClient,
+    IosWdaClient,
     LocalWalHttpSink,
     RunSummary,
     execute_fluency_test,
+    execute_ios_lowcode_case,
     execute_lowcode_case,
     execute_perf_test,
     execute_stability_test,
@@ -34,11 +36,13 @@ class DesktopDispatchWorker:
         sync_service: DesktopDeviceSyncService,
         *,
         custom_step_executor: Callable[[str, str, dict[str, Any]], dict[str, Any]] | None = None,
+        wda_client_factory: Callable[[str, int], IosWdaClient] | None = None,
         progress_interval_sec: float = 5.0,
         long_poll_timeout_sec: float = 15.0,
     ) -> None:
         self.sync_service = sync_service
         self.custom_step_executor = custom_step_executor
+        self.wda_client_factory = wda_client_factory
         self.progress_interval_sec = max(0.2, float(progress_interval_sec))
         self.long_poll_timeout_sec = max(0.5, min(float(long_poll_timeout_sec), 25.0))
 
@@ -100,6 +104,8 @@ class DesktopDispatchWorker:
                 if not resp.content:
                     return {}
                 parsed = resp.json()
+                if parsed is None:
+                    return None
                 return parsed if isinstance(parsed, (dict, list)) else {}
 
         return _do_request
@@ -307,7 +313,28 @@ class DesktopDispatchWorker:
             except Exception:
                 pass
 
-            if is_special:
+            if job_type == "ios_case_run":
+                wda_port = int(
+                    payload.get("wda_local_port")
+                    or extra_vars.get("wda_local_port")
+                    or self.sync_service.ios_wda_ports.get(device_serial, 8100)
+                )
+                wda_client = (
+                    self.wda_client_factory(device_serial, wda_port)
+                    if self.wda_client_factory is not None
+                    else IosWdaClient(f"http://127.0.0.1:{wda_port}")
+                )
+                summary = execute_ios_lowcode_case(
+                    wda_client,
+                    udid=device_serial,
+                    run_id=run_id,
+                    steps=steps,
+                    sink=sink,
+                    extra_vars=extra_vars,
+                    cancel_check=cancel_event.is_set,
+                    screenshot_uploader=lambda idx, raw: self._upload_step_screenshot(run_id, idx, raw),
+                )
+            elif is_special:
                 package = str(payload.get("app_package") or cfg.get("app_package") or "")
                 task_type = str(payload.get("task_type") or "performance")
                 summary = self._run_special_executor_sync(
@@ -392,7 +419,8 @@ class DesktopDispatchWorker:
         await asyncio.to_thread(self.flush_outbox_due)
         proto = self._build_protocol_client()
         job = await asyncio.to_thread(
-            proto.claim_job, ["case_run", "mobile_special", "startup", "fluency", "stability"]
+            proto.claim_job,
+            ["case_run", "ios_case_run", "mobile_special", "startup", "fluency", "stability"],
         )
         if not job:
             return {"claimed": False}

@@ -3,7 +3,7 @@ import crypto from 'node:crypto'
 import path from 'node:path'
 
 import { parseGatewayReadyLine, type GatewayReadyPayload } from './gatewayProtocol'
-import { resolvePythonBinary } from './pythonLocator'
+import { resolveBundledEnvOverrides, resolveGatewayLaunchSpec } from './pythonLocator'
 
 export interface GatewayRunnerOptions {
   desktopRoot: string
@@ -41,15 +41,20 @@ export class GatewayRunner {
       return this.readyInfo
     }
 
-    const pythonExe = resolvePythonBinary({
+    const launchSpec = resolveGatewayLaunchSpec({
+      platform: process.platform,
+      env: process.env,
+      desktopRoot: this.options.desktopRoot,
+      resourcesPath: this.options.resourcesPath,
+    })
+    const bundledEnv = resolveBundledEnvOverrides({
       platform: process.platform,
       env: process.env,
       desktopRoot: this.options.desktopRoot,
       resourcesPath: this.options.resourcesPath,
     })
 
-    const repoRoot = path.resolve(this.options.desktopRoot, '..')
-    const args = ['-m', 'desktop.gateway', '--host', '127.0.0.1', '--port', '0']
+    const args = [...launchSpec.prefixArgs, '--host', '127.0.0.1', '--port', '0']
     if (this.options.serverUrl) {
       args.push('--server-url', this.options.serverUrl)
     }
@@ -57,15 +62,17 @@ export class GatewayRunner {
       args.push('--frontend-dist', this.options.frontendDistDir)
     }
 
+    const pythonPath = [...launchSpec.pythonPathEntries, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter)
     const env: NodeJS.ProcessEnv = {
+      ...bundledEnv,
       ...process.env,
       ATP_DESKTOP_LOCAL_TOKEN: this.localToken,
-      PYTHONPATH: [repoRoot, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
+      ...(pythonPath ? { PYTHONPATH: pythonPath } : {}),
       PYTHONUNBUFFERED: '1',
     }
 
-    const proc = spawn(pythonExe, args, {
-      cwd: repoRoot,
+    const proc = spawn(launchSpec.command, args, {
+      cwd: launchSpec.cwd,
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,

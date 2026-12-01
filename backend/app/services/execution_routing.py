@@ -187,14 +187,50 @@ async def resolve_android_case_dispatch_target(
     case: Any,
     extra_vars: dict[str, Any] | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
-    """Determine ``(queue_override, dispatch_vars_patch)`` before creating an Android TestRun."""
+    """Determine ``(queue_override, dispatch_vars_patch)`` before creating an Android or client iOS TestRun."""
     case_type = getattr(case, "case_type", None)
     case_type_val = str(getattr(case_type, "value", case_type or ""))
-    if case_type_val != CaseType.android.value:
-        return None, {}
-
     cfg = getattr(case, "config", None) or {}
     merged_extra = extra_vars or {}
+
+    if case_type_val == CaseType.ios.value:
+        ios_dev_id = merged_extra.get("ios_device_id") or cfg.get("ios_device_id") or cfg.get("device_id")
+        ios_udid = merged_extra.get("device_udid") or cfg.get("udid") or merged_extra.get("udid")
+        if (ios_dev_id is not None or ios_udid) and callable(getattr(db, "execute", None)):
+            from app.models.desktop_client import ClientNode, ClientNodeStatus
+            from app.models.ios import IosDevice
+            from app.services.device_resolution import DeviceResolutionError
+
+            ios_dev: IosDevice | None = None
+            if ios_dev_id is not None:
+                ios_dev = await db.get(IosDevice, int(ios_dev_id))
+            elif ios_udid:
+                ios_dev = (
+                    await db.execute(select(IosDevice).where(IosDevice.udid == str(ios_udid)).limit(1))
+                ).scalar_one_or_none()
+            appium_url = str(getattr(ios_dev, "appium_server_url", "") or "")
+            if ios_dev is not None and appium_url.startswith("client://"):
+                client_id = appium_url[len("client://") :].split("/", 1)[0].strip()
+                node = (
+                    await db.execute(select(ClientNode).where(ClientNode.client_id == client_id))
+                ).scalar_one_or_none()
+                if node is None or node.status != ClientNodeStatus.online.value:
+                    raise DeviceResolutionError(
+                        "worker_offline",
+                        f"iOS 设备 {ios_dev.udid} 所属桌面端 '{client_id}' 当前离线，无法执行",
+                    )
+                return f"client:{client_id}", {
+                    "_target_client_id": client_id,
+                    "connection_mode": "client_owned",
+                    "platform": "ios",
+                    "ios_device_id": int(ios_dev.id),
+                    "device_serial": str(ios_dev.udid),
+                    "wda_local_port": int(ios_dev.wda_local_port or 8100),
+                }
+        return None, {}
+
+    if case_type_val != CaseType.android.value:
+        return None, {}
     is_matrix_parent = bool(
         cfg.get("device_matrix")
         and not cfg.get("_device_matrix_variant")

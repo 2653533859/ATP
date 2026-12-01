@@ -1,0 +1,105 @@
+name: ATP-Desktop Release Installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "desktop-v*"
+
+jobs:
+  build-installers:
+    name: Build ATP-Desktop (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            plat: windows
+            label: windows-x64
+            mac_target: ""
+          - os: macos-latest
+            plat: macos
+            label: macos-arm64
+            mac_target: "dist:mac:arm64"
+          - os: macos-13
+            plat: macos
+            label: macos-x64
+            mac_target: "dist:mac:x64"
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Install Python gateway & PyInstaller dependencies (Windows)
+        if: matrix.plat == 'windows'
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller fastapi uvicorn websockets httpx pydantic pillow
+          if ($env:ANDROID_HOME -and (Test-Path "$env:ANDROID_HOME\platform-tools\adb.exe")) {
+            Write-Host "ADB ready: $env:ANDROID_HOME\platform-tools\adb.exe"
+          }
+
+      - name: Install Python gateway & PyInstaller dependencies (macOS)
+        if: matrix.plat == 'macos'
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller fastapi uvicorn websockets httpx pydantic pillow
+          if [[ -n "${ANDROID_HOME:-}" && -f "$ANDROID_HOME/platform-tools/adb" ]]; then
+            echo "ADB ready: $ANDROID_HOME/platform-tools/adb"
+          fi
+
+      - name: Install frontend & desktop dependencies
+        run: |
+          npm --prefix frontend ci
+          npm --prefix desktop ci
+
+      - name: Build Windows installer (.exe / .msi)
+        if: matrix.plat == 'windows'
+        shell: pwsh
+        run: |
+          npm --prefix frontend run build
+          $extraArgs = @("--include-frontend-dist")
+          if ($env:ANDROID_HOME -and (Test-Path "$env:ANDROID_HOME\platform-tools\adb.exe")) {
+            $extraArgs += @("--adb-path", "$env:ANDROID_HOME\platform-tools\adb.exe")
+          }
+          python scripts/build-desktop-gateway.py @extraArgs
+          npm --prefix desktop run test
+          npm --prefix desktop run dist:win:msi
+
+      - name: Build macOS installer (.dmg / .zip)
+        if: matrix.plat == 'macos'
+        shell: bash
+        run: |
+          npm --prefix frontend run build
+          EXTRA_ARGS=("--include-frontend-dist")
+          if [[ -n "${ANDROID_HOME:-}" && -f "$ANDROID_HOME/platform-tools/adb" ]]; then
+            EXTRA_ARGS+=("--adb-path" "$ANDROID_HOME/platform-tools/adb")
+          fi
+          python scripts/build-desktop-gateway.py "${EXTRA_ARGS[@]}"
+          npm --prefix desktop run test
+          npm --prefix desktop run "${{ matrix.mac_target }}"
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: atp-desktop-${{ matrix.label }}
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.msi
+            desktop/release/*.dmg
+            desktop/release/*.zip
+            !desktop/release/*-unpacked/**
+          if-no-files-found: error

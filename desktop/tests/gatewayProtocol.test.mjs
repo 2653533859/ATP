@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -9,7 +11,11 @@ import {
   normalizeServerUrl,
   parseGatewayReadyLine,
 } from '../dist-electron/core/gatewayProtocol.js'
-import { resolvePythonBinary } from '../dist-electron/core/pythonLocator.js'
+import {
+  resolveBundledEnvOverrides,
+  resolveGatewayLaunchSpec,
+  resolvePythonBinary,
+} from '../dist-electron/core/pythonLocator.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DESKTOP_ROOT = path.resolve(__dirname, '..')
@@ -54,4 +60,43 @@ test('resolvePythonBinary falls back cleanly across Windows and macOS', () => {
     desktopRoot: DESKTOP_ROOT,
   })
   assert.ok(macPython === 'python3' || macPython.endsWith('/python'))
+})
+
+test('resolveGatewayLaunchSpec prefers frozen gateway binary and discovers bundled resources', () => {
+  const tmpRes = fs.mkdtempSync(path.join(os.tmpdir(), 'atp-desktop-pkg-'))
+  try {
+    const gwBin = path.join(tmpRes, 'gateway-bin', 'atp-desktop-gateway')
+    const adbBin = path.join(tmpRes, 'bin', 'adb')
+    const jarPath = path.join(tmpRes, 'scrcpy-server.jar')
+    const feDist = path.join(tmpRes, 'frontend-dist')
+    fs.mkdirSync(path.dirname(gwBin), { recursive: true })
+    fs.mkdirSync(path.dirname(adbBin), { recursive: true })
+    fs.mkdirSync(feDist, { recursive: true })
+    fs.writeFileSync(gwBin, '')
+    fs.writeFileSync(adbBin, '')
+    fs.writeFileSync(jarPath, '')
+    fs.writeFileSync(path.join(feDist, 'index.html'), '<html></html>')
+
+    const spec = resolveGatewayLaunchSpec({
+      platform: 'darwin',
+      env: {},
+      desktopRoot: DESKTOP_ROOT,
+      resourcesPath: tmpRes,
+    })
+    assert.equal(spec.kind, 'binary')
+    assert.equal(spec.command, gwBin)
+    assert.deepEqual(spec.prefixArgs, [])
+
+    const overrides = resolveBundledEnvOverrides({
+      platform: 'darwin',
+      env: {},
+      desktopRoot: DESKTOP_ROOT,
+      resourcesPath: tmpRes,
+    })
+    assert.equal(overrides.ATP_ADB_HOME, path.join(tmpRes, 'bin'))
+    assert.equal(overrides.ATP_SCRCPY_SERVER_PATH, jarPath)
+    assert.equal(overrides.ATP_DESKTOP_FRONTEND_DIST, feDist)
+  } finally {
+    fs.rmSync(tmpRes, { recursive: true, force: true })
+  }
 })

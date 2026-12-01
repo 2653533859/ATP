@@ -66,7 +66,25 @@ def _authenticate_ws_token(websocket: WebSocket) -> Optional[str]:
 
 @ws_router.websocket("/ws/device-agent")
 async def device_agent_ws(websocket: WebSocket):
-    """Agent 反向隧道长连接：鉴权通过后交由 TunnelHub 托管。"""
+    """Agent 反向隧道长连接（默认已由 ATP-Desktop 纯 HTTPS 客户端替代并下线）。"""
+    if not settings.LEGACY_DEVICE_AGENT_ENABLED:
+        await websocket.accept()
+        try:
+            await websocket.send_text(
+                json.dumps(
+                    {
+                        "type": "error",
+                        "code": "deprecated_tunnel",
+                        "message": "旧版 WS /ws/device-agent 反向隧道已下线，请下载运行 ATP-Desktop 客户端",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        except Exception:
+            pass
+        await websocket.close(code=4410)
+        return
+
     username = _authenticate_ws_token(websocket)
     if username is not None:
         if settings.ATP_LOCAL_MODE and username == "local_admin":
@@ -99,8 +117,10 @@ async def device_agent_ws(websocket: WebSocket):
 
 @router.get("/")
 def list_device_agents(current_user: User = Depends(get_current_user)):
-    """接入点列表（数据库记录 + 在线会话状态叠加）。"""
+    """接入点列表；未启用旧反向隧道时返回空列表与退役提示。"""
     del current_user
+    if not settings.LEGACY_DEVICE_AGENT_ENABLED:
+        return {"items": [], "deprecated": True}
     return {"items": tunnel_hub.list_agents()}
 
 
@@ -120,8 +140,13 @@ async def probe_device_agent_link(agent_id: int, current_user: User = Depends(ge
 
 @router.get("/agent-script")
 def download_agent_script(current_user: User = Depends(get_current_user)):
-    """下载设备接入助手脚本（B 机运行）。"""
+    """下载设备接入助手脚本（已随 ATP-Desktop 上线退场）。"""
     del current_user
+    if not settings.LEGACY_DEVICE_AGENT_ENABLED:
+        raise HTTPException(
+            status_code=410,
+            detail="旧版 device_agent.py 反向隧道已下线，请使用 ATP-Desktop 桌面客户端接入本地设备",
+        )
     if not AGENT_SCRIPT_PATH.exists():
         raise HTTPException(status_code=404, detail="Agent 脚本不存在")
     return FileResponse(

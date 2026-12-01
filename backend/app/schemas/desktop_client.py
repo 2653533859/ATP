@@ -49,6 +49,15 @@ class ClientDeviceSnapshotIn(BaseModel):
     name: str | None = Field(default=None, max_length=128)
 
 
+class ClientIosDeviceSnapshotIn(BaseModel):
+    udid: str = Field(..., min_length=1, max_length=256)
+    status: Literal["online", "offline", "busy"] = "online"
+    name: str | None = Field(default=None, max_length=128)
+    model: str | None = Field(default=None, max_length=128)
+    os_version: str | None = Field(default=None, max_length=32)
+    wda_local_port: int | None = Field(default=8100, ge=1, le=65535)
+
+
 class ClientDeviceRegisterIn(BaseModel):
     client_id: str = Field(..., min_length=1, max_length=128)
     machine_name: str = Field(..., min_length=1, max_length=128)
@@ -57,6 +66,7 @@ class ClientDeviceRegisterIn(BaseModel):
     engine_version: str | None = Field(default=None, max_length=64)
     capabilities: list[str] = Field(default_factory=list)
     devices: list[ClientDeviceSnapshotIn] = Field(default_factory=list)
+    ios_devices: list[ClientIosDeviceSnapshotIn] = Field(default_factory=list)
 
 
 class ClientDeviceOut(BaseModel):
@@ -85,6 +95,7 @@ class ClientDeviceRegisterOut(BaseModel):
 class ClientDeviceHeartbeatIn(BaseModel):
     client_id: str = Field(..., min_length=1, max_length=128)
     devices: list[ClientDeviceSnapshotIn] = Field(default_factory=list)
+    ios_devices: list[ClientIosDeviceSnapshotIn] = Field(default_factory=list)
     capabilities: list[str] | None = None
 
 
@@ -113,9 +124,10 @@ class ClientDispatchEventsOut(BaseModel):
 
 
 class ClientDispatchJobCreateIn(BaseModel):
-    job_type: Literal["case_run", "mobile_special", "startup", "fluency", "stability"]
+    job_type: Literal["case_run", "ios_case_run", "mobile_special", "startup", "fluency", "stability"]
     project_id: int = Field(..., ge=1)
-    device_id: int = Field(..., ge=1)
+    device_id: int | None = Field(default=None, ge=1)
+    device_serial: str | None = Field(default=None, max_length=256)
     target_run_id: int | None = Field(default=None, ge=1)
     payload: dict[str, Any] = Field(default_factory=dict)
     idempotency_key: str | None = Field(default=None, max_length=128)

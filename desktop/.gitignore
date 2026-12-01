@@ -3,4 +3,9 @@ dist-electron/
 release/
 resources/frontend-dist/
 resources/python/
+resources/gateway-bin/*
+!resources/gateway-bin/.gitkeep
+resources/bin/*
+!resources/bin/.gitkeep
+resources/scrcpy-server.jar
 *.tsbuildinfo
