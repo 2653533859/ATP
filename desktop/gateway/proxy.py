@@ -37,6 +37,9 @@ def build_upstream_headers(request: Request) -> list[tuple[str, str]]:
             continue
         if name == "x-requested-with":
             has_xhr = True
+        if name == "x-atp-client-mode" and value.decode("latin-1").strip().lower() == "client":
+            forwarded.append((key.decode("latin-1"), "server"))
+            continue
         forwarded.append((key.decode("latin-1"), value.decode("latin-1")))
     if not has_xhr and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
         forwarded.append(("X-Requested-With", "XMLHttpRequest"))

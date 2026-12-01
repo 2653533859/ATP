@@ -268,7 +268,8 @@ async def reject_unsupported_local_writes(request: Request, call_next):
     client_mode = request.headers.get("x-atp-client-mode", "").strip().lower()
     if client_mode and not request.url.path.startswith(("/api/v1/runtime", "/health", "/metrics")):
         expected_mode = "local" if settings.ATP_LOCAL_MODE else "server"
-        if client_mode != expected_mode:
+        allowed_modes = {"local"} if settings.ATP_LOCAL_MODE else {"server", "client"}
+        if client_mode not in allowed_modes:
             return JSONResponse(
                 status_code=409,
                 content={

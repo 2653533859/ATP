@@ -25,7 +25,7 @@ let trayRefreshTimer: ReturnType<typeof setInterval> | null = null
 let isQuitting = false
 const mirrorWindows = new Map<string, BrowserWindow>()
 
-function createTrayIcon(): unknown {
+function createTrayIcon() {
   // Compact embedded 16x16 SVG data URL ensures tray renders without external icon binary in dev
   const svg =
     '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">' +

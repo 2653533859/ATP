@@ -170,6 +170,20 @@ def test_client_mode_mismatch_middleware_guard(monkeypatch):
     assert response.status_code == 200
     call_next.assert_called_once()
 
+    # Scenario E: Desktop client mode (X-ATP-Client-Mode: client) is allowed against central server
+    request_client_on_server = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/auth/login",
+            "headers": [(b"x-atp-client-mode", b"client")],
+        }
+    )
+    call_next = AsyncMock(return_value=JSONResponse({"status": "ok"}))
+    response = asyncio.run(reject_unsupported_local_writes(request_client_on_server, call_next))
+    assert response.status_code == 200
+    call_next.assert_called_once()
+
 
 def test_local_configuration_protection(monkeypatch):
     """Local configuration never connects to server infrastructure."""

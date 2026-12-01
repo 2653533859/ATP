@@ -1,6 +1,7 @@
 {
   "name": "atp-desktop",
   "version": "0.2.0",
+  "author": "ATP Team",
   "description": "ATP-Desktop Electron shell + local 127.0.0.1 Python Android engine gateway",
   "private": true,
   "main": "dist-electron/main.js",
@@ -54,6 +55,7 @@
       }
     ],
     "win": {
+      "icon": "resources/icon.ico",
       "target": [
         { "target": "nsis", "arch": ["x64"] },
         { "target": "msi", "arch": ["x64"] }
@@ -64,6 +66,7 @@
       "allowToChangeInstallationDirectory": true
     },
     "mac": {
+      "icon": "resources/icon.png",
       "category": "public.app-category.developer-tools",
       "target": [
         { "target": "dmg", "arch": ["x64", "arm64"] },
