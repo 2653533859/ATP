@@ -7,7 +7,7 @@
     @close="$emit('close')"
   >
     <a-alert
-      v-if="moduleId == null"
+      v-if="open && projectId != null && !modulesLoading && !moduleOptions.length"
       type="warning"
       :message="t('case.ai.select_module_alert')"
       style="margin-bottom: 16px"
@@ -47,7 +47,7 @@
           v-if="parsedEndpoints.length"
           size="small"
           :loading="importing"
-          :disabled="!selectedEndpointKeys.length || !moduleId"
+          :disabled="!selectedEndpointKeys.length || targetModuleId == null"
           @click="handleImportSelected"
         >
           {{ t('case.ai.import_selected') }}
@@ -110,6 +110,23 @@
             :placeholder="t('case.ai.requirement_placeholder')"
           />
         </a-form-item>
+        <a-row :gutter="12">
+          <a-col :span="24">
+            <a-form-item :label="t('case.ai.target_module_label')">
+              <a-select
+                v-model:value="targetModuleId"
+                allow-clear
+                show-search
+                option-filter-prop="label"
+                :loading="modulesLoading"
+                :options="moduleOptions"
+                :placeholder="t('case.ai.target_module_placeholder')"
+                data-testid="ai-generate-module-select"
+              />
+              <div class="generation-context-hint">{{ t('case.ai.target_module_hint') }}</div>
+            </a-form-item>
+          </a-col>
+        </a-row>
         <a-row :gutter="12">
           <a-col :span="12">
             <a-form-item :label="t('case.ai.dataset_label')">
@@ -177,8 +194,8 @@
           >
             {{ t('case.ai.generate_drafts') }}
           </a-button>
-          <span v-if="!canGenerate" style="margin-left: 12px; color: #faad14">
-            {{ t('case.ai.generate_disabled_hint') }}
+          <span v-if="generateDisabledReason" style="margin-left: 12px; color: #faad14" data-testid="ai-generate-disabled-reason">
+            {{ generateDisabledReason }}
           </span>
         </div>
         <a-alert
@@ -235,12 +252,15 @@
         <a-button
           type="primary"
           :loading="saving"
-          :disabled="!selectedDraftKeys.length || !moduleId"
+          :disabled="!selectedDraftKeys.length || targetModuleId == null"
           @click="handleSaveSelected"
         >
           {{ t('case.ai.save_selected', { count: selectedDraftKeys.length }) }}
         </a-button>
         <a-button @click="resetGeneration">{{ t('case.ai.clear_drafts') }}</a-button>
+        <span v-if="selectedDraftKeys.length && targetModuleId == null" style="color: #faad14">
+          {{ t('case.ai.save_select_module_hint') }}
+        </span>
       </div>
     </a-card>
   </a-drawer>
@@ -317,6 +337,7 @@ import {
   caseApi,
   datasetApi,
   mockRuleApi,
+  projectApi,
   type AICaseDraft,
   type AICaseGenerationSource,
   type AICaseStepDraft,
@@ -325,6 +346,7 @@ import {
   type CaseSavePayload,
   type DatasetListItem,
   type MockRuleItem,
+  type ModuleTreeItem,
   type CaseLevel,
   type CasePriority,
   type CaseType,
@@ -371,6 +393,9 @@ const MAX_AI_MOCK_RULES = 20
 const datasetId = ref<number | undefined>(undefined)
 const datasetVersion = ref<number | null>(null)
 const mockRuleIds = ref<number[]>([])
+const targetModuleId = ref<number | undefined>(props.moduleId ?? undefined)
+const moduleTree = ref<ModuleTreeItem[]>([])
+const modulesLoading = ref(false)
 const availableDatasets = ref<DatasetListItem[]>([])
 const availableMockRules = ref<MockRuleItem[]>([])
 const contextLoading = ref(false)
@@ -485,10 +510,35 @@ const stepColumns = computed(() => [
 
 const draftRows = computed(() => drafts.value.map((d, i) => ({ ...d, rowKey: String(i) })))
 
+function flattenModuleOptions(
+  nodes: ModuleTreeItem[],
+  prefix = '',
+): Array<{ label: string; value: number }> {
+  const options: Array<{ label: string; value: number }> = []
+  for (const node of nodes) {
+    const label = prefix ? `${prefix} / ${node.name}` : node.name
+    options.push({ label, value: node.id })
+    if (node.children?.length) {
+      options.push(...flattenModuleOptions(node.children, label))
+    }
+  }
+  return options
+}
+
+const moduleOptions = computed(() => flattenModuleOptions(moduleTree.value))
+
 const canGenerate = computed(() => {
-  if (props.moduleId == null) return false
+  if (props.projectId == null) return false
   if (selectedEndpointKeys.value.length > 0) return true
   return userRequirement.value.trim().length > 0
+})
+
+const generateDisabledReason = computed(() => {
+  if (props.projectId == null) return t('case.ai.select_project_hint')
+  if (selectedEndpointKeys.value.length === 0 && userRequirement.value.trim().length === 0) {
+    return t('case.ai.generate_disabled_hint')
+  }
+  return ''
 })
 
 function methodColor(method: string) {
@@ -600,10 +650,11 @@ async function importWithPreview(payloads: CaseSavePayload[]): Promise<CaseImpor
 }
 
 async function handleImportSelected() {
-  if (props.moduleId == null) {
+  if (targetModuleId.value == null) {
     message.warning(t('case.ai.msg.no_module'))
     return
   }
+  const importModuleId = targetModuleId.value
   const selected = new Set(selectedEndpointKeys.value)
   const targets = parsedEndpoints.value.filter((endpoint) => selected.has(endpoint.rowKey))
   if (!targets.length) return
@@ -613,7 +664,7 @@ async function handleImportSelected() {
       name: endpoint.summary || `${endpoint.method} ${endpoint.path}`,
       description: endpoint.description ?? undefined,
       case_type: 'api',
-      module_id: props.moduleId!,
+      module_id: importModuleId,
       priority: priority.value,
       case_level: caseLevel.value,
       tags: [...new Set(['imported', sourceType.value])],
@@ -709,8 +760,8 @@ function saveDraftEditor() {
 }
 
 async function handleGenerate() {
-  if (props.projectId == null || props.moduleId == null) {
-    message.warning(t('case.ai.msg.select_project_module'))
+  if (props.projectId == null) {
+    message.warning(t('case.ai.select_project_hint'))
     return
   }
   generating.value = true
@@ -722,7 +773,7 @@ async function handleGenerate() {
       .map(({ rowKey: _rowKey, ...rest }) => rest)
     const result = await aiCaseGenerationApi.generate({
       project_id: props.projectId,
-      module_id: props.moduleId,
+      module_id: targetModuleId.value ?? null,
       endpoints: selectedEndpoints,
       user_requirement: userRequirement.value,
       case_type: caseType.value,
@@ -750,10 +801,11 @@ async function handleGenerate() {
 }
 
 async function handleSaveSelected() {
-  if (props.moduleId == null) {
+  if (targetModuleId.value == null) {
     message.warning(t('case.ai.msg.no_module'))
     return
   }
+  const saveModuleId = targetModuleId.value
   const selectedSet = new Set(selectedDraftKeys.value)
   const targets = drafts.value.filter((_, i) => selectedSet.has(String(i)))
   if (!targets.length) return
@@ -768,7 +820,7 @@ async function handleSaveSelected() {
         description: draft.description ?? undefined,
         summary: draft.summary ?? undefined,
         case_type: draft.case_type,
-        module_id: props.moduleId!,
+        module_id: saveModuleId,
         dataset_id: boundDatasetId,
         dataset_version: boundDatasetVersion,
         tags: draft.tags ?? [],
@@ -807,6 +859,25 @@ async function handleSaveSelected() {
     message.error(errorMessage(e, t('case.ai.msg.save_failed')))
   } finally {
     saving.value = false
+  }
+}
+
+async function loadModulesForDrawer() {
+  if (props.projectId == null || typeof projectApi?.getModules !== 'function') {
+    moduleTree.value = []
+    return
+  }
+  modulesLoading.value = true
+  try {
+    moduleTree.value = await projectApi.getModules(props.projectId)
+    const options = moduleOptions.value
+    if (options.length > 0 && (targetModuleId.value == null || !options.some((item) => item.value === targetModuleId.value))) {
+      targetModuleId.value = options[0].value
+    }
+  } catch {
+    moduleTree.value = []
+  } finally {
+    modulesLoading.value = false
   }
 }
 
@@ -876,12 +947,23 @@ watch(
 )
 
 watch(
+  () => props.moduleId,
+  (value) => {
+    if (value != null) {
+      targetModuleId.value = value
+    }
+  },
+)
+
+watch(
   () => props.open,
   (val) => {
     if (val) {
+      targetModuleId.value = props.moduleId ?? undefined
       datasetId.value = props.initialDatasetId ?? undefined
       datasetVersion.value = props.initialDatasetVersion ?? null
       mockRuleIds.value = [...(props.initialMockRuleIds ?? [])]
+      void loadModulesForDrawer()
       void loadGenerationContext()
       if (datasetId.value != null && datasetVersion.value == null) {
         void handleDatasetChange(datasetId.value)
@@ -893,6 +975,8 @@ watch(
       selectedEndpointKeys.value = []
       parseWarnings.value = []
       userRequirement.value = ''
+      targetModuleId.value = props.moduleId ?? undefined
+      moduleTree.value = []
       datasetId.value = undefined
       datasetVersion.value = null
       mockRuleIds.value = []
@@ -901,15 +985,19 @@ watch(
       resetGeneration()
     }
   },
+  { immediate: true },
 )
 
 watch(
   () => props.projectId,
   (value, previous) => {
     if (props.open && value !== previous) {
+      targetModuleId.value = undefined
+      moduleTree.value = []
       datasetId.value = undefined
       datasetVersion.value = null
       mockRuleIds.value = []
+      void loadModulesForDrawer()
       void loadGenerationContext()
     }
   },

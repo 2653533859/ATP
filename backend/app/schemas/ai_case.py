@@ -60,7 +60,7 @@ class AICaseGenerateIn(BaseModel):
     """根据接口 + 业务需求生成用例草稿。"""
 
     project_id: int
-    module_id: int
+    module_id: int | None = None
     endpoints: list[AIEndpointSummary] = Field(default_factory=list, max_length=20)
     user_requirement: str = Field(default="", max_length=4000)
     case_type: CaseType = CaseType.api
@@ -113,7 +113,7 @@ class AICaseGenerationSource(BaseModel):
 
 class AICaseGenerateOut(BaseModel):
     project_id: int
-    module_id: int
+    module_id: int | None = None
     drafts: list[AICaseDraft]
     source: AICaseGenerationSource
     raw_response: str | None = None

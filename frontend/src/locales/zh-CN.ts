@@ -4163,7 +4163,10 @@ export default {
     },
     ai: {
       title: 'AI 生成用例',
-      select_module_alert: '请先在左侧选择目标模块，再使用 AI 生成',
+      select_module_alert: '当前项目暂无模块，可先生成并编辑草稿；保存入库前需先创建目标模块',
+      target_module_label: '保存目标模块',
+      target_module_placeholder: '请选择保存用例的目标模块（自动默认选中首个模块）',
+      target_module_hint: '可直接在此切换保存模块；生成草稿不强依赖模块，仅在保存或直接导入接口时需要。',
       source_title: '1. 提供接口来源（可选）',
       source_types: {
         openapi: 'OpenAPI 文档',
@@ -4202,7 +4205,9 @@ export default {
       case_level: '用例分级',
       max_cases: '生成条数',
       generate_drafts: '生成草稿',
-      generate_disabled_hint: '需要先选择模块，并提供接口或需求描述',
+      generate_disabled_hint: '请先填写“业务需求”，或解析并勾选至少 1 个接口',
+      select_project_hint: '请先选择所属项目后再生成用例',
+      save_select_module_hint: '请选择保存目标模块后保存',
       drafts_title: '4. 草稿（{count} 条）',
       description_prefix: '描述：',
       preconditions_prefix: '前置条件：',

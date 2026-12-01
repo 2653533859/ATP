@@ -3655,7 +3655,7 @@ export interface AICaseDraft {
 
 export interface AICaseGeneratePayload {
   project_id: number
-  module_id: number
+  module_id?: number | null
   endpoints?: AIEndpointSummary[]
   user_requirement?: string
   case_type?: CaseType
@@ -3680,7 +3680,7 @@ export interface AICaseGenerationSource {
 
 export interface AICaseGenerateResult {
   project_id: number
-  module_id: number
+  module_id?: number | null
   drafts: AICaseDraft[]
   source: AICaseGenerationSource
   raw_response?: string | null

@@ -131,11 +131,12 @@ async def generate_cases_endpoint(
     project = await db.get(Project, body.project_id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    module = await db.get(Module, body.module_id)
-    if not module:
-        raise HTTPException(status_code=404, detail="模块不存在")
-    if module.project_id != body.project_id:
-        raise HTTPException(status_code=400, detail="模块不属于当前项目")
+    if body.module_id is not None:
+        module = await db.get(Module, body.module_id)
+        if not module:
+            raise HTTPException(status_code=404, detail="模块不存在")
+        if module.project_id != body.project_id:
+            raise HTTPException(status_code=400, detail="模块不属于当前项目")
     if not project.ai_llm_config_id:
         raise HTTPException(status_code=400, detail="项目未配置 AI 模型")
     config = await db.get(AILLMConfig, project.ai_llm_config_id)

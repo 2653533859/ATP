@@ -4158,7 +4158,10 @@ export default {
     },
     ai: {
       title: 'AI Case Generation',
-      select_module_alert: 'Select a target module on the left before using AI generation',
+      select_module_alert: 'No modules exist in this project yet. You can still generate drafts now and create a module before saving.',
+      target_module_label: 'Target module',
+      target_module_placeholder: 'Select target module for saving cases',
+      target_module_hint: 'You can switch the target module here directly; a module is only required when saving or importing.',
       source_title: '1. Provide API source (optional)',
       source_types: {
         openapi: 'OpenAPI document',
@@ -4197,7 +4200,9 @@ export default {
       case_level: 'Case level',
       max_cases: 'Draft count',
       generate_drafts: 'Generate drafts',
-      generate_disabled_hint: 'Select a module and provide endpoints or a requirement first',
+      generate_disabled_hint: 'Provide a business requirement or parse and select at least 1 API endpoint first',
+      select_project_hint: 'Select a project before generating cases',
+      save_select_module_hint: 'Select a target module before saving',
       drafts_title: '4. Drafts ({count})',
       description_prefix: 'Description: ',
       preconditions_prefix: 'Preconditions: ',

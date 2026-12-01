@@ -1301,7 +1301,7 @@ function replaceRouteWithoutAIGeneration() {
 }
 
 function openPendingAIGeneration() {
-  if (!pendingAiGeneration.value || !selectedModuleId.value) return
+  if (!pendingAiGeneration.value || !selectedProjectId.value) return
   aiGenerationContext.value = {
     datasetId: pendingAiGeneration.value.datasetId,
     datasetVersion: pendingAiGeneration.value.datasetVersion,
@@ -1362,7 +1362,7 @@ async function applyRouteSelection(useDefaultProject = false) {
   selectedModuleId.value = routeModuleId && moduleNameMap.value[routeModuleId] ? routeModuleId : null
   await loadCases()
 
-  if (pendingAiGeneration.value && selectedModuleId.value) {
+  if (pendingAiGeneration.value && selectedProjectId.value) {
     openPendingAIGeneration()
   }
 
@@ -1475,7 +1475,6 @@ function openAiGenerate() {
     message.warning(t('case.msg.read_only_role'))
     return
   }
-  resolveActiveModuleId()
   aiDrawerOpen.value = true
 }
 

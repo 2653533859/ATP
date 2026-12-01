@@ -323,6 +323,31 @@ def test_generate_success_invokes_generator(monkeypatch):
     assert '"model_name": "deepseek-chat"' in db.added[-1].detail
 
 
+def test_generate_success_without_module_id(monkeypatch):
+    db = _AsyncDB(
+        {
+            "Project": {1: _fake_project()},
+            "AILLMConfig": {1: _fake_config()},
+        }
+    )
+
+    async def fake_generate(**_kwargs):
+        return GenerationResult(
+            drafts=[],
+            raw_text="[]",
+            warnings=[],
+        )
+
+    monkeypatch.setattr(ai_case_generation, "generate_case_drafts", fake_generate)
+
+    body = AICaseGenerateIn(project_id=1, user_requirement="仅描述需求先生成草稿")
+    result = asyncio.run(ai_case_generation.generate_cases_endpoint(body=body, db=db, user=None))
+    assert result.project_id == 1
+    assert result.module_id is None
+    assert db.added[-1].action == "ai_case_generate"
+    assert '"module_id": null' in db.added[-1].detail
+
+
 def test_generate_passes_selected_dataset_and_mock_context(monkeypatch):
     dataset = types.SimpleNamespace(
         id=10,

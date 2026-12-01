@@ -1,14 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import AIGenerateDrawer from './AIGenerateDrawer.vue'
 import zhCN from '@/locales/zh-CN'
 
+const { generateMock, getModulesMock } = vi.hoisted(() => ({
+  generateMock: vi.fn(),
+  getModulesMock: vi.fn(),
+}))
+
 vi.mock('@/api', () => ({
   aiCaseGenerationApi: {
     parseSchema: vi.fn(),
-    generateDrafts: vi.fn(),
+    generate: generateMock,
   },
   datasetApi: {
     list: vi.fn().mockResolvedValue([]),
@@ -16,6 +21,9 @@ vi.mock('@/api', () => ({
   },
   mockRuleApi: {
     list: vi.fn().mockResolvedValue([]),
+  },
+  projectApi: {
+    getModules: getModulesMock,
   },
   caseApi: {
     importCases: vi.fn(),
@@ -89,5 +97,80 @@ describe('AIGenerateDrawer', () => {
 
     await radioGroup.vm.$emit('update:value', 'natural')
     expect(wrapper.text()).toContain('自然语言')
+  })
+
+  it('auto-selects first module when moduleId prop is null and shows precise input hint instead of false module warning', async () => {
+    getModulesMock.mockResolvedValueOnce([
+      {
+        id: 11,
+        name: '接口测试',
+        children: [{ id: 12, name: '登录认证', children: [] }],
+      },
+    ])
+    generateMock.mockResolvedValueOnce({
+      project_id: 1,
+      module_id: 11,
+      drafts: [],
+      source: {
+        config_id: 1,
+        provider: 'openai_responses',
+        model_name: 'deepseek-v4.1-flash',
+        endpoint_count: 0,
+        mock_rule_ids: [],
+        generated_at: new Date().toISOString(),
+      },
+      warnings: [],
+    })
+
+    const wrapper = mount(AIGenerateDrawer, {
+      props: {
+        open: true,
+        projectId: 1,
+        moduleId: null,
+      },
+      global: {
+        plugins: [i18n],
+        stubs: {
+          ADrawer: drawerStub,
+          ACard: passthrough('ACard'),
+          ARadioGroup: passthrough('ARadioGroup'),
+          ARadio: passthrough('ARadio'),
+          AAlert: passthrough('AAlert'),
+          ATextarea: passthrough('ATextarea'),
+          AButton: passthrough('AButton'),
+          ASelect: passthrough('ASelect'),
+          ASelectOption: passthrough('ASelectOption'),
+          AInputNumber: passthrough('AInputNumber'),
+          AForm: passthrough('AForm'),
+          AFormItem: passthrough('AFormItem'),
+          ARow: passthrough('ARow'),
+          ACol: passthrough('ACol'),
+        },
+      },
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      targetModuleId?: number
+      userRequirement: string
+      handleGenerate: () => Promise<void>
+    }
+    expect(getModulesMock).toHaveBeenCalledWith(1)
+    expect(vm.targetModuleId).toBe(11)
+    expect(wrapper.text()).not.toContain('需要先选择模块')
+    expect(wrapper.find('[data-testid="ai-generate-disabled-reason"]').text()).toContain('业务需求')
+
+    vm.userRequirement = '登录失败重试'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ai-generate-disabled-reason"]').exists()).toBe(false)
+
+    await vm.handleGenerate()
+    expect(generateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        project_id: 1,
+        module_id: 11,
+        user_requirement: '登录失败重试',
+      }),
+    )
   })
 })
