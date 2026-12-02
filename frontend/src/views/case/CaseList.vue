@@ -86,8 +86,8 @@
         </div>
       </div>
 
-      <div class="workspace">
-        <div class="side-panel">
+      <div class="workspace" :class="{ 'tree-collapsed': !moduleTreeVisible }">
+        <div v-show="moduleTreeVisible" class="side-panel">
           <ModuleTree
             :key="selectedProjectId"
             :project-id="selectedProjectId"
@@ -103,6 +103,18 @@
             <div class="toolbar">
               <div class="toolbar-main">
                 <div class="filter-primary-row">
+                  <a-tooltip :title="moduleTreeVisible ? '收起模块树' : '展开模块树'">
+                    <a-button
+                      size="small"
+                      class="module-tree-toggle-btn"
+                      :type="moduleTreeVisible ? 'default' : 'primary'"
+                      :ghost="!moduleTreeVisible"
+                      data-test="toggle-module-tree"
+                      @click="toggleModuleTree"
+                    >
+                      <FolderOpenOutlined />
+                    </a-button>
+                  </a-tooltip>
                   <a-input-search
                     v-model:value="keyword"
                     :placeholder="t('case.search_placeholder')"
@@ -325,9 +337,9 @@
               :data-source="filteredCases"
               :loading="loading"
               row-key="id"
-              size="middle"
+              size="small"
               :pagination="{ pageSize: 20, showSizeChanger: true }"
-              :scroll="filteredCases.length ? { x: 1050 } : undefined"
+              :scroll="filteredCases.length ? { x: 960 } : undefined"
               :row-selection="{ selectedRowKeys, columnWidth: 36, onChange: (keys: (string | number)[]) => (selectedRowKeys = keys as number[]) }"
             >
             <template #bodyCell="{ column, record }">
@@ -401,28 +413,40 @@
                 </div>
               </template>
               <template v-else-if="column.key === 'latest_run'">
-                <div class="run-status-cell">
-                  <template v-if="getLatestRun(record.id)">
-                    <div class="run-badge-line">
-                      <span
-                        class="run-tag"
-                        :class="`tag-${getLatestRun(record.id)?.status}`"
-                      >
-                        <CheckCircleOutlined v-if="getLatestRun(record.id)?.status === 'passed'" />
-                        <CloseCircleOutlined v-else-if="getLatestRun(record.id)?.status === 'failed' || getLatestRun(record.id)?.status === 'error'" />
-                        <SyncOutlined v-else-if="getLatestRun(record.id)?.status === 'running'" spin />
-                        <span>{{ getLatestRun(record.id)?.status?.toUpperCase() }}</span>
-                      </span>
-                      <span v-if="getLatestRun(record.id)?.duration_ms" class="run-duration">
-                        {{ formatDuration(getLatestRun(record.id)?.duration_ms) }}
-                      </span>
-                    </div>
-                    <div class="run-date-line">
-                      {{ formatShortTime(getLatestRun(record.id)?.created_at) }}
-                    </div>
+                <a-popover trigger="click" placement="bottomRight">
+                  <template #content>
+                    <dl class="atp-meta-dl">
+                      <dt>用例 ID</dt><dd>#{{ record.id }}</dd>
+                      <dt>编号</dt><dd><code>{{ record.case_code }}</code></dd>
+                      <dt>模块</dt><dd>{{ moduleNameMap[record.module_id] ?? t('case.module_fallback', { id: record.module_id }) }}</dd>
+                      <dt>自动化</dt><dd>{{ automationStatusLabel(record.automation_status) }}</dd>
+                      <dt>评审</dt><dd>{{ reviewStatusLabel(record.review_status) }}</dd>
+                      <dt>更新时间</dt><dd>{{ formatLocalDateTime(record.updated_at || record.created_at, '-') }}</dd>
+                    </dl>
                   </template>
-                  <span v-else class="run-tag tag-none">未执行</span>
-                </div>
+                  <div class="run-status-cell run-meta-trigger" title="点击查看用例元信息">
+                    <template v-if="getLatestRun(record.id)">
+                      <div class="run-badge-line">
+                        <span
+                          class="run-tag"
+                          :class="`tag-${getLatestRun(record.id)?.status}`"
+                        >
+                          <CheckCircleOutlined v-if="getLatestRun(record.id)?.status === 'passed'" />
+                          <CloseCircleOutlined v-else-if="getLatestRun(record.id)?.status === 'failed' || getLatestRun(record.id)?.status === 'error'" />
+                          <SyncOutlined v-else-if="getLatestRun(record.id)?.status === 'running'" spin />
+                          <span>{{ getLatestRun(record.id)?.status?.toUpperCase() }}</span>
+                        </span>
+                        <span v-if="getLatestRun(record.id)?.duration_ms" class="run-duration">
+                          {{ formatDuration(getLatestRun(record.id)?.duration_ms) }}
+                        </span>
+                      </div>
+                      <div class="run-date-line">
+                        {{ formatShortTime(getLatestRun(record.id)?.created_at) }}
+                      </div>
+                    </template>
+                    <span v-else class="run-tag tag-none">未执行</span>
+                  </div>
+                </a-popover>
               </template>
               <template v-else-if="column.key === 'review_status'">
                 <a-tag :color="reviewStatusColor(record.review_status)" class="review-status-tag">
@@ -439,11 +463,7 @@
               </template>
 
               <template v-else-if="column.key === 'action'">
-                <a-space wrap size="small">
-                  <a-button type="link" size="small" @click="openDetail(record.id)">{{ t('case.actions.detail') }}</a-button>
-                  <a-tooltip :title="canModifyCases ? t('case.actions.edit') : t('case.msg.read_only_role')">
-                    <a-button type="link" size="small" :disabled="!canModifyCases" @click="openEdit(asCase(record))">{{ t('case.actions.edit') }}</a-button>
-                  </a-tooltip>
+                <div class="atp-row-actions">
                   <a-tooltip :title="runDisabledTip(asCase(record))">
                     <a-button
                       type="link"
@@ -455,12 +475,16 @@
                       {{ t('case.actions.run') }}
                     </a-button>
                   </a-tooltip>
-                  <a-dropdown>
+                  <a-tooltip :title="canModifyCases ? t('case.actions.edit') : t('case.msg.read_only_role')">
+                    <a-button type="link" size="small" :disabled="!canModifyCases" @click="openEdit(asCase(record))">{{ t('case.actions.edit') }}</a-button>
+                  </a-tooltip>
+                  <a-dropdown overlay-class-name="atp-compact-dropdown">
                     <a-button type="link" size="small">
                       {{ t('common.more') }} <DownOutlined />
                     </a-button>
                     <template #overlay>
                       <a-menu>
+                        <a-menu-item key="detail" @click="openDetail(record.id)">{{ t('case.actions.detail') }}</a-menu-item>
                         <a-menu-item key="copy" :disabled="!canModifyCases" @click="handleCopy(record.id)">{{ t('case.actions.copy') }}</a-menu-item>
                         <a-menu-item key="history" @click="openHistory(record.id)">
                           <HistoryOutlined /> {{ t('case.actions.history') }}
@@ -488,7 +512,7 @@
                       </a-menu>
                     </template>
                   </a-dropdown>
-                </a-space>
+                </div>
               </template>
             </template>
             <template #emptyText>
@@ -695,6 +719,7 @@ import {
   CloseCircleOutlined,
   SyncOutlined,
   FilterOutlined,
+  FolderOpenOutlined,
   DownloadOutlined,
   UploadOutlined,
   ClusterOutlined,
@@ -845,14 +870,26 @@ const runConfirming = ref(false)
 const pendingRunCase = ref<CaseSummaryItem | null>(null)
 
 const columns = computed(() => [
-  { title: t('case.columns.case'), key: 'name', minWidth: 420 },
-  { title: t('case.columns.module'), key: 'module', width: 130 },
-  { title: '用例分级', key: 'level_priority', width: 95, align: 'center' as const },
-  { title: '最新执行', key: 'latest_run', width: 140 },
-  { title: t('case.columns.review_status'), key: 'review_status', width: 90, align: 'center' as const },
-  { title: t('case.columns.stability'), key: 'stability', width: 90, align: 'center' as const },
-  { title: t('case.columns.action'), key: 'action', width: 180, fixed: 'right' as const },
+  { title: t('case.columns.case'), key: 'name', minWidth: 380 },
+  { title: t('case.columns.module'), key: 'module', width: 120 },
+  { title: '用例分级', key: 'level_priority', width: 88, align: 'center' as const },
+  { title: '最新执行', key: 'latest_run', width: 132 },
+  { title: t('case.columns.review_status'), key: 'review_status', width: 84, align: 'center' as const },
+  { title: t('case.columns.stability'), key: 'stability', width: 84, align: 'center' as const },
+  { title: t('case.columns.action'), key: 'action', width: 146, fixed: 'right' as const },
 ])
+
+const moduleTreeVisible = ref<boolean>(
+  typeof window === 'undefined' ? true : window.localStorage?.getItem('atp.caseList.moduleTreeVisible') !== '0',
+)
+function toggleModuleTree() {
+  moduleTreeVisible.value = !moduleTreeVisible.value
+  try {
+    window.localStorage?.setItem('atp.caseList.moduleTreeVisible', moduleTreeVisible.value ? '1' : '0')
+  } catch {
+    // ignore storage failures in private/test environments
+  }
+}
 
 function formatShortTime(value?: string | null): string {
   const formatted = formatLocalDateTime(value, '')
@@ -1886,18 +1923,18 @@ onMounted(async () => {
 .case-bento-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 14px;
-  margin-bottom: 16px;
+  gap: 10px;
+  margin-bottom: 12px;
 }
 .case-bento-tile {
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-md);
-  padding: 14px 16px;
-  box-shadow: var(--shadow-xs);
+  padding: 9px 12px;
+  box-shadow: none;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   transition: border-color 0.15s ease;
 }
 .case-bento-tile:hover {
@@ -1914,13 +1951,13 @@ onMounted(async () => {
   color: var(--c-text-secondary);
 }
 .tile-value {
-  font-size: 26px;
+  font-size: 20px;
   font-weight: 600;
   font-family: 'JetBrains Mono', var(--font-sans);
   font-variant-numeric: tabular-nums;
   color: var(--c-text);
   line-height: 1.15;
-  margin: 2px 0;
+  margin: 1px 0;
 }
 .tile-value.value-warn {
   color: var(--c-warning);
@@ -1942,20 +1979,33 @@ onMounted(async () => {
 
 .workspace {
   display: grid;
-  grid-template-columns: minmax(280px, 300px) minmax(0, 1fr);
-  gap: 18px;
+  grid-template-columns: minmax(248px, 268px) minmax(0, 1fr);
+  gap: 12px;
   align-items: stretch;
-  min-height: 580px;
+  min-height: 540px;
+}
+.workspace.tree-collapsed {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .side-panel {
   min-width: 0;
   border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);
-  padding: 16px;
+  padding: 12px;
   overflow-y: auto;
   background: var(--c-bg-elevated);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
+}
+
+.run-meta-trigger {
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+  padding: 2px 4px;
+  transition: background-color 0.15s ease;
+}
+.run-meta-trigger:hover {
+  background: var(--c-bg-subtle);
 }
 
 .side-panel :deep(.tree-header) {

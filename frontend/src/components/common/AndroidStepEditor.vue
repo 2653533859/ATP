@@ -10,9 +10,23 @@
       <a-button type="dashed" class="add-assert-element-btn" @click="appendAssertion('assert_element')">
         <CheckCircleOutlined /> {{ t('case.android_editor.add_assert_element') }}
       </a-button>
-      <span style="color: #999; font-size: 12px; margin-left: 8px">
+      <a-button v-if="props.projectId" size="small" type="primary" ghost data-test="open-ai-steps-btn" @click="emit('open-ai-steps')">
+        AI 生成步骤
+      </a-button>
+      <a-button v-if="steps.length" size="small" data-test="toggle-collapse-all" @click="toggleCollapseAll">
+        {{ allCollapsed ? '全部展开' : '全部折叠' }}
+      </a-button>
+      <span style="color: var(--c-text-tertiary, #999); font-size: 12px; margin-left: 8px">
         {{ t('case.lowcode_editor.drag_hint') }}
       </span>
+    </div>
+
+    <!-- 常用动作快捷条（参考 AutoDroid GeneralStepsPanel） -->
+    <div class="quick-actions-strip" data-test="quick-actions-strip">
+      <span class="quick-strip-label">快捷插入:</span>
+      <a-button v-for="qa in QUICK_ACTION_PRESETS" :key="qa.id" size="small" class="quick-strip-btn" @click="insertQuickAction(qa)">
+        + {{ qa.label }}
+      </a-button>
     </div>
 
     <a-card size="small" class="visual-recorder" :title="t('case.android_editor.visual_title')">
@@ -38,6 +52,9 @@
           </a-button>
           <a-button size="small" :loading="screenshotLoading" :disabled="!props.deviceId" @click="refreshScreenshot">
             {{ t('case.android_editor.refresh_screen') }}
+          </a-button>
+          <a-button v-if="props.deviceId" size="small" data-test="open-transport-metrics-btn" @click="transportMetricsOpen = true">
+            链路诊断
           </a-button>
         </a-space>
       </template>
@@ -129,7 +146,12 @@
       @end="emitUpdate"
     >
       <template #item="{ element: step, index }">
-        <a-card size="small" class="step-card" :class="{ 'is-assertion': isAssertionStep(step.action) }" :key="step._key">
+        <a-card
+          size="small"
+          class="step-card"
+          :class="{ 'is-assertion': isAssertionStep(step.action), 'is-disabled': Boolean(step.disabled), 'is-collapsed': isStepCollapsed(step._key) }"
+          :key="step._key"
+        >
           <template #title>
             <div class="step-header">
               <HolderOutlined class="drag-handle" />
@@ -137,24 +159,25 @@
               <a-tag v-if="isAssertionStep(step.action)" color="green" class="assertion-tag">
                 {{ t('case.android_editor.assertion_tag') }}
               </a-tag>
+              <a-tag v-if="step.disabled" color="default" class="disabled-tag">已禁用</a-tag>
               <a-input
                 v-model:value="step.name"
                 size="small"
                 :placeholder="t('case.lowcode_editor.step_name')"
-                style="width: 200px"
+                style="width: 170px"
                 @input="emitUpdate"
               />
               <a-select
                 v-model:value="step.action"
                 size="small"
-                style="width: 160px"
+                style="width: 148px"
                 :options="actionOptions"
                 @change="() => onActionChange(step)"
               />
               <a-select
                 :value="step.error_strategy || 'abort'"
                 size="small"
-                style="width: 98px"
+                style="width: 92px"
                 :title="t('case.android_editor.error_strategy_title')"
                 @change="(val: unknown) => { step.error_strategy = String(val || 'abort') as 'abort' | 'continue' | 'ignore'; emitUpdate() }"
               >
@@ -165,7 +188,7 @@
               <a-select
                 :value="step.retry_count ?? 0"
                 size="small"
-                style="width: 82px"
+                style="width: 78px"
                 :title="t('case.android_editor.retry_count_title')"
                 @change="(val: unknown) => { step.retry_count = Number(val ?? 0); emitUpdate() }"
               >
@@ -195,12 +218,57 @@
               >
                 {{ t('case.android_editor.run_step_btn') }}
               </a-button>
+              <a-button
+                v-if="props.deviceId && !resumeRunning"
+                type="link"
+                size="small"
+                class="run-from-step-btn"
+                data-test="run-from-step-btn"
+                @click="runFromStep(index)"
+              >
+                续跑
+              </a-button>
+              <a-button
+                v-else-if="props.deviceId && resumeRunning"
+                type="link"
+                danger
+                size="small"
+                @click="resumeRunAborted = true"
+              >
+                终止续跑
+              </a-button>
               <a-tag
                 v-if="stepTrialResults[step._key]"
                 :color="stepTrialResults[step._key].success ? 'success' : 'error'"
               >
                 {{ stepTrialResults[step._key].label }}
               </a-tag>
+              <a-button
+                type="text"
+                size="small"
+                data-test="duplicate-step-btn"
+                title="复制步骤"
+                @click="duplicateStep(index)"
+              >
+                <CopyOutlined />
+              </a-button>
+              <a-button
+                type="text"
+                size="small"
+                data-test="toggle-disable-step-btn"
+                :title="step.disabled ? '启用步骤' : '禁用步骤'"
+                @click="toggleStepDisabled(step)"
+              >
+                {{ step.disabled ? '启用' : '禁用' }}
+              </a-button>
+              <a-button
+                type="text"
+                size="small"
+                data-test="toggle-collapse-step-btn"
+                @click="toggleStepCollapse(step._key)"
+              >
+                {{ isStepCollapsed(step._key) ? '展开' : '收起' }}
+              </a-button>
               <a-button
                 type="text"
                 danger
@@ -212,8 +280,65 @@
             </div>
           </template>
 
+          <div v-if="!isStepCollapsed(step._key)" class="step-body-content">
+          <div v-if="['click', 'assert_element', 'wait_until'].includes(step.action)" class="composite-toggle-bar">
+            <a-button
+              size="small"
+              type="link"
+              data-test="toggle-composite-locator"
+              @click="toggleCompositeLocator(step)"
+            >
+              {{ isCompositeLocatorEnabled(step._key) ? '切换标准定位视图' : '组合条件视图 (+ 变量插入)' }}
+            </a-button>
+          </div>
+
+          <div v-if="['click', 'assert_element', 'wait_until'].includes(step.action) && isCompositeLocatorEnabled(step._key)" class="composite-rows-box">
+            <div v-for="cond in getCompositeConditions(step)" :key="cond.field" class="composite-cond-row">
+              <a-select
+                :value="cond.field"
+                size="small"
+                style="width: 130px"
+                @change="(nextField: unknown) => changeCompositeField(step, cond.field, String(nextField || 'text'))"
+              >
+                <a-select-option
+                  v-for="opt in COMPOSITE_FIELD_OPTIONS"
+                  :key="opt.value"
+                  :value="opt.value"
+                  :disabled="opt.value !== cond.field && getCompositeConditions(step).some((c) => c.field === opt.value)"
+                >
+                  {{ opt.label }}
+                </a-select-option>
+              </a-select>
+              <a-input
+                :value="cond.value"
+                size="small"
+                placeholder="输入属性匹配值（可插 {{VAR}}）"
+                style="flex: 1"
+                @input="(e: Event) => updateCompositeValue(step, cond.field, (e.target as HTMLInputElement).value)"
+              />
+              <a-button size="small" @click="appendCompositeVar(step, cond.field)">{ }</a-button>
+              <a-button
+                size="small"
+                type="text"
+                danger
+                :disabled="getCompositeConditions(step).length <= 1"
+                @click="removeCompositeField(step, cond.field)"
+              >
+                <DeleteOutlined />
+              </a-button>
+            </div>
+            <a-button
+              v-if="getCompositeConditions(step).length < COMPOSITE_FIELD_OPTIONS.length"
+              size="small"
+              type="dashed"
+              @click="addCompositeField(step)"
+            >
+              + 添加组合条件
+            </a-button>
+          </div>
+
           <!-- click -->
-          <template v-if="step.action === 'click'">
+          <template v-if="step.action === 'click' && !isCompositeLocatorEnabled(step._key)">
             <a-row :gutter="12">
               <a-col :span="8">
                 <a-form-item :label="t('case.android_editor.text')" :label-col="{ span: 8 }">
@@ -402,7 +527,7 @@
           </template>
 
           <!-- assert_element -->
-          <template v-else-if="step.action === 'assert_element'">
+          <template v-else-if="step.action === 'assert_element' && !isCompositeLocatorEnabled(step._key)">
             <a-row :gutter="12">
               <a-col :span="8">
                 <a-form-item :label="t('case.android_editor.resource_id')" :label-col="{ span: 8 }">
@@ -439,7 +564,7 @@
           </template>
 
           <!-- wait_until -->
-          <template v-else-if="step.action === 'wait_until'">
+          <template v-else-if="step.action === 'wait_until' && !isCompositeLocatorEnabled(step._key)">
             <a-row :gutter="12">
               <a-col :span="8">
                 <a-form-item :label="t('case.android_editor.resource_id')" :label-col="{ span: 8 }">
@@ -602,20 +727,28 @@
               <a-auto-complete v-model:value="step.params.package" :options="packageOptions" placeholder="com.example.app" @input="emitUpdate" @change="emitUpdate" />
             </a-form-item>
           </template>
+          </div>
 
         </a-card>
       </template>
     </draggable>
+    <DeviceTransportMetricsModal
+      v-if="props.deviceId"
+      v-model:open="transportMetricsOpen"
+      :device-id="props.deviceId"
+      :device-name="deviceForeground || ''"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { PlusOutlined, DeleteOutlined, HolderOutlined, CheckCircleOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined, DeleteOutlined, HolderOutlined, CheckCircleOutlined, CopyOutlined } from '@ant-design/icons-vue'
 import draggable from 'vuedraggable'
 import { useI18n } from 'vue-i18n'
 import { deviceApi, type AndroidUiHierarchyNode, type AndroidUiTarget, type AndroidUiTargetDiagnostic } from '@/api'
+import DeviceTransportMetricsModal from './DeviceTransportMetricsModal.vue'
 import { extractApiError } from '@/utils/apiError'
 import { loadDevicePackagesAsync } from '@/utils/devicePackages'
 import {
@@ -642,6 +775,7 @@ type ExternalStep = {
   action: string
   name: string
   params: StepParams
+  disabled?: boolean
   error_strategy?: 'abort' | 'continue' | 'ignore'
   retry_count?: number
   execute_on?: string[]
@@ -652,6 +786,7 @@ interface StepDef {
   action: string
   name: string
   params: StepParams
+  disabled?: boolean
   error_strategy?: 'abort' | 'continue' | 'ignore'
   retry_count?: number
   execute_on?: string[]
@@ -675,6 +810,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: ExternalStep[]]
   'visual-recorded': []
+  'open-ai-steps': []
 }>()
 const { t } = useI18n()
 const strictReplay = computed(() => props.strictReplay === true)
@@ -807,10 +943,11 @@ function toInternal(items: ExternalStep[]): StepDef[] {
 }
 
 function toExternal(items: StepDef[]): ExternalStep[] {
-  return items.map(({ action, name, params, error_strategy, retry_count, execute_on, platform_overrides }) => ({
+  return items.map(({ action, name, params, disabled, error_strategy, retry_count, execute_on, platform_overrides }) => ({
     action,
     name,
     params,
+    ...(disabled ? { disabled: true } : {}),
     ...(error_strategy && error_strategy !== 'abort' ? { error_strategy } : {}),
     ...(retry_count && retry_count > 0 ? { retry_count } : {}),
     ...(execute_on !== undefined ? { execute_on } : {}),
@@ -819,6 +956,148 @@ function toExternal(items: StepDef[]): ExternalStep[] {
 }
 
 const steps = ref<StepDef[]>([])
+const transportMetricsOpen = ref(false)
+const collapsedStepKeys = ref<Set<number>>(new Set())
+const compositeModeKeys = ref<Set<number>>(new Set())
+const resumeRunning = ref(false)
+const resumeRunAborted = ref(false)
+
+const QUICK_ACTION_PRESETS = [
+  { id: 'start_app', label: '启动应用', action: 'start_app', name: '启动应用', params: { package: '', activity: '' } },
+  { id: 'back', label: '返回', action: 'press_key', name: '系统返回', params: { key: 'BACK' } },
+  { id: 'home', label: '主页', action: 'press_key', name: '回到主页', params: { key: 'HOME' } },
+  { id: 'swipe_up', label: '上滑', action: 'swipe', name: '向上滑动', params: { direction: 'up' } },
+  { id: 'swipe_down', label: '下滑', action: 'swipe', name: '向下滑动', params: { direction: 'down' } },
+  { id: 'wait_2s', label: '等待 2s', action: 'wait', name: '等待 2 秒', params: { ms: 2000 } },
+  { id: 'screenshot', label: '截图', action: 'screenshot', name: '保存截图', params: {} },
+  { id: 'assert_text', label: '文本断言', action: 'assert_text', name: '文本断言', params: { text: '' } },
+] as const
+
+const COMPOSITE_FIELD_OPTIONS = [
+  { value: 'text', label: 'Text' },
+  { value: 'resourceId', label: 'Resource ID' },
+  { value: 'contentDesc', label: 'Content Desc' },
+  { value: 'className', label: 'Class Name' },
+] as const
+
+const allCollapsed = computed(
+  () => steps.value.length > 0 && steps.value.every((step) => collapsedStepKeys.value.has(step._key)),
+)
+
+function isStepCollapsed(key: number): boolean {
+  return collapsedStepKeys.value.has(key)
+}
+
+function toggleStepCollapse(key: number) {
+  const next = new Set(collapsedStepKeys.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  collapsedStepKeys.value = next
+}
+
+function toggleCollapseAll() {
+  if (allCollapsed.value) {
+    collapsedStepKeys.value = new Set()
+  } else {
+    collapsedStepKeys.value = new Set(steps.value.map((step) => step._key))
+  }
+}
+
+function toggleStepDisabled(step: StepDef) {
+  step.disabled = !step.disabled
+  emitUpdate()
+}
+
+function duplicateStep(index: number) {
+  const src = steps.value[index]
+  if (!src) return
+  const cloned: StepDef = {
+    action: src.action,
+    name: `${src.name} 副本`,
+    params: JSON.parse(JSON.stringify(src.params || {})) as StepParams,
+    ...(src.disabled ? { disabled: true } : {}),
+    ...(src.error_strategy ? { error_strategy: src.error_strategy } : {}),
+    ...(src.retry_count ? { retry_count: src.retry_count } : {}),
+    ...(src.execute_on ? { execute_on: [...src.execute_on] } : {}),
+    ...(src.platform_overrides ? { platform_overrides: JSON.parse(JSON.stringify(src.platform_overrides)) as Record<string, unknown> } : {}),
+    _key: keyCounter++,
+  }
+  const next = [...steps.value]
+  next.splice(index + 1, 0, cloned)
+  steps.value = next
+  emitUpdate()
+}
+
+function insertQuickAction(preset: (typeof QUICK_ACTION_PRESETS)[number]) {
+  steps.value = [
+    ...steps.value,
+    {
+      action: preset.action,
+      name: preset.name,
+      params: { ...preset.params },
+      _key: keyCounter++,
+    },
+  ]
+  emitUpdate()
+}
+
+function isCompositeLocatorEnabled(key: number): boolean {
+  return compositeModeKeys.value.has(key)
+}
+
+function toggleCompositeLocator(step: StepDef) {
+  const next = new Set(compositeModeKeys.value)
+  if (next.has(step._key)) next.delete(step._key)
+  else next.add(step._key)
+  compositeModeKeys.value = next
+}
+
+function getCompositeConditions(step: StepDef): Array<{ field: string; value: string }> {
+  const rows: Array<{ field: string; value: string }> = []
+  for (const opt of COMPOSITE_FIELD_OPTIONS) {
+    const val = step.params?.[opt.value]
+    if (typeof val === 'string' && val.length > 0) {
+      rows.push({ field: opt.value, value: val })
+    }
+  }
+  if (!rows.length) {
+    rows.push({ field: 'text', value: String(step.params?.text ?? '') })
+  }
+  return rows
+}
+
+function changeCompositeField(step: StepDef, oldField: string, newField: string) {
+  if (oldField === newField) return
+  const prevVal = String(step.params?.[oldField] ?? '')
+  delete step.params[oldField]
+  step.params[newField] = prevVal
+  emitUpdate()
+}
+
+function updateCompositeValue(step: StepDef, field: string, value: string) {
+  step.params[field] = value
+  emitUpdate()
+}
+
+function appendCompositeVar(step: StepDef, field: string) {
+  const cur = String(step.params?.[field] ?? '')
+  step.params[field] = `${cur}{{VAR}}`
+  emitUpdate()
+}
+
+function addCompositeField(step: StepDef) {
+  const existing = new Set(getCompositeConditions(step).map((c) => c.field))
+  const nextOpt = COMPOSITE_FIELD_OPTIONS.find((opt) => !existing.has(opt.value))
+  if (!nextOpt) return
+  step.params[nextOpt.value] = ' '
+  step.params[nextOpt.value] = ''
+  emitUpdate()
+}
+
+function removeCompositeField(step: StepDef, field: string) {
+  delete step.params[field]
+  emitUpdate()
+}
 const screenshotUrl = ref<string | null>(null)
 const screenshotLoading = ref(false)
 const recordingAction = ref(false)
@@ -1333,6 +1612,67 @@ async function runSingleStep(step: StepDef) {
   }
 }
 
+async function runFromStep(startIndex: number) {
+  if (!props.deviceId || typeof deviceApi.executeStep !== 'function' || resumeRunning.value) return
+  resumeRunning.value = true
+  resumeRunAborted.value = false
+  let executedCount = 0
+  try {
+    for (let idx = startIndex; idx < steps.value.length; idx++) {
+      if (resumeRunAborted.value) {
+        message.warning(`已终止续跑（已完成 ${executedCount} 步）`)
+        break
+      }
+      const step = steps.value[idx]
+      if (step.disabled) {
+        stepTrialResults.value = { ...stepTrialResults.value, [step._key]: { success: true, label: '已禁用跳过' } }
+        continue
+      }
+      executingStepKey.value = step._key
+      try {
+        const res = await deviceApi.executeStep(
+          props.deviceId,
+          {
+            action: step.action,
+            params: step.params,
+            project_id: props.projectId ?? undefined,
+          },
+          props.leaseToken,
+        )
+        executedCount += 1
+        if (res.success) {
+          stepTrialResults.value = {
+            ...stepTrialResults.value,
+            [step._key]: { success: true, label: t('case.android_editor.run_step_ok', { ms: res.duration_ms }) },
+          }
+        } else {
+          const failLabel = t('case.android_editor.run_step_fail', { reason: res.error || 'failed' })
+          stepTrialResults.value = { ...stepTrialResults.value, [step._key]: { success: false, label: failLabel } }
+          if ((step.error_strategy || 'abort') === 'abort') {
+            message.error(`第 #${idx + 1} 步执行失败，续跑中断: ${res.error || 'failed'}`)
+            break
+          }
+        }
+      } catch (err: unknown) {
+        const failLabel = t('case.android_editor.run_step_fail', { reason: extractApiError(err, 'request_failed') })
+        stepTrialResults.value = { ...stepTrialResults.value, [step._key]: { success: false, label: failLabel } }
+        if ((step.error_strategy || 'abort') === 'abort') {
+          message.error(`第 #${idx + 1} 步执行出错，续跑中断`)
+          break
+        }
+      }
+    }
+    if (!resumeRunAborted.value && executedCount > 0) {
+      message.success(`从第 #${startIndex + 1} 步续跑结束，共执行 ${executedCount} 步`)
+    }
+    await refreshScreenshot()
+  } finally {
+    executingStepKey.value = null
+    resumeRunning.value = false
+    resumeRunAborted.value = false
+  }
+}
+
 let previousInlineCropBox: CropSelectionBox | null = null
 
 function onScreenPointerDown(event: PointerEvent) {
@@ -1660,7 +2000,49 @@ defineExpose({
   margin-bottom: 8px;
 }
 .step-card.is-assertion {
-  border-left: 3px solid #52c41a;
+  border-left: 3px solid var(--c-success, #52c41a);
+}
+.step-card.is-disabled {
+  opacity: 0.62;
+  background: var(--c-bg-subtle);
+}
+.quick-actions-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-subtle);
+}
+.quick-strip-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-secondary);
+}
+.quick-strip-btn {
+  font-size: 12px;
+}
+.composite-toggle-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 4px;
+}
+.composite-rows-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px dashed var(--c-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-subtle);
+}
+.composite-cond-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 .assertion-tag {
   margin-inline-end: 0;

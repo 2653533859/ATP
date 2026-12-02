@@ -146,6 +146,8 @@ const globalStubs = {
   ASpin: passthrough('ASpin'),
   ASwitch: passthrough('ASwitch'),
   ATag: passthrough('ATag'),
+  CopyOutlined: true,
+  DeviceTransportMetricsModal: defineComponent({ name: 'DeviceTransportMetricsModal', setup: () => () => h('div') }),
 }
 
 function mountEditor(deviceId: number | null = 5) {
@@ -486,5 +488,54 @@ describe('AndroidStepEditor package suggestions', () => {
     } finally {
       URL.createObjectURL = originalCreateObjectUrl
     }
+  })
+
+  it('supports quick-action insert, duplicate, disable toggle, collapse, and runFromStep skipping disabled steps', async () => {
+    screenshot.mockResolvedValue(new Blob(['img'], { type: 'image/png' }))
+    executeStep.mockResolvedValue({ success: true, duration_ms: 120, data: {} })
+    const wrapper = mount(AndroidStepEditor, {
+      props: {
+        modelValue: [
+          { action: 'click', name: '步骤1', params: { text: '跳过我' } },
+          { action: 'click', name: '步骤2', disabled: true, params: { text: '禁用' } },
+          { action: 'assert_text', name: '步骤3', params: { text: '成功' } },
+        ],
+        deviceId: 5,
+        projectId: 1,
+      },
+      global: { stubs: globalStubs },
+    })
+    await flushPromises()
+
+    // 从第 2 步（disabled）触发续跑 -> 自动跳过第 2 步，只执行第 3 步
+    const runFromBtns = wrapper.findAll('[data-test="run-from-step-btn"]')
+    await runFromBtns[1].trigger('click')
+    await flushPromises()
+    expect(executeStep).toHaveBeenCalledTimes(1)
+    expect(executeStep).toHaveBeenCalledWith(5, expect.objectContaining({ action: 'assert_text' }), undefined)
+
+    // 复制第 1 步
+    await wrapper.findAll('[data-test="duplicate-step-btn"]')[0].trigger('click')
+    let emitted = wrapper.emitted('update:modelValue')!.slice(-1)[0][0] as Array<Record<string, unknown>>
+    expect(emitted).toHaveLength(4)
+    expect(emitted[1].name).toBe('步骤1 副本')
+
+    // 禁用第 1 步
+    await wrapper.findAll('[data-test="toggle-disable-step-btn"]')[0].trigger('click')
+    emitted = wrapper.emitted('update:modelValue')!.slice(-1)[0][0] as Array<Record<string, unknown>>
+    expect(emitted[0].disabled).toBe(true)
+
+    // 快捷插入动作
+    await wrapper.find('.quick-strip-btn').trigger('click')
+    emitted = wrapper.emitted('update:modelValue')!.slice(-1)[0][0] as Array<Record<string, unknown>>
+    expect(emitted[emitted.length - 1].action).toBe('start_app')
+
+    // 全部折叠/展开
+    await wrapper.find('[data-test="toggle-collapse-all"]').trigger('click')
+    expect(wrapper.find('.step-body-content').exists()).toBe(false)
+    await wrapper.find('[data-test="toggle-collapse-all"]').trigger('click')
+    expect(wrapper.find('.step-body-content').exists()).toBe(true)
+
+    wrapper.unmount()
   })
 })

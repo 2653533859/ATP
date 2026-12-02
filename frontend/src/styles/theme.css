@@ -261,3 +261,47 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* 紧凑表格与弹窗防溢出密度增强（遵循主题 token，兼容浅色与深色模式） */
+:where(.ant-table-small .ant-table-thead > tr > th) {
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+:where(.ant-table-small .ant-table-tbody > tr > td) {
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+:where(.ant-modal-body) {
+  max-height: calc(100dvh - 200px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.atp-meta-dl {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 6px 10px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.atp-meta-dl dt {
+  color: var(--c-text-tertiary);
+  font-weight: 500;
+}
+
+.atp-meta-dl dd {
+  margin: 0;
+  color: var(--c-text);
+  overflow-wrap: anywhere;
+}
+
+.atp-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}

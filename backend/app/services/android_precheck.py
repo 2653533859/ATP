@@ -439,6 +439,9 @@ async def precheck_android_execution(
     for idx, raw_step in enumerate(resolved_steps, start=1):
         if not isinstance(raw_step, dict):
             continue
+        raw_params = raw_step.get("params")
+        if bool(raw_step.get("disabled")) or (isinstance(raw_params, dict) and bool(raw_params.get("disabled"))):
+            continue
         should_run, plat_step = resolve_step_for_platform(raw_step, "android")
         if should_run:
             android_steps.append((idx, plat_step))

@@ -52,10 +52,12 @@
       <span v-if="selectedEnv?.auth_config?.enabled" class="env-auth-badge">· 已启用自动登录复用</span>
     </div>
 
-    <div class="request-section-heading">
-      <span>{{ t('api_workbench.console.request_options') }}</span>
-    </div>
-    <a-tabs v-model:activeKey="requestTab" class="request-tabs" size="small">
+    <div class="console-split-body">
+      <div class="console-request-pane">
+        <div class="request-section-heading">
+          <span>{{ t('api_workbench.console.request_options') }}</span>
+        </div>
+        <a-tabs v-model:activeKey="requestTab" class="request-tabs" size="small">
       <a-tab-pane key="params" :tab="t('api_workbench.console.params')"><KvEditor v-model:value="draft.params" preset-kind="params" /></a-tab-pane>
       <a-tab-pane key="headers" :tab="t('api_workbench.console.headers')"><KvEditor v-model:value="draft.headers" preset-kind="headers" /></a-tab-pane>
       <a-tab-pane key="body" :tab="t('api_workbench.console.body')">
@@ -134,76 +136,120 @@
         </div>
       </a-tab-pane>
       <a-tab-pane key="cookies" :tab="t('api_workbench.console.cookies')"><KvEditor v-model:value="draft.cookies" preset-kind="cookies" /></a-tab-pane>
-    </a-tabs>
+        </a-tabs>
+      </div>
 
-    <div class="response-divider">
-      <div style="font-weight: 600; font-size: 13px; color: var(--c-text)">
-        {{ t('api_workbench.console.response') }}
-      </div>
-      <div v-if="result" class="response-metrics">
-        <span class="status-pill" :class="result.status_code < 400 ? 'status-ok' : 'status-error'">{{ result.status_code }} {{ result.reason }}</span>
-        <span>{{ result.duration_ms }} ms</span>
-        <span>{{ formatSize(result.size_bytes) }}</span>
-        <span v-if="result.truncated">{{ t('api_workbench.console.truncated') }}</span>
-      </div>
-    </div>
-    <a-alert v-if="errorText" type="error" show-icon class="request-error" :message="errorText" />
-    <div v-if="lastRequest && (result || errorText)" class="response-context">
-      <div class="context-row">
-        <span class="context-label">{{ t('api_workbench.console.sent_request') }}</span>
-        <code class="context-url"><strong>{{ lastRequest.method }}</strong> {{ lastRequest.url }}</code>
-      </div>
-      <template v-if="result">
-        <div class="context-row">
-          <span class="context-label">{{ t('api_workbench.console.server_result') }}</span>
-          <span>{{ result.status_code }} {{ result.reason || '' }} · {{ result.size_bytes === 0 ? t('api_workbench.console.no_response_body') : formatSize(result.size_bytes) }}</span>
-        </div>
-        <div v-if="responseContentType" class="context-row">
-          <span class="context-label">Content-Type</span>
-          <span>{{ responseContentType }}</span>
-        </div>
-        <div v-if="responseRequestId" class="context-row">
-          <span class="context-label">Request ID</span>
-          <code>{{ responseRequestId }}</code>
-        </div>
-        <div v-if="responseLocation" class="context-row">
-          <span class="context-label">Location</span>
-          <code class="context-url">{{ responseLocation }}</code>
-        </div>
-        <div v-if="responseAllow" class="context-row">
-          <span class="context-label">Allow</span>
-          <span>{{ responseAllow }}</span>
-        </div>
-        <div v-if="responseDiagnosis" class="diagnosis" :class="result.status_code >= 400 ? 'diagnosis-error' : 'diagnosis-notice'">
-          <strong>{{ responseDiagnosis.title }}</strong>
-          <span>{{ responseDiagnosis.description }}</span>
-        </div>
-        <div v-if="modelListPathSuggestion" class="path-suggestion">
-          <div>
-            <strong>{{ t('api_workbench.console.model_path.title') }}</strong>
-            <span>{{ t('api_workbench.console.model_path.description') }}</span>
-            <code>{{ modelListPathSuggestion }}</code>
-            <small>{{ t('api_workbench.console.model_path.auth_hint') }}</small>
+      <div class="console-response-pane">
+        <div class="response-divider">
+          <div style="font-weight: 600; font-size: 13px; color: var(--c-text)">
+            {{ t('api_workbench.console.response') }}
           </div>
-          <a-button size="small" type="primary" @click="applyModelListPathSuggestion">
-            {{ t('api_workbench.console.model_path.apply') }}
-          </a-button>
+          <div v-if="result" class="response-metrics">
+            <span class="status-pill" :class="result.status_code < 400 ? 'status-ok' : 'status-error'">{{ result.status_code }} {{ result.reason }}</span>
+            <span>{{ result.duration_ms }} ms</span>
+            <span>{{ formatSize(result.size_bytes) }}</span>
+            <span v-if="result.truncated">{{ t('api_workbench.console.truncated') }}</span>
+            <a-button
+              v-if="projectId"
+              size="small"
+              type="primary"
+              ghost
+              :loading="aiSuggestBusy"
+              @click="requestConsoleAiSuggestions"
+            >
+              AI 校验建议
+            </a-button>
+          </div>
         </div>
-      </template>
-    </div>
-    <div v-if="result" class="response-content">
-      <a-tabs v-model:activeKey="responseTab" size="small">
-        <a-tab-pane key="body" :tab="t('api_workbench.console.response_body')">
-          <ResponseBodyViewer :body="result.body" :content-type="responseContentType" :size-bytes="result.size_bytes" />
-        </a-tab-pane>
-        <a-tab-pane key="headers" :tab="t('api_workbench.console.response_headers')">
-          <pre class="response-code">{{ formattedHeaders }}</pre>
-        </a-tab-pane>
-      </a-tabs>
-    </div>
-    <div v-else-if="!errorText" class="response-empty">
-      <span class="response-empty-icon">↳</span>
-      <strong>{{ t('api_workbench.console.empty_response_title') }}</strong>
+        <a-alert v-if="errorText" type="error" show-icon class="request-error" :message="errorText" />
+        <div v-if="lastRequest && (result || errorText)" class="response-context">
+          <div class="context-row">
+            <span class="context-label">{{ t('api_workbench.console.sent_request') }}</span>
+            <code class="context-url"><strong>{{ lastRequest.method }}</strong> {{ lastRequest.url }}</code>
+          </div>
+          <template v-if="result">
+            <div class="context-row">
+              <span class="context-label">{{ t('api_workbench.console.server_result') }}</span>
+              <span>{{ result.status_code }} {{ result.reason || '' }} · {{ result.size_bytes === 0 ? t('api_workbench.console.no_response_body') : formatSize(result.size_bytes) }}</span>
+            </div>
+            <div v-if="responseContentType" class="context-row">
+              <span class="context-label">Content-Type</span>
+              <span>{{ responseContentType }}</span>
+            </div>
+            <div v-if="responseRequestId" class="context-row">
+              <span class="context-label">Request ID</span>
+              <code>{{ responseRequestId }}</code>
+            </div>
+            <div v-if="responseLocation" class="context-row">
+              <span class="context-label">Location</span>
+              <code class="context-url">{{ responseLocation }}</code>
+            </div>
+            <div v-if="responseAllow" class="context-row">
+              <span class="context-label">Allow</span>
+              <span>{{ responseAllow }}</span>
+            </div>
+            <div v-if="responseDiagnosis" class="diagnosis" :class="result.status_code >= 400 ? 'diagnosis-error' : 'diagnosis-notice'">
+              <strong>{{ responseDiagnosis.title }}</strong>
+              <span>{{ responseDiagnosis.description }}</span>
+            </div>
+            <div v-if="modelListPathSuggestion" class="path-suggestion">
+              <div>
+                <strong>{{ t('api_workbench.console.model_path.title') }}</strong>
+                <span>{{ t('api_workbench.console.model_path.description') }}</span>
+                <code>{{ modelListPathSuggestion }}</code>
+                <small>{{ t('api_workbench.console.model_path.auth_hint') }}</small>
+              </div>
+              <a-button size="small" type="primary" @click="applyModelListPathSuggestion">
+                {{ t('api_workbench.console.model_path.apply') }}
+              </a-button>
+            </div>
+          </template>
+        </div>
+        <div v-if="result" class="response-content">
+          <a-tabs v-model:activeKey="responseTab" size="small">
+            <a-tab-pane key="body" :tab="t('api_workbench.console.response_body')">
+              <ResponseBodyViewer :body="result.body" :content-type="responseContentType" :size-bytes="result.size_bytes" />
+            </a-tab-pane>
+            <a-tab-pane key="headers" :tab="t('api_workbench.console.response_headers')">
+              <pre class="response-code">{{ formattedHeaders }}</pre>
+            </a-tab-pane>
+            <a-tab-pane key="fields" :tab="`字段 & AI 校验 (${flattenedFields.length})`">
+              <div v-if="aiSuggestResult" class="console-ai-box">
+                <div class="console-ai-head">
+                  <span>
+                    已生成 <strong>{{ aiSuggestResult.assertions.length }}</strong> 条验证通过的断言
+                    <span class="console-ai-source">({{ aiSuggestResult.source === 'llm' ? 'AI' : '规则' }})</span>
+                    <span v-if="aiSuggestResult.filtered_count" class="console-ai-filtered">
+                      · 已过滤 {{ aiSuggestResult.filtered_count }} 条无效/动态值
+                    </span>
+                  </span>
+                  <a-button size="small" type="link" @click="copySuggestedAssertionsJson">复制断言 JSON</a-button>
+                </div>
+                <ul class="console-ai-list">
+                  <li v-for="(item, idx) in aiSuggestResult.assertions" :key="idx">
+                    <code>{{ item.expression || item.target }}</code> {{ item.operator }} <code>{{ item.expected || '非空' }}</code>
+                    <small v-if="item.description"> · {{ item.description }}</small>
+                  </li>
+                </ul>
+              </div>
+              <div v-if="flattenedFields.length" class="console-field-list">
+                <div v-for="field in flattenedFields" :key="field.path" class="console-field-row">
+                  <div class="console-field-info">
+                    <code>{{ field.path }}</code>
+                    <span :title="field.displayValue">{{ field.displayValue }}</span>
+                  </div>
+                  <a-button size="small" type="link" @click="copyJsonPath(field.path)">复制路径</a-button>
+                </div>
+              </div>
+              <div v-else class="option-empty">当前响应体不是结构化 JSON，暂无可提取字段。</div>
+            </a-tab-pane>
+          </a-tabs>
+        </div>
+        <div v-else-if="!errorText" class="response-empty">
+          <span class="response-empty-icon">↳</span>
+          <strong>{{ t('api_workbench.console.empty_response_title') }}</strong>
+        </div>
+      </div>
     </div>
 
     <a-modal
@@ -232,6 +278,7 @@ import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import {
   caseApi,
+  type AIAssertionSuggestResult,
   type ApiContractAssetItem,
   type ApiRequestPreviewPayload,
   type ApiRequestPreviewResult,
@@ -295,6 +342,8 @@ const resolvedBaseUrlHint = computed(() => selectedEnv.value?.base_url || '')
 const errorText = ref('')
 const result = ref<ApiRequestPreviewResult | null>(null)
 const lastRequest = ref<{ method: string; url: string } | null>(null)
+const aiSuggestBusy = ref(false)
+const aiSuggestResult = ref<AIAssertionSuggestResult | null>(null)
 const bodyText = ref('')
 const formBody = ref<Record<string, string>>({})
 const draft = reactive<ApiRequestPreviewPayload>({
@@ -466,6 +515,7 @@ function clearResult() {
   result.value = null
   errorText.value = ''
   lastRequest.value = null
+  aiSuggestResult.value = null
 }
 
 function resetDraft() {
@@ -636,6 +686,96 @@ function handleCompressBody() {
 const formattedHeaders = computed(() =>
   Object.entries(result.value?.headers || {}).map(([key, value]) => `${key}: ${value}`).join('\n'),
 )
+
+const parsedResponseJson = computed<unknown>(() => {
+  const raw = result.value?.body
+  if (raw == null) return null
+  if (typeof raw === 'object') return raw
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      try {
+        return JSON.parse(trimmed)
+      } catch {
+        return null
+      }
+    }
+  }
+  return null
+})
+
+const flattenedFields = computed(() => {
+  const root = parsedResponseJson.value
+  if (root === null || typeof root !== 'object') return []
+  const items: Array<{ path: string; displayValue: string }> = []
+  const walk = (node: unknown, prefix: string, depth: number) => {
+    if (items.length >= 120 || depth > 6 || node == null) return
+    if (Array.isArray(node)) {
+      node.slice(0, 3).forEach((child, idx) => walk(child, `${prefix}[${idx}]`, depth + 1))
+      return
+    }
+    if (typeof node === 'object') {
+      for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+        const nextPath = `${prefix}.${key}`
+        if (val !== null && typeof val === 'object') {
+          items.push({
+            path: nextPath,
+            displayValue: Array.isArray(val) ? `[数组 ${val.length} 项]` : '{对象}',
+          })
+          walk(val, nextPath, depth + 1)
+        } else {
+          const text = String(val ?? 'null')
+          items.push({
+            path: nextPath,
+            displayValue: text.length > 72 ? `${text.slice(0, 72)}…` : text,
+          })
+        }
+      }
+    }
+  }
+  walk(root, '$', 0)
+  return items
+})
+
+async function copyJsonPath(path: string) {
+  try {
+    await navigator.clipboard.writeText(path)
+    message.success(`已复制路径: ${path}`)
+  } catch {
+    message.warning(`请手动复制: ${path}`)
+  }
+}
+
+async function copySuggestedAssertionsJson() {
+  if (!aiSuggestResult.value) return
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(aiSuggestResult.value.assertions, null, 2))
+    message.success('已复制推荐断言 JSON')
+  } catch {
+    message.warning('复制失败，请手动选中复制')
+  }
+}
+
+async function requestConsoleAiSuggestions() {
+  if (!props.projectId || !result.value || aiSuggestBusy.value) return
+  aiSuggestBusy.value = true
+  try {
+    const suggestBody = parsedResponseJson.value ?? result.value.body
+    aiSuggestResult.value = await caseApi.suggestAssertions({
+      project_id: props.projectId,
+      method: draft.method,
+      url: lastRequest.value?.url || draft.url,
+      status_code: result.value.status_code,
+      response_body: suggestBody,
+      response_headers: result.value.headers,
+    })
+    responseTab.value = 'fields'
+  } catch (err) {
+    message.error(extractApiError(err, '生成 AI 校验建议失败'))
+  } finally {
+    aiSuggestBusy.value = false
+  }
+}
 </script>
 
 <style scoped>
@@ -688,6 +828,101 @@ const formattedHeaders = computed(() =>
 .response-empty { min-height: 220px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; margin: 0 20px 20px; border: 1px dashed var(--c-border); border-radius: var(--radius-md); color: var(--c-text-tertiary); font-size: 12px; }
 .response-empty strong { color: var(--c-text); font-size: 13px; }
 .response-empty-icon { color: var(--c-primary); font: 36px/1 Georgia, serif; }
+.console-split-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.console-request-pane,
+.console-response-pane {
+  min-width: 0;
+}
+@media (min-width: 1360px) {
+  .request-console {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .console-split-body {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .console-request-pane,
+  .console-response-pane {
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .console-response-pane {
+    border-left: 1px solid var(--c-border);
+  }
+  .response-divider {
+    border-top: 0;
+  }
+}
+.console-ai-box {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-primary-soft);
+}
+.console-ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.console-ai-source,
+.console-ai-filtered {
+  color: var(--c-text-secondary);
+  font-size: 11.5px;
+}
+.console-ai-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.console-field-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.console-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--c-border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--c-bg-subtle);
+}
+.console-field-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.console-field-info code {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-primary);
+}
+.console-field-info span {
+  font-size: 11.5px;
+  color: var(--c-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 @media (max-width: 800px) { .console-heading, .response-divider { align-items: flex-start; flex-direction: column; } }
 @media (max-width: 560px) { .console-heading, .request-line, .request-section-heading, .request-tabs, .response-divider, .response-content { padding-left: 14px; padding-right: 14px; } .response-context { margin-left: 14px; margin-right: 14px; } .context-row { grid-template-columns: 1fr; gap: 2px; } .path-suggestion { align-items: stretch; flex-direction: column; } .request-line { flex-wrap: wrap; gap: 8px; } .method-select { width: 100px; } .url-input { flex: 1; border-radius: 0 7px 7px 0; } .send-button { width: 100%; border-radius: 7px; } .auth-grid { grid-template-columns: 1fr; } }
 .template-quick-btn {

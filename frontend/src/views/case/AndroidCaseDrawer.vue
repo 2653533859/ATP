@@ -255,6 +255,7 @@
           :apk-options="apks"
           :strict-replay="cfg.strict_replay"
           @visual-recorded="handleVisualRecorded"
+          @open-ai-steps="aiStepsModalOpen = true"
         />
       </template>
 
@@ -333,6 +334,18 @@
             :rows="4"
             :placeholder="t('case.drawer.android.ai_steps_placeholder')"
           />
+          <div class="ai-example-chips">
+            <span class="ai-example-label">示例场景:</span>
+            <a-tag
+              v-for="example in AI_STEP_EXAMPLES"
+              :key="example"
+              color="blue"
+              class="ai-example-tag"
+              @click="aiStepsPrompt = example"
+            >
+              {{ example }}
+            </a-tag>
+          </div>
         </a-form-item>
         <a-radio-group v-model:value="aiStepsMode" size="small">
           <a-radio-button value="append">{{ t('case.drawer.android.ai_steps_mode_append') }}</a-radio-button>
@@ -497,11 +510,18 @@ interface AndroidStepDef {
   action: string
   name: string
   params: Record<string, unknown>
+  disabled?: boolean
   error_strategy?: 'abort' | 'continue' | 'ignore'
   retry_count?: number
   execute_on?: string[]
   platform_overrides?: Record<string, unknown>
 }
+
+const AI_STEP_EXAMPLES = [
+  '打开应用，点击登录按钮，输入用户名 admin 和密码 123456，断言页面包含首页',
+  '上滑列表查找商品，点击进入详情页，断言页面包含加入购物车',
+  '等待 2 秒后按系统返回键，断言页面包含个人中心',
+] as const
 
 const route = useRoute()
 const { t } = useI18n()
@@ -1584,5 +1604,23 @@ onBeforeUnmount(() => {
   margin-top: 8px;
   display: flex;
   justify-content: flex-end;
+}
+
+.ai-example-chips {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ai-example-label {
+  font-size: 12px;
+  color: var(--c-text-secondary);
+}
+
+.ai-example-tag {
+  cursor: pointer;
+  margin-inline-end: 0;
 }
 </style>

@@ -190,6 +190,26 @@ def _strict_replay_package(cfg: dict[str, Any], steps: list[dict[str, Any]], apk
     return None
 
 
+def _is_step_disabled(step: Any) -> bool:
+    """判断步骤是否被禁用；支持顶层 disabled 与 params.disabled。"""
+    if not isinstance(step, dict):
+        return False
+    if bool(step.get("disabled")):
+        return True
+    params = step.get("params")
+    return isinstance(params, dict) and bool(params.get("disabled"))
+
+
+def _parse_start_step_index(cfg: dict[str, Any], extra_vars: dict[str, Any] | None) -> int:
+    raw = (extra_vars or {}).get("start_step_index")
+    if raw is None:
+        raw = cfg.get("start_step_index")
+    try:
+        return max(0, int(raw or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _replace_vars(text: str, context: dict[str, str]) -> str:
     if not text:
         return text
@@ -1219,6 +1239,7 @@ async def _run_android_lowcode_steps(
     non_skipped_step_count = 0
     abort_skip_reason: str | None = None
     next_unexecuted_idx = len(steps)
+    start_step_index = _parse_start_step_index(cfg, extra_vars)
     step_collector = StepResultBatchCollector(db)
     gif_frames: list[tuple[bytes, str | None]] = []
     try:
@@ -1245,6 +1266,24 @@ async def _run_android_lowcode_steps(
             should_run_android, resolved_step_def = resolve_step_for_platform(step_def, "android")
             action = resolved_step_def.get("action", "")
             step_name = resolved_step_def.get("name", f"{action}_{idx}")
+            if idx < start_step_index:
+                skip_step = build_synthetic_skipped_step(
+                    run_id=run.id,
+                    step_index=idx,
+                    step_name=step_name,
+                    reason=f"从第 {start_step_index + 1} 步续跑，跳过前置步骤",
+                )
+                await step_collector.add(skip_step)
+                continue
+            if _is_step_disabled(step_def) or _is_step_disabled(resolved_step_def):
+                skip_step = build_synthetic_skipped_step(
+                    run_id=run.id,
+                    step_index=idx,
+                    step_name=step_name,
+                    reason="步骤已禁用",
+                )
+                await step_collector.add(skip_step)
+                continue
             if not should_run_android:
                 skip_step = build_synthetic_skipped_step(
                     run_id=run.id,

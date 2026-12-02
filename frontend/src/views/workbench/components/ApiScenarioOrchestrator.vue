@@ -83,6 +83,26 @@
       />
     </div>
 
+    <!-- 预检发现的问题横幅（点击直接定位到步骤与面板） -->
+    <div v-if="precheckIssues.length" class="precheck-issues-banner" data-test="precheck-issues-banner">
+      <div class="precheck-issues-head">
+        <strong>运行前预检发现 {{ precheckIssues.length }} 项问题</strong>
+        <a-button type="link" size="small" @click="precheckIssues = []">收起</a-button>
+      </div>
+      <div class="precheck-issues-list">
+        <button
+          v-for="(issue, idx) in precheckIssues"
+          :key="idx"
+          type="button"
+          class="precheck-issue-link"
+          @click="locatePrecheckIssue(issue)"
+        >
+          <span>{{ issue.step_name }} · {{ issue.section }}：{{ issue.message }}</span>
+          <span class="issue-locate-arrow">→ 定位</span>
+        </button>
+      </div>
+    </div>
+
     <!-- 三栏核心工作区：左(步骤流) + 中(请求与校验配置) + 右(响应与字段点选) -->
     <div class="scenario-workspace">
       <!-- 第一栏：步骤流 (Steps Flow) -->
@@ -143,6 +163,17 @@
                   · {{ stepDebugResults[step.uid]?.passed ? '校验通过' : '校验未通过' }}
                 </a-tag>
               </div>
+              <div v-if="isStepSyncStale(step.uid)" class="step-card-sync">
+                <a-tag
+                  color="orange"
+                  size="small"
+                  class="sync-stale-tag"
+                  data-test="step-sync-stale-tag"
+                  @click.stop="openStepSyncModal(step)"
+                >
+                  {{ stepSyncDiffs[step.uid]?.sync_status === 'conflict' ? '接口有冲突更新' : '接口有更新' }}
+                </a-tag>
+              </div>
             </article>
           </template>
         </draggable>
@@ -174,6 +205,15 @@
             <span class="step-origin-tag">
               {{ currentStep.sourceCaseId ? '来自接口库' : '场景内步骤' }}
             </span>
+            <a-button
+              v-if="currentStep.sourceCaseId"
+              size="small"
+              type="link"
+              data-test="open-step-sync-btn"
+              @click="openStepSyncModal(currentStep)"
+            >
+              {{ isStepSyncStale(currentStep.uid) ? '同步接口变更' : '对比源接口' }}
+            </a-button>
           </div>
 
           <!-- 请求方法 + 请求地址 + 取值 + 调试本步 -->
@@ -198,33 +238,13 @@
                   class="url-input"
                   @change="markDirty"
                 />
-                <a-dropdown :trigger="['click']" overlay-class-name="atp-compact-dropdown">
-                  <a-button class="var-picker-btn">
-                    取值 <DownOutlined />
-                  </a-button>
-                  <template #overlay>
-                    <a-menu @click="({ key }) => insertVariableIntoUrl(String(key))">
-                      <a-menu-item-group v-if="availableUpstreamVars.length" title="前序步骤提取变量">
-                        <a-menu-item v-for="v in availableUpstreamVars" :key="v.name">
-                          <code>{{ formatVarToken(v.name) }}</code>
-                          <span class="var-menu-sub">（来自：{{ v.stepName }}）</span>
-                        </a-menu-item>
-                      </a-menu-item-group>
-                      <a-menu-item-group v-if="currentEnvVariables.length" title="当前环境变量">
-                        <a-menu-item v-for="ev in currentEnvVariables" :key="ev.key">
-                          <code>{{ formatVarToken(ev.key) }}</code>
-                          <span class="var-menu-sub">={{ ev.value }}</span>
-                        </a-menu-item>
-                      </a-menu-item-group>
-                      <a-menu-item-group title="内置动态变量">
-                        <a-menu-item v-for="dv in DYNAMIC_VARIABLE_PRESETS" :key="dv.token">
-                          <code>{{ dv.token }}</code>
-                          <span class="var-menu-sub">（{{ dv.label }}）</span>
-                        </a-menu-item>
-                      </a-menu-item-group>
-                    </a-menu>
-                  </template>
-                </a-dropdown>
+                <a-button
+                  class="var-picker-btn"
+                  data-test="url-ref-picker-btn"
+                  @click="openReferencePicker({ kind: 'url' }, true)"
+                >
+                  取值
+                </a-button>
 
                 <a-dropdown-button
                   type="primary"
@@ -268,6 +288,7 @@
                     <div v-for="(row, idx) in queryParamRows" :key="idx" class="kv-row">
                       <a-input v-model:value="row.key" placeholder="参数名" size="small" @change="syncQueryParamsToStep" />
                       <a-input v-model:value="row.value" placeholder="参数值（支持 {{变量}}）" size="small" @change="syncQueryParamsToStep" />
+                      <a-button size="small" @click="openReferencePicker({ kind: 'query', index: idx }, true)">取值</a-button>
                       <a-button type="text" danger size="small" @click="removeQueryParamRow(idx)">
                         <MinusCircleOutlined />
                       </a-button>
@@ -350,23 +371,7 @@
                         <div v-for="(fRow, fIdx) in jsonFieldRows" :key="fIdx" class="json-field-row">
                           <a-input v-model:value="fRow.key" placeholder="字段名" size="small" @change="syncJsonFieldsToStep" />
                           <a-input v-model:value="fRow.value" placeholder="字段值或 {{变量}}" size="small" @change="syncJsonFieldsToStep" />
-                          <a-dropdown :trigger="['click']" overlay-class-name="atp-compact-dropdown">
-                            <a-button size="small">取值 <DownOutlined /></a-button>
-                            <template #overlay>
-                              <a-menu @click="({ key }) => setJsonFieldVar(fIdx, String(key))">
-                                <a-menu-item v-for="v in availableUpstreamVars" :key="v.name">
-                                  {{ formatVarToken(v.name) }}（{{ v.stepName }}）
-                                </a-menu-item>
-                                <a-menu-item v-for="ev in currentEnvVariables" :key="ev.key">
-                                  {{ formatVarToken(ev.key) }}
-                                </a-menu-item>
-                                <a-menu-divider />
-                                <a-menu-item v-for="dv in DYNAMIC_VARIABLE_PRESETS" :key="dv.token">
-                                  {{ dv.token }}（{{ dv.label }}）
-                                </a-menu-item>
-                              </a-menu>
-                            </template>
-                          </a-dropdown>
+                          <a-button size="small" @click="openReferencePicker({ kind: 'json_field', index: fIdx }, false)">取值</a-button>
                           <a-button type="text" danger size="small" @click="removeJsonFieldRow(fIdx)">
                             <MinusCircleOutlined />
                           </a-button>
@@ -428,6 +433,7 @@
                     <div v-for="(row, idx) in headerRows" :key="idx" class="kv-row">
                       <a-input v-model:value="row.key" placeholder="Header 名称 (如 Authorization)" size="small" @change="syncHeadersToStep" />
                       <a-input v-model:value="row.value" placeholder="Header 值（支持 {{token}}）" size="small" @change="syncHeadersToStep" />
+                      <a-button size="small" @click="openReferencePicker({ kind: 'header', index: idx }, true)">取值</a-button>
                       <a-button type="text" danger size="small" @click="removeHeaderRow(idx)">
                         <MinusCircleOutlined />
                       </a-button>
@@ -444,6 +450,7 @@
                         placeholder="输入 Token 或 {{token}} 引用变量"
                         size="small"
                       />
+                      <a-button size="small" @click="openReferencePicker({ kind: 'auth_bearer' }, true)">取值</a-button>
                       <a-button size="small" type="primary" @click="applyBearerTokenToHeader">
                         应用到 Authorization 头
                       </a-button>
@@ -519,6 +526,13 @@
                     style="flex: 1"
                     @change="markDirty"
                   />
+                  <a-button
+                    v-if="assertItem.operator !== 'not_empty'"
+                    size="small"
+                    @click="openReferencePicker({ kind: 'assertion_expected', index: aIdx }, true)"
+                  >
+                    取值
+                  </a-button>
                   <a-button type="text" danger size="small" @click="removeAssertionRow(aIdx)">
                     <MinusCircleOutlined />
                   </a-button>
@@ -628,25 +642,21 @@
               <a-button size="small" :loading="recheckingAssertions" @click="recheckCurrentStepAssertions">
                 离线重验
               </a-button>
-              <a-button size="small" :disabled="!canModify" :loading="suggestionLoading" @click="requestSuggestions">
-                生成校验与取值建议
+              <a-button size="small" type="primary" ghost :disabled="!canModify" :loading="suggestionLoading" data-test="open-single-ai-suggest" @click="openSingleAiSuggestModal">
+                AI 校验建议
+              </a-button>
+              <a-button
+                v-if="hasUndoableSingleAiForCurrentStep"
+                size="small"
+                type="link"
+                danger
+                data-test="undo-single-ai-btn"
+                @click="undoLastSingleAiSuggestions"
+              >
+                撤销 AI 建议
               </a-button>
             </a-space>
           </div>
-
-          <div v-if="pendingSuggestions && suggestionsCurrent" class="suggestion-preview">
-            <span>当前响应建议：{{ pendingSuggestions.result.assertions.length }} 条校验，{{ pendingSuggestions.result.extractions.length }} 项取值（{{ pendingSuggestions.result.source === 'llm' ? 'AI' : '规则' }}）</span>
-            <ul>
-              <li v-for="(item, index) in pendingSuggestions.result.assertions" :key="`assert:${index}`">
-                校验 {{ item.expression || item.target }} {{ item.operator }} {{ item.expected }}
-              </li>
-              <li v-for="(item, index) in pendingSuggestions.result.extractions" :key="`extract:${index}`">
-                取值 {{ item.variable }} ← {{ item.expression }}
-              </li>
-            </ul>
-            <a-button size="small" type="primary" :disabled="!canModify" @click="applySuggestions">应用并重新校验</a-button>
-          </div>
-          <a-alert v-else-if="pendingSuggestions" type="warning" show-icon message="请求、环境或响应已变化，请重新生成建议" />
 
           <a-tabs v-model:activeKey="responseTab" size="small" class="response-tabs">
             <a-tab-pane key="fields" tab="点选字段 (快速校验/取值)">
@@ -666,6 +676,16 @@
                     </a-button>
                     <a-button type="link" size="small" @click="quickAddExtractionFromField(field)">
                       + 取值
+                    </a-button>
+                    <a-button
+                      v-if="field.valueType === 'string' || field.valueType === 'number'"
+                      :type="isAuthCandidatePath(field.path) ? 'primary' : 'link'"
+                      :ghost="isAuthCandidatePath(field.path)"
+                      size="small"
+                      data-test="use-for-auth-btn"
+                      @click="openApplyAuthModal(field)"
+                    >
+                      用于鉴权
                     </a-button>
                   </div>
                 </div>
@@ -909,6 +929,289 @@
         </div>
       </template>
     </a-drawer>
+
+    <!-- 零表达式结构化引用选择器 -->
+    <ApiReferencePickerModal
+      v-model:open="refPickerOpen"
+      :upstream-sources="upstreamReferenceSources"
+      :env-variables="currentEnvVariables"
+      :dynamic-presets="DYNAMIC_VARIABLE_PRESETS"
+      :text-only="refPickerTextOnly"
+      @select="handleReferencePicked"
+      @manage-env="envModalOpen = true"
+    />
+
+    <!-- 一键将响应 Token 用于后续步骤鉴权弹窗 -->
+    <a-modal
+      v-model:open="applyAuthModalOpen"
+      title="应用到后续步骤的鉴权"
+      width="620px"
+      @ok="confirmApplyAuthToDownstream"
+    >
+      <div v-if="applyAuthField" class="apply-auth-body">
+        <div class="apply-auth-source">
+          <strong>源字段：</strong>
+          <span>{{ currentStep?.name }} → <code>{{ applyAuthField.path }}</code></span>
+        </div>
+        <div class="apply-auth-mode">
+          <a-radio-group v-model:value="applyAuthMode" size="small">
+            <a-radio-button value="bearer">Bearer Token</a-radio-button>
+            <a-radio-button value="header">自定义请求头</a-radio-button>
+          </a-radio-group>
+          <a-input
+            v-if="applyAuthMode === 'header'"
+            v-model:value="applyAuthHeaderName"
+            size="small"
+            placeholder="例如 X-Auth-Token / AT"
+            style="width: 220px"
+          />
+        </div>
+        <div class="apply-auth-targets">
+          <div class="apply-auth-label">选择要自动注入鉴权的后续步骤：</div>
+          <div v-if="!downstreamAuthCandidates.length" class="kv-empty">后续暂无其他接口步骤</div>
+          <div v-for="cand in downstreamAuthCandidates" :key="cand.uid" class="auth-target-row">
+            <a-checkbox
+              :checked="applyAuthTargetUids.includes(cand.uid)"
+              @change="(e: any) => toggleAuthTargetUid(cand.uid, Boolean(e?.target?.checked))"
+            >
+              {{ cand.index + 1 }}. {{ cand.name }}
+            </a-checkbox>
+            <a-select
+              v-if="applyAuthTargetUids.includes(cand.uid) && hasStepAuthConflict(cand.step)"
+              v-model:value="applyAuthConflicts[cand.uid]"
+              size="small"
+              placeholder="检测到已有鉴权，请选择处理方式"
+              style="width: 210px"
+            >
+              <a-select-option value="keep">保留已有配置</a-select-option>
+              <a-select-option value="replace">替换为当前引用</a-select-option>
+            </a-select>
+          </div>
+        </div>
+      </div>
+    </a-modal>
+
+    <!-- 步骤源接口变更对比与同步弹窗 -->
+    <a-modal
+      v-model:open="stepSyncModalOpen"
+      title="同步源接口变更"
+      width="740px"
+      :confirm-loading="stepSyncApplying"
+      @ok="confirmStepSync"
+    >
+      <template v-if="stepSyncPreview">
+        <p class="json-helper-note" style="margin-top: 0">
+          状态：<strong>{{ stepSyncPreview.sync_status === 'up_to_date' ? '已与源接口保持一致' : stepSyncPreview.sync_status === 'conflict' ? '存在局部修改冲突，请逐项确认' : '有可自动同步的更新' }}</strong>
+        </p>
+        <div v-if="!stepSyncPreview.auto_updates.length && !stepSyncPreview.conflicts.length" class="kv-empty">
+          当前步骤请求配置与源接口完全一致，无需同步。
+        </div>
+        <div v-for="upd in stepSyncPreview.auto_updates" :key="`upd-${upd.field}`" class="sync-diff-block">
+          <div class="sync-diff-title">{{ upd.field }}（可自动更新）</div>
+          <div class="sync-diff-cols">
+            <div><span class="diff-col-label">当前基线</span><pre>{{ formatDiffVal(upd.base) }}</pre></div>
+            <div><span class="diff-col-label">最新源接口</span><pre>{{ formatDiffVal(upd.latest) }}</pre></div>
+          </div>
+        </div>
+        <div v-for="conf in stepSyncPreview.conflicts" :key="`conf-${conf.field}`" class="sync-diff-block is-conflict">
+          <div class="sync-diff-title">
+            <span>{{ conf.field }}（存在本步骤覆盖修改）</span>
+            <a-select
+              v-model:value="stepSyncChoices[conf.field]"
+              size="small"
+              placeholder="请选择处理策略"
+              style="width: 190px"
+            >
+              <a-select-option value="keep_local">保留本步骤修改</a-select-option>
+              <a-select-option value="use_latest">使用最新源接口</a-select-option>
+            </a-select>
+          </div>
+          <div class="sync-diff-cols">
+            <div><span class="diff-col-label">当前本地值</span><pre>{{ formatDiffVal(conf.local) }}</pre></div>
+            <div><span class="diff-col-label">最新源接口</span><pre>{{ formatDiffVal(conf.latest) }}</pre></div>
+          </div>
+        </div>
+      </template>
+    </a-modal>
+
+    <!-- 单步 AI 校验与取值建议弹窗 -->
+    <a-modal
+      v-model:open="aiSuggestModalOpen"
+      title="AI 校验与取值建议"
+      width="700px"
+    >
+      <p class="json-helper-note" style="margin-top: 0">
+        基于真实响应结构与下游引用生成；所有校验建议均已通过当前真实响应自验证。
+      </p>
+      <a-textarea
+        v-model:value="aiBusinessGoal"
+        :rows="2"
+        placeholder="可选：补充想验证的业务规则（如：订单号非空且状态为 paid）"
+        style="margin-bottom: 10px"
+      />
+      <div class="single-ai-actions-row">
+        <a-button type="primary" size="small" :loading="suggestionLoading" @click="requestSuggestions">
+          {{ pendingSuggestions ? '重新生成建议' : '生成建议' }}
+        </a-button>
+        <template v-if="pendingSuggestions">
+          <a-tag color="blue">{{ pendingSuggestions.result.source === 'llm' ? 'AI 生成' : '规则引擎' }}</a-tag>
+          <a-tag v-if="pendingSuggestions.result.filtered_count" color="orange">
+            已过滤 {{ pendingSuggestions.result.filtered_count }} 条动态/无效值
+          </a-tag>
+          <a-tag v-if="pendingSuggestions.result.already_exists_count">
+            跳过已存在 {{ pendingSuggestions.result.already_exists_count }} 条
+          </a-tag>
+        </template>
+      </div>
+      <a-alert
+        v-if="pendingSuggestions && !suggestionsCurrent"
+        type="warning"
+        show-icon
+        message="当前步骤配置或响应已改变，请重新生成后再应用。"
+        style="margin-top: 10px"
+      />
+      <template v-if="pendingSuggestions && suggestionsCurrent">
+        <div v-if="pendingSuggestions.result.assertions.length" class="ai-check-section">
+          <div class="ai-check-title">推荐断言 ({{ selectedSingleAssertionIdxs.length }}/{{ pendingSuggestions.result.assertions.length }})</div>
+          <label
+            v-for="(item, idx) in pendingSuggestions.result.assertions"
+            :key="`sa-${idx}`"
+            class="ai-check-item"
+          >
+            <a-checkbox
+              :checked="selectedSingleAssertionIdxs.includes(idx)"
+              @change="(e: any) => toggleIdxSelection(selectedSingleAssertionIdxs, idx, Boolean(e?.target?.checked))"
+            />
+            <code>{{ item.expression || item.target }}</code>
+            <span>{{ item.operator }}</span>
+            <code>{{ item.expected || '非空' }}</code>
+            <small v-if="item.description">{{ item.description }}</small>
+          </label>
+        </div>
+        <div v-if="pendingSuggestions.result.extractions.length" class="ai-check-section">
+          <div class="ai-check-title">推荐提取变量 ({{ selectedSingleExtractionIdxs.length }}/{{ pendingSuggestions.result.extractions.length }})</div>
+          <label
+            v-for="(item, idx) in pendingSuggestions.result.extractions"
+            :key="`se-${idx}`"
+            class="ai-check-item"
+          >
+            <a-checkbox
+              :checked="selectedSingleExtractionIdxs.includes(idx)"
+              @change="(e: any) => toggleIdxSelection(selectedSingleExtractionIdxs, idx, Boolean(e?.target?.checked))"
+            />
+            <code>{{ item.variable }}</code>
+            <span>←</span>
+            <code>{{ item.expression }}</code>
+            <small v-if="item.description">{{ item.description }}</small>
+          </label>
+        </div>
+        <div v-if="!pendingSuggestions.result.assertions.length && !pendingSuggestions.result.extractions.length" class="kv-empty" style="margin-top: 10px">
+          当前响应未发现需要新增的高价值校验规则。
+        </div>
+      </template>
+      <template #footer>
+        <a-space>
+          <a-button @click="aiSuggestModalOpen = false">关闭</a-button>
+          <a-button
+            type="primary"
+            :disabled="!suggestionsCurrent || (!selectedSingleAssertionIdxs.length && !selectedSingleExtractionIdxs.length)"
+            @click="applySuggestions"
+          >
+            应用选中的 {{ selectedSingleAssertionIdxs.length + selectedSingleExtractionIdxs.length }} 条并离线重验
+          </a-button>
+        </a-space>
+      </template>
+    </a-modal>
+
+    <!-- 全场景 AI 批量校验分组审阅抽屉 -->
+    <a-drawer
+      v-model:open="batchAiDrawerOpen"
+      title="AI 批量校验建议（全部步骤审阅）"
+      :width="720"
+    >
+      <p class="json-helper-note" style="margin-top: 0">
+        先以收集模式执行全场景并保留每步真实响应，随后按步骤审阅并勾选采纳，最后离线顺序重验（不重发写入请求）。
+      </p>
+      <div v-if="batchAiPhase === 'running' || batchAiPhase === 'generating'" class="batch-ai-loading">
+        <a-spin :tip="batchAiPhase === 'running' ? '正在以收集模式执行场景获取各步真实响应…' : '正在基于真实响应生成断言与取值建议…'" />
+      </div>
+      <template v-else-if="batchAiPhase === 'review' || batchAiPhase === 'done'">
+        <a-alert
+          v-if="batchAiPhase === 'done' && batchApplyOutcome"
+          :type="batchApplyOutcome.failedStepName ? 'warning' : 'success'"
+          show-icon
+          style="margin-bottom: 12px"
+          :message="batchApplyOutcome.failedStepName
+            ? `已应用 ${batchApplyOutcome.addedTotal} 条建议；「${batchApplyOutcome.failedStepName}」离线重验未通过，请调整后重试`
+            : `已成功应用 ${batchApplyOutcome.addedTotal} 条建议，并完成 ${batchApplyOutcome.recheckedSteps} 步离线重验`"
+        />
+        <div v-for="item in batchAiItems" :key="item.step_uid" class="batch-step-block">
+          <div class="batch-step-head">
+            <strong>{{ item.step_index + 1 }}. {{ item.step_name }}</strong>
+            <a-tag :color="item.failure_kind === 'response_error' || item.failure_kind === 'not_executed' ? 'default' : item.failure_kind === 'assertion_mismatch' ? 'orange' : 'green'">
+              {{ item.failure_kind === 'response_error' ? '响应异常' : item.failure_kind === 'not_executed' ? '未执行' : item.failure_kind === 'assertion_mismatch' ? '原校验失败' : '响应正常' }}
+            </a-tag>
+            <span v-if="item.note" class="batch-step-note">{{ item.note }}</span>
+            <a-button
+              v-if="batchAiPhase === 'review' && (item.assertions.length || item.extractions.length)"
+              type="link"
+              size="small"
+              @click="toggleAllBatchForStep(item)"
+            >
+              {{ isBatchStepAllSelected(item) ? '取消全选' : '全选' }}
+            </a-button>
+          </div>
+          <template v-if="item.assertions.length || item.extractions.length">
+            <label v-for="(a, aIdx) in item.assertions" :key="`ba-${item.step_uid}-${aIdx}`" class="ai-check-item">
+              <a-checkbox
+                :disabled="batchAiPhase !== 'review'"
+                :checked="(batchChosenAssertions[item.step_uid] || []).includes(aIdx)"
+                @change="(e: any) => toggleBatchChoice(batchChosenAssertions, item.step_uid, aIdx, Boolean(e?.target?.checked))"
+              />
+              <code>[断言] {{ a.expression || a.target }} {{ a.operator }} {{ a.expected || '非空' }}</code>
+              <small v-if="a.description">{{ a.description }}</small>
+            </label>
+            <label v-for="(ex, eIdx) in item.extractions" :key="`be-${item.step_uid}-${eIdx}`" class="ai-check-item">
+              <a-checkbox
+                :disabled="batchAiPhase !== 'review'"
+                :checked="(batchChosenExtractions[item.step_uid] || []).includes(eIdx)"
+                @change="(e: any) => toggleBatchChoice(batchChosenExtractions, item.step_uid, eIdx, Boolean(e?.target?.checked))"
+              />
+              <code>[取值] {{ ex.variable }} ← {{ ex.expression }}</code>
+              <small v-if="ex.description">{{ ex.description }}</small>
+            </label>
+          </template>
+          <div v-else class="batch-step-empty">本步骤暂无可新增的建议</div>
+        </div>
+      </template>
+      <template #footer>
+        <div class="drawer-footer-bar">
+          <a-button
+            v-if="lastBatchAppliedSnapshot"
+            danger
+            size="small"
+            data-test="undo-batch-ai-btn"
+            @click="undoLastBatchAiSuggestions"
+          >
+            撤销本次批量应用
+          </a-button>
+          <span v-else />
+          <a-space>
+            <a-button @click="batchAiDrawerOpen = false">关闭</a-button>
+            <a-button
+              v-if="batchAiPhase === 'review'"
+              type="primary"
+              :disabled="batchSelectedTotal === 0"
+              :loading="batchSuggestLoading"
+              data-test="confirm-batch-ai-apply"
+              @click="applyBatchReviewedSuggestions"
+            >
+              应用选中的 {{ batchSelectedTotal }} 条并离线重验
+            </a-button>
+          </a-space>
+        </div>
+      </template>
+    </a-drawer>
   </div>
 </template>
 
@@ -926,6 +1229,7 @@ import {
   apiScenarioApi,
   caseApi,
   environmentApi,
+  type AIScenarioBatchStepSuggestion,
   type ApiContractAssetItem,
   type ApiScenarioRecord,
   type ApiSchemaAssetItem,
@@ -940,6 +1244,11 @@ import { extractApiError } from '@/utils/apiError'
 import { API_BODY_TEMPLATES } from '@/utils/smartJson'
 import { buildSchemaDerivedTemplates } from '@/utils/schemaSampleGenerator'
 import TemplatePickerPopover from '@/components/common/TemplatePickerPopover.vue'
+import ApiReferencePickerModal, {
+  type RefPickPayload,
+  type UpstreamFieldItem,
+  type UpstreamStepSource,
+} from '@/components/common/ApiReferencePickerModal.vue'
 import { toBodyTemplatePickerItems, toKvPresetPickerItems } from '@/utils/templatePickerItems'
 import {
   ASSERTION_PRESETS,
@@ -1068,6 +1377,39 @@ const selectedLibraryIds = ref<number[]>([])
 const addingLibrarySteps = ref(false)
 const loadScenarioModalOpen = ref(false)
 const envModalOpen = ref(false)
+const precheckIssues = ref<Array<{
+  step_uid?: string | null
+  step_index?: number | null
+  step_name: string
+  section: string
+  field: string
+  message: string
+}>>([])
+type StepSyncPreviewOut = {
+  case_id: number
+  latest_fingerprint: string
+  sync_status: 'up_to_date' | 'stale_auto_syncable' | 'conflict'
+  auto_updates: Array<{ field: string; base: unknown; latest: unknown }>
+  conflicts: Array<{ field: string; base: unknown; local: unknown; latest: unknown }>
+  overridden_fields: string[]
+}
+const stepSyncDiffs = ref<Record<string, StepSyncPreviewOut>>({})
+const stepSyncModalOpen = ref(false)
+const stepSyncTargetUid = ref<string | null>(null)
+const stepSyncPreview = ref<StepSyncPreviewOut | null>(null)
+const stepSyncChoices = ref<Record<string, 'keep_local' | 'use_latest'>>({})
+const stepSyncApplying = ref(false)
+let stepSyncSeq = 0
+const lastAppliedAiSnapshot = ref<{
+  stepUid: string
+  addedAssertionFingerprints: string[]
+  addedExtractionKeys: string[]
+} | null>(null)
+const lastBatchAppliedSnapshot = ref<Array<{
+  stepUid: string
+  addedAssertionFingerprints: string[]
+  addedExtractionKeys: string[]
+}> | null>(null)
 
 const envOptions = computed(() =>
   props.environments.map((env) => ({ label: env.name, value: env.id })),
@@ -1225,6 +1567,7 @@ function restoreDraftFromStorage(): boolean {
 
 function markDirty() {
   isDirty.value = true
+  precheckIssues.value = []
   saveDraftToStorage()
 }
 
@@ -1348,6 +1691,10 @@ function resetExecutionState() {
   runtimeVariables.value = {}
   stepDebugResults.value = {}
   pendingSuggestions.value = null
+  precheckIssues.value = []
+  stepSyncDiffs.value = {}
+  lastAppliedAiSnapshot.value = null
+  lastBatchAppliedSnapshot.value = null
 }
 
 function loadScenarioRecord(sc: ApiScenarioRecord) {
@@ -1367,6 +1714,7 @@ function loadScenarioRecord(sc: ApiScenarioRecord) {
   isDirty.value = false
   loadScenarioModalOpen.value = false
   saveDraftToStorage()
+  void refreshStepSyncStatuses()
 }
 
 watch(
@@ -1417,6 +1765,7 @@ watch(
       loadStepIntoEditor(steps.value[0] ?? null)
       isDirty.value = true
       saveDraftToStorage()
+      void refreshStepSyncStatuses()
       return
     }
     if (initSteps && initSteps.length) {
@@ -1429,8 +1778,10 @@ watch(
       loadStepIntoEditor(steps.value[0] ?? null)
       isDirty.value = true
       saveDraftToStorage()
+      void refreshStepSyncStatuses()
     } else if (!steps.value.length) {
       if (restoreDraftFromStorage()) {
+        void refreshStepSyncStatuses()
         return
       }
       if (props.scenarios && props.scenarios.length) {
@@ -2062,10 +2413,18 @@ async function debugCurrentStep(mode: 'single' | 'through') {
   }
 }
 
-const flattenedResponseFields = computed(() => {
-  const json = currentDebugResult.value?.body_json
+function detectFieldValueType(val: unknown): UpstreamFieldItem['valueType'] {
+  if (val === null) return 'null'
+  if (Array.isArray(val)) return 'array'
+  if (typeof val === 'object') return 'object'
+  if (typeof val === 'number') return 'number'
+  if (typeof val === 'boolean') return 'boolean'
+  return 'string'
+}
+
+function flattenDebugJsonFields(json: unknown): Array<UpstreamFieldItem & { rawValue: unknown }> {
   if (!json || typeof json !== 'object') return []
-  const result: Array<{ path: string; rawValue: unknown; displayValue: string }> = []
+  const result: Array<UpstreamFieldItem & { rawValue: unknown }> = []
 
   function walk(node: unknown, prefix: string, depth: number) {
     if (depth > 4 || result.length >= 60) return
@@ -2073,6 +2432,7 @@ const flattenedResponseFields = computed(() => {
       result.push({
         path: prefix,
         rawValue: node,
+        valueType: detectFieldValueType(node),
         displayValue: JSON.stringify(node),
       })
       return
@@ -2081,6 +2441,7 @@ const flattenedResponseFields = computed(() => {
       result.push({
         path: prefix,
         rawValue: node.length,
+        valueType: 'array',
         displayValue: `Array(${node.length})`,
       })
       if (node.length > 0) {
@@ -2091,11 +2452,18 @@ const flattenedResponseFields = computed(() => {
     for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
       const nextPath = prefix ? `${prefix}.${k}` : `$.${k}`
       if (v !== null && typeof v === 'object') {
+        result.push({
+          path: nextPath,
+          rawValue: v,
+          valueType: Array.isArray(v) ? 'array' : 'object',
+          displayValue: Array.isArray(v) ? `Array(${v.length})` : '{对象}',
+        })
         walk(v, nextPath, depth + 1)
       } else {
         result.push({
           path: nextPath,
           rawValue: v,
+          valueType: detectFieldValueType(v),
           displayValue: typeof v === 'string' ? `"${v}"` : String(v),
         })
       }
@@ -2104,7 +2472,198 @@ const flattenedResponseFields = computed(() => {
 
   walk(json, '$', 0)
   return result.filter((item) => item.path !== '$')
+}
+
+const flattenedResponseFields = computed(() => {
+  return flattenDebugJsonFields(currentDebugResult.value?.body_json)
 })
+
+const upstreamReferenceSources = computed<UpstreamStepSource[]>(() => {
+  const idx = currentStepIndex.value
+  if (idx <= 0) return []
+  return steps.value.slice(0, idx).map((s, stepIndex) => ({
+    stepUid: s.uid,
+    stepIndex,
+    stepName: s.name || `步骤 ${stepIndex + 1}`,
+    fields: flattenDebugJsonFields(stepDebugResults.value[s.uid]?.body_json),
+    extractions: (s.extractions || []).map((ex) => ({
+      variable: String(ex.variable || ''),
+      expression: String(ex.expression || ''),
+    })),
+  }))
+})
+
+type RefPickerTarget =
+  | { kind: 'url' }
+  | { kind: 'query'; index: number }
+  | { kind: 'header'; index: number }
+  | { kind: 'auth_bearer' }
+  | { kind: 'json_field'; index: number }
+  | { kind: 'assertion_expected'; index: number }
+
+const refPickerOpen = ref(false)
+const refPickerTextOnly = ref(true)
+const refPickerTarget = ref<RefPickerTarget | null>(null)
+
+function openReferencePicker(target: RefPickerTarget, textOnly = true) {
+  refPickerTarget.value = target
+  refPickerTextOnly.value = textOnly
+  refPickerOpen.value = true
+}
+
+function handleReferencePicked(payload: RefPickPayload) {
+  let token = payload.token
+  if (payload.kind === 'step_field' && payload.stepUid && payload.path && payload.suggestedVarName) {
+    const srcStep = steps.value.find((s) => s.uid === payload.stepUid)
+    if (srcStep) {
+      if (!srcStep.extractions) srcStep.extractions = []
+      const existing = srcStep.extractions.find((ex) => ex.expression === payload.path)
+      if (existing && existing.variable) {
+        token = `{{${existing.variable}}}`
+      } else {
+        const varName = payload.suggestedVarName
+        srcStep.extractions.push({
+          variable: varName,
+          type: 'jsonpath',
+          expression: payload.path,
+          description: `从 ${srcStep.name} 提取引用`,
+        })
+        const rawVal = flattenDebugJsonFields(stepDebugResults.value[srcStep.uid]?.body_json)
+          .find((f) => f.path === payload.path)?.rawValue
+        if (rawVal !== undefined && rawVal !== null) {
+          runtimeVariables.value[varName] = String(rawVal)
+        }
+        token = `{{${varName}}}`
+        message.success(`已在「${srcStep.name}」自动提取 ${token}`)
+      }
+    }
+  }
+
+  const target = refPickerTarget.value
+  if (!target || !currentStep.value) return
+  if (target.kind === 'url') {
+    currentStep.value.url = `${currentStep.value.url || ''}${token}`
+    markDirty()
+  } else if (target.kind === 'query' && queryParamRows.value[target.index]) {
+    queryParamRows.value[target.index].value = `${queryParamRows.value[target.index].value || ''}${token}`
+    syncQueryParamsToStep()
+  } else if (target.kind === 'header' && headerRows.value[target.index]) {
+    headerRows.value[target.index].value = `${headerRows.value[target.index].value || ''}${token}`
+    syncHeadersToStep()
+  } else if (target.kind === 'auth_bearer') {
+    bearerTokenInput.value = token
+  } else if (target.kind === 'json_field' && jsonFieldRows.value[target.index]) {
+    jsonFieldRows.value[target.index].value = token
+    syncJsonFieldsToStep()
+  } else if (target.kind === 'assertion_expected' && currentStep.value.assertions?.[target.index]) {
+    currentStep.value.assertions[target.index].expected = token
+    markDirty()
+  }
+}
+
+// 一键将响应 Token 注入后续步骤鉴权
+const applyAuthModalOpen = ref(false)
+const applyAuthField = ref<{ path: string; rawValue: unknown } | null>(null)
+const applyAuthMode = ref<'bearer' | 'header'>('bearer')
+const applyAuthHeaderName = ref('X-Auth-Token')
+const applyAuthTargetUids = ref<string[]>([])
+const applyAuthConflicts = ref<Record<string, 'keep' | 'replace'>>({})
+
+function isAuthCandidatePath(path: string): boolean {
+  return /(token|jwt|auth|ticket|session|access_token|secret)/i.test(path)
+}
+
+const downstreamAuthCandidates = computed(() => {
+  const idx = currentStepIndex.value
+  if (idx < 0) return []
+  return steps.value.slice(idx + 1).map((step, offset) => ({
+    uid: step.uid,
+    index: idx + 1 + offset,
+    name: step.name || `步骤 ${idx + 2 + offset}`,
+    step,
+  }))
+})
+
+function hasStepAuthConflict(step: OrchestratorStep): boolean {
+  const headers = step.headers || {}
+  const targetKey = applyAuthMode.value === 'bearer'
+    ? 'authorization'
+    : applyAuthHeaderName.value.trim().toLowerCase()
+  return Object.keys(headers).some((k) => k.toLowerCase() === targetKey && String(headers[k] || '').trim() !== '')
+}
+
+function toggleAuthTargetUid(uid: string, checked: boolean) {
+  if (checked) {
+    if (!applyAuthTargetUids.value.includes(uid)) {
+      applyAuthTargetUids.value = [...applyAuthTargetUids.value, uid]
+    }
+  } else {
+    applyAuthTargetUids.value = applyAuthTargetUids.value.filter((item) => item !== uid)
+  }
+}
+
+function openApplyAuthModal(field: { path: string; rawValue: unknown }) {
+  applyAuthField.value = field
+  applyAuthMode.value = 'bearer'
+  applyAuthHeaderName.value = 'X-Auth-Token'
+  applyAuthTargetUids.value = downstreamAuthCandidates.value.map((c) => c.uid)
+  applyAuthConflicts.value = {}
+  applyAuthModalOpen.value = true
+}
+
+function confirmApplyAuthToDownstream() {
+  if (!currentStep.value || !applyAuthField.value) return
+  if (!applyAuthTargetUids.value.length) {
+    message.warning('请至少选择一个后续步骤')
+    return
+  }
+  if (applyAuthMode.value === 'header' && !applyAuthHeaderName.value.trim()) {
+    message.warning('请输入自定义请求头名称')
+    return
+  }
+
+  const targets = downstreamAuthCandidates.value.filter((c) => applyAuthTargetUids.value.includes(c.uid))
+  if (targets.some((c) => hasStepAuthConflict(c.step) && !applyAuthConflicts.value[c.uid])) {
+    message.warning('存在已有鉴权配置的步骤，请逐项选择保留或替换')
+    return
+  }
+
+  if (!currentStep.value.extractions) currentStep.value.extractions = []
+  let varName = currentStep.value.extractions.find((ex) => ex.expression === applyAuthField.value?.path)?.variable || ''
+  if (!varName) {
+    varName = applyAuthField.value.path.split('.').pop()?.replace(/\[\d+\]/g, '') || 'auth_token'
+    currentStep.value.extractions.push({
+      variable: varName,
+      type: 'jsonpath',
+      expression: applyAuthField.value.path,
+      description: '自动提取鉴权凭证',
+    })
+  }
+  if (applyAuthField.value.rawValue !== undefined && applyAuthField.value.rawValue !== null) {
+    runtimeVariables.value[varName] = String(applyAuthField.value.rawValue)
+  }
+
+  const headerName = applyAuthMode.value === 'bearer' ? 'Authorization' : applyAuthHeaderName.value.trim()
+  const headerValue = applyAuthMode.value === 'bearer' ? `Bearer {{${varName}}}` : `{{${varName}}}`
+  let appliedCount = 0
+
+  for (const cand of targets) {
+    if (hasStepAuthConflict(cand.step) && applyAuthConflicts.value[cand.uid] === 'keep') {
+      continue
+    }
+    const nextHeaders = { ...(cand.step.headers || {}) }
+    for (const k of Object.keys(nextHeaders)) {
+      if (k.toLowerCase() === headerName.toLowerCase()) delete nextHeaders[k]
+    }
+    nextHeaders[headerName] = headerValue
+    cand.step.headers = nextHeaders
+    appliedCount += 1
+  }
+
+  markDirty()
+  applyAuthModalOpen.value = false
+  message.success(`已为 ${appliedCount} 个后续步骤注入 ${headerName} 引用 {{${varName}}}`)
+}
 
 const formattedResponseBody = computed(() => {
   const res = currentDebugResult.value
@@ -2114,6 +2673,28 @@ const formattedResponseBody = computed(() => {
   }
   return res.body || ''
 })
+
+// 单步 AI 校验建议弹窗 + 复选审阅 + 一键撤销
+const aiSuggestModalOpen = ref(false)
+const aiBusinessGoal = ref('')
+const selectedSingleAssertionIdxs = ref<number[]>([])
+const selectedSingleExtractionIdxs = ref<number[]>([])
+
+const hasUndoableSingleAiForCurrentStep = computed(
+  () => Boolean(currentStep.value && lastAppliedAiSnapshot.value?.stepUid === currentStep.value.uid),
+)
+
+function toggleIdxSelection(list: number[], idx: number, checked: boolean) {
+  const pos = list.indexOf(idx)
+  if (checked && pos < 0) list.push(idx)
+  if (!checked && pos >= 0) list.splice(pos, 1)
+}
+
+function openSingleAiSuggestModal() {
+  if (!currentStep.value || !currentDebugResult.value) return
+  aiSuggestModalOpen.value = true
+  void requestSuggestions()
+}
 
 async function requestSuggestions() {
   const step = currentStep.value
@@ -2134,11 +2715,14 @@ async function requestSuggestions() {
       response_headers: response.headers,
       existing_assertions: (step.assertions || []) as Array<Record<string, unknown>>,
       existing_extractions: (step.extractions || []) as Array<Record<string, unknown>>,
+      business_goal: aiBusinessGoal.value.trim() || undefined,
       downstream_referenced_paths: downstreamPaths,
     })
     if (currentStep.value?.uid !== step.uid || currentDebugResult.value !== response
       || suggestionSignature(step) !== signature) return
     pendingSuggestions.value = { stepUid: step.uid, response, signature, result }
+    selectedSingleAssertionIdxs.value = result.assertions.map((_, i) => i)
+    selectedSingleExtractionIdxs.value = result.extractions.map((_, i) => i)
     if (result.filtered_count && result.filtered_reasons?.length) {
       message.info(`已过滤 ${result.filtered_count} 条无效/动态固定值建议`)
     }
@@ -2149,7 +2733,11 @@ async function requestSuggestions() {
   }
 }
 
-function applySuggestions() {
+function assertionItemFingerprint(a: { target: string; expression?: string; operator: string; expected?: unknown }): string {
+  return JSON.stringify([a.target, a.expression || '', a.operator, String(a.expected ?? '')])
+}
+
+async function applySuggestions() {
   const step = currentStep.value
   const response = currentDebugResult.value
   const pending = pendingSuggestions.value
@@ -2157,8 +2745,15 @@ function applySuggestions() {
 
   if (!step.assertions) step.assertions = []
   if (!step.extractions) step.extractions = []
-  let added = 0
-  for (const item of pending.result.assertions) {
+  const addedAssertions: string[] = []
+  const addedExtractions: string[] = []
+
+  const assertionIndices = selectedSingleAssertionIdxs.value.length
+    ? selectedSingleAssertionIdxs.value
+    : pending.result.assertions.map((_, i) => i)
+  for (const idx of assertionIndices) {
+    const item = pending.result.assertions[idx]
+    if (!item) continue
     const operator = item.operator === 'exists' ? 'not_empty' : item.operator
     if (!['eq', 'ne', 'contains', 'not_empty'].includes(operator)) continue
     const target = item.target === 'status_code' ? 'status_code'
@@ -2167,30 +2762,55 @@ function applySuggestions() {
           : item.target === 'body' && operator === 'contains' ? 'body_contains' : null
     if (!target) continue
     const expression = target === 'status_code' || target === 'body_contains' ? '' : item.expression
-    if (step.assertions.some((existing) => existing.target === target
-      && (existing.expression || '') === expression && existing.operator === operator
-      && String(existing.expected || '') === item.expected)) continue
-    step.assertions.push({ target, operator, expression, expected: item.expected, description: item.description })
-    added++
+    const candidate = { target, operator, expression, expected: item.expected, description: item.description }
+    const fp = assertionItemFingerprint(candidate)
+    if (step.assertions.some((existing) => assertionItemFingerprint(existing) === fp)) continue
+    step.assertions.push(candidate)
+    addedAssertions.push(fp)
   }
-  for (const item of pending.result.extractions) {
-    if (item.type !== 'jsonpath' && item.type !== 'header' && item.type !== 'regex') continue
+
+  const extractionIndices = selectedSingleExtractionIdxs.value.length
+    ? selectedSingleExtractionIdxs.value
+    : pending.result.extractions.map((_, i) => i)
+  for (const idx of extractionIndices) {
+    const item = pending.result.extractions[idx]
+    if (!item || (item.type !== 'jsonpath' && item.type !== 'header' && item.type !== 'regex')) continue
     if (step.extractions.some((existing) => existing.variable === item.variable
       || (existing.type === item.type && existing.expression === item.expression))) continue
     step.extractions.push({ variable: item.variable, type: item.type, expression: item.expression, description: item.description })
-    added++
+    addedExtractions.push(`${item.variable}::${item.expression}`)
   }
+
   pendingSuggestions.value = null
-  if (!added) {
-    message.info('建议均已存在或当前编辑器暂不支持')
+  aiSuggestModalOpen.value = false
+  if (!addedAssertions.length && !addedExtractions.length) {
+    message.info('建议均已存在或未勾选任何建议')
     return
   }
-  const { allPassed, details } = evaluateStepAssertions(step, response)
-  response.assertionDetails = details
-  response.passed = (step.assertions || []).length > 0 ? allPassed : (response.status_code > 0 && response.status_code < 400)
-  inspectorMainTab.value = 'assertions'
+  lastAppliedAiSnapshot.value = {
+    stepUid: step.uid,
+    addedAssertionFingerprints: addedAssertions,
+    addedExtractionKeys: addedExtractions,
+  }
   markDirty()
-  message.success(`已应用 ${added} 条建议，并用当前响应重新校验`)
+  await recheckCurrentStepAssertions()
+  inspectorMainTab.value = 'assertions'
+}
+
+async function undoLastSingleAiSuggestions() {
+  const snap = lastAppliedAiSnapshot.value
+  const step = currentStep.value
+  if (!snap || !step || snap.stepUid !== step.uid) return
+  const fpSet = new Set(snap.addedAssertionFingerprints)
+  const extSet = new Set(snap.addedExtractionKeys)
+  step.assertions = (step.assertions || []).filter((a) => !fpSet.has(assertionItemFingerprint(a)))
+  step.extractions = (step.extractions || []).filter((ex) => !extSet.has(`${ex.variable}::${ex.expression}`))
+  lastAppliedAiSnapshot.value = null
+  markDirty()
+  if (currentDebugResult.value) {
+    await recheckCurrentStepAssertions()
+  }
+  message.success('已撤销上次应用的 AI 建议')
 }
 
 function quickAddAssertionFromField(field: { path: string; rawValue: unknown }) {
@@ -2508,6 +3128,134 @@ const recheckingAssertions = ref(false)
 const batchSuggestLoading = ref(false)
 const apiDebugSessionId = ref<string | null>(null)
 const editingScenarioVersion = ref<number | undefined>(undefined)
+
+function isStepSyncStale(uid: string): boolean {
+  const status = stepSyncDiffs.value[uid]?.sync_status
+  return status === 'stale_auto_syncable' || status === 'conflict'
+}
+
+async function refreshStepSyncStatuses() {
+  if (typeof apiScenarioApi?.previewSourceCaseSync !== 'function') return
+  const linkedSteps = steps.value.filter((s) => typeof s.sourceCaseId === 'number')
+  if (!linkedSteps.length) {
+    stepSyncDiffs.value = {}
+    return
+  }
+  const seq = ++stepSyncSeq
+  const nextDiffs: Record<string, StepSyncPreviewOut> = {}
+  await Promise.all(
+    linkedSteps.map(async (step) => {
+      try {
+        const diff = await apiScenarioApi.previewSourceCaseSync(step.sourceCaseId as number, { step })
+        nextDiffs[step.uid] = diff
+      } catch {
+        // Skip silently when source case is deleted or inaccessible
+      }
+    }),
+  )
+  if (seq === stepSyncSeq) {
+    stepSyncDiffs.value = nextDiffs
+  }
+}
+
+async function openStepSyncModal(step: OrchestratorStep) {
+  if (!step.sourceCaseId || typeof apiScenarioApi?.previewSourceCaseSync !== 'function') return
+  try {
+    const diff = await apiScenarioApi.previewSourceCaseSync(step.sourceCaseId, { step })
+    stepSyncDiffs.value = { ...stepSyncDiffs.value, [step.uid]: diff }
+    stepSyncTargetUid.value = step.uid
+    stepSyncPreview.value = diff
+    stepSyncChoices.value = {}
+    stepSyncModalOpen.value = true
+  } catch (err: unknown) {
+    message.error(extractApiError(err, '获取源接口变更对比失败'))
+  }
+}
+
+function formatDiffVal(val: unknown): string {
+  if (val === undefined || val === null || val === '') return '（空）'
+  if (typeof val === 'string') return val
+  return JSON.stringify(val, null, 2)
+}
+
+function applyFieldToStep(step: OrchestratorStep, field: string, value: unknown) {
+  if (field === 'method') step.method = String(value || 'GET').toUpperCase()
+  else if (field === 'url') step.url = String(value || '')
+  else if (field === 'headers' && value && typeof value === 'object') step.headers = { ...(value as Record<string, string>) }
+  else if (field === 'params' && value && typeof value === 'object') step.params = { ...(value as Record<string, string>) }
+  else if (field === 'body_type') step.body_type = String(value || 'none') as OrchestratorStep['body_type']
+  else if (field === 'body') step.body = value
+  else if (field === 'assertions' && Array.isArray(value)) step.assertions = value.map((a) => normalizeAssertionForOrchestrator(a as Record<string, unknown>))
+  else if (field === 'extractions' && Array.isArray(value)) step.extractions = [...value]
+}
+
+function confirmStepSync() {
+  const preview = stepSyncPreview.value
+  const targetStep = steps.value.find((s) => s.uid === stepSyncTargetUid.value)
+  if (!preview || !targetStep) return
+  if (preview.conflicts.some((c) => !stepSyncChoices.value[c.field])) {
+    message.warning('存在局部修改冲突字段，请逐项选择保留或覆盖')
+    return
+  }
+  stepSyncApplying.value = true
+  try {
+    for (const upd of preview.auto_updates) {
+      applyFieldToStep(targetStep, upd.field, upd.latest)
+    }
+    const nextOverridden = new Set(targetStep.overriddenFields || preview.overridden_fields || [])
+    for (const conf of preview.conflicts) {
+      if (stepSyncChoices.value[conf.field] === 'use_latest') {
+        applyFieldToStep(targetStep, conf.field, conf.latest)
+        nextOverridden.delete(conf.field)
+      } else {
+        nextOverridden.add(conf.field)
+      }
+    }
+    targetStep.sourceCaseFingerprint = preview.latest_fingerprint
+    targetStep.overriddenFields = [...nextOverridden]
+    if (currentStep.value?.uid === targetStep.uid) {
+      loadStepIntoEditor(targetStep)
+    }
+    stepSyncDiffs.value = {
+      ...stepSyncDiffs.value,
+      [targetStep.uid]: {
+        ...preview,
+        sync_status: 'up_to_date',
+        auto_updates: [],
+        conflicts: [],
+        overridden_fields: targetStep.overriddenFields,
+      },
+    }
+    markDirty()
+    stepSyncModalOpen.value = false
+    message.success('已同步最新源接口配置到当前场景草稿，请记得保存')
+  } finally {
+    stepSyncApplying.value = false
+  }
+}
+
+function locatePrecheckIssue(issue: {
+  step_uid?: string | null
+  step_index?: number | null
+  section: string
+}) {
+  const target = issue.step_uid
+    ? steps.value.find((s) => s.uid === issue.step_uid)
+    : issue.step_index != null
+      ? steps.value[issue.step_index]
+      : null
+  if (target) {
+    selectStep(target.uid)
+  }
+  if (issue.section === 'assertions') inspectorMainTab.value = 'assertions'
+  else if (issue.section === 'extractions') inspectorMainTab.value = 'extractions'
+  else {
+    inspectorMainTab.value = 'request'
+    if (['params', 'body', 'headers', 'auth', 'advanced'].includes(issue.section)) {
+      requestSubTab.value = issue.section as 'params' | 'body' | 'headers' | 'auth' | 'advanced'
+    }
+  }
+}
 const DYNAMIC_FIELD_WARN_RE = /(?:^|[._-])(?:id|uuid|guid|token|jwt|nonce|timestamp|ts|created.?at|updated.?at|expire|trace.?id|request.?id|order.?no|trade.?no)$|(?:Id|ID|Token|Timestamp)$/
 
 function isDynamicAssertionItem(item: ApiAssertionItem): boolean {
@@ -2561,14 +3309,12 @@ async function handlePrecheckScenario() {
       extra_vars: buildInitialScenarioContext(),
     })
     if (res.valid) {
+      precheckIssues.value = []
       message.success('运行前预检全部通过')
     } else {
+      precheckIssues.value = res.issues || []
       const first = res.issues[0]
-      if (first?.step_uid) {
-        const target = steps.value.find((s) => s.uid === first.step_uid)
-        if (target) selectedStepUid.value = target.uid
-      }
-      if (first?.section === 'assertions') inspectorMainTab.value = 'assertions'
+      if (first) locatePrecheckIssue(first)
       message.warning(`预检发现 ${res.issues.length} 项问题：${first?.message || '请检查步骤配置'}`)
     }
   } catch (err: unknown) {
@@ -2613,9 +3359,56 @@ async function recheckCurrentStepAssertions() {
   }
 }
 
+// AI 批量校验分组审阅抽屉状态
+const batchAiDrawerOpen = ref(false)
+const batchAiPhase = ref<'idle' | 'running' | 'generating' | 'review' | 'done'>('idle')
+const batchAiItems = ref<AIScenarioBatchStepSuggestion[]>([])
+const batchChosenAssertions = ref<Record<string, number[]>>({})
+const batchChosenExtractions = ref<Record<string, number[]>>({})
+const batchApplyOutcome = ref<{ addedTotal: number; recheckedSteps: number; failedStepName?: string } | null>(null)
+
+const batchSelectedTotal = computed(() =>
+  batchAiItems.value.reduce(
+    (sum, item) =>
+      sum
+      + (batchChosenAssertions.value[item.step_uid]?.length || 0)
+      + (batchChosenExtractions.value[item.step_uid]?.length || 0),
+    0,
+  ),
+)
+
+function isBatchStepAllSelected(item: AIScenarioBatchStepSuggestion): boolean {
+  const aLen = batchChosenAssertions.value[item.step_uid]?.length || 0
+  const eLen = batchChosenExtractions.value[item.step_uid]?.length || 0
+  return aLen === item.assertions.length && eLen === item.extractions.length && aLen + eLen > 0
+}
+
+function toggleAllBatchForStep(item: AIScenarioBatchStepSuggestion) {
+  const uid = item.step_uid
+  if (isBatchStepAllSelected(item)) {
+    batchChosenAssertions.value = { ...batchChosenAssertions.value, [uid]: [] }
+    batchChosenExtractions.value = { ...batchChosenExtractions.value, [uid]: [] }
+  } else {
+    batchChosenAssertions.value = { ...batchChosenAssertions.value, [uid]: item.assertions.map((_, i) => i) }
+    batchChosenExtractions.value = { ...batchChosenExtractions.value, [uid]: item.extractions.map((_, i) => i) }
+  }
+}
+
+function toggleBatchChoice(mapObj: Record<string, number[]>, uid: string, idx: number, checked: boolean) {
+  const cur = [...(mapObj[uid] || [])]
+  const pos = cur.indexOf(idx)
+  if (checked && pos < 0) cur.push(idx)
+  if (!checked && pos >= 0) cur.splice(pos, 1)
+  mapObj[uid] = cur
+}
+
 async function runBatchAiSuggest() {
   if (!steps.value.length || !props.canModify || !props.projectId) return
   batchSuggestLoading.value = true
+  batchAiDrawerOpen.value = true
+  batchAiPhase.value = 'running'
+  batchAiItems.value = []
+  batchApplyOutcome.value = null
   try {
     if (apiDebugSessionId.value && typeof apiScenarioApi.deleteDebugSession === 'function') {
       await apiScenarioApi.deleteDebugSession(apiDebugSessionId.value).catch(() => undefined)
@@ -2649,19 +3442,52 @@ async function runBatchAiSuggest() {
         }
       }
     }
+    batchAiPhase.value = 'generating'
     const batch = await caseApi.suggestScenarioAssertions({
       project_id: props.projectId,
       debug_session_id: created.session_id,
       steps: debugSteps,
     })
+    batchAiItems.value = batch.items || []
+    const nextA: Record<string, number[]> = {}
+    const nextE: Record<string, number[]> = {}
+    for (const item of batchAiItems.value) {
+      nextA[item.step_uid] = item.assertions.map((_, i) => i)
+      nextE[item.step_uid] = item.extractions.map((_, i) => i)
+    }
+    batchChosenAssertions.value = nextA
+    batchChosenExtractions.value = nextE
+    batchAiPhase.value = 'review'
+  } catch (err: unknown) {
+    batchAiPhase.value = 'review'
+    message.error(extractApiError(err, 'AI 批量生成校验失败'))
+  } finally {
+    batchSuggestLoading.value = false
+  }
+}
+
+async function applyBatchReviewedSuggestions() {
+  if (!batchAiItems.value.length) return
+  batchSuggestLoading.value = true
+  try {
     let addedTotal = 0
-    const updatedStepUids: string[] = []
-    for (const item of batch.items) {
+    const snapshotList: Array<{
+      stepUid: string
+      addedAssertionFingerprints: string[]
+      addedExtractionKeys: string[]
+    }> = []
+
+    for (const item of batchAiItems.value) {
       const targetStep = steps.value.find((s) => s.uid === item.step_uid)
-      if (!targetStep || !item.assertions.length) continue
+      if (!targetStep) continue
       if (!targetStep.assertions) targetStep.assertions = []
-      let stepChanged = false
-      for (const a of item.assertions) {
+      if (!targetStep.extractions) targetStep.extractions = []
+      const addedAssertions: string[] = []
+      const addedExtractions: string[] = []
+
+      for (const aIdx of batchChosenAssertions.value[item.step_uid] || []) {
+        const a = item.assertions[aIdx]
+        if (!a) continue
         const operator = a.operator === 'exists' ? 'not_empty' : a.operator
         const target = a.target === 'status_code'
           ? 'status_code'
@@ -2674,40 +3500,83 @@ async function runBatchAiSuggest() {
                 : null
         if (!target) continue
         const expression = target === 'status_code' || target === 'body_contains' ? '' : a.expression
-        if (targetStep.assertions.some((ex) => ex.target === target && (ex.expression || '') === expression)) continue
-        targetStep.assertions.push({
-          target,
-          operator,
-          expression,
-          expected: a.expected,
-          description: a.description,
-        })
-        addedTotal++
-        stepChanged = true
+        const candidate = { target, operator, expression, expected: a.expected, description: a.description }
+        const fp = assertionItemFingerprint(candidate)
+        if (targetStep.assertions.some((ex) => assertionItemFingerprint(ex) === fp)) continue
+        targetStep.assertions.push(candidate)
+        addedAssertions.push(fp)
+        addedTotal += 1
       }
-      if (stepChanged) updatedStepUids.push(targetStep.uid)
+
+      for (const eIdx of batchChosenExtractions.value[item.step_uid] || []) {
+        const ex = item.extractions[eIdx]
+        if (!ex || (ex.type !== 'jsonpath' && ex.type !== 'header' && ex.type !== 'regex')) continue
+        if (targetStep.extractions.some((cur) => cur.variable === ex.variable || (cur.type === ex.type && cur.expression === ex.expression))) continue
+        targetStep.extractions.push({ variable: ex.variable, type: ex.type, expression: ex.expression, description: ex.description })
+        addedExtractions.push(`${ex.variable}::${ex.expression}`)
+        addedTotal += 1
+      }
+
+      if (addedAssertions.length || addedExtractions.length) {
+        snapshotList.push({
+          stepUid: targetStep.uid,
+          addedAssertionFingerprints: addedAssertions,
+          addedExtractionKeys: addedExtractions,
+        })
+      }
     }
+
+    let recheckedSteps = 0
+    let failedStepName: string | undefined
     if (addedTotal > 0) {
       markDirty()
+      lastBatchAppliedSnapshot.value = snapshotList
       const refreshedSteps = buildScenarioDebugStepsPayload()
-      for (const uid of updatedStepUids) {
-        if (typeof apiScenarioApi.recheckDebugAssertions === 'function') {
-          await apiScenarioApi.recheckDebugAssertions(created.session_id, {
-            steps: refreshedSteps,
-            target_step_uid: uid,
-            extra_vars: buildInitialScenarioContext(),
-          }).catch(() => undefined)
+      for (const snap of snapshotList) {
+        if (apiDebugSessionId.value && typeof apiScenarioApi.recheckDebugAssertions === 'function') {
+          try {
+            const recheckRes = await apiScenarioApi.recheckDebugAssertions(apiDebugSessionId.value, {
+              steps: refreshedSteps,
+              target_step_uid: snap.stepUid,
+              extra_vars: buildInitialScenarioContext(),
+            })
+            recheckedSteps += 1
+            const st = (recheckRes.step_result as { status?: string } | undefined)?.status
+            if (st === 'failed' && !failedStepName) {
+              failedStepName = steps.value.find((s) => s.uid === snap.stepUid)?.name
+            }
+          } catch {
+            // Best-effort offline recheck
+          }
         }
       }
-      message.success(`AI 批量校验完成：已为场景补充 ${addedTotal} 条自验证断言并完成离线重验`)
+      message.success(`AI 批量校验完成：已应用 ${addedTotal} 条建议并离线重验 ${recheckedSteps} 步`)
     } else {
-      message.info('AI 批量校验完成：未发现需要新增的断言建议')
+      message.info('未选中需要新增的断言或取值建议')
     }
-  } catch (err: unknown) {
-    message.error(extractApiError(err, 'AI 批量生成校验失败'))
+    batchApplyOutcome.value = { addedTotal, recheckedSteps, failedStepName }
+    batchAiPhase.value = 'done'
   } finally {
     batchSuggestLoading.value = false
   }
+}
+
+function undoLastBatchAiSuggestions() {
+  const snaps = lastBatchAppliedSnapshot.value
+  if (!snaps?.length) return
+  for (const snap of snaps) {
+    const step = steps.value.find((s) => s.uid === snap.stepUid)
+    if (!step) continue
+    const fpSet = new Set(snap.addedAssertionFingerprints)
+    const extSet = new Set(snap.addedExtractionKeys)
+    step.assertions = (step.assertions || []).filter((a) => !fpSet.has(assertionItemFingerprint(a)))
+    step.extractions = (step.extractions || []).filter((ex) => !extSet.has(`${ex.variable}::${ex.expression}`))
+  }
+  lastBatchAppliedSnapshot.value = null
+  batchAiPhase.value = 'review'
+  batchApplyOutcome.value = null
+  markDirty()
+  message.success('已撤销上次批量应用的 AI 建议')
 }
 
 function handleBatchAiSuggest() {
@@ -2813,6 +3682,12 @@ async function handleStopDebug() {
     debugBusy.value = false
   }
 }
+
+defineExpose({
+  availableUpstreamVars,
+  setJsonFieldVar,
+  insertVariableIntoUrl,
+})
 </script>
 
 <style scoped>
@@ -3345,9 +4220,211 @@ async function handleStopDebug() {
   background: var(--c-bg-subtle);
 }
 
-@media (max-width: 1180px) {
+.precheck-issues-banner {
+  padding: 8px 16px;
+  background: var(--c-error-soft);
+  border-bottom: 1px solid var(--c-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.precheck-issues-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--c-error);
+}
+.precheck-issues-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 96px;
+  overflow-y: auto;
+}
+.precheck-issue-link {
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--c-text);
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+}
+.precheck-issue-link:hover {
+  background: var(--c-bg-elevated);
+}
+.issue-locate-arrow {
+  color: var(--c-primary);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.step-card-sync {
+  margin-top: 4px;
+  padding-left: 16px;
+}
+.sync-stale-tag {
+  cursor: pointer;
+}
+
+.apply-auth-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.apply-auth-source {
+  font-size: 13px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+}
+.apply-auth-mode {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.apply-auth-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-secondary);
+  margin-bottom: 6px;
+}
+.auth-target-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--c-border-subtle);
+}
+
+.sync-diff-block {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-subtle);
+}
+.sync-diff-block.is-conflict {
+  border-color: var(--c-warning);
+}
+.sync-diff-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.sync-diff-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.sync-diff-cols pre {
+  margin: 4px 0 0;
+  padding: 8px;
+  max-height: 150px;
+  overflow: auto;
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-xs);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.diff-col-label {
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+}
+
+.single-ai-actions-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ai-check-section {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ai-check-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-secondary);
+}
+.ai-check-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--c-border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--c-bg-subtle);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ai-check-item small {
+  color: var(--c-text-tertiary);
+}
+
+.batch-ai-loading {
+  min-height: 140px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.batch-step-block {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--c-border);
+}
+.batch-step-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.batch-step-note,
+.batch-step-empty {
+  font-size: 12px;
+  color: var(--c-text-tertiary);
+}
+
+@media (min-width: 1360px) {
+  .scenario-orchestrator {
+    height: 100%;
+    min-height: 0;
+  }
   .scenario-workspace {
-    grid-template-columns: 200px minmax(0, 1fr);
+    grid-template-columns: 224px minmax(0, 1.15fr) minmax(320px, 0.95fr);
+    min-height: 0;
+    overflow: hidden;
+  }
+  .steps-flow-pane,
+  .step-inspector-pane,
+  .step-response-pane {
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 1359px) {
+  .scenario-workspace {
+    grid-template-columns: 205px minmax(0, 1fr);
   }
   .step-response-pane {
     grid-column: 1 / -1;

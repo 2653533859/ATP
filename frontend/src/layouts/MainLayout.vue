@@ -5,7 +5,7 @@
       v-model:collapsed="collapsed"
       collapsible
       :trigger="null"
-      :width="240"
+      :width="208"
       :theme="siderTheme"
       class="app-sider"
     >
@@ -978,8 +978,8 @@ function onLocaleChange(value: unknown) {
   position: sticky;
   top: 0;
   z-index: 15;
-  height: 60px;
-  padding: 0 20px;
+  height: 50px;
+  padding: 0 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1155,13 +1155,13 @@ function onLocaleChange(value: unknown) {
 
 .app-content {
   min-width: 0;
-  padding: 20px;
+  padding: 14px 16px;
   background: var(--c-bg-body);
-  min-height: calc(100vh - 60px);
+  min-height: calc(100vh - 50px);
 }
 .content-card {
   min-width: 0;
-  min-height: calc(100vh - 100px);
+  min-height: calc(100vh - 78px);
 }
 
 /* 快捷搜索模态框 */
