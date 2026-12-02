@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -33,15 +34,37 @@ class GenerationResult:
     warnings: list[str]
 
 
+def _coerce_optional_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _coerce_string_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    items = value if isinstance(value, list) else [value]
+    result: list[str] = []
+    for item in items:
+        text = _coerce_optional_text(item)
+        if text is not None:
+            result.append(text)
+    return result
+
+
 def _coerce_step(item: Any) -> dict[str, Any]:
     if not isinstance(item, dict):
         return {"action": str(item) if item is not None else ""}
     return {
         "action": str(item.get("action") or "").strip(),
-        "test_data": item.get("test_data"),
-        "expected_result": item.get("expected_result"),
+        "test_data": _coerce_optional_text(item.get("test_data")),
+        "expected_result": _coerce_optional_text(item.get("expected_result")),
         "is_key_step": bool(item.get("is_key_step", False)),
-        "remarks": item.get("remarks"),
+        "remarks": _coerce_optional_text(item.get("remarks")),
     }
 
 
@@ -54,22 +77,23 @@ def _coerce_draft(
     dataset_id: int | None = None,
     dataset_version: int | None = None,
 ) -> dict[str, Any]:
-    name = (item.get("name") or "").strip() or "AI 生成用例"
+    name = (_coerce_optional_text(item.get("name")) or "").strip() or "AI 生成用例"
     steps_raw = item.get("steps") or []
     if not isinstance(steps_raw, list):
         steps_raw = []
+    config_raw = item.get("config")
     return {
         "name": name,
-        "summary": item.get("summary") or name,
-        "description": item.get("description"),
+        "summary": _coerce_optional_text(item.get("summary")) or name,
+        "description": _coerce_optional_text(item.get("description")),
         "case_type": item.get("case_type") or default_case_type,
         "priority": item.get("priority") or default_priority,
         "case_level": item.get("case_level") or default_case_level,
-        "tags": list(item.get("tags") or []),
-        "preconditions": list(item.get("preconditions") or []),
-        "postconditions": list(item.get("postconditions") or []),
+        "tags": _coerce_string_list(item.get("tags")),
+        "preconditions": _coerce_string_list(item.get("preconditions")),
+        "postconditions": _coerce_string_list(item.get("postconditions")),
         "steps": [_coerce_step(s) for s in steps_raw if s is not None],
-        "config": item.get("config") or {},
+        "config": config_raw if isinstance(config_raw, dict) else {},
         "dataset_id": dataset_id,
         "dataset_version": dataset_version,
     }

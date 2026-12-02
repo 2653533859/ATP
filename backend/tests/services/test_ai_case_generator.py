@@ -3,6 +3,7 @@
 import asyncio
 from types import SimpleNamespace
 
+from app.schemas.ai_case import AICaseDraft
 from app.services.ai_case import generator
 
 
@@ -74,3 +75,51 @@ def test_generate_case_drafts_keeps_keyless_non_ollama_rejected(monkeypatch):
         assert "API Key 解密失败" in str(exc)
     else:
         raise AssertionError("expected malformed non-Ollama configuration to remain rejected")
+
+
+def test_coerce_draft_serializes_structured_step_and_metadata_fields():
+    raw_item = {
+        "name": "正常登录",
+        "summary": {"brief": "登录"},
+        "description": ["step1", "step2"],
+        "tags": ["smoke", 123, {"k": "v"}],
+        "preconditions": "已注册账号",
+        "postconditions": [{"cleanup": True}],
+        "config": "invalid_not_dict",
+        "steps": [
+            {
+                "action": "POST /api/v1/login",
+                "test_data": {"username": "{{username}}", "password": "{{password}}"},
+                "expected_result": {"code": 200, "ok": True},
+                "is_key_step": True,
+                "remarks": 42,
+            },
+            {
+                "action": "GET /api/v1/profile",
+                "test_data": {},
+                "expected_result": None,
+                "remarks": None,
+            },
+        ],
+    }
+
+    coerced = generator._coerce_draft(
+        raw_item,
+        default_case_type="api",
+        default_priority="P2",
+        default_case_level="regression",
+    )
+    validated = AICaseDraft.model_validate(coerced)
+
+    assert validated.summary == '{"brief": "登录"}'
+    assert validated.description == '["step1", "step2"]'
+    assert validated.tags == ["smoke", "123", '{"k": "v"}']
+    assert validated.preconditions == ["已注册账号"]
+    assert validated.postconditions == ['{"cleanup": true}']
+    assert validated.config == {}
+    assert validated.steps[0].test_data == '{"username": "{{username}}", "password": "{{password}}"}'
+    assert validated.steps[0].expected_result == '{"code": 200, "ok": true}'
+    assert validated.steps[0].remarks == "42"
+    assert validated.steps[1].test_data == "{}"
+    assert validated.steps[1].expected_result is None
+    assert validated.steps[1].remarks is None
