@@ -121,6 +121,7 @@ async def generate_case_drafts(
         model_name=config.model_name,
         prompt=user_prompt,
         endpoint=config.endpoint,
+        max_tokens=max(8192, min(16384, max_cases * 2048)),
         system_prompt=resolve_system_prompt(config, "ai_case_generation", SYSTEM_PROMPT),
         extra_params=llm_extra_params(config),
     )

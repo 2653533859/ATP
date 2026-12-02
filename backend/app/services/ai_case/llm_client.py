@@ -42,9 +42,9 @@ class LLMRequest:
     prompt: str
     endpoint: str | None = None
     temperature: float = 0.4
-    max_tokens: int = 2048
+    max_tokens: int = 8192
     system_prompt: str | None = None
-    timeout_seconds: float = 60.0
+    timeout_seconds: float = 90.0
     extra_params: dict | None = None
     image_base64: str | None = None
     image_media_type: str = "image/png"

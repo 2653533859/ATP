@@ -98,25 +98,78 @@ def build_user_prompt(
     )
 
 
+def _salvage_json_objects_from_array(text: str, start: int) -> list[dict[str, Any]]:
+    """当 JSON 数组尾部被截断或格式微瑕时，按顶层元素顺序抢救已完整闭合的字典对象。"""
+    decoder = json.JSONDecoder()
+    salvaged: list[dict[str, Any]] = []
+    pos = start + 1
+    length = len(text)
+    while pos < length:
+        while pos < length and text[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= length or text[pos] == "]":
+            break
+        if text[pos] != "{":
+            break
+        try:
+            obj, end_pos = decoder.raw_decode(text, pos)
+            if isinstance(obj, dict):
+                salvaged.append(obj)
+            pos = end_pos
+        except json.JSONDecodeError:
+            break
+    return salvaged
+
+
 def parse_llm_json_array(text: str) -> list[dict[str, Any]]:
     """从 LLM 输出文本中提取 JSON 数组。
 
-    宽容处理：去除 Markdown 围栏，截取第一个 [ 到最后一个 ]。
-    解析失败时抛出 ValueError。
+    宽容处理：
+    1. 提取 Markdown 代码围栏中的 JSON 内容；
+    2. 使用 raw_decode 精准解析首个合法 JSON 数组，忽略尾部多余说明（避免 Extra data）；
+    3. 若数组尾部被截断，则尽力抢救其中已完整生成的对象。
     """
     if not text:
         raise ValueError("LLM 返回为空")
     cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.strip("`")
-        if cleaned.lower().startswith("json"):
-            cleaned = cleaned[4:]
-    start = cleaned.find("[")
-    end = cleaned.rfind("]")
-    if start == -1 or end == -1 or end <= start:
+    if "```" in cleaned:
+        import re
+
+        fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned, flags=re.IGNORECASE)
+        if fence_match:
+            cleaned = fence_match.group(1).strip()
+        elif cleaned.startswith("```"):
+            cleaned = cleaned.lstrip("`")
+            if cleaned.lower().startswith("json"):
+                cleaned = cleaned[4:].strip()
+
+    decoder = json.JSONDecoder()
+    first_bracket = cleaned.find("[")
+    if first_bracket == -1:
         raise ValueError("LLM 输出中未找到 JSON 数组")
-    payload = cleaned[start : end + 1]
-    parsed = json.loads(payload)
-    if not isinstance(parsed, list):
-        raise ValueError("LLM 输出 JSON 不是数组")
-    return parsed
+
+    last_error: json.JSONDecodeError | None = None
+    try:
+        parsed, _ = decoder.raw_decode(cleaned, first_bracket)
+        if isinstance(parsed, list):
+            return parsed
+    except json.JSONDecodeError as exc:
+        last_error = exc
+
+    salvaged = _salvage_json_objects_from_array(cleaned, first_bracket)
+    if salvaged:
+        return salvaged
+
+    pos = cleaned.find("[", first_bracket + 1)
+    while pos != -1 and pos < len(cleaned):
+        try:
+            parsed, _ = decoder.raw_decode(cleaned, pos)
+            if isinstance(parsed, list):
+                return parsed
+        except json.JSONDecodeError as exc:
+            last_error = exc
+        pos = cleaned.find("[", pos + 1)
+
+    if last_error is not None:
+        raise ValueError(str(last_error)) from last_error
+    raise ValueError("LLM 输出 JSON 不是数组")
