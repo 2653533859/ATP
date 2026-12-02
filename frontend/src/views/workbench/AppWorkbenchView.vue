@@ -20,25 +20,24 @@
           />
         </div>
         <div class="toolbar-status">
-          <button
-            type="button"
-            class="worker-status-pill"
-            :class="{ active: hasLocalEngine || workers.length, offline: !hasLocalEngine && !workers.length }"
-            @click="nodeModalOpen = true"
-          >
-            <span class="live-dot" :class="{ muted: !hasLocalEngine && !workers.length }" />
-            <span v-if="isDesktopClient">桌面端内置 ADB 就绪（{{ localDeviceCount }} 台本机设备）</span>
-            <span v-else-if="localMode">{{ t('app_workbench.local_execution') }}</span>
-            <span v-else>{{ workers.length ? t('app_workbench.worker_online', { count: workers.length }) : t('app_workbench.worker_offline') }}</span>
-            <span class="pill-action-hint">接入与模式 ↗</span>
-          </button>
+          <a-tooltip :title="isDesktopClient ? `当前桌面客户端已连接本机内置 ADB（在线 ${localDeviceCount} 台设备），点击查看或连接 WiFi 设备` : '点击管理执行节点或连接 WiFi 真机'">
+            <button
+              type="button"
+              class="worker-status-pill"
+              :class="{ active: hasLocalEngine || workers.length, offline: !hasLocalEngine && !workers.length }"
+              @click="nodeModalOpen = true"
+            >
+              <span class="live-dot" :class="{ muted: !hasLocalEngine && !workers.length }" />
+              <span v-if="isDesktopClient">内置 ADB 就绪 · {{ localDeviceCount }} 台</span>
+              <span v-else-if="localMode">{{ t('app_workbench.local_execution') }}</span>
+              <span v-else>{{ workers.length ? t('app_workbench.worker_online', { count: workers.length }) : t('app_workbench.worker_offline') }}</span>
+              <span class="pill-action-hint">接入 ↗</span>
+            </button>
+          </a-tooltip>
         </div>
       </div>
 
       <div class="toolbar-right">
-        <a-button size="small" class="toolbar-btn" @click="nodeModalOpen = true">
-          <DesktopOutlined /> 节点与模式
-        </a-button>
         <a-button size="small" :loading="loading" class="toolbar-btn" @click="refreshAll">
           <ReloadOutlined /> {{ t('common.refresh') }}
         </a-button>
@@ -61,15 +60,27 @@
         >
           <PlusOutlined /> {{ t('app_workbench.new_android_case') }}
         </a-button>
-        <a-button size="small" class="toolbar-btn" @click="openDevices">
-          <ToolOutlined /> {{ t('app_workbench.device_management') }}
-        </a-button>
-        <a-button v-if="selectedProjectId" size="small" class="toolbar-btn" @click="router.push({ path: '/mobile-special/compat-page-sets', query: { project_id: String(selectedProjectId) } })">
-          {{ t('compat_page_sets.nav_btn') }}
-        </a-button>
-        <a-button v-if="!localMode" size="small" class="toolbar-btn" @click="openIosAssets">
-          {{ t('app_workbench.ios_preview') }}
-        </a-button>
+        <a-dropdown :trigger="['click']">
+          <a-button size="small" class="toolbar-btn">
+            <ToolOutlined /> 更多工具 <DownOutlined />
+          </a-button>
+          <template #overlay>
+            <a-menu @click="handleToolbarToolAction">
+              <a-menu-item key="node">
+                <DesktopOutlined /> 节点与接入模式
+              </a-menu-item>
+              <a-menu-item key="devices">
+                <ToolOutlined /> {{ t('app_workbench.device_management') }}
+              </a-menu-item>
+              <a-menu-item v-if="selectedProjectId" key="compat">
+                <AppstoreOutlined /> {{ t('compat_page_sets.nav_btn') }}
+              </a-menu-item>
+              <a-menu-item v-if="!localMode" key="ios">
+                <MobileOutlined /> {{ t('app_workbench.ios_preview') }}
+              </a-menu-item>
+            </a-menu>
+          </template>
+        </a-dropdown>
       </div>
     </header>
 
@@ -188,7 +199,7 @@
               </a-popconfirm>
             </div>
           </div>
-          <a-empty v-else :description="t(localMode ? 'app_workbench.no_devices_local' : 'app_workbench.no_devices')" />
+          <a-empty v-else :description="emptyDeviceDescription" />
 
           <div v-if="selectedDevice" class="device-focus" :class="{ 'focus-offline': selectedDevice.status !== 'online' }">
             <div class="focus-heading">
@@ -681,6 +692,7 @@ import {
   CopyOutlined,
   DeleteOutlined,
   DesktopOutlined,
+  DownOutlined,
   DownloadOutlined,
   EditOutlined,
   EyeOutlined,
@@ -749,6 +761,12 @@ const {
   refreshClientInfo,
 } = useClientApp()
 const hasLocalEngine = computed(() => localMode || isDesktopClient.value)
+const emptyDeviceDescription = computed(() => {
+  if (isDesktopClient.value) {
+    return '暂无本机 ADB 设备，请通过 USB 连接手机并开启调试授权，或点击右上角扫描 / 接入 WiFi 设备'
+  }
+  return t(localMode ? 'app_workbench.no_devices_local' : 'app_workbench.no_devices')
+})
 
 const recordingRecords = ref<RecordingRecordItem[]>([])
 const historyDrawerOpen = ref(false)
@@ -1570,6 +1588,14 @@ function openApks() {
 function openIosAssets() {
   void router.push({ path: '/ios-assets', query: selectedProjectId.value ? { project_id: String(selectedProjectId.value) } : {} })
 }
+function handleToolbarToolAction(info: { key: string | number }) {
+  const key = String(info.key)
+  if (key === 'node') nodeModalOpen.value = true
+  else if (key === 'devices') openDevices()
+  else if (key === 'compat' && selectedProjectId.value) {
+    void router.push({ path: '/mobile-special/compat-page-sets', query: { project_id: String(selectedProjectId.value) } })
+  } else if (key === 'ios') openIosAssets()
+}
 function openSpecialTasks() {
   void router.push({ path: '/mobile-special/tasks', query: selectedProjectId.value ? { project_id: String(selectedProjectId.value) } : {} })
 }
@@ -1971,9 +1997,12 @@ onUnmounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
-  height: 48px;
-  padding: 0 16px;
+  flex-wrap: wrap;
+  row-gap: 8px;
+  column-gap: 12px;
+  min-height: 48px;
+  height: auto;
+  padding: 8px 16px;
   background: var(--c-bg-elevated);
   border: 1px solid var(--app-line);
   border-radius: 10px;
@@ -1984,9 +2013,10 @@ onUnmounted(() => {
 .toolbar-left {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 auto;
 }
 
 .toolbar-identity {
@@ -2031,6 +2061,7 @@ onUnmounted(() => {
 .toolbar-right {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
 }
@@ -2702,10 +2733,12 @@ onUnmounted(() => {
   gap: 6px;
   background: var(--c-bg-subtle);
   border: 1px solid var(--c-border);
-  padding: 3px 10px;
+  padding: 4px 10px;
   border-radius: 14px;
   cursor: pointer;
   font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
   color: var(--c-text-secondary);
   transition: all 0.2s ease;
 }

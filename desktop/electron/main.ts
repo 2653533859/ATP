@@ -53,11 +53,12 @@ async function openMainWorkbench(): Promise<void> {
 
   if (!mainWindow || mainWindow.isDestroyed()) {
     mainWindow = new BrowserWindow({
-      width: 1380,
-      height: 880,
+      width: 1440,
+      height: 900,
       minWidth: 1080,
       minHeight: 700,
       title: 'ATP Desktop',
+      autoHideMenuBar: true,
       show: false,
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),

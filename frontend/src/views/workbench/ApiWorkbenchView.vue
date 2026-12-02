@@ -1651,9 +1651,12 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
-  height: 48px;
-  padding: 0 16px;
+  flex-wrap: wrap;
+  row-gap: 8px;
+  column-gap: 12px;
+  min-height: 48px;
+  height: auto;
+  padding: 8px 16px;
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
   border-radius: 10px;

@@ -62,6 +62,7 @@ vi.mock('@ant-design/icons-vue', () => ({
   CopyOutlined: true,
   DeleteOutlined: true,
   DesktopOutlined: true,
+  DownOutlined: true,
   DownloadOutlined: true,
   EyeOutlined: true,
   EditOutlined: true,
@@ -127,6 +128,9 @@ const passthrough = (name: string) =>
 const globalStubs = {
   AAlert: passthrough('AAlert'),
   AButton: passthrough('AButton'),
+  ADropdown: passthrough('ADropdown'),
+  AMenu: passthrough('AMenu'),
+  AMenuItem: passthrough('AMenuItem'),
   AEmpty: passthrough('AEmpty'),
   AModal: passthrough('AModal'),
   ASelect: passthrough('ASelect'),
@@ -779,6 +783,24 @@ describe('AppWorkbenchView device status polling', () => {
 
     await vm.acquireLease()
     expect(vm.runAndroidCaseDisabledReason).toContain('释放占用')
+    wrapper.unmount()
+  })
+
+  it('shows desktop built-in ADB hint when empty in client mode', async () => {
+    const { resetClientInfoState, setClientInfoState } = await import('@/composables/useClientApp')
+    setClientInfoState({
+      is_client: true,
+      mode: 'client',
+      client_id: 'desktop-win-1',
+      local_serials: [],
+    })
+    deviceList.mockResolvedValueOnce([])
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { emptyDeviceDescription: string }
+    expect(vm.emptyDeviceDescription).toContain('暂无本机 ADB 设备')
+    expect(wrapper.find('.worker-status-pill').text()).toContain('内置 ADB 就绪 · 0 台')
+    resetClientInfoState()
     wrapper.unmount()
   })
 })

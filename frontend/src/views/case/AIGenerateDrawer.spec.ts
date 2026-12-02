@@ -61,6 +61,11 @@ describe('AIGenerateDrawer', () => {
         stubs: {
           ADrawer: drawerStub,
           ACard: passthrough('ACard'),
+          ACollapse: passthrough('ACollapse'),
+          ACollapsePanel: passthrough('ACollapsePanel'),
+          ASpace: passthrough('ASpace'),
+          ATag: passthrough('ATag'),
+          AInputNumber: passthrough('AInputNumber'),
           ARadioGroup: defineComponent({
             name: 'ARadioGroup',
             props: ['value'],
@@ -133,6 +138,10 @@ describe('AIGenerateDrawer', () => {
         stubs: {
           ADrawer: drawerStub,
           ACard: passthrough('ACard'),
+          ACollapse: passthrough('ACollapse'),
+          ACollapsePanel: passthrough('ACollapsePanel'),
+          ASpace: passthrough('ASpace'),
+          ATag: passthrough('ATag'),
           ARadioGroup: passthrough('ARadioGroup'),
           ARadio: passthrough('ARadio'),
           AAlert: passthrough('AAlert'),
@@ -172,5 +181,75 @@ describe('AIGenerateDrawer', () => {
         user_requirement: '登录失败重试',
       }),
     )
+  })
+
+  it('adapts input layout for web/android types, applies scenario presets, and removes single draft cleanly', async () => {
+    getModulesMock.mockResolvedValueOnce([{ id: 11, name: '页面功能', children: [] }])
+    const wrapper = mount(AIGenerateDrawer, {
+      props: {
+        open: true,
+        projectId: 1,
+        moduleId: null,
+      },
+      global: {
+        plugins: [i18n],
+        stubs: {
+          ADrawer: drawerStub,
+          ACard: passthrough('ACard'),
+          ACollapse: passthrough('ACollapse'),
+          ACollapsePanel: passthrough('ACollapsePanel'),
+          ASpace: passthrough('ASpace'),
+          ATag: passthrough('ATag'),
+          ARadioGroup: passthrough('ARadioGroup'),
+          ARadio: passthrough('ARadio'),
+          AAlert: passthrough('AAlert'),
+          ATextarea: passthrough('ATextarea'),
+          AButton: defineComponent({
+            name: 'AButton',
+            props: ['disabled', 'loading'],
+            emits: ['click'],
+            setup(props, { slots, emit, attrs }) {
+              return () => h('button', { ...attrs, disabled: props.disabled, onClick: () => emit('click') }, slots.default?.())
+            },
+          }),
+          ASelect: passthrough('ASelect'),
+          ASelectOption: passthrough('ASelectOption'),
+          AInputNumber: passthrough('AInputNumber'),
+          AForm: passthrough('AForm'),
+          AFormItem: passthrough('AFormItem'),
+          ARow: passthrough('ARow'),
+          ACol: passthrough('ACol'),
+          ATable: passthrough('ATable'),
+          AModal: passthrough('AModal'),
+          AInput: passthrough('AInput'),
+        },
+      },
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      caseType: string
+      sourceType: string
+      userRequirement: string
+      drafts: Array<{ name: string; case_type: string; priority: string; case_level: string; steps: unknown[] }>
+      selectedDraftKeys: string[]
+      removeDraftByRowKey: (rowKey?: string) => void
+    }
+    vm.caseType = 'web'
+    await flushPromises()
+    expect(vm.sourceType).toBe('natural')
+
+    await wrapper.find('[data-testid="ai-preset-web_login"]').trigger('click')
+    expect(vm.userRequirement).toContain('覆盖账号密码正确登录跳转到控制台首页')
+
+    vm.drafts = [
+      { name: '草稿1', case_type: 'web', priority: 'P1', case_level: 'core', steps: [] },
+      { name: '草稿2', case_type: 'web', priority: 'P2', case_level: 'regression', steps: [] },
+    ]
+    vm.selectedDraftKeys = ['0', '1']
+    vm.removeDraftByRowKey('0')
+    expect(vm.drafts.map((d) => d.name)).toEqual(['草稿2'])
+    expect(vm.selectedDraftKeys).toEqual(['0'])
+    wrapper.unmount()
   })
 })
