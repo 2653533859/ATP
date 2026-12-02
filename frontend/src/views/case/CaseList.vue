@@ -4,13 +4,19 @@
       <div class="toolbar-left">
         <FileTextOutlined class="toolbar-icon" />
         <h2 class="toolbar-title page-title">{{ t('case.title') }}</h2>
+        <div v-if="selectedProjectId" class="case-inline-metrics">
+          <span class="metric-pill">视图 <b>{{ filteredCases.length }}</b>/{{ cases.length }}</span>
+          <span class="metric-pill">模块 <b>{{ moduleCount }}</b></span>
+          <span class="metric-pill" :class="{ 'is-warn': pendingReviewCount > 0 }">待评审 <b>{{ pendingReviewCount }}</b></span>
+          <span class="metric-pill" :class="{ 'is-danger': flakyCaseCount > 0 }">抖动 <b>{{ flakyCaseCount }}</b></span>
+        </div>
       </div>
       <div class="toolbar-right">
         <a-select
           v-model:value="(selectedProjectId as number | undefined)"
           size="small"
           :placeholder="t('case.select_project')"
-          style="width: 200px"
+          style="width: 190px"
           :options="projectOptions"
           allow-clear
           @change="handleProjectChange"
@@ -32,60 +38,6 @@
     />
 
     <template v-if="selectedProjectId">
-      <div class="case-bento-grid">
-        <div class="case-bento-tile">
-          <div class="tile-header">
-            <span class="tile-label">{{ t('case.stats.visible_cases') }}</span>
-            <span class="tag-pill tag-blue">当前视图</span>
-          </div>
-          <div class="tile-value">{{ filteredCases.length }}</div>
-          <div class="tile-footer">
-            <span>{{ currentProjectName }} · 共 <b>{{ cases.length }}</b> 条</span>
-          </div>
-        </div>
-
-        <div class="case-bento-tile">
-          <div class="tile-header">
-            <span class="tile-label">{{ t('case.stats.module_count') }}</span>
-            <span class="tag-pill tag-gray">业务划分</span>
-          </div>
-          <div class="tile-value">{{ moduleCount }}</div>
-          <div class="tile-footer">
-            <span>已选: <b>{{ selectedModuleId ? (moduleNameMap[selectedModuleId] || '指定模块') : '全部模块' }}</b></span>
-          </div>
-        </div>
-
-        <div class="case-bento-tile">
-          <div class="tile-header">
-            <span class="tile-label">{{ t('case.stats.pending_reviews') }}</span>
-            <span class="tag-pill" :class="pendingReviewCount > 0 ? 'tag-yellow' : 'tag-gray'">
-              {{ pendingReviewCount > 0 ? '待处理' : '已清空' }}
-            </span>
-          </div>
-          <div class="tile-value" :class="{ 'value-warn': pendingReviewCount > 0 }">
-            {{ pendingReviewCount }}
-          </div>
-          <div class="tile-footer">
-            <span>团队用例评审</span>
-          </div>
-        </div>
-
-        <div class="case-bento-tile">
-          <div class="tile-header">
-            <span class="tile-label">{{ t('case.stats.flaky_cases') }}</span>
-            <span class="tag-pill" :class="flakyCaseCount > 0 ? 'tag-red' : 'tag-green'">
-              {{ flakyCaseCount > 0 ? '需干预' : '稳定性良好' }}
-            </span>
-          </div>
-          <div class="tile-value" :class="{ 'value-danger': flakyCaseCount > 0 }">
-            {{ flakyCaseCount }}
-          </div>
-          <div class="tile-footer">
-            <span>抖动异常监测</span>
-          </div>
-        </div>
-      </div>
-
       <div class="workspace" :class="{ 'tree-collapsed': !moduleTreeVisible }">
         <div v-show="moduleTreeVisible" class="side-panel">
           <ModuleTree
@@ -99,105 +51,132 @@
         </div>
 
         <div class="main-panel">
-          <a-card class="toolbar-card" :bordered="false">
-            <div class="toolbar">
-              <div class="toolbar-main">
-                <div class="filter-primary-row">
-                  <a-tooltip :title="moduleTreeVisible ? '收起模块树' : '展开模块树'">
-                    <a-button
-                      size="small"
-                      class="module-tree-toggle-btn"
-                      :type="moduleTreeVisible ? 'default' : 'primary'"
-                      :ghost="!moduleTreeVisible"
-                      data-test="toggle-module-tree"
-                      @click="toggleModuleTree"
-                    >
-                      <FolderOpenOutlined />
-                    </a-button>
-                  </a-tooltip>
-                  <a-input-search
-                    v-model:value="keyword"
-                    :placeholder="t('case.search_placeholder')"
-                    style="width: 260px"
-                    allow-clear
-                    @search="handleSearch"
-                  />
-                  <a-select
-                    v-model:value="filterPriority"
-                    :placeholder="t('case.filters.priority')"
-                    allow-clear
-                    style="width: 110px"
-                    :options="priorityOptions"
-                    @change="loadCases"
-                  />
-                  <a-select
-                    v-model:value="filterLevel"
-                    :placeholder="t('case.filters.level')"
-                    allow-clear
-                    style="width: 120px"
-                  >
-                    <a-select-option value="smoke">{{ t('case.levels.smoke') }}</a-select-option>
-                    <a-select-option value="core">{{ t('case.levels.core') }}</a-select-option>
-                    <a-select-option value="regression">{{ t('case.levels.regression') }}</a-select-option>
-                    <a-select-option value="extended">{{ t('case.levels.extended') }}</a-select-option>
-                  </a-select>
+          <a-card class="table-card" :bordered="false">
+            <div class="integrated-table-header">
+              <div class="integrated-header-left">
+                <a-tooltip :title="moduleTreeVisible ? '收起模块树' : '展开模块树'">
                   <a-button
-                    size="middle"
-                    :type="showAdvancedFilters ? 'primary' : 'default'"
-                    ghost
-                    class="adv-filter-btn"
-                    @click="showAdvancedFilters = !showAdvancedFilters"
+                    size="small"
+                    class="module-tree-toggle-btn"
+                    :type="moduleTreeVisible ? 'default' : 'primary'"
+                    :ghost="!moduleTreeVisible"
+                    data-test="toggle-module-tree"
+                    @click="toggleModuleTree"
                   >
-                    <FilterOutlined /> 高级筛选 <DownOutlined :class="{ 'rotate-180': showAdvancedFilters }" />
+                    <FolderOpenOutlined />
                   </a-button>
-                  <a-button @click="handleResetFilters">{{ t('common.reset') }}</a-button>
+                </a-tooltip>
+                <div class="category-tabs-pill">
+                  <button
+                    type="button"
+                    class="category-pill-btn"
+                    :class="{ 'is-active': activeCategoryTab === 'all' }"
+                    @click="handleCategoryTabChange('all')"
+                  >
+                    <span>全部</span>
+                    <span class="pill-count">{{ categoryCounts.all }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="category-pill-btn pill-api"
+                    :class="{ 'is-active': activeCategoryTab === 'api' }"
+                    @click="handleCategoryTabChange('api')"
+                  >
+                    <span>接口</span>
+                    <span class="pill-count">{{ categoryCounts.api }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="category-pill-btn pill-web"
+                    :class="{ 'is-active': activeCategoryTab === 'web' }"
+                    @click="handleCategoryTabChange('web')"
+                  >
+                    <span>Web</span>
+                    <span class="pill-count">{{ categoryCounts.web }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="category-pill-btn pill-mobile"
+                    :class="{ 'is-active': activeCategoryTab === 'mobile' }"
+                    @click="handleCategoryTabChange('mobile')"
+                  >
+                    <span>APP</span>
+                    <span class="pill-count">{{ categoryCounts.mobile }}</span>
+                  </button>
                 </div>
-
-                <div v-if="showAdvancedFilters" class="filter-advanced-row">
-                  <a-select
-                    v-model:value="filterStatus"
-                    :placeholder="t('case.filters.status')"
-                    allow-clear
-                    style="width: 120px"
-                    :options="statusOptions"
-                    @change="loadCases"
-                  />
-                  <a-select
-                    v-model:value="filterReviewStatus"
-                    :placeholder="t('case.filters.review_status')"
-                    allow-clear
-                    style="width: 130px"
-                    :options="reviewStatusOptions"
-                    @change="loadCases"
-                  />
-                  <a-select
-                    v-model:value="filterAutomationStatus"
-                    :placeholder="t('case.filters.automation_status')"
-                    allow-clear
-                    style="width: 130px"
-                    :options="automationStatusOptions"
-                    @change="loadCases"
-                  />
-                </div>
-              <div v-if="activeFilterTags.length" class="active-filter-row">
-                <span class="active-filter-label">{{ t('case.active_filters') }}</span>
-                <a-tag
-                  v-for="tag in activeFilterTags"
-                  :key="tag.key"
-                  closable
-                  @close.prevent="clearFilter(tag.key)"
+                <a-input-search
+                  v-model:value="keyword"
+                  size="small"
+                  :placeholder="t('case.search_placeholder')"
+                  style="width: 210px"
+                  allow-clear
+                  @search="handleSearch"
+                />
+                <a-select
+                  v-model:value="filterPriority"
+                  size="small"
+                  :placeholder="t('case.filters.priority')"
+                  allow-clear
+                  style="width: 96px"
+                  :options="priorityOptions"
+                  @change="loadCases"
+                />
+                <a-select
+                  v-model:value="filterLevel"
+                  size="small"
+                  :placeholder="t('case.filters.level')"
+                  allow-clear
+                  style="width: 102px"
                 >
-                  {{ tag.label }}
-                </a-tag>
-                <a-button size="small" type="link" @click="handleResetFilters">{{ t('case.clear_filters') }}</a-button>
-              </div>
+                  <a-select-option value="smoke">{{ t('case.levels.smoke') }}</a-select-option>
+                  <a-select-option value="core">{{ t('case.levels.core') }}</a-select-option>
+                  <a-select-option value="regression">{{ t('case.levels.regression') }}</a-select-option>
+                  <a-select-option value="extended">{{ t('case.levels.extended') }}</a-select-option>
+                </a-select>
+                <a-button
+                  size="small"
+                  :type="showAdvancedFilters ? 'primary' : 'default'"
+                  ghost
+                  class="adv-filter-btn"
+                  @click="showAdvancedFilters = !showAdvancedFilters"
+                >
+                  <FilterOutlined /> 筛选 <DownOutlined :class="{ 'rotate-180': showAdvancedFilters }" />
+                </a-button>
+                <a-button size="small" @click="handleResetFilters">{{ t('common.reset') }}</a-button>
               </div>
 
-              <div class="toolbar-actions">
-                <a-space wrap>
-                <a-tag color="blue">
-                  {{ t('case.current_module', { name: selectedModuleId ? activeModuleName : t('common.all') }) }}
+              <div class="integrated-header-right">
+                <a-tag v-if="selectedModuleId" color="blue" style="margin: 0">
+                  {{ activeModuleName }}
                 </a-tag>
+                <a-dropdown>
+                  <a-button size="small">导入/工具 <DownOutlined /></a-button>
+                  <template #overlay>
+                    <a-menu>
+                      <a-menu-item key="api-wb" @click="router.push('/api-workbench')">
+                        <ArrowRightOutlined /> 接口资产库 / 工作台
+                      </a-menu-item>
+                      <a-menu-item key="tpl" :disabled="!canModifyCases" @click="handleDownloadImportTemplate">
+                        <DownloadOutlined /> {{ t('case.import_template') }}
+                      </a-menu-item>
+                    </a-menu>
+                  </template>
+                </a-dropdown>
+                <a-upload
+                  :show-upload-list="false"
+                  :before-upload="handleBatchImportBeforeUpload"
+                  accept=".zip"
+                  :disabled="!canModifyCases"
+                >
+                  <a-button size="small" :loading="importPreviewLoading" :disabled="!canModifyCases">
+                    <UploadOutlined /> {{ t('case.import_zip') }}
+                  </a-button>
+                </a-upload>
+                <a-tooltip :title="caseCreateDisabledTip">
+                  <a-button size="small" :disabled="!canModifyCases" @click="openAiGenerate">
+                    <ThunderboltOutlined /> {{ t('case.ai_generate') }}
+                  </a-button>
+                </a-tooltip>
                 <a-dropdown :disabled="!canModifyCases">
                   <template #overlay>
                     <a-menu>
@@ -210,66 +189,17 @@
                       <a-menu-item key="ios" @click="openCreate('ios')">{{ t('case.types.ios') }}</a-menu-item>
                     </a-menu>
                   </template>
-                  <a-button type="primary" :disabled="!canModifyCases">
+                  <a-button type="primary" size="small" :disabled="!canModifyCases">
                     <PlusOutlined /> {{ t('case.new_case') }} <DownOutlined />
                   </a-button>
                 </a-dropdown>
-                <a-tooltip :title="caseCreateDisabledTip">
-                  <a-button :disabled="!canModifyCases" @click="openAiGenerate">
-                    <ThunderboltOutlined /> {{ t('case.ai_generate') }}
-                  </a-button>
-                </a-tooltip>
-              </a-space>
               </div>
             </div>
-          </a-card>
 
-          <a-card class="table-card" :bordered="false">
-            <div class="case-category-tabs-bar">
-              <div class="category-tabs-pill">
-                <button
-                  type="button"
-                  class="category-pill-btn"
-                  :class="{ 'is-active': activeCategoryTab === 'all' }"
-                  @click="handleCategoryTabChange('all')"
-                >
-                  <AppstoreOutlined class="pill-icon" />
-                  <span>全部用例</span>
-                  <span class="pill-count">{{ categoryCounts.all }}</span>
-                </button>
-                <button
-                  type="button"
-                  class="category-pill-btn pill-api"
-                  :class="{ 'is-active': activeCategoryTab === 'api' }"
-                  @click="handleCategoryTabChange('api')"
-                >
-                  <ApiOutlined class="pill-icon" />
-                  <span>接口测试</span>
-                  <span class="pill-count">{{ categoryCounts.api }}</span>
-                </button>
-                <button
-                  type="button"
-                  class="category-pill-btn pill-web"
-                  :class="{ 'is-active': activeCategoryTab === 'web' }"
-                  @click="handleCategoryTabChange('web')"
-                >
-                  <GlobalOutlined class="pill-icon" />
-                  <span>Web UI</span>
-                  <span class="pill-count">{{ categoryCounts.web }}</span>
-                </button>
-                <button
-                  type="button"
-                  class="category-pill-btn pill-mobile"
-                  :class="{ 'is-active': activeCategoryTab === 'mobile' }"
-                  @click="handleCategoryTabChange('mobile')"
-                >
-                  <MobileOutlined class="pill-icon" />
-                  <span>APP 移动端</span>
-                  <span class="pill-count">{{ categoryCounts.mobile }}</span>
-                </button>
-              </div>
-
-              <!-- 仅在接口测试分类下，展示单接口 vs 场景链路的分流筛选 -->
+            <div
+              v-if="activeCategoryTab === 'api' || showAdvancedFilters || activeFilterTags.length"
+              class="integrated-sub-strip"
+            >
               <div v-if="activeCategoryTab === 'api'" class="api-sub-category-pills">
                 <button
                   type="button"
@@ -296,29 +226,48 @@
                   <ThunderboltOutlined /> 单接口 ({{ apiSingleCount }})
                 </button>
               </div>
-              <div class="category-bar-right">
-                <a-button
-                  v-if="activeCategoryTab === 'api'"
+
+              <div v-if="showAdvancedFilters" class="filter-advanced-inline">
+                <a-select
+                  v-model:value="filterStatus"
                   size="small"
-                  type="link"
-                  class="goto-workbench-link"
-                  @click="router.push('/api-workbench')"
+                  :placeholder="t('case.filters.status')"
+                  allow-clear
+                  style="width: 112px"
+                  :options="statusOptions"
+                  @change="loadCases"
+                />
+                <a-select
+                  v-model:value="filterReviewStatus"
+                  size="small"
+                  :placeholder="t('case.filters.review_status')"
+                  allow-clear
+                  style="width: 120px"
+                  :options="reviewStatusOptions"
+                  @change="loadCases"
+                />
+                <a-select
+                  v-model:value="filterAutomationStatus"
+                  size="small"
+                  :placeholder="t('case.filters.automation_status')"
+                  allow-clear
+                  style="width: 120px"
+                  :options="automationStatusOptions"
+                  @change="loadCases"
+                />
+              </div>
+
+              <div v-if="activeFilterTags.length" class="active-filter-row" style="margin-top: 0">
+                <span class="active-filter-label">{{ t('case.active_filters') }}</span>
+                <a-tag
+                  v-for="tag in activeFilterTags"
+                  :key="tag.key"
+                  closable
+                  @close.prevent="clearFilter(tag.key)"
                 >
-                  <ArrowRightOutlined /> 接口资产库/工作台
-                </a-button>
-                <a-button size="small" type="text" :disabled="!canModifyCases" class="sub-tool-btn" @click="handleDownloadImportTemplate">
-                  <DownloadOutlined /> {{ t('case.import_template') }}
-                </a-button>
-                <a-upload
-                  :show-upload-list="false"
-                  :before-upload="handleBatchImportBeforeUpload"
-                  accept=".zip"
-                  :disabled="!canModifyCases"
-                >
-                  <a-button size="small" type="text" :loading="importPreviewLoading" :disabled="!canModifyCases" class="sub-tool-btn">
-                    <UploadOutlined /> {{ t('case.import_zip') }}
-                  </a-button>
-                </a-upload>
+                  {{ tag.label }}
+                </a-tag>
+                <a-button size="small" type="link" @click="handleResetFilters">{{ t('case.clear_filters') }}</a-button>
               </div>
             </div>
 
@@ -344,70 +293,40 @@
             >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
-                <div class="case-name-cell">
-                  <div class="case-title-row">
-                    <span class="case-type-badge" :class="`badge-${record.case_type}`">
-                      <ApiOutlined v-if="isApiType(record.case_type)" />
-                      <GlobalOutlined v-else-if="record.case_type === 'web'" />
-                      <AndroidOutlined v-else-if="record.case_type === 'android'" />
-                      <AppleOutlined v-else-if="record.case_type === 'ios'" />
-                      <span>{{ caseTypeShortLabel(record.case_type) }}</span>
-                    </span>
-                    <span
-                      class="case-link-title"
-                      role="button"
-                      tabindex="0"
-                      :title="record.name"
-                      @click="openDetail(record.id)"
-                    >
-                      {{ record.name }}
-                    </span>
-                  </div>
-                  <div class="case-meta-row">
-                    <code class="case-code-badge">{{ record.case_code }}</code>
-                    <template v-if="isApiType(record.case_type)">
-                      <span
-                        v-if="record.case_mode === 'scenario' || record.is_scenario"
-                        class="scenario-pipeline-tag"
-                        :title="'多接口串联执行链路，共 ' + (record.step_count || 2) + ' 个步骤'"
-                      >
-                        <ClusterOutlined /> 场景链路 · {{ record.step_count || 2 }} 步
-                      </span>
-                      <span
-                        v-else
-                        class="single-api-tag"
-                      >
-                        单接口
-                      </span>
-                    </template>
-                    <span v-if="getApiMethod(record)" class="method-tag" :class="`method-${getApiMethod(record)}`">
-                      {{ getApiMethod(record) }}
-                    </span>
-                    <span v-if="getApiPath(record)" class="path-text" :title="getApiPath(record)">
-                      {{ getApiPath(record) }}
-                    </span>
-                    <span v-if="record.automation_status === 'auto'" class="automation-chip">
-                      <ThunderboltOutlined /> 自动化
-                    </span>
-                    <span v-if="record.ai_generated" class="ai-chip">
-                      {{ t('case.ai_generated') }}
-                    </span>
-                    <span v-if="cleanSummary(record)" class="summary-text" :title="cleanSummary(record)">
-                      {{ cleanSummary(record) }}
-                    </span>
-                    <template v-if="record.tags && record.tags.length">
-                      <span v-for="tag in record.tags.slice(0, 2)" :key="tag" class="tag-chip" @click.stop="quickFilterKeyword(tag)">
-                        #{{ tag }}
-                      </span>
-                    </template>
-                  </div>
+                <div class="case-single-line">
+                  <span class="case-type-badge" :class="`badge-${record.case_type}`">
+                    <ApiOutlined v-if="isApiType(record.case_type)" />
+                    <GlobalOutlined v-else-if="record.case_type === 'web'" />
+                    <AndroidOutlined v-else-if="record.case_type === 'android'" />
+                    <AppleOutlined v-else-if="record.case_type === 'ios'" />
+                    <span>{{ caseTypeShortLabel(record.case_type) }}</span>
+                  </span>
+                  <span
+                    class="case-link-title"
+                    role="button"
+                    tabindex="0"
+                    :title="`${record.name}${cleanSummary(record) ? ' · ' + cleanSummary(record) : ''}`"
+                    @click="openDetail(record.id)"
+                  >
+                    {{ record.name }}
+                  </span>
+                  <span v-if="getApiMethod(record)" class="method-tag" :class="`method-${getApiMethod(record)}`">
+                    {{ getApiMethod(record) }}
+                  </span>
+                  <span
+                    v-if="isApiType(record.case_type) && (record.case_mode === 'scenario' || record.is_scenario)"
+                    class="scenario-pipeline-tag"
+                  >
+                    场景 · {{ record.step_count || 2 }}步
+                  </span>
+                  <span v-if="record.ai_generated" class="ai-chip">AI</span>
                 </div>
               </template>
               <template v-else-if="column.key === 'module'">
-                <span>{{ moduleNameMap[record.module_id] ?? t('case.module_fallback', { id: record.module_id }) }}</span>
+                <span class="module-text">{{ moduleNameMap[record.module_id] ?? t('case.module_fallback', { id: record.module_id }) }}</span>
               </template>
               <template v-else-if="column.key === 'level_priority'">
-                <div class="level-priority-cell">
+                <div class="level-priority-inline">
                   <a-tag :color="priorityColor(record.priority)" class="priority-tag" @click.stop="quickFilterPriority(record.priority)">{{ record.priority }}</a-tag>
                   <span class="level-sub-text" @click.stop="quickFilterLevel(record.case_level)">{{ caseLevelLabel(record.case_level) }}</span>
                 </div>
@@ -418,6 +337,7 @@
                     <dl class="atp-meta-dl">
                       <dt>用例 ID</dt><dd>#{{ record.id }}</dd>
                       <dt>编号</dt><dd><code>{{ record.case_code }}</code></dd>
+                      <dt v-if="getApiPath(record)">接口路径</dt><dd v-if="getApiPath(record)"><code>{{ getApiPath(record) }}</code></dd>
                       <dt>模块</dt><dd>{{ moduleNameMap[record.module_id] ?? t('case.module_fallback', { id: record.module_id }) }}</dd>
                       <dt>自动化</dt><dd>{{ automationStatusLabel(record.automation_status) }}</dd>
                       <dt>评审</dt><dd>{{ reviewStatusLabel(record.review_status) }}</dd>
@@ -709,7 +629,6 @@ import {
   HistoryOutlined,
   PlusOutlined,
   ThunderboltOutlined,
-  AppstoreOutlined,
   ApiOutlined,
   GlobalOutlined,
   MobileOutlined,
@@ -830,6 +749,7 @@ const cases = ref<CaseSummaryItem[]>([])
 // a-table #bodyCell 的 record 类型是 Record<string, any>；本表数据源恒为 CaseSummaryItem
 const asCase = (record: unknown) => record as CaseSummaryItem
 const loading = ref(false)
+let casesLoadSeq = 0
 const selectedModuleId = ref<number | null>(null)
 const keyword = ref('')
 const filterType = ref<CaseType | undefined>(undefined)
@@ -994,10 +914,6 @@ const importPreviewColumns = computed(() => [
 
 const projectOptions = computed(() =>
   projects.value.map((project) => ({ label: project.name, value: project.id })),
-)
-
-const currentProjectName = computed(() =>
-  projects.value.find((project) => project.id === selectedProjectId.value)?.name ?? '-',
 )
 
 const moduleCount = computed(() => Object.keys(moduleNameMap.value).length)
@@ -1234,6 +1150,7 @@ async function loadCases() {
     return
   }
 
+  const sequence = ++casesLoadSeq
   loading.value = true
   try {
     const params: CaseQueryParams = {
@@ -1246,9 +1163,12 @@ async function loadCases() {
       automation_status: filterAutomationStatus.value,
       keyword: keyword.value.trim() || undefined,
     }
-    cases.value = await caseApi.list(params)
+    const result = await caseApi.list(params)
+    if (sequence !== casesLoadSeq) return
+    cases.value = result
     void loadRecentRuns()
   } catch (error: unknown) {
+    if (sequence !== casesLoadSeq) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       cases.value = [
         {
@@ -1293,7 +1213,7 @@ async function loadCases() {
     message.error(errorMessage(error, t('case.msg.load_cases_failed')))
     cases.value = []
   } finally {
-    loading.value = false
+    if (sequence === casesLoadSeq) loading.value = false
   }
 }
 
@@ -1522,11 +1442,6 @@ function quickFilterPriority(p: CasePriority) {
 
 function quickFilterLevel(lvl: CaseLevel) {
   filterLevel.value = lvl
-  void loadCases()
-}
-
-function quickFilterKeyword(kw: string) {
-  keyword.value = kw
   void loadCases()
 }
 
@@ -1977,12 +1892,89 @@ onMounted(async () => {
   font-weight: 600;
 }
 
+.case-inline-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: 8px;
+}
+.metric-pill {
+  padding: 1px 7px;
+  font-size: 11.5px;
+  color: var(--c-text-secondary);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-xs);
+  white-space: nowrap;
+}
+.metric-pill b {
+  color: var(--c-text);
+  font-family: 'JetBrains Mono', monospace;
+}
+.metric-pill.is-warn {
+  color: var(--c-warning);
+  border-color: var(--c-warning);
+  background: var(--c-warning-soft);
+}
+.metric-pill.is-danger {
+  color: var(--c-error);
+  border-color: var(--c-error);
+  background: var(--c-error-soft);
+}
+
+.integrated-table-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
+}
+.integrated-header-left,
+.integrated-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.integrated-sub-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--c-border-subtle);
+  background: var(--c-bg-subtle);
+}
+.filter-advanced-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.case-single-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.level-priority-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
 .workspace {
   display: grid;
-  grid-template-columns: minmax(248px, 268px) minmax(0, 1fr);
+  grid-template-columns: 232px minmax(0, 1fr);
   gap: 12px;
   align-items: stretch;
-  min-height: 540px;
+  min-height: calc(100vh - 140px);
 }
 .workspace.tree-collapsed {
   grid-template-columns: minmax(0, 1fr);

@@ -38,6 +38,15 @@
       </div>
 
       <div class="toolbar-right">
+        <div class="inline-telemetry-strip" aria-label="Android workspace summary">
+          <span class="telemetry-pill">设备 <b>{{ onlineDeviceCount }}/{{ devices.length }}</b></span>
+          <span class="telemetry-pill">用例 <b>{{ androidCases.length }}</b><small> ({{ readyAndroidCaseCount }} 就绪)</small></span>
+          <span class="telemetry-pill">APK <b>{{ apks.length }}</b></span>
+          <span class="telemetry-pill" :class="{ 'is-active': activeRunCount > 0 }">执行中 <b>{{ activeRunCount }}</b></span>
+        </div>
+        <a-button size="small" class="toolbar-btn" data-test="toggle-device-pool" @click="toggleDevicePool">
+          <MobileOutlined /> {{ devicePoolVisible ? '收起设备池' : '展开设备池' }}
+        </a-button>
         <a-button size="small" :loading="loading" class="toolbar-btn" @click="refreshAll">
           <ReloadOutlined /> {{ t('common.refresh') }}
         </a-button>
@@ -95,33 +104,9 @@
     <a-empty v-if="!selectedProjectId" class="project-empty" :description="t('app_workbench.select_project_hint')" />
 
     <template v-else>
-      <!-- 顶部 4 张 KPI 指标卡片 (Signal Grid) -->
-      <section class="signal-grid" aria-label="Android workspace summary">
-        <div class="signal-card">
-          <span class="signal-label">{{ t('app_workbench.signals.online_devices') }}</span>
-          <strong>{{ onlineDeviceCount }}<small>/{{ devices.length }}</small></strong>
-          <span class="signal-note">{{ t('app_workbench.signals.device_pool') }}</span>
-        </div>
-        <div class="signal-card">
-          <span class="signal-label">{{ t('app_workbench.signals.android_cases') }}</span>
-          <strong>{{ androidCases.length }}</strong>
-          <span class="signal-note">{{ readyAndroidCaseCount }} {{ t('app_workbench.signals.ready_cases') }}</span>
-        </div>
-        <div class="signal-card">
-          <span class="signal-label">{{ t('app_workbench.signals.apk_assets') }}</span>
-          <strong>{{ apks.length }}</strong>
-          <span class="signal-note">{{ t('app_workbench.signals.package_ready') }}</span>
-        </div>
-        <div class="signal-card">
-          <span class="signal-label">{{ t('app_workbench.signals.active_runs') }}</span>
-          <strong>{{ activeRunCount }}</strong>
-          <span class="signal-note">{{ t(localMode ? 'app_workbench.signals.local_queue' : 'app_workbench.signals.worker_queue') }}</span>
-        </div>
-      </section>
-
-      <section class="app-workspace">
-        <!-- 左侧：设备池与设备实时控制 -->
-        <aside class="device-panel panel">
+      <section class="app-workspace" :class="{ 'pool-collapsed': !devicePoolVisible }">
+        <!-- 左侧：可收起的设备池与实时控制 -->
+        <aside v-show="devicePoolVisible" class="device-panel panel">
           <div class="panel-head">
             <div class="panel-title-row">
               <h2>{{ t('app_workbench.device_pool') }}</h2>
@@ -274,80 +259,143 @@
             <button type="button" class="tab-btn" :class="{ active: activeTab === 'agent' }" @click="switchMainTab('agent')">
               <RobotOutlined /> AI 探索
             </button>
+            <button type="button" class="tab-btn" :class="{ active: activeTab === 'activity' }" @click="switchMainTab('activity')">
+              <HistoryOutlined /> {{ t('app_workbench.activity_title') }}
+              <span v-if="recentActivities.length" class="tab-badge">{{ recentActivities.length }}</span>
+            </button>
+            <button type="button" class="tab-btn" :class="{ active: activeTab === 'assets' }" @click="switchMainTab('assets')">
+              <AndroidOutlined /> {{ t('app_workbench.asset_title') }}
+              <span v-if="apks.length" class="tab-badge">{{ apks.length }}</span>
+            </button>
           </div>
 
-          <!-- Tab 1: Android 用例 -->
-          <div v-show="activeTab === 'case'" class="tab-pane">
-            <div class="runner-card">
-              <div v-if="!androidCases.length && !loading" class="case-empty-card empty-guide-hero">
-                <div class="empty-card-content">
-                  <MobileOutlined class="empty-card-icon" />
-                  <div class="empty-card-text">
-                    <strong>{{ t('app_workbench.no_cases_title') }}</strong>
-                    <p>当前项目暂无 Android 测试用例，你可以直接新建用例或在左侧连接设备投屏录制。</p>
-                  </div>
+          <!-- Tab 1: 高密度 Android 用例列表与快捷调度 -->
+          <div v-show="activeTab === 'case'" class="tab-pane case-tab-pane">
+            <div v-if="!androidCases.length && !loading" class="case-empty-card empty-guide-hero">
+              <div class="empty-card-content">
+                <MobileOutlined class="empty-card-icon" />
+                <div class="empty-card-text">
+                  <strong>{{ t('app_workbench.no_cases_title') }}</strong>
+                  <p>当前项目暂无 Android 测试用例，你可以直接新建用例或在左侧连接设备投屏录制。</p>
                 </div>
-                <a-button
-                  type="primary"
-                  size="small"
-                  :disabled="!canModify"
-                  @click="openCreateCase"
-                >
-                  <PlusOutlined /> {{ t('app_workbench.create_first_case') }}
-                </a-button>
               </div>
+              <a-button
+                type="primary"
+                size="small"
+                :disabled="!canModify"
+                @click="openCreateCase"
+              >
+                <PlusOutlined /> {{ t('app_workbench.create_first_case') }}
+              </a-button>
+            </div>
 
-              <div v-else class="launch-form">
-                <div class="form-header-row">
-                  <label>{{ t('app_workbench.case_label') }}</label>
+            <div v-else class="dense-case-workspace">
+              <div class="dense-case-toolbar">
+                <div class="dense-toolbar-left">
+                  <input
+                    v-model="caseSearchKeyword"
+                    type="search"
+                    class="dense-search-input"
+                    placeholder="搜索 Android 用例名称或编号..."
+                  />
+                  <span class="target-device-chip" :class="{ 'is-offline': !selectedDevice || selectedDevice.status !== 'online' }">
+                    目标设备:
+                    <template v-if="selectedDevice">
+                      <b>{{ selectedDevice.name || selectedDevice.model || selectedDevice.serial }}</b>
+                      ({{ deviceStatusLabel(selectedDevice.status) }})
+                    </template>
+                    <template v-else>未选中（请在左侧设备池点选）</template>
+                  </span>
+                </div>
+                <div class="dense-toolbar-right">
                   <a-button type="link" size="small" class="quick-create-btn" @click="openAndroidCases">
                     {{ t('app_workbench.manage_cases') }}
                   </a-button>
+                  <a-button
+                    v-if="selectedProjectId"
+                    type="primary"
+                    size="small"
+                    :disabled="!canModify"
+                    @click="openCreateCase"
+                  >
+                    <PlusOutlined /> 新建用例
+                  </a-button>
                 </div>
-                <a-select
-                  v-model:value="selectedCaseId"
-                  :options="androidCaseOptions"
-                  allow-clear
-                  :placeholder="t('app_workbench.case_placeholder')"
-                  :loading="loading"
-                />
+              </div>
 
-                <div v-if="selectedAndroidCase" class="selection-card">
-                  <div class="selection-title">
-                    <strong>{{ selectedAndroidCase.name }}</strong>
-                    <a-tag :color="selectedAndroidCase.is_ready_for_execution ? 'green' : 'orange'">
-                      {{ selectedAndroidCase.is_ready_for_execution ? t('app_workbench.ready') : t('app_workbench.not_ready') }}
-                    </a-tag>
-                  </div>
-                  <div class="selection-meta">
-                    <span>用例编号: {{ selectedAndroidCase.case_code }}</span>
-                    <span>优先级: {{ selectedAndroidCase.priority }}</span>
-                    <span>等级: {{ t(`case.levels.${selectedAndroidCase.case_level}`) }}</span>
-                    <span>状态: {{ selectedAndroidCase.script_status === 'generated' ? t('app_workbench.script_generated') : t('app_workbench.script_missing') }}</span>
-                  </div>
-                  <div class="target-device-banner">
-                    <span class="target-label">执行目标设备：</span>
-                    <template v-if="selectedDevice">
-                      <strong>{{ selectedDevice.name || selectedDevice.model || selectedDevice.serial }}</strong>
-                      <a-tag size="small" :color="selectedDevice.status === 'online' ? 'green' : 'default'">
-                        {{ deviceStatusLabel(selectedDevice.status) }}
-                      </a-tag>
-                    </template>
-                    <span v-else class="target-none">未选择设备（请在左侧设备列表中点击选中）</span>
-                  </div>
+              <div class="dense-table-scroll">
+                <table class="atp-dense-table">
+                  <thead>
+                    <tr>
+                      <th>用例名称</th>
+                      <th style="width: 110px">编号</th>
+                      <th style="width: 112px">分级</th>
+                      <th style="width: 96px">可执行状态</th>
+                      <th style="width: 148px; text-align: right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr
+                      v-for="c in filteredAndroidCases"
+                      :key="c.id"
+                      class="dense-case-row"
+                      :class="{ 'is-selected': selectedCaseId === c.id }"
+                      @click="selectedCaseId = c.id"
+                    >
+                      <td class="col-name" :title="c.name">
+                        <span class="dense-name-text">{{ c.name }}</span>
+                      </td>
+                      <td><code class="dense-code">{{ c.case_code }}</code></td>
+                      <td>
+                        <a-tag size="small">{{ c.priority }}</a-tag>
+                        <span class="dense-level">{{ t(`case.levels.${c.case_level}`) }}</span>
+                      </td>
+                      <td>
+                        <a-tag :color="c.is_ready_for_execution ? 'green' : 'orange'" size="small">
+                          {{ c.is_ready_for_execution ? t('app_workbench.ready') : t('app_workbench.not_ready') }}
+                        </a-tag>
+                      </td>
+                      <td style="text-align: right">
+                        <div class="dense-row-actions" @click.stop>
+                          <a-button
+                            type="link"
+                            size="small"
+                            :disabled="!canModify || selectedDevice?.status !== 'online' || !c.is_ready_for_execution || Boolean(lease) || runLoading"
+                            @click="runAndroidCaseById(c.id)"
+                          >
+                            运行
+                          </a-button>
+                          <a-button
+                            type="link"
+                            size="small"
+                            :disabled="!canModify"
+                            @click="openEditCaseById(c.id)"
+                          >
+                            编排步骤
+                          </a-button>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div v-if="!filteredAndroidCases.length" class="empty-inline-box">
+                  <span>没有匹配 “{{ caseSearchKeyword }}” 的 Android 用例</span>
                 </div>
+              </div>
 
-                <div class="launch-actions">
+              <div v-if="selectedAndroidCase" class="selected-case-footer-bar">
+                <div class="footer-case-info">
+                  <strong>{{ selectedAndroidCase.name }}</strong>
+                  <code>{{ selectedAndroidCase.case_code }}</code>
+                  <span>{{ selectedAndroidCase.script_status === 'generated' ? t('app_workbench.script_generated') : t('app_workbench.script_missing') }}</span>
+                </div>
+                <div class="footer-case-actions">
                   <a-tooltip :title="runAndroidCaseDisabledReason">
-                    <a-button type="primary" :disabled="!canRunAndroidCase" :loading="runLoading" @click="runAndroidCase">
+                    <a-button type="primary" size="small" :disabled="!canRunAndroidCase" :loading="runLoading" @click="runAndroidCase">
                       <PlayCircleOutlined /> {{ t('app_workbench.run_case') }}
                     </a-button>
                   </a-tooltip>
-                  <a-button
-                    v-if="selectedAndroidCase"
-                    :disabled="!canModify"
-                    @click="openEditCase"
-                  >
+                  <a-button size="small" :disabled="!canModify" @click="openEditCase">
                     <EditOutlined /> {{ t('app_workbench.edit_case') }}
                   </a-button>
                 </div>
@@ -422,15 +470,26 @@
             </div>
           </div>
 
-          <!-- 共享下方双卡并列：最近执行记录 + APK 资源 -->
-          <div v-if="activeTab === 'case' || activeTab === 'special'" class="sub-deck-grid">
-            <div class="sub-deck-card">
+          <!-- Tab 3: AI 探索 -->
+          <div v-show="activeTab === 'agent'" class="tab-pane">
+            <AndroidAgentPanel
+              :project-id="selectedProjectId"
+              :devices="devices"
+              :modules="agentModuleOptions"
+              :apks="apks"
+              :can-modify="canModify"
+            />
+          </div>
+
+          <!-- Tab 4: 最近执行记录 -->
+          <div v-show="activeTab === 'activity'" class="tab-pane">
+            <div class="sub-deck-card" style="height: 100%; overflow-y: auto">
               <div class="sub-deck-head">
                 <span class="sub-deck-title"><HistoryOutlined /> {{ t('app_workbench.activity_title') }}</span>
                 <a-button type="link" size="small" @click="openSpecialReports">{{ t('app_workbench.view_all_runs') }}</a-button>
               </div>
               <div v-if="recentActivities.length" class="activity-list">
-                <button v-for="activity in recentActivities.slice(0, 5)" :key="activity.key" type="button" class="activity-row" @click="openActivity(activity)">
+                <button v-for="activity in recentActivities" :key="activity.key" type="button" class="activity-row" @click="openActivity(activity)">
                   <span class="activity-mark" :class="`activity-${activity.kind}`"><MobileOutlined v-if="activity.kind === 'case'" /><ThunderboltOutlined v-else /></span>
                   <span class="activity-main">
                     <strong>{{ activity.name }}</strong>
@@ -444,14 +503,17 @@
                 <span class="empty-inline-hint">暂无运行记录，执行用例或专项任务后将在此展示</span>
               </div>
             </div>
+          </div>
 
-            <div class="sub-deck-card">
+          <!-- Tab 5: APK 与兼容 -->
+          <div v-show="activeTab === 'assets'" class="tab-pane">
+            <div class="sub-deck-card" style="height: 100%; overflow-y: auto">
               <div class="sub-deck-head">
                 <span class="sub-deck-title"><AndroidOutlined /> {{ t('app_workbench.asset_title') }}</span>
                 <a-button type="link" size="small" @click="openApks">{{ t('app_workbench.manage_apks') }}</a-button>
               </div>
               <div v-if="apks.length" class="apk-list">
-                <div v-for="apk in apks.slice(0, 4)" :key="apk.id" class="apk-row">
+                <div v-for="apk in apks" :key="apk.id" class="apk-row">
                   <span class="apk-mark"><AndroidOutlined /></span>
                   <span class="apk-main">
                     <strong>{{ apk.package_name || apk.filename }}</strong>
@@ -472,17 +534,6 @@
                 <span v-for="family in deviceFamilies" :key="family" class="compatibility-chip">{{ family }}</span>
               </div>
             </div>
-          </div>
-
-          <!-- Tab 3: AI 探索 -->
-          <div v-show="activeTab === 'agent'" class="tab-pane">
-            <AndroidAgentPanel
-              :project-id="selectedProjectId"
-              :devices="devices"
-              :modules="agentModuleOptions"
-              :apks="apks"
-              :can-modify="canModify"
-            />
           </div>
         </main>
       </section>
@@ -819,6 +870,25 @@ const launchDeviceSelectId = computed<number | undefined>({
   set: (value) => { launchDeviceId.value = positiveInt(value) },
 })
 const selectedCaseId = ref<number | undefined>(undefined)
+const caseSearchKeyword = ref('')
+const devicePoolVisible = ref<boolean>(
+  typeof window === 'undefined' ? true : window.localStorage?.getItem('atp.appWorkbench.devicePoolVisible') !== '0',
+)
+function toggleDevicePool() {
+  devicePoolVisible.value = !devicePoolVisible.value
+  try {
+    window.localStorage?.setItem('atp.appWorkbench.devicePoolVisible', devicePoolVisible.value ? '1' : '0')
+  } catch {
+    // ignore storage errors
+  }
+}
+const filteredAndroidCases = computed(() => {
+  const kw = caseSearchKeyword.value.trim().toLowerCase()
+  if (!kw) return androidCases.value
+  return androidCases.value.filter(
+    (c) => c.name.toLowerCase().includes(kw) || c.case_code.toLowerCase().includes(kw),
+  )
+})
 const selectedSpecialTaskId = ref<number | undefined>(undefined)
 const selectedApkId = ref<number | undefined>(undefined)
 const activeTab = ref<'case' | 'special' | 'agent' | 'activity' | 'assets'>('case')
@@ -1057,10 +1127,6 @@ const compatibilityFamilies = computed(() => Array.from(new Set(
     .map((device) => [device.brand, device.model].filter(Boolean).join(' '))
     .filter(Boolean),
 )).slice(0, 5))
-const androidCaseOptions = computed<SelectOption<number>[]>(() => androidCases.value.map((item) => ({
-  label: `${item.name} · ${item.case_code}`,
-  value: item.id,
-})))
 const specialTaskOptions = computed<SelectOption<number>[]>(() => specialTasks.value.map((task) => ({
   label: `${task.name} · ${taskTypeLabel(task.task_type)}`,
   value: task.id,
@@ -1215,6 +1281,7 @@ async function loadProjectData() {
     recordingRecords.value = []
     activeRecordingRecordId.value = null
     selectedDeviceId.value = null
+    loading.value = false
     return
   }
   loading.value = true
@@ -1793,6 +1860,16 @@ function closeCaseDrawer() {
   }
 }
 
+async function openEditCaseById(caseId: number) {
+  selectedCaseId.value = caseId
+  await openEditCase()
+}
+
+async function runAndroidCaseById(caseId: number) {
+  selectedCaseId.value = caseId
+  await runAndroidCase()
+}
+
 async function openEditCase() {
   if (!canModify.value || !selectedAndroidCase.value) return
   try {
@@ -1889,9 +1966,196 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: 272px minmax(0, 1fr);
+  gap: 12px;
   align-items: stretch;
+}
+.app-workspace.pool-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.inline-telemetry-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.telemetry-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--c-text-secondary);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+.telemetry-pill b {
+  color: var(--c-text);
+  font-family: 'JetBrains Mono', monospace;
+}
+.telemetry-pill small {
+  color: var(--c-text-tertiary);
+}
+.telemetry-pill.is-active {
+  border-color: var(--c-primary);
+  background: var(--c-primary-soft);
+  color: var(--c-primary);
+}
+
+.case-tab-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.dense-case-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.dense-case-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  flex-shrink: 0;
+}
+.dense-toolbar-left,
+.dense-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dense-search-input {
+  width: 240px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  color: var(--c-text);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  outline: none;
+}
+.dense-search-input:focus {
+  border-color: var(--c-primary);
+  background: var(--c-bg-elevated);
+}
+.target-device-chip {
+  font-size: 12px;
+  color: var(--c-text-secondary);
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+}
+.target-device-chip.is-offline {
+  color: var(--c-warning);
+  border-color: var(--c-warning);
+  background: var(--c-warning-soft);
+}
+.dense-table-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+}
+.atp-dense-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.atp-dense-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--c-bg-subtle);
+  color: var(--c-text-secondary);
+  font-weight: 600;
+  font-size: 12px;
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--c-border);
+}
+.dense-case-row {
+  cursor: pointer;
+  border-bottom: 1px solid var(--c-border-subtle);
+  transition: background-color 0.12s ease;
+}
+.dense-case-row:hover {
+  background: var(--c-bg-subtle);
+}
+.dense-case-row.is-selected {
+  background: var(--c-primary-soft);
+}
+.dense-case-row td {
+  padding: 6px 10px;
+  height: 36px;
+  vertical-align: middle;
+}
+.dense-name-text {
+  font-weight: 600;
+  color: var(--c-text);
+}
+.dense-case-row.is-selected .dense-name-text {
+  color: var(--c-primary);
+}
+.dense-code {
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+}
+.dense-level {
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+}
+.dense-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.selected-case-footer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
+  flex-shrink: 0;
+}
+.footer-case-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+.footer-case-info strong {
+  color: var(--c-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.footer-case-info span {
+  color: var(--c-text-tertiary);
+  font-size: 11.5px;
+}
+.footer-case-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .app-workspace > .device-panel,

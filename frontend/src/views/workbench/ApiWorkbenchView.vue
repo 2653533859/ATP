@@ -18,11 +18,44 @@
             @change="handleProjectChange"
           />
         </div>
-        <div class="toolbar-status">
-          <span class="live-dot" />
-          <span>{{ t('api_workbench.execution_rail') }}</span>
-          <span v-if="selectedProjectName" class="project-pill-tag">{{ selectedProjectName }}</span>
+        <div v-if="selectedProjectId" class="workbench-top-mode-switch" role="tablist">
+          <button
+            type="button"
+            class="top-mode-btn"
+            :class="{ 'is-active': workbenchView === 'assets' }"
+            data-test="mode-assets"
+            @click="setWorkbenchView('assets')"
+          >
+            资产总览
+          </button>
+          <button
+            type="button"
+            class="top-mode-btn"
+            :class="{ 'is-active': workbenchView === 'debug' }"
+            data-test="mode-debug"
+            @click="setWorkbenchView('debug')"
+          >
+            {{ t('api_workbench.mode_debug') }}
+          </button>
+          <button
+            type="button"
+            class="top-mode-btn"
+            :class="{ 'is-active': workbenchView === 'automation' }"
+            data-test="mode-automation"
+            @click="setWorkbenchView('automation')"
+          >
+            {{ t('api_workbench.mode_automation') }}
+          </button>
         </div>
+        <a-button
+          v-if="selectedProjectId && workbenchView !== 'assets'"
+          size="small"
+          class="toolbar-btn"
+          data-test="toggle-collections-pane"
+          @click="sidebarCollapsed = !sidebarCollapsed"
+        >
+          {{ sidebarCollapsed ? '展开集合栏' : '收起集合栏' }}
+        </a-button>
       </div>
 
       <div class="toolbar-right">
@@ -52,8 +85,8 @@
     <a-empty v-if="!selectedProjectId" class="project-empty" :description="t('api_workbench.select_project_hint')" />
 
     <template v-else>
-      <section class="workspace-frame">
-        <aside class="collections-pane">
+      <section class="workspace-frame" :class="{ 'is-sidebar-hidden': sidebarCollapsed || workbenchView === 'assets' }">
+        <aside v-show="!sidebarCollapsed && workbenchView !== 'assets'" class="collections-pane">
           <!-- 顶部双胶囊分段模式切换器 -->
           <div class="workbench-mode-pill-container">
             <div class="workbench-mode-pill">
@@ -241,8 +274,163 @@
             <a-button block :disabled="!selectedModuleId || !canModify" @click="openImport"><ThunderboltOutlined />{{ t('api_workbench.import_generate') }}</a-button>
           </div>
         </aside>
+        <!-- 资产总览全屏高密度表格视图（接口库 + 场景列表） -->
+        <section v-show="workbenchView === 'assets'" class="assets-overview-pane">
+          <div class="assets-overview-bar">
+            <div class="assets-sub-tabs">
+              <button
+                type="button"
+                class="assets-sub-btn"
+                :class="{ 'is-active': assetTab === 'interfaces' }"
+                @click="assetTab = 'interfaces'"
+              >
+                接口库 ({{ filteredCases.length }})
+              </button>
+              <button
+                type="button"
+                class="assets-sub-btn"
+                :class="{ 'is-active': assetTab === 'scenarios' }"
+                @click="assetTab = 'scenarios'"
+              >
+                自动化场景 ({{ scenarios.length }})
+              </button>
+            </div>
+            <div class="assets-bar-tools">
+              <a-input-search
+                v-model:value="keyword"
+                size="small"
+                allow-clear
+                placeholder="搜索接口或场景名称..."
+                style="width: 220px"
+                @search="loadCases"
+              />
+              <a-select
+                v-if="assetTab === 'interfaces'"
+                v-model:value="protocolFilter"
+                size="small"
+                :options="protocolOptions"
+                style="width: 120px"
+                @change="loadCases"
+              />
+              <a-button v-if="assetTab === 'interfaces'" size="small" :disabled="!selectedModuleId || !canModify" @click="openImport">
+                <ThunderboltOutlined /> {{ t('api_workbench.import_generate') }}
+              </a-button>
+              <a-button
+                v-if="assetTab === 'interfaces'"
+                type="primary"
+                size="small"
+                :disabled="!selectedModuleId || !canModify"
+                @click="openCreate"
+              >
+                <PlusOutlined /> {{ t('api_workbench.new_case') }}
+              </a-button>
+              <a-button
+                v-else
+                type="primary"
+                size="small"
+                :disabled="!canModify"
+                @click="startNewBlankScenario(); setWorkbenchView('automation')"
+              >
+                <PlusOutlined /> {{ t('api_workbench.new_scenario_btn') }}
+              </a-button>
+            </div>
+          </div>
+
+          <div v-if="assetTab === 'interfaces'" class="assets-table-scroll">
+            <table class="atp-dense-table">
+              <thead>
+                <tr>
+                  <th>接口名称</th>
+                  <th style="width: 82px">协议/方法</th>
+                  <th style="width: 110px">编号</th>
+                  <th style="width: 96px">最近状态</th>
+                  <th style="width: 200px; text-align: right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="item in filteredCases"
+                  :key="item.id"
+                  class="dense-asset-row"
+                  @click="handleRequestItemClick(item); setWorkbenchView('debug')"
+                >
+                  <td>
+                    <span class="asset-link-title">{{ item.name }}</span>
+                  </td>
+                  <td><span class="request-list-method" :class="`method-${item.case_type}`">{{ requestMethod(item) }}</span></td>
+                  <td><code class="asset-code">{{ item.case_code }}</code></td>
+                  <td><span class="run-state" :class="`run-${lastRunStatus(item)}`"><span class="state-dot" />{{ runStatusLabel(lastRunStatus(item)) }}</span></td>
+                  <td style="text-align: right">
+                    <div class="dense-row-actions" @click.stop>
+                      <a-button type="link" size="small" @click="handleRequestItemClick(item); setWorkbenchView('debug')">调试</a-button>
+                      <a-button type="link" size="small" :disabled="!canModify || !item.is_ready_for_execution" @click="openRun(item)">运行</a-button>
+                      <a-button type="link" size="small" @click="openSourceUsagesDrawer(item.id)">引用同步</a-button>
+                      <a-button type="link" size="small" :disabled="!canModify" @click="openEdit(item)">编辑</a-button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <a-empty v-if="!filteredCases.length" :description="t('api_workbench.empty_cases')" />
+          </div>
+
+          <div v-else class="assets-table-scroll">
+            <table class="atp-dense-table">
+              <thead>
+                <tr>
+                  <th>场景名称</th>
+                  <th style="width: 110px">编号</th>
+                  <th style="width: 72px">步骤</th>
+                  <th style="width: 96px">最近执行</th>
+                  <th style="width: 146px">更新时间</th>
+                  <th style="width: 140px; text-align: right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="sc in scenarios"
+                  :key="sc.id"
+                  class="dense-asset-row"
+                  @click="selectSavedScenario(sc); setWorkbenchView('automation')"
+                >
+                  <td>
+                    <span class="asset-link-title">{{ sc.name }}</span>
+                    <a-tag v-if="(sc.stale_step_count || 0) > 0" color="orange" size="small" style="margin-left: 6px">
+                      源接口有更新 ({{ sc.stale_step_count }})
+                    </a-tag>
+                  </td>
+                  <td><code class="asset-code">{{ sc.scenario_code }}</code></td>
+                  <td>{{ sc.step_count }}</td>
+                  <td>
+                    <span class="run-state" :class="`run-${sc.last_run_status || 'none'}`">
+                      <span class="state-dot" />{{ runStatusLabel(sc.last_run_status) }}
+                    </span>
+                  </td>
+                  <td><span class="asset-time">{{ formatTime(sc.updated_at) }}</span></td>
+                  <td style="text-align: right">
+                    <div class="dense-row-actions" @click.stop>
+                      <a-button type="link" size="small" @click="selectSavedScenario(sc); setWorkbenchView('automation')">编排</a-button>
+                      <a-popconfirm
+                        v-if="canModify"
+                        :title="t('api_workbench.scenario_delete_confirm')"
+                        :ok-text="t('common.delete')"
+                        :cancel-text="t('common.cancel')"
+                        ok-type="danger"
+                        @confirm="handleDeleteScenario(sc.id)"
+                      >
+                        <a-button type="link" size="small" danger>删除</a-button>
+                      </a-popconfirm>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <a-empty v-if="!scenarios.length" :description="t('api_workbench.scenario_empty_tip')" />
+          </div>
+        </section>
+
         <ApiScenarioOrchestrator
-          v-show="isAutomationMode"
+          v-show="workbenchView === 'automation'"
           :project-id="selectedProjectId"
           :module-id="selectedModuleId"
           :can-modify="canModify"
@@ -255,12 +443,12 @@
           :initial-scenario="activeScenarioRecord"
           :initial-step-index="linkedStepIndex"
           :initial-case="scenarioEditingCase"
-          @exit="setAutomationMode(false)"
+          @exit="setWorkbenchView('debug')"
           @saved="handleScenarioSaved"
           @run-created="openRunDetail"
         />
         <ApiRequestConsole
-          v-show="!isAutomationMode"
+          v-show="workbenchView === 'debug'"
           :project-id="selectedProjectId"
           :module-id="selectedModuleId"
           :can-modify="canModify"
@@ -659,7 +847,6 @@ const projectOptions = computed(() => projects.value.map((project) => ({
   value: project.id,
 })))
 const selectedProject = computed(() => projects.value.find((project) => project.id === selectedProjectId.value))
-const selectedProjectName = computed(() => selectedProject.value?.name || '')
 const canModify = computed(() => canEditProjectByRole(auth.user?.role, selectedProject.value?.current_user_role))
 function protocolLabel(protocol: ApiCaseType | CaseType) {
   return t(`api_workbench.protocols.${protocol}`)
@@ -702,6 +889,36 @@ const environmentOptions = computed(() => environments.value.map((environment) =
   value: environment.id,
 })))
 const isAutomationMode = ref(false)
+const workbenchView = ref<'assets' | 'debug' | 'automation'>('debug')
+const assetTab = ref<'interfaces' | 'scenarios'>('interfaces')
+const sidebarCollapsed = ref(false)
+
+function setWorkbenchView(view: 'assets' | 'debug' | 'automation') {
+  workbenchView.value = view
+  if (view === 'automation') {
+    isAutomationMode.value = true
+    sidebarCollapsed.value = true
+    void loadScenarios()
+  } else {
+    isAutomationMode.value = false
+    selectedBatchCaseIds.value = []
+    if (view === 'assets') {
+      void loadScenarios()
+    } else {
+      sidebarCollapsed.value = false
+    }
+  }
+}
+
+watch(isAutomationMode, (val) => {
+  if (val && workbenchView.value !== 'automation') {
+    workbenchView.value = 'automation'
+    sidebarCollapsed.value = true
+  } else if (!val && workbenchView.value === 'automation') {
+    workbenchView.value = 'debug'
+    sidebarCollapsed.value = false
+  }
+})
 const filteredCases = computed(() => {
   return cases.value.filter((item) => {
     if (protocolFilter.value !== 'all' && item.case_type !== protocolFilter.value) {
@@ -826,12 +1043,7 @@ async function handleDeleteScenario(scenarioId: number) {
 }
 
 function setAutomationMode(val: boolean) {
-  isAutomationMode.value = val
-  if (!val) {
-    selectedBatchCaseIds.value = []
-  } else {
-    void loadScenarios()
-  }
+  setWorkbenchView(val ? 'automation' : 'debug')
 }
 
 async function handleScenarioSaved(scenarioId: number) {
@@ -1729,7 +1941,29 @@ onMounted(() => {
 .readonly-alert { margin-top: 16px; }
 .project-empty { min-height: 320px; padding: 100px 0; }
 
-.workspace-frame { display: grid; grid-template-columns: 280px minmax(0, 1fr); min-height: 710px; overflow: hidden; border: 1px solid var(--c-border); border-radius: var(--radius-lg); background: var(--c-bg-elevated); box-shadow: var(--shadow-sm); }
+.workspace-frame { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: calc(100vh - 134px); min-height: 580px; overflow: hidden; border: 1px solid var(--c-border); border-radius: var(--radius-lg); background: var(--c-bg-elevated); box-shadow: none; }
+.workspace-frame.is-sidebar-hidden { grid-template-columns: minmax(0, 1fr); }
+.workbench-top-mode-switch { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-bg-subtle); }
+.top-mode-btn { border: 0; background: transparent; color: var(--c-text-secondary); padding: 3px 10px; font-size: 12px; font-weight: 500; border-radius: var(--radius-xs); cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; white-space: nowrap; }
+.top-mode-btn:hover { color: var(--c-text); }
+.top-mode-btn.is-active { background: var(--c-bg-elevated); color: var(--c-primary); font-weight: 600; box-shadow: var(--shadow-xs); }
+.assets-overview-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; padding: 12px 16px; }
+.assets-overview-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; flex-shrink: 0; }
+.assets-sub-tabs { display: inline-flex; align-items: center; gap: 4px; padding: 2px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-bg-subtle); }
+.assets-sub-btn { border: 0; background: transparent; color: var(--c-text-secondary); padding: 4px 12px; font-size: 12.5px; font-weight: 500; border-radius: var(--radius-xs); cursor: pointer; }
+.assets-sub-btn.is-active { background: var(--c-bg-elevated); color: var(--c-primary); font-weight: 600; }
+.assets-bar-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.assets-table-scroll { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--c-border); border-radius: var(--radius-md); }
+.atp-dense-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.atp-dense-table thead th { position: sticky; top: 0; z-index: 2; background: var(--c-bg-subtle); color: var(--c-text-secondary); font-weight: 600; font-size: 12px; text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--c-border); }
+.dense-asset-row { cursor: pointer; border-bottom: 1px solid var(--c-border-subtle); transition: background-color 0.12s ease; }
+.dense-asset-row:hover { background: var(--c-bg-subtle); }
+.dense-asset-row td { padding: 6px 10px; height: 36px; vertical-align: middle; }
+.asset-link-title { font-weight: 600; color: var(--c-text); }
+.dense-asset-row:hover .asset-link-title { color: var(--c-primary); }
+.asset-code { font-size: 11px; color: var(--c-text-tertiary); }
+.asset-time { font-size: 12px; color: var(--c-text-tertiary); font-family: 'JetBrains Mono', monospace; }
+.dense-row-actions { display: inline-flex; align-items: center; gap: 2px; }
 .collections-pane { min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--c-border); background: var(--c-bg-subtle); }
 .collections-heading { display: flex; align-items: center; justify-content: space-between; padding: 17px 16px 12px; }
 .collections-heading h2 { margin: 3px 0 0; color: var(--c-text); font-size: 15px; font-weight: 600; }
