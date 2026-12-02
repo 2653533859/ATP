@@ -257,3 +257,44 @@ def test_case_type_filter_adds_case_type_predicate():
     sql = str(db_filtered.statements[0])
     assert "test_cases.case_type =" in sql
     assert "modules.project_id =" in sql
+
+
+def test_list_runs_and_run_out_coerce_null_result_summary():
+    from app.schemas.case import TestRunListItem, TestRunOut
+
+    load_all_models()
+    run_with_null_summary = _make_run(99)
+    run_with_null_summary.result_summary = None
+    db = _FakeDB(items=[run_with_null_summary])
+
+    page_res = asyncio.run(
+        runs_module.list_runs(
+            case_id=None,
+            project_id=None,
+            page=1,
+            page_size=20,
+            cursor=None,
+            limit=20,
+            db=db,
+            _=None,
+        )
+    )
+    assert len(page_res.items) == 1
+    assert isinstance(page_res.items[0], TestRunListItem)
+    assert page_res.items[0].result_summary == {}
+
+    out = TestRunOut.model_validate(
+        {
+            "id": 99,
+            "case_id": 10,
+            "triggered_by": 1,
+            "status": "pending",
+            "environment": "Web 测试环境",
+            "duration_ms": None,
+            "error_message": None,
+            "result_summary": None,
+            "created_at": datetime(2026, 5, 20, 12, 0, 0, tzinfo=timezone.utc),
+            "steps": [],
+        }
+    )
+    assert out.result_summary == {}

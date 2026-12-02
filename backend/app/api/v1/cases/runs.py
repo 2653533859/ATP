@@ -189,7 +189,7 @@ async def trigger_run(
         trace_id=_cases.get_trace_id() or None,
         status=RunStatus.pending,
         environment=env_name,
-        result_summary=initial_summary or None,
+        result_summary=initial_summary,
     )
     db.add(run)
     await db.commit()

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.case import CaseStatus, CaseType, RunStatus
 
@@ -246,10 +246,15 @@ class TestRunListItem(BaseModel):
     environment: str | None
     duration_ms: int | None
     error_message: str | None
-    result_summary: dict
+    result_summary: dict = Field(default_factory=dict)
     iteration_index: int | None = None
     parent_run_id: int | None = None
     created_at: datetime
+
+    @field_validator("result_summary", mode="before")
+    @classmethod
+    def _coerce_result_summary(cls, v: object) -> dict:
+        return v if isinstance(v, dict) else {}
 
     model_config = {"from_attributes": True}
 
@@ -263,7 +268,7 @@ class TestRunOut(BaseModel):
     environment: str | None
     duration_ms: int | None
     error_message: str | None
-    result_summary: dict
+    result_summary: dict = Field(default_factory=dict)
     iteration_index: int | None = None
     iteration_data: dict | None = None
     parent_run_id: int | None = None
@@ -271,6 +276,11 @@ class TestRunOut(BaseModel):
     project_id: int | None = None
     case_type: str | None = None
     steps: list[StepResultOut] = Field(default_factory=list)
+
+    @field_validator("result_summary", mode="before")
+    @classmethod
+    def _coerce_result_summary(cls, v: object) -> dict:
+        return v if isinstance(v, dict) else {}
 
     model_config = {"from_attributes": True}
 
