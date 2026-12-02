@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import json
 import logging
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
-from app.core.minio_client import delete_file, list_objects
+from pydantic import BaseModel, Field
+from app.core.minio_client import delete_file, list_objects, read_bytes, upload_bytes
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -275,6 +276,66 @@ async def list_web_storage_states(
             )
         )
     return items
+
+
+class WebStorageStateSaveIn(BaseModel):
+    storage_state: dict = Field(default_factory=dict)
+
+
+@router.get("/projects/{project_id}/web-storage-states/{name}/content")
+async def get_web_storage_state_content(
+    project_id: int,
+    name: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    await _ensure_project(db, user, project_id, ProjectRole.editor)
+    safe_name = _validate_storage_state_name(name)
+    obj_name = f"storage-states/projects/{project_id}/{safe_name}.json"
+    try:
+        raw = await asyncio.to_thread(read_bytes, obj_name)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"未找到登录态 '{safe_name}'") from exc
+    if not raw:
+        raise HTTPException(status_code=404, detail=f"登录态 '{safe_name}' 内容为空")
+    try:
+        state = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="登录态文件格式无效") from exc
+    if not isinstance(state, dict):
+        raise HTTPException(status_code=422, detail="登录态文件格式无效")
+    return {"name": safe_name, "storage_state": state}
+
+
+@router.put("/projects/{project_id}/web-storage-states/{name}", response_model=WebStorageStateOut)
+async def save_web_storage_state_content(
+    project_id: int,
+    name: str,
+    body: WebStorageStateSaveIn,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    await _ensure_project(db, user, project_id, ProjectRole.editor)
+    safe_name = _validate_storage_state_name(name)
+    state = body.storage_state
+    fields = ("cookies", "origins")
+    if (
+        not isinstance(state, dict)
+        or not any(field in state for field in fields)
+        or not all(isinstance(state.get(field, []), list) for field in fields)
+    ):
+        raise HTTPException(status_code=400, detail="登录态内容必须包含 cookies 或 origins 数组")
+    encoded = json.dumps(state, ensure_ascii=False).encode("utf-8")
+    if len(encoded) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="登录态文件大小超出 2MB 限制")
+    obj_name = f"storage-states/projects/{project_id}/{safe_name}.json"
+    await asyncio.to_thread(upload_bytes, obj_name, encoded, "application/json")
+    return WebStorageStateOut(
+        name=safe_name,
+        size=len(encoded),
+        updated_at=datetime.now(timezone.utc).isoformat(),
+        object_name=obj_name,
+    )
 
 
 @router.delete("/projects/{project_id}/web-storage-states/{name}", status_code=status.HTTP_204_NO_CONTENT)

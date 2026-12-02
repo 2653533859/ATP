@@ -83,10 +83,53 @@ export interface ProjectItem {
   updated_at: string
 }
 
+export interface EnvAuthExtractionItem {
+  variable: string
+  type: 'jsonpath' | 'regex' | 'xpath'
+  expression: string
+}
+
+export interface EnvAuthConfig {
+  enabled: boolean
+  mode: 'http' | 'case'
+  login_case_id?: number | null
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  url: string
+  headers?: Record<string, string>
+  params?: Record<string, string>
+  body_type: 'none' | 'json' | 'form' | 'raw'
+  body?: unknown
+  extractions: EnvAuthExtractionItem[]
+  inject_header_name: string
+  inject_header_template: string
+  persist_cookies: boolean
+  cache_ttl_seconds: number
+  timeout?: number
+}
+
+export interface EnvAuthCacheStatus {
+  has_cache: boolean
+  updated_at?: string | null
+  expires_at?: string | null
+  expired: boolean
+  variable_keys: string[]
+  cookie_names: string[]
+  header_names: string[]
+}
+
+export interface EnvAuthRefreshResult extends EnvAuthCacheStatus {
+  status_code?: number | null
+  refreshed: boolean
+}
+
 export interface EnvironmentItem {
   id: number
   name: string
   description?: string | null
+  base_url?: string | null
+  web_base_url?: string | null
+  auth_config?: Partial<EnvAuthConfig> | null
+  auth_cache_status?: EnvAuthCacheStatus | null
   project_id: number
   created_at?: string
   updated_at?: string
@@ -600,6 +643,7 @@ export interface WebRecordingItem {
   page_title?: string
   dom_summary?: string
   recorder_mode?: string
+  saved_storage_state?: string | null
 }
 
 export interface WebAssertionSuggestionItem {
@@ -636,6 +680,8 @@ export interface WebRecordingStartPayload {
   replay_steps?: Array<Record<string, unknown>>
   auto_assert?: boolean
   source?: WebRecordingSource
+  use_storage_state?: string
+  save_storage_state?: string
 }
 
 export interface WebRecordingWorkerStatus {
@@ -2641,14 +2687,29 @@ export const webRecordingApi = {
 export const environmentApi = {
   list: (projectId: number) =>
     http.get<unknown, EnvironmentItem[]>('/environments', { params: { project_id: projectId } }),
-  create: (data: { name: string; description?: string; project_id: number }) =>
+  create: (data: {
+    name: string
+    description?: string
+    base_url?: string | null
+    web_base_url?: string | null
+    auth_config?: Partial<EnvAuthConfig> | null
+    project_id: number
+  }) =>
     http.post<unknown, EnvironmentItem>('/environments', data),
-  update: (id: number, data: { name?: string; description?: string }) =>
-    http.patch(`/environments/${id}`, data),
+  update: (id: number, data: {
+    name?: string
+    description?: string
+    base_url?: string | null
+    web_base_url?: string | null
+    auth_config?: Partial<EnvAuthConfig> | null
+  }) =>
+    http.patch<unknown, EnvironmentItem>(`/environments/${id}`, data),
   delete: (id: number) => http.delete(`/environments/${id}`),
   getVariables: (id: number) => http.get<unknown, EnvVariableItem[]>(`/environments/${id}/variables`),
   saveVariables: (id: number, data: { variables: Array<{ key: string; value: string; is_secret: boolean }> }) =>
     http.put(`/environments/${id}/variables`, data),
+  refreshAuth: (id: number) => http.post<unknown, EnvAuthRefreshResult>(`/environments/${id}/auth/refresh`),
+  clearAuthCache: (id: number) => http.delete<unknown, void>(`/environments/${id}/auth/cache`),
 }
 
 export const recordingRecordApi = {
@@ -4177,6 +4238,8 @@ export const webAssetsApi = {
   deletePageObject: (id: number) => http.delete<unknown, void>(`/web-page-objects/${id}`),
   listStorageStates: (projectId: number) =>
     http.get<unknown, WebStorageStateItem[]>(`/projects/${projectId}/web-storage-states`),
+  saveStorageState: (projectId: number, name: string, storage_state: Record<string, unknown>) =>
+    http.put<unknown, WebStorageStateItem>(`/projects/${projectId}/web-storage-states/${encodeURIComponent(name)}`, { storage_state }),
   deleteStorageState: (projectId: number, name: string) =>
     http.delete<unknown, void>(`/projects/${projectId}/web-storage-states/${encodeURIComponent(name)}`),
 }

@@ -265,6 +265,7 @@
           :module-id="selectedModuleId"
           :can-modify="canModify"
           :case-detail="selectedCaseDetail"
+          :environments="environments"
           :schema-assets="schemaAssets"
           :contract-assets="contractAssets"
           :reset-key="consoleResetKey"

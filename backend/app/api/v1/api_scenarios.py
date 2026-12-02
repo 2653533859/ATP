@@ -630,6 +630,8 @@ async def _load_scenario_env_vars(
     project_id: int,
     env_id: int | None,
     extra_vars: dict[str, Any] | None = None,
+    *,
+    include_auth: bool = False,
 ) -> dict[str, Any]:
     merged: dict[str, Any] = await load_global_variables_map(db, project_id)
     if env_id is not None:
@@ -639,6 +641,20 @@ async def _load_scenario_env_vars(
                 merged.setdefault("base_url", env.base_url)
             env_vars = await load_environment_variables_map(db, env_id)
             merged.update(env_vars)
+            if include_auth:
+                from app.services.env_auth import resolve_environment_auth_context
+
+                auth_ctx = await resolve_environment_auth_context(
+                    db,
+                    env,
+                    {str(k): str(v) for k, v in merged.items()},
+                )
+                if auth_ctx.variables:
+                    merged.update(auth_ctx.variables)
+                if auth_ctx.headers:
+                    merged["_env_auth_headers"] = dict(auth_ctx.headers)
+                if auth_ctx.cookies:
+                    merged["_env_auth_cookies"] = dict(auth_ctx.cookies)
     if extra_vars:
         merged.update(extra_vars)
     return merged
@@ -702,7 +718,7 @@ async def execute_api_debug_session_endpoint(
             is_admin=current_user.role == UserRole.admin,
         )
         await assert_project_access(db, current_user, sess.project_id, ProjectRole.editor)
-        env_vars = await _load_scenario_env_vars(db, sess.project_id, sess.env_id, body.extra_vars)
+        env_vars = await _load_scenario_env_vars(db, sess.project_id, sess.env_id, body.extra_vars, include_auth=True)
         return await execute_api_debug_session(
             sess,
             steps=body.steps,
@@ -730,7 +746,7 @@ async def recheck_api_debug_assertions_endpoint(
             is_admin=current_user.role == UserRole.admin,
         )
         await assert_project_access(db, current_user, sess.project_id, ProjectRole.editor)
-        env_vars = await _load_scenario_env_vars(db, sess.project_id, sess.env_id, body.extra_vars)
+        env_vars = await _load_scenario_env_vars(db, sess.project_id, sess.env_id, body.extra_vars, include_auth=True)
         return await recheck_api_debug_assertions(
             sess,
             steps=body.steps,

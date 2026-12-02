@@ -56,6 +56,7 @@ from app.services.web_run_control import clear_cancel_request, is_cancel_request
 from app.services.step_result_collector import StepResultBatchCollector
 from app.services.browser_pool import acquire_browser_context, release_browser_context
 from app.services.runtime_locator_healer import is_locator_failure, runtime_locator_healer
+from app.services.url_resolver import resolve_relative_url
 
 logger = logging.getLogger(__name__)
 
@@ -915,6 +916,14 @@ async def run_web_lowcode(
             step_name = step_def.get("name", f"{action}_{idx}")
             raw_params = step_def.get("params", {})
             params = _replace_vars_in_params(raw_params, context_vars)
+            if action == "goto" and isinstance(params.get("url"), str):
+                params["url"] = resolve_relative_url(
+                    params["url"],
+                    context_vars.get("web_base_url")
+                    or context_vars.get("WEB_BASE_URL")
+                    or context_vars.get("base_url")
+                    or context_vars.get("BASE_URL"),
+                )
             params, asset, asset_error = await _resolve_element_asset(db, case, params)
             if case_project_id:
                 params["_project_id"] = case_project_id

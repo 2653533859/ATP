@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import secrets
 import time
 from collections.abc import AsyncIterator
@@ -43,6 +44,19 @@ from desktop.gateway.scheduler import DesktopTaskScheduler
 from desktop.gateway.sync import DesktopDeviceSyncService
 
 logger = logging.getLogger(__name__)
+_STORAGE_STATE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def _validate_storage_state_name(raw_name: str | None) -> str | None:
+    if raw_name is None:
+        return None
+    stripped = str(raw_name).strip()
+    if not stripped:
+        return None
+    if not _STORAGE_STATE_NAME_RE.match(stripped) or ".." in stripped:
+        raise HTTPException(status_code=400, detail="登录态凭证名称格式非法")
+    return stripped
+
 
 _ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -713,6 +727,29 @@ def create_gateway_app(
         )
         auto_assert = bool(body_json.get("auto_assert", True))
         source = str(body_json.get("source") or "workbench")
+        use_storage_state = _validate_storage_state_name(body_json.get("use_storage_state"))
+        save_storage_state = _validate_storage_state_name(body_json.get("save_storage_state"))
+
+        loaded_storage_state: dict[str, Any] | None = None
+        if use_storage_state and project_id is not None and config.server_url:
+            headers = [
+                (k, v)
+                for k, v in build_upstream_headers(request)
+                if k.lower() not in {"content-type", "content-length"}
+            ]
+            async with sync_service.acquire_remote_client() as client:
+                state_resp = await client.get(
+                    f"/api/v1/projects/{project_id}/web-storage-states/{use_storage_state}/content",
+                    headers=headers,
+                    timeout=10.0,
+                )
+            if state_resp.status_code == 404:
+                raise HTTPException(status_code=404, detail=f"未找到可用登录态 '{use_storage_state}'")
+            if state_resp.status_code >= 400:
+                raise HTTPException(status_code=state_resp.status_code, detail="加载 Web 登录态失败")
+            payload_state = state_resp.json()
+            if isinstance(payload_state, dict) and isinstance(payload_state.get("storage_state"), dict):
+                loaded_storage_state = payload_state["storage_state"]
 
         try:
             headless_override = (
@@ -728,6 +765,8 @@ def create_gateway_app(
                 auto_assert=auto_assert,
                 source=source,
                 headless=headless_override,
+                storage_state=loaded_storage_state,
+                save_storage_state=save_storage_state,
             )
             return JSONResponse(content=session.snapshot())
         except LocalWebRecorderUnavailableError as exc:
@@ -753,10 +792,14 @@ def create_gateway_app(
                     for k, v in build_upstream_headers(request)
                     if k.lower() not in {"content-type", "content-length"}
                 ]
+                import_payload = dict(snapshot)
+                if session.save_storage_state and isinstance(session.captured_storage_state, dict):
+                    import_payload["save_storage_state"] = session.save_storage_state
+                    import_payload["captured_storage_state"] = session.captured_storage_state
                 async with sync_service.acquire_remote_client() as client:
                     sync_resp = await client.post(
                         "/api/v1/web-recordings/import-local",
-                        json=snapshot,
+                        json=import_payload,
                         headers=headers,
                         timeout=15.0,
                     )
@@ -767,6 +810,9 @@ def create_gateway_app(
                             session.asset_ids = list(persisted["asset_ids"])
                         if persisted.get("recording_record_id") is not None:
                             session.recording_record_id = int(persisted["recording_record_id"])
+                        if persisted.get("saved_storage_state"):
+                            session.saved_storage_state = str(persisted["saved_storage_state"])
+                        session.captured_storage_state = None
                         session.assets_persisted = bool(persisted.get("assets_persisted", True))
                         snapshot = session.snapshot()
             except Exception as exc:

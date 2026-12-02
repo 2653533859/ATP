@@ -233,6 +233,10 @@ class LocalWebRecordingSession:
     auto_assert: bool = True
     source: str = "workbench"
     headless: bool = False
+    storage_state: dict[str, Any] | None = None
+    save_storage_state: str | None = None
+    captured_storage_state: dict[str, Any] | None = None
+    saved_storage_state: str | None = None
     browsers_path: str | Path | None = None
     playwright_factory: Callable[[], Any] | None = None
 
@@ -291,9 +295,12 @@ class LocalWebRecordingSession:
             if exe_path:
                 launch_kwargs["executable_path"] = exe_path
             self._browser = await self._playwright.chromium.launch(**launch_kwargs)
-            self._context = await self._browser.new_context(
-                viewport={"width": self.viewport_width, "height": self.viewport_height},
-            )
+            ctx_kwargs: dict[str, Any] = {
+                "viewport": {"width": self.viewport_width, "height": self.viewport_height},
+            }
+            if isinstance(self.storage_state, dict) and self.storage_state:
+                ctx_kwargs["storage_state"] = self.storage_state
+            self._context = await self._browser.new_context(**ctx_kwargs)
             if hasattr(self._context, "expose_binding"):
                 await self._context.expose_binding("atpRecordEvent", self._handle_binding)
             if hasattr(self._context, "add_init_script"):
@@ -341,6 +348,8 @@ class LocalWebRecordingSession:
                 self._context.on("close", self._handle_context_close)
             if hasattr(self._browser, "on"):
                 self._browser.on("disconnected", self._handle_browser_disconnect)
+            if self.save_storage_state:
+                await self._capture_storage_state()
             self.status = "recording"
         except asyncio.CancelledError:
             self.finished_at = time.monotonic()
@@ -467,9 +476,18 @@ class LocalWebRecordingSession:
                 if self.auto_assert:
                     await self._capture_page_assertions()
                 await self._capture_page_context()
+                await self._capture_storage_state()
                 await self._close_unlocked()
                 self.status = "stopped"
                 self.finished_at = time.monotonic()
+
+    async def _capture_storage_state(self) -> None:
+        if not self.save_storage_state or self._context is None:
+            return
+        with contextlib.suppress(Exception):
+            state_dict = await self._context.storage_state()
+            if isinstance(state_dict, dict):
+                self.captured_storage_state = state_dict
 
     async def close(self) -> None:
         async with self._lifecycle_lock:
@@ -572,6 +590,10 @@ class LocalWebRecordingSession:
         if self.steps and self.steps[-1].get("action") == "goto" and self.steps[-1].get("params", {}).get("url") == url:
             return
         self._append_step("goto", f"打开 {url}", {"url": url})
+        if self.save_storage_state:
+            with contextlib.suppress(RuntimeError):
+                loop = asyncio.get_running_loop()
+                loop.create_task(self._capture_storage_state())
 
     def _handle_binding(self, _source: object, payload: Any) -> None:
         if not isinstance(payload, dict):
@@ -687,6 +709,8 @@ class LocalWebRecordingSession:
             "is_resuming": self.is_resuming,
             "auto_assert": self.auto_assert,
             "source": self.source,
+            "save_storage_state": self.save_storage_state,
+            "saved_storage_state": self.saved_storage_state,
             "recording_record_id": self.recording_record_id,
             "page_title": self.last_page_title,
             "dom_summary": self.last_dom_summary,
@@ -748,6 +772,8 @@ class LocalWebRecorderManager:
         auto_assert: bool = True,
         source: str = "workbench",
         headless: bool | None = None,
+        storage_state: dict[str, Any] | None = None,
+        save_storage_state: str | None = None,
     ) -> LocalWebRecordingSession:
         resolved_headless = (
             bool(headless)
@@ -769,6 +795,8 @@ class LocalWebRecorderManager:
                 auto_assert=auto_assert,
                 source=source,
                 headless=resolved_headless,
+                storage_state=storage_state,
+                save_storage_state=save_storage_state,
                 browsers_path=self.browsers_path,
                 playwright_factory=self.playwright_factory,
             )

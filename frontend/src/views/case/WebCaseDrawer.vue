@@ -124,11 +124,12 @@
             <a-form-item :label="t('case.drawer.web.save_storage_state')">
               <a-space>
                 <a-switch v-model:checked="saveStorageStateEnabled" />
-                <a-input
+                <a-auto-complete
                   v-if="saveStorageStateEnabled"
                   v-model:value="saveStorageStateName"
+                  :options="storageStateOptions"
                   size="small"
-                  style="width: 150px"
+                  style="width: 170px"
                   :placeholder="t('case.drawer.web.storage_state_name_placeholder')"
                 />
               </a-space>
@@ -141,13 +142,17 @@
             <a-form-item :label="t('case.drawer.web.use_storage_state')">
               <a-space>
                 <a-switch v-model:checked="useStorageStateEnabled" />
-                <a-input
+                <a-auto-complete
                   v-if="useStorageStateEnabled"
                   v-model:value="useStorageStateName"
+                  :options="storageStateOptions"
                   size="small"
-                  style="width: 150px"
+                  style="width: 170px"
                   :placeholder="t('case.drawer.web.storage_state_name_placeholder')"
                 />
+                <a-button v-if="useStorageStateEnabled && props.projectId" size="small" type="link" @click="refreshStorageStates">
+                  刷新列表
+                </a-button>
               </a-space>
               <div style="margin-top: 4px; color: #999; font-size: 12px">
                 {{ t('case.drawer.web.use_storage_state_hint') }}
@@ -351,6 +356,7 @@ import {
   type WebElementAssetItem,
   type WebPageObjectItem,
   type WebRecordingItem,
+  type WebStorageStateItem,
 } from '@/api'
 import { extractApiError } from '@/utils/apiError'
 import MonacoEditor from '@/components/common/MonacoEditor.vue'
@@ -449,6 +455,13 @@ const saveStorageStateEnabled = ref(false)
 const saveStorageStateName = ref('default')
 const useStorageStateEnabled = ref(false)
 const useStorageStateName = ref('default')
+const savedStorageStates = ref<WebStorageStateItem[]>([])
+const storageStateOptions = computed(() =>
+  savedStorageStates.value.map((item) => ({
+    value: item.name,
+    label: item.updated_at ? `${item.name} (${item.updated_at.slice(0, 16).replace('T', ' ')})` : item.name,
+  })),
+)
 const autoApproveChecked = ref(true)
 const lowcodeSteps = ref<LowcodeStep[]>([])
 const recorderOpen = ref(false)
@@ -591,7 +604,30 @@ async function loadScriptAssets(projectId: number, seq: number) {
   if (seq !== initSeq.value || !props.open) return
   if (elements.status === 'fulfilled') scriptElementAssets.value = elements.value
   if (pageObjects.status === 'fulfilled') scriptPageObjects.value = pageObjects.value
+  try {
+    const listStates = webAssetsApi?.listStorageStates
+    if (typeof listStates === 'function') {
+      const states = await listStates(projectId)
+      if (seq === initSeq.value && props.open && Array.isArray(states)) {
+        savedStorageStates.value = states
+      }
+    }
+  } catch {
+    savedStorageStates.value = []
+  }
   scriptAssetsLoading.value = false
+}
+
+async function refreshStorageStates() {
+  if (!props.projectId) return
+  try {
+    const listStates = webAssetsApi?.listStorageStates
+    if (typeof listStates === 'function') {
+      savedStorageStates.value = await listStates(props.projectId)
+    }
+  } catch {
+    // 忽略读取异常
+  }
 }
 
 watch(() => props.open, async (open) => {

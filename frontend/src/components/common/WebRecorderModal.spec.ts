@@ -3,7 +3,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import WebRecorderModal from './WebRecorderModal.vue'
 
-const { recordingStart, recordingStop, recordingGet, recordingWorkers, recordingInteract, recordingDelete, messageWarning } = vi.hoisted(() => ({
+const {
+  environmentList,
+  storageStatesList,
+  recordingStart,
+  recordingStop,
+  recordingGet,
+  recordingWorkers,
+  recordingInteract,
+  recordingDelete,
+  messageWarning,
+} = vi.hoisted(() => ({
+  environmentList: vi.fn().mockResolvedValue([]),
+  storageStatesList: vi.fn().mockResolvedValue([]),
   recordingStart: vi.fn(),
   recordingStop: vi.fn(),
   recordingGet: vi.fn(),
@@ -20,6 +32,8 @@ const { recordingStart, recordingStop, recordingGet, recordingWorkers, recording
 }))
 
 vi.mock('@/api', () => ({
+  environmentApi: { list: environmentList },
+  webAssetsApi: { listStorageStates: storageStatesList },
   webRecordingApi: {
     workers: recordingWorkers,
     start: recordingStart,
@@ -56,7 +70,7 @@ function mountRecorder() {
     },
     global: {
       stubs: Object.fromEntries([
-        'AModal', 'AForm', 'AFormItem', 'AInput', 'ASelect', 'ASelectOption', 'ASwitch', 'AAlert', 'AEmpty', 'AList', 'AListItem', 'ATag', 'AButton',
+        'AModal', 'AForm', 'AFormItem', 'AInput', 'ASelect', 'ASelectOption', 'ASwitch', 'AAlert', 'AEmpty', 'AList', 'AListItem', 'ATag', 'AButton', 'ARow', 'ACol', 'AAutoComplete', 'ASpace',
       ].map((name) => [name, Passthrough])),
     },
   })
@@ -390,6 +404,59 @@ describe('WebRecorderModal', () => {
     )
 
     resetClientInfoState()
+    wrapper.unmount()
+  })
+
+  it('fills startUrl from environment, forwards storage_state options, and parameterizes goto URLs', async () => {
+    recordingWorkers.mockResolvedValueOnce({
+      mode: 'local',
+      ready: true,
+      workers: [],
+      registered_count: 0,
+      available_count: 0,
+    })
+    environmentList.mockResolvedValueOnce([
+      { id: 5, name: 'QA', project_id: 1, base_url: 'https://api-qa.example.com', web_base_url: 'https://web-qa.example.com' },
+    ])
+    storageStatesList.mockResolvedValueOnce([{ name: 'admin_login', size: 120, object_name: 'storage-states/projects/1/admin_login.json' }])
+    recordingStart.mockResolvedValueOnce({
+      id: 'rec-env-1',
+      status: 'recording',
+      start_url: 'https://web-qa.example.com/login',
+      steps: [],
+    })
+    recordingStop.mockResolvedValueOnce({
+      id: 'rec-env-1',
+      status: 'stopped',
+      steps: [
+        { action: 'goto', name: '打开登录页', params: { url: 'https://web-qa.example.com/login' } },
+        { action: 'click', name: '点击登录', params: { selector: '#btn' } },
+      ],
+      asset_ids: [],
+    })
+
+    const wrapper = mountRecorder()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.handleRecorderEnvChange(5)
+    vm.selectedEnvId = 5
+    expect(vm.startUrl).toBe('https://web-qa.example.com')
+
+    vm.useStorageState = 'admin_login'
+    vm.saveStorageState = 'next_admin'
+    await vm.startRecording()
+    expect(recordingStart).toHaveBeenCalledWith(
+      expect.objectContaining({
+        start_url: 'https://web-qa.example.com/',
+        use_storage_state: 'admin_login',
+        save_storage_state: 'next_admin',
+      }),
+    )
+
+    await vm.stopRecording()
+    await flushPromises()
+    const emittedSteps = wrapper.emitted('recorded')?.[0]?.[0] as Array<{ action: string; params: Record<string, unknown> }>
+    expect(emittedSteps[0].params.url).toBe('{{web_base_url}}/login')
     wrapper.unmount()
   })
 })

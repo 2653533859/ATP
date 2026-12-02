@@ -33,6 +33,7 @@ from app.services.api_scenario import ApiScenarioError, build_api_scenario_polic
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.safe_expressions import SafeExpressionError, evaluate_safe_expression
 from app.services.execution_contract import assertion_result, extraction_result, response_contract
+from app.services.url_resolver import resolve_relative_url
 from app.services.step_result_collector import StepResultBatchCollector
 from app.services.template_variables import render_template_string, render_template_value
 from app.worker.executors._assertion_helpers import (
@@ -301,12 +302,20 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                         }
                     else:
                         hook_summaries = execute_api_hooks(step.get("pre_actions"), request_context)
-                        # 变量替换
+                        # 变量替换与环境相对路径补全
                         url = _render(step.get("url", ""), request_context)
+                        url = resolve_relative_url(
+                            url,
+                            str(request_context.get("base_url") or request_context.get("BASE_URL") or ""),
+                        )
                         method = step.get("method", "GET").upper()
                         headers = {k: _render(v, request_context) for k, v in step.get("headers", {}).items()}
                         params = {k: _render(v, request_context) for k, v in step.get("params", {}).items()}
                         cookies = {k: _render(v, request_context) for k, v in step.get("cookies", {}).items()}
+                        env_auth_cookies = extra_vars.get("_env_auth_cookies")
+                        if isinstance(env_auth_cookies, dict) and env_auth_cookies:
+                            cookies = {**{str(k): str(v) for k, v in env_auth_cookies.items()}, **cookies}
+                            step_redact_fields.extend(str(k) for k in env_auth_cookies.keys() if k)
                         body = step.get("body")
                         timeout = step.get("timeout", 30)
                         step_span.set_attribute("http.request.method", method)
@@ -315,6 +324,14 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                         # 认证注入（使用 request_context 确保 step 作用域前置 Hook 变量也可注入认证头）
                         auth_cfg = step.get("auth", {})
                         auth_type = auth_cfg.get("type")
+                        env_auth_headers = extra_vars.get("_env_auth_headers")
+                        if isinstance(env_auth_headers, dict) and env_auth_headers and auth_type in {None, "", "none"}:
+                            existing_lower = {k.lower() for k in headers}
+                            for h_key, h_val in env_auth_headers.items():
+                                if str(h_key).lower() not in existing_lower:
+                                    headers[str(h_key)] = str(h_val)
+                                if h_key:
+                                    step_redact_fields.append(str(h_key))
                         step_redact_fields.extend(
                             collect_auth_redact_fields(auth_cfg, lambda value: _render(str(value), request_context))
                         )

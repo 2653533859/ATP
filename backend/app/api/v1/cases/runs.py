@@ -51,6 +51,7 @@ from app.services.execution_routing import (
 )
 from app.services.device_resolution import DeviceResolutionError
 from app.services.failure_diagnosis import generate_failure_diagnosis
+from app.services.env_auth import resolve_environment_auth_context
 from app.services.project_scope import visible_project_ids
 from app.services.variable_loader import load_environment_variables_map, load_global_variables_map
 from app.services.web_run_control import request_cancel
@@ -130,15 +131,30 @@ async def trigger_run(
     env_name: str | None = None
     global_vars = await load_global_variables_map(db, module.project_id if module else None)
     env_vars: dict[str, str] = {}
+    env_obj: Environment | None = None
     if body.env_id is not None:
         env = await db.get(Environment, body.env_id)
         if not env:
             raise HTTPException(status_code=404, detail="环境不存在")
         if not module or env.project_id != module.project_id:
             raise HTTPException(status_code=400, detail="环境不属于用例所在项目")
+        env_obj = env
         env_name = env.name
         env_vars = await load_environment_variables_map(db, env.id)
-    merged_vars = {**global_vars, **env_vars, **body.extra_vars}
+    merged_vars: dict = {**global_vars, **env_vars, **body.extra_vars}
+    if env_obj is not None and case.case_type in {CaseType.api, CaseType.graphql, CaseType.websocket, CaseType.grpc}:
+        try:
+            auth_ctx = await resolve_environment_auth_context(db, env_obj, {**global_vars, **env_vars})
+            if auth_ctx.variables:
+                merged_vars = {**global_vars, **env_vars, **auth_ctx.variables, **body.extra_vars}
+            if auth_ctx.headers:
+                merged_vars["_env_auth_headers"] = dict(auth_ctx.headers)
+            if auth_ctx.cookies:
+                merged_vars["_env_auth_cookies"] = dict(auth_ctx.cookies)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"环境自动登录失败: {exc}") from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"环境自动登录失败: {exc}") from exc
 
     queue_override: str | None = None
     worker_meta: dict = {}

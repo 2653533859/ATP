@@ -95,6 +95,9 @@
                 :placeholder="t('case.lowcode_editor.url_placeholder', { syntax: variableSyntax })"
                 @update:modelValue="emitUpdate"
               />
+              <div style="margin-top: 4px; font-size: 11px; color: #999">
+                支持完整网址、变量（如 &#123;&#123;web_base_url&#125;&#125;/login）或以 <code>/</code> 开头的相对路径（执行时自动拼接所选环境测试地址）。
+              </div>
             </a-form-item>
           </template>
 

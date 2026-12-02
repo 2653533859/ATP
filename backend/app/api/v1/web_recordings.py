@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import assert_project_access, get_current_user
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.minio_client import presigned_url, upload_file
+from app.core.minio_client import presigned_url, read_bytes, upload_bytes, upload_file
 from app.core.url_security import validate_http_url_syntax, validate_public_http_url
 from app.models.project import Project
 from app.models.user import User
@@ -385,6 +385,8 @@ class WebRecordingStart(BaseModel):
     auto_assert: bool = True
     source: WebRecordingSource = "workbench"
     worker_id: str | None = None
+    use_storage_state: str | None = Field(default=None, max_length=128)
+    save_storage_state: str | None = Field(default=None, max_length=128)
 
     @field_validator("start_url")
     @classmethod
@@ -412,6 +414,9 @@ class WebRecordingSession:
     replay_steps: list[dict[str, Any]] = field(default_factory=list)
     auto_assert: bool = True
     source: str = "workbench"
+    use_storage_state: str | None = None
+    save_storage_state: str | None = None
+    saved_storage_state: str | None = None
     recording_record_id: int | None = None
     replayed_step_count: int = 0
     is_resuming: bool = False
@@ -475,13 +480,26 @@ class WebRecordingSession:
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
             )
-            self.context = await self.browser.new_context(
-                viewport={"width": self.viewport_width, "height": self.viewport_height},
-                user_agent=user_agent,
-                record_har_path=str(self.har_path),
-                record_har_content="omit",
-                record_har_mode="minimal",
-            )
+            context_kwargs: dict[str, Any] = {
+                "viewport": {"width": self.viewport_width, "height": self.viewport_height},
+                "user_agent": user_agent,
+                "record_har_path": str(self.har_path),
+                "record_har_content": "omit",
+                "record_har_mode": "minimal",
+            }
+            if self.use_storage_state and self.project_id:
+                from app.worker.executors.web_lowcode_executor import (
+                    _decode_storage_state,
+                    _sanitize_storage_state_name,
+                )
+
+                safe_name = _sanitize_storage_state_name(self.use_storage_state)
+                obj_name = f"storage-states/projects/{self.project_id}/{safe_name}.json"
+                state_bytes = await asyncio.to_thread(read_bytes, obj_name)
+                if not state_bytes:
+                    raise RuntimeError(f"未找到可用登录态 '{safe_name}'")
+                context_kwargs["storage_state"] = _decode_storage_state(state_bytes)
+            self.context = await self.browser.new_context(**context_kwargs)
             tracing = getattr(self.context, "tracing", None)
             if tracing is not None:
                 await tracing.start(screenshots=True, snapshots=True, sources=False)
@@ -596,9 +614,25 @@ class WebRecordingSession:
                 if self.auto_assert:
                     await self._capture_page_assertions()
                 await self._capture_page_context()
+                await self._capture_and_save_storage_state()
                 await self._close_unlocked()
                 self.status = "stopped"
                 self.finished_at = time.monotonic()
+
+    async def _capture_and_save_storage_state(self) -> None:
+        if not self.save_storage_state or not self.project_id or self.context is None:
+            return
+        try:
+            from app.worker.executors.web_lowcode_executor import _sanitize_storage_state_name
+
+            safe_name = _sanitize_storage_state_name(self.save_storage_state)
+            state_dict = await self.context.storage_state()
+            encoded = json.dumps(state_dict, ensure_ascii=False).encode("utf-8")
+            obj_name = f"storage-states/projects/{self.project_id}/{safe_name}.json"
+            await asyncio.to_thread(upload_bytes, obj_name, encoded, "application/json")
+            self.saved_storage_state = safe_name
+        except Exception as exc:
+            logger.warning("保存录制登录态 '%s' 失败: %s", self.save_storage_state, exc)
 
     async def _close_unlocked(self) -> None:
         await self._stop_tracing()
@@ -928,6 +962,9 @@ class WebRecordingSession:
             "is_resuming": self.is_resuming,
             "auto_assert": self.auto_assert,
             "source": self.source,
+            "use_storage_state": self.use_storage_state,
+            "save_storage_state": self.save_storage_state,
+            "saved_storage_state": self.saved_storage_state,
             "recording_record_id": self.recording_record_id,
             "assets_persisted": self.assets_persisted,
             "page_title": self.last_page_title,
@@ -1125,6 +1162,8 @@ class WebRecordingManager:
                 replay_steps=payload.replay_steps,
                 auto_assert=payload.auto_assert,
                 source=payload.source,
+                use_storage_state=payload.use_storage_state,
+                save_storage_state=payload.save_storage_state,
             )
             self.sessions[session.session_id] = session
         try:
@@ -1189,6 +1228,9 @@ def _session_from_snapshot(snapshot: dict[str, Any], owner_id: int) -> WebRecord
         is_resuming=bool(snapshot.get("is_resuming")),
         auto_assert=bool(snapshot.get("auto_assert", True)),
         source=str(snapshot.get("source") or "workbench"),
+        use_storage_state=str(snapshot["use_storage_state"]) if snapshot.get("use_storage_state") else None,
+        save_storage_state=str(snapshot["save_storage_state"]) if snapshot.get("save_storage_state") else None,
+        saved_storage_state=str(snapshot["saved_storage_state"]) if snapshot.get("saved_storage_state") else None,
         recording_record_id=(
             int(snapshot["recording_record_id"]) if snapshot.get("recording_record_id") is not None else None
         ),
@@ -1328,6 +1370,26 @@ async def start_recording(
     await assert_project_access(db, user, payload.project_id, ProjectRole.editor)
     if await db.get(Project, payload.project_id) is None:
         raise HTTPException(status_code=404, detail="项目不存在")
+    from app.worker.executors.web_lowcode_executor import _sanitize_storage_state_name
+
+    if payload.use_storage_state:
+        try:
+            safe_use = _sanitize_storage_state_name(payload.use_storage_state)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        payload.use_storage_state = safe_use
+        obj_name = f"storage-states/projects/{payload.project_id}/{safe_use}.json"
+        try:
+            raw_state = await asyncio.to_thread(read_bytes, obj_name)
+        except Exception as exc:
+            raise HTTPException(status_code=404, detail=f"未找到可用登录态 '{safe_use}'") from exc
+        if not raw_state:
+            raise HTTPException(status_code=404, detail=f"未找到可用登录态 '{safe_use}'")
+    if payload.save_storage_state:
+        try:
+            payload.save_storage_state = _sanitize_storage_state_name(payload.save_storage_state)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if settings.WEB_RECORDER_MODE.strip().lower() == "worker":
         try:
             return await remote_manager.start(payload.model_dump(), user.id)
@@ -1432,6 +1494,20 @@ async def import_local_recording(
         "id": str(payload.get("id") or f"local-{uuid.uuid4().hex}"),
         "status": "stopped" if payload.get("status") not in {"stopped", "error"} else payload["status"],
     }
+    captured_state = payload.get("captured_storage_state")
+    save_state_name = payload.get("save_storage_state")
+    if save_state_name and isinstance(captured_state, dict):
+        from app.worker.executors.web_lowcode_executor import _sanitize_storage_state_name
+
+        try:
+            safe_name = _sanitize_storage_state_name(save_state_name)
+            encoded = json.dumps(captured_state, ensure_ascii=False).encode("utf-8")
+            if len(encoded) <= 2 * 1024 * 1024:
+                obj_name = f"storage-states/projects/{raw_pid}/{safe_name}.json"
+                await asyncio.to_thread(upload_bytes, obj_name, encoded, "application/json")
+                normalized["saved_storage_state"] = safe_name
+        except Exception as exc:
+            logger.warning("保存桌面端录制登录态失败: %s", exc)
     session = _session_from_snapshot(normalized, user.id)
     if _is_async_db_session(db):
         return await _persist_terminal_recording(db, session, user.id, force_record_upsert=True)

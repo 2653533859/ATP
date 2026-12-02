@@ -20,6 +20,24 @@
 
     <!-- 未启动录制时的配置表单 -->
     <a-form v-if="!active" layout="vertical">
+      <a-form-item v-if="recorderEnvironmentOptions.length" label="快速选择测试环境地址">
+        <a-space direction="vertical" style="width: 100%" :size="6">
+          <a-select
+            v-model:value="selectedEnvId"
+            :options="recorderEnvironmentOptions"
+            allow-clear
+            placeholder="选择环境后自动填入对应 Web 测试地址"
+            :disabled="active || starting"
+            style="width: 100%"
+            data-testid="web-recorder-env-select"
+            @change="handleRecorderEnvChange"
+          />
+          <label v-if="selectedEnvId" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--c-text-secondary)">
+            <a-switch v-model:checked="parameterizeBaseUrl" size="small" :disabled="active || starting" />
+            <span>录制完成后自动将起始域名替换为 <code>{{ webBaseUrlSyntax }}</code></span>
+          </label>
+        </a-space>
+      </a-form-item>
       <a-form-item :label="t('case.drawer.web.recorder.start_url')" required>
         <a-input
           v-model:value="startUrl"
@@ -36,6 +54,34 @@
         </a-select>
         <div class="form-hint">{{ t('case.drawer.web.recorder.browser_hint') }}</div>
       </a-form-item>
+      <a-row v-if="props.projectId && !props.showCapture" :gutter="12">
+        <a-col :span="12">
+          <a-form-item label="复用已有登录态（可选）">
+            <a-select
+              v-model:value="useStorageState"
+              :options="storageStateOptions"
+              allow-clear
+              placeholder="选择已保存的浏览器登录态"
+              :disabled="active || starting"
+              style="width: 100%"
+              data-testid="web-recorder-use-storage-select"
+            />
+          </a-form-item>
+        </a-col>
+        <a-col :span="12">
+          <a-form-item label="录制结束保存登录态（可选）">
+            <a-auto-complete
+              v-model:value="saveStorageState"
+              :options="storageStateOptions"
+              allow-clear
+              placeholder="输入登录态名称（如 admin）"
+              :disabled="active || starting"
+              style="width: 100%"
+              data-testid="web-recorder-save-storage-input"
+            />
+          </a-form-item>
+        </a-col>
+      </a-row>
       <a-form-item v-if="isClientMode" label="录制节点">
         <a-select
           v-model:value="recorderTarget"
@@ -301,13 +347,17 @@ import { safeArtifactUrl } from '@/utils/recordingDraft'
 import { normalizeRecordingUrl, recordingErrorMessage } from '@/utils/webRecording'
 import {
   caseApi,
+  environmentApi,
+  webAssetsApi,
   webRecordingApi,
+  type EnvironmentItem,
   type WebAssertionSuggestionItem,
   type WebRecordingItem,
   type WebRecordingSource,
   type WebRecordingStatus,
   type WebRecordingStep,
   type WebRecordingWorkersResponse,
+  type WebStorageStateItem,
 } from '@/api'
 
 const props = defineProps<{
@@ -333,6 +383,24 @@ const startUrl = ref('')
 const browser = ref<'chromium' | 'firefox' | 'webkit'>('chromium')
 const recorderTarget = ref<'auto' | 'server'>('auto')
 const autoAssert = ref(true)
+const environments = ref<EnvironmentItem[]>([])
+const storageStates = ref<WebStorageStateItem[]>([])
+const selectedEnvId = ref<number | undefined>(undefined)
+const parameterizeBaseUrl = ref(true)
+const useStorageState = ref<string | undefined>(undefined)
+const saveStorageState = ref<string>('')
+const webBaseUrlSyntax = '{{web_base_url}}'
+const recorderEnvironmentOptions = computed(() =>
+  environments.value
+    .filter((env) => Boolean((env.web_base_url || env.base_url || '').trim()))
+    .map((env) => {
+      const target = (env.web_base_url || env.base_url || '').trim()
+      return { label: `${env.name} (${target})`, value: env.id }
+    }),
+)
+const storageStateOptions = computed(() =>
+  storageStates.value.map((item) => ({ label: item.name, value: item.name })),
+)
 const recordingId = ref<string | null>(null)
 const recordingRecordId = ref<number | null>(null)
 const status = ref<WebRecordingStatus>('stopped')
@@ -564,6 +632,10 @@ function reset() {
   startUrl.value = initial
   browser.value = 'chromium'
   autoAssert.value = true
+  selectedEnvId.value = undefined
+  parameterizeBaseUrl.value = true
+  useStorageState.value = undefined
+  saveStorageState.value = ''
   recordingId.value = null
   recordingRecordId.value = null
   status.value = 'stopped'
@@ -684,6 +756,9 @@ function applyRecordingResult(result: WebRecordingItem) {
     previousStatus !== result.status &&
     (result.status === 'stopped' || result.status === 'error')
   ) {
+    if (result.saved_storage_state && typeof message?.success === 'function') {
+      message.success(`已保存登录态：${result.saved_storage_state}`)
+    }
     emit('stopped', result)
   }
 }
@@ -731,6 +806,8 @@ async function startRecording() {
     } catch {
       throw new Error(t('case.drawer.web.recorder.start_url_invalid'))
     }
+    const useState = useStorageState.value?.trim()
+    const saveState = saveStorageState.value.trim()
     const payload = {
       start_url: startUrl.value.trim(),
       project_id: props.projectId,
@@ -738,6 +815,8 @@ async function startRecording() {
       replay_steps: props.replaySteps,
       ...(props.showCapture ? {} : { auto_assert: autoAssert.value }),
       ...(recordingSource.value ? { source: recordingSource.value } : {}),
+      ...(useState ? { use_storage_state: useState } : {}),
+      ...(saveState ? { save_storage_state: saveState } : {}),
     }
     const result = isClientMode.value
       ? await webRecordingApi.start(payload, {
@@ -866,11 +945,64 @@ async function captureScreenshot() {
   }
 }
 
+async function loadRecorderPresets() {
+  const projectId = props.projectId
+  if (!projectId) {
+    environments.value = []
+    storageStates.value = []
+    return
+  }
+  try {
+    const listEnvs = environmentApi?.list
+    if (typeof listEnvs === 'function') {
+      environments.value = await listEnvs(projectId)
+    }
+  } catch {
+    environments.value = []
+  }
+  try {
+    const listStates = webAssetsApi?.listStorageStates
+    if (typeof listStates === 'function') {
+      storageStates.value = await listStates(projectId)
+    }
+  } catch {
+    storageStates.value = []
+  }
+}
+
+function handleRecorderEnvChange(envId: unknown) {
+  const chosen = environments.value.find((e) => e.id === Number(envId))
+  const target = (chosen?.web_base_url || chosen?.base_url || '').trim()
+  if (target) {
+    startUrl.value = target
+  }
+}
+
+function rewriteGotoWithEnvBase(rawSteps: WebRecordingStep[]): WebRecordingStep[] {
+  const chosen = selectedEnvId.value ? environments.value.find((e) => e.id === selectedEnvId.value) : null
+  const basePrefix = (chosen?.web_base_url || chosen?.base_url || '').trim().replace(/\/+$/, '')
+  if (!parameterizeBaseUrl.value || !basePrefix) {
+    return rawSteps.map((step) => ({ ...step, params: { ...step.params } }))
+  }
+  return rawSteps.map((step) => {
+    const params = { ...step.params }
+    if (step.action === 'goto' && typeof params.url === 'string') {
+      const url = params.url.trim()
+      if (url === basePrefix || url === `${basePrefix}/`) {
+        params.url = '{{web_base_url}}/'
+      } else if (url.startsWith(`${basePrefix}/`)) {
+        params.url = `{{web_base_url}}${url.slice(basePrefix.length)}`
+      }
+    }
+    return { ...step, params }
+  })
+}
+
 function applySteps() {
   if (!steps.value.length) return
   emit(
     'recorded',
-    steps.value.map((step) => ({ ...step, params: { ...step.params } })),
+    rewriteGotoWithEnvBase(steps.value),
     [...assetIds.value],
     recordingRecordId.value,
     evidence.value?.browser ?? browser.value,
@@ -895,6 +1027,7 @@ watch(() => props.open, (open, wasOpen) => {
   if (open) {
     reset()
     void loadWorkerStatus()
+    void loadRecorderPresets()
     return
   }
   if (wasOpen || recordingId.value) {

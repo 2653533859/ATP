@@ -16,10 +16,18 @@
     </header>
 
     <div class="request-line">
+      <a-select
+        v-if="environmentOptions.length"
+        v-model:value="selectedEnvId"
+        :options="environmentOptions"
+        allow-clear
+        placeholder="测试环境"
+        class="env-select"
+      />
       <a-select v-model:value="draft.method" class="method-select" :aria-label="t('api_workbench.console.method')">
         <a-select-option v-for="method in methods" :key="method" :value="method">{{ method }}</a-select-option>
       </a-select>
-      <a-input v-model:value="draft.url" class="url-input" :placeholder="t('api_workbench.console.url_placeholder')" @pressEnter="sendRequest" />
+      <a-input v-model:value="draft.url" class="url-input" placeholder="输入完整 URL 或相对路径（如 /api/v1/users）" @pressEnter="sendRequest" />
       <TemplatePickerPopover
         :items="requestTemplatePickerItems"
         :width="390"
@@ -38,6 +46,10 @@
       <a-button type="primary" class="send-button" :loading="sending" :disabled="!canModify || !draft.url.trim()" @click="sendRequest">
         {{ t('api_workbench.console.send') }}
       </a-button>
+    </div>
+    <div v-if="resolvedBaseUrlHint" class="env-url-hint">
+      <span>环境基址：<code>{{ resolvedBaseUrlHint }}</code></span>
+      <span v-if="selectedEnv?.auth_config?.enabled" class="env-auth-badge">· 已启用自动登录复用</span>
     </div>
 
     <div class="request-section-heading">
@@ -225,6 +237,7 @@ import {
   type ApiRequestPreviewResult,
   type ApiSchemaAssetItem,
   type CaseDetailItem,
+  type EnvironmentItem,
 } from '@/api'
 import { tryFormatJson, tryCompressJson } from '@/utils/jsonFormat'
 import { API_BODY_TEMPLATES } from '@/utils/smartJson'
@@ -247,11 +260,13 @@ const props = withDefaults(
     moduleId: number | null
     canModify: boolean
     caseDetail: CaseDetailItem | null
+    environments?: EnvironmentItem[]
     schemaAssets?: ApiSchemaAssetItem[]
     contractAssets?: ApiContractAssetItem[]
     resetKey: number
   }>(),
   {
+    environments: () => [],
     schemaAssets: () => [],
     contractAssets: () => [],
   },
@@ -268,6 +283,15 @@ const jsonBodyPlaceholder = JSON.stringify({ key: 'value' }, null, 2)
 const requestTab = ref('params')
 const responseTab = ref('body')
 const sending = ref(false)
+const selectedEnvId = ref<number | undefined>(undefined)
+const environmentOptions = computed(() =>
+  props.environments.map((env) => ({
+    label: env.base_url ? `${env.name} (${env.base_url})` : env.name,
+    value: env.id,
+  })),
+)
+const selectedEnv = computed(() => props.environments.find((env) => env.id === selectedEnvId.value) ?? null)
+const resolvedBaseUrlHint = computed(() => selectedEnv.value?.base_url || '')
 const errorText = ref('')
 const result = ref<ApiRequestPreviewResult | null>(null)
 const lastRequest = ref<{ method: string; url: string } | null>(null)
@@ -304,6 +328,14 @@ const requestTemplatePickerItems = computed(() =>
 const saveTemplateOpen = ref(false)
 const saveTemplateForm = reactive({ label: '', description: '' })
 
+watch(
+  [() => props.projectId, () => props.environments],
+  ([_pid, nextEnvs]) => {
+    if (selectedEnvId.value && !nextEnvs.some((item) => item.id === selectedEnvId.value)) {
+      selectedEnvId.value = undefined
+    }
+  },
+)
 watch(
   () => props.projectId,
   (nextProjectId) => {
@@ -488,6 +520,7 @@ function payload(): ApiRequestPreviewPayload {
     cookies: { ...draft.cookies }, body_type: draft.body_type, body,
     multipart: draft.multipart.map((part) => ({ ...part })), auth: { ...draft.auth },
     timeout: Math.min(Math.max(draft.timeout || 30, 1), 60),
+    ...(selectedEnvId.value ? { env_id: selectedEnvId.value } : {}),
   }
 }
 
@@ -613,6 +646,9 @@ const formattedHeaders = computed(() =>
 .request-code { color: var(--c-text-tertiary); font-size: 11px; font-family: 'JetBrains Mono', Consolas, monospace; }
 .heading-actions { display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
 .request-line { display: flex; gap: 0; padding: 16px 20px; }
+.env-select { width: 175px; flex-shrink: 0; margin-right: 8px; }
+.env-url-hint { padding: 0 20px 10px; font-size: 11px; color: var(--c-text-tertiary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.env-auth-badge { color: #16a34a; font-weight: 500; }
 .method-select { width: 120px; flex-shrink: 0; }
 .method-select :deep(.ant-select-selector) { height: 38px !important; align-items: center; border-radius: var(--radius-sm) 0 0 var(--radius-sm) !important; background: var(--c-bg-subtle) !important; color: var(--c-text) !important; border-color: var(--c-border) !important; font-family: 'JetBrains Mono', Consolas, monospace; font-weight: 600; }
 .url-input { min-width: 0; height: 38px; border-radius: 0; background: var(--c-bg-elevated); color: var(--c-text); border-color: var(--c-border); font-family: 'JetBrains Mono', Consolas, monospace; font-size: 13px; }

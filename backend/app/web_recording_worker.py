@@ -154,6 +154,8 @@ class WebRecordingWorker:
             replay_steps=payload.replay_steps,
             auto_assert=payload.auto_assert,
             source=payload.source,
+            use_storage_state=payload.use_storage_state,
+            save_storage_state=payload.save_storage_state,
         )
         try:
             # Leave the API time to receive the failure after the browser has been closed.

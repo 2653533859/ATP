@@ -859,3 +859,164 @@ def test_lowcode_runner_and_locator_assertions_wait_until_retry_and_last_cancel(
     assert attempts["n"] == 2
     assert res_retry.status == "cancelled"
     assert [s.status for s in sink_retry.steps] == ["passed", "skipped"]
+
+
+def test_desktop_gateway_web_recorder_loads_and_saves_storage_state(tmp_path):
+    from atp_device_engine.web_recorder import LocalWebRecorderManager
+    from desktop.gateway.app import create_gateway_app
+    from desktop.gateway.config import GatewayConfig
+
+    browsers_root = tmp_path / "pw-browsers"
+    chrome_dir = browsers_root / "chromium-1228" / "chrome-win64"
+    chrome_dir.mkdir(parents=True)
+    (chrome_dir / "chrome.exe").write_bytes(b"MZ")
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir()
+    (dist_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+
+    seen_context_kwargs: list[dict] = []
+    imported_payloads: list[dict] = []
+
+    class _FakePage:
+        url = "https://app.example.com/home"
+
+        def on(self, *_args, **_kwargs):
+            pass
+
+        def is_closed(self):
+            return False
+
+        async def goto(self, _url: str, **_kwargs):
+            return None
+
+        async def evaluate(self, _script: str):
+            return {"title": "Home", "summary": "Welcome"}
+
+        async def close(self):
+            return None
+
+    class _FakeContext:
+        pages = []
+
+        async def expose_binding(self, *_args, **_kwargs):
+            pass
+
+        async def add_init_script(self, *_args, **_kwargs):
+            pass
+
+        async def new_page(self):
+            p = _FakePage()
+            self.pages = [p]
+            return p
+
+        def on(self, *_args, **_kwargs):
+            pass
+
+        async def storage_state(self):
+            return {"cookies": [{"name": "new_sid", "value": "val-99"}], "origins": []}
+
+        async def close(self):
+            return None
+
+    class _FakeBrowser:
+        def on(self, *_args, **_kwargs):
+            pass
+
+        async def new_context(self, **kwargs):
+            seen_context_kwargs.append(kwargs)
+            return _FakeContext()
+
+        async def close(self):
+            return None
+
+    class _FakeAsyncPW:
+        async def start(self):
+            class _PW:
+                class _Chromium:
+                    async def launch(self, **_kwargs):
+                        return _FakeBrowser()
+
+                chromium = _Chromium()
+
+                async def stop(self):
+                    return None
+
+            return _PW()
+
+    def _remote_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/projects/1/web-storage-states/admin/content":
+            return httpx.Response(
+                200,
+                json={
+                    "name": "admin",
+                    "storage_state": {"cookies": [{"name": "old_sid", "value": "1"}], "origins": []},
+                },
+            )
+        if request.url.path == "/api/v1/web-recordings/import-local":
+            payload = json.loads(request.read().decode("utf-8"))
+            imported_payloads.append(payload)
+            return httpx.Response(
+                200,
+                json={
+                    **payload,
+                    "recording_record_id": 99,
+                    "assets_persisted": True,
+                    "saved_storage_state": "next_admin",
+                },
+            )
+        return httpx.Response(200, json={})
+
+    cfg = GatewayConfig(
+        client_id="desktop-rec-state-1",
+        machine_name="WIN-REC-STATE",
+        platform="win32",
+        server_url="https://atp.example.com",
+        local_token="tok",
+        playwright_browsers_path=str(browsers_root),
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+        frontend_dist_dir=dist_dir,
+    )
+    mgr = LocalWebRecorderManager(browsers_path=browsers_root, playwright_factory=_FakeAsyncPW)
+    app = create_gateway_app(
+        cfg,
+        remote_transport=httpx.MockTransport(_remote_handler),
+        adb_driver=FakeAdbDriver(),
+        scrcpy_manager=FakeScrcpyManager(),  # type: ignore[arg-type]
+        web_recorder_manager=mgr,
+        enable_background_loop=False,
+    )
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        started = client.post(
+            "/api/v1/web-recordings",
+            json={
+                "start_url": "https://app.example.com/home",
+                "project_id": 1,
+                "browser": "chromium",
+                "use_storage_state": "admin",
+                "save_storage_state": "next_admin",
+            },
+        )
+        assert started.status_code == 200
+        sid = started.json()["id"]
+        assert seen_context_kwargs[0]["storage_state"]["cookies"][0]["name"] == "old_sid"
+
+        stopped = client.post(f"/api/v1/web-recordings/{sid}/stop")
+        assert stopped.status_code == 200
+        data = stopped.json()
+        assert data["saved_storage_state"] == "next_admin"
+        assert imported_payloads[0]["save_storage_state"] == "next_admin"
+        assert imported_payloads[0]["captured_storage_state"]["cookies"][0]["name"] == "new_sid"
+
+        # 路径穿越字符在发往远端前即被网关拦截返回 400
+        bad_state = client.post(
+            "/api/v1/web-recordings",
+            json={
+                "start_url": "https://app.example.com/home",
+                "project_id": 1,
+                "browser": "chromium",
+                "use_storage_state": "../../users",
+            },
+        )
+        assert bad_state.status_code == 400

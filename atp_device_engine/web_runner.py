@@ -102,6 +102,25 @@ def check_playwright_runtime(browsers_dir: str | Path | None = None) -> tuple[bo
     return True, str(exe), None
 
 
+def _resolve_web_goto_url(raw_url: str, context_vars: dict[str, Any]) -> str:
+    candidate = str(raw_url or "").strip()
+    if candidate.startswith("/") and not candidate.startswith("//"):
+        base = (
+            str(
+                context_vars.get("web_base_url")
+                or context_vars.get("WEB_BASE_URL")
+                or context_vars.get("base_url")
+                or context_vars.get("BASE_URL")
+                or ""
+            )
+            .strip()
+            .rstrip("/")
+        )
+        if base:
+            return f"{base}{candidate}"
+    return candidate
+
+
 def _execute_single_web_step(
     page: Any,
     *,
@@ -371,6 +390,8 @@ def execute_web_lowcode_case(
             step_name = str(step_def.get("name") or f"{action}_{idx}")
             raw_params = dict(step_def.get("params") or {})
             params = replace_vars_in_params(raw_params, context_vars)
+            if action == "goto" and isinstance(params.get("url"), str):
+                params["url"] = _resolve_web_goto_url(params["url"], context_vars)
             persisted_params = {k: v for k, v in params.items() if not str(k).startswith("_")}
 
             step_status = "passed"

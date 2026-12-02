@@ -21,6 +21,8 @@ from app.models.project import Project
 from app.models.user import User
 from app.models.user_project import ProjectRole
 from app.services.api_auth import build_digest_auth, resolve_oauth2_client_credentials_token
+from app.services.env_auth import resolve_environment_auth_context
+from app.services.url_resolver import resolve_relative_url
 from app.services.variable_loader import load_environment_variables_map, load_global_variables_map
 from app.worker.executors._assertion_helpers import render_recursive
 from app.worker.executors.api_executor import _build_request_kwargs, _render, merge_url_query_params
@@ -87,6 +89,8 @@ async def preview_api_request(
     try:
         _validate_fields(body)
         effective_vars = await load_global_variables_map(db, project_id)
+        env_auth_headers: dict[str, str] = {}
+        env_auth_cookies: dict[str, str] = {}
         if body.env_id is not None:
             env = await db.get(Environment, body.env_id)
             if env is None:
@@ -94,8 +98,17 @@ async def preview_api_request(
             if env.project_id != project_id:
                 raise HTTPException(status_code=400, detail="环境不属于当前项目")
             effective_vars = {**effective_vars, **(await load_environment_variables_map(db, env.id))}
+            auth_ctx = await resolve_environment_auth_context(db, env, effective_vars)
+            if auth_ctx.variables:
+                effective_vars = {**effective_vars, **auth_ctx.variables}
+            env_auth_headers = dict(auth_ctx.headers)
+            env_auth_cookies = dict(auth_ctx.cookies)
 
         rendered_url = _render(body.url, effective_vars)
+        rendered_url = resolve_relative_url(
+            rendered_url,
+            effective_vars.get("base_url") or effective_vars.get("BASE_URL"),
+        )
         url = await asyncio.to_thread(_validate_preview_url, rendered_url)
         auth_config = body.auth
         auth_type = str(auth_config.get("type") or "none")
@@ -104,6 +117,13 @@ async def preview_api_request(
         headers = render_recursive(dict(body.headers), lambda text: _render(text, effective_vars))
         params = render_recursive(dict(body.params), lambda text: _render(text, effective_vars))
         cookies = render_recursive(dict(body.cookies), lambda text: _render(text, effective_vars))
+        if env_auth_cookies:
+            cookies = {**env_auth_cookies, **cookies}
+        if env_auth_headers and auth_type == "none":
+            existing_lower = {k.lower() for k in headers}
+            for h_key, h_val in env_auth_headers.items():
+                if h_key.lower() not in existing_lower:
+                    headers[h_key] = h_val
         has_auth_template = "{{" in str(auth_config)
         render_auth_value = (
             (lambda value: _render(str(value), effective_vars)) if (effective_vars or has_auth_template) else str

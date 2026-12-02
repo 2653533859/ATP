@@ -15,6 +15,7 @@ const {
   caseUpdate,
   assetList,
   pageObjectList,
+  storageStateList,
   datasetList,
   recordingRecordCreate,
   recordingRecordUpdate,
@@ -31,6 +32,7 @@ const {
   caseUpdate: vi.fn(),
   assetList: vi.fn(),
   pageObjectList: vi.fn(),
+  storageStateList: vi.fn(),
   datasetList: vi.fn(),
   recordingRecordCreate: vi.fn(),
   recordingRecordUpdate: vi.fn(),
@@ -64,7 +66,7 @@ vi.mock('@/api', () => ({
     getRequirements: scriptGetRequirements,
     saveRequirements: scriptSaveRequirements,
   },
-  webAssetsApi: { listElements: assetList, listPageObjects: pageObjectList },
+  webAssetsApi: { listElements: assetList, listPageObjects: pageObjectList, listStorageStates: storageStateList },
 }))
 
 vi.mock('@/components/common/LowcodeStepEditor.vue', () => ({
@@ -726,6 +728,18 @@ describe('WebCaseDrawer low-code flow', () => {
     // Step 1 resume (index=0) falls back to step 0 URL rather than example.com
     vm.handleResumeRecording(0)
     expect(vm.resumeStartUrl).toBe('https://portal.example.test')
+    wrapper.unmount()
+  })
+
+  it('loads saved web storage states into dropdown options when opening drawer', async () => {
+    storageStateList.mockResolvedValueOnce([
+      { name: 'admin_state', size: 256, updated_at: '2026-12-02T09:00:00Z', object_name: 'storage-states/projects/11/admin_state.json' },
+    ])
+    const wrapper = mountDrawer(null)
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { storageStateOptions: Array<{ value: string; label: string }> }
+    expect(storageStateList).toHaveBeenCalledWith(11)
+    expect(vm.storageStateOptions[0].value).toBe('admin_state')
     wrapper.unmount()
   })
 })

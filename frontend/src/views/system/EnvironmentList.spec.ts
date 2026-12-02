@@ -4,24 +4,40 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import EnvironmentList from './EnvironmentList.vue'
 
-const { projectList, environmentList, environmentCreate, environmentSaveVariables, messageError, messageWarning } = vi.hoisted(() => ({
+const {
+  projectList,
+  environmentList,
+  environmentCreate,
+  environmentUpdate,
+  environmentSaveVariables,
+  environmentRefreshAuth,
+  environmentClearAuthCache,
+  messageError,
+  messageWarning,
+} = vi.hoisted(() => ({
   projectList: vi.fn(),
   environmentList: vi.fn(),
   environmentCreate: vi.fn(),
+  environmentUpdate: vi.fn(),
   environmentSaveVariables: vi.fn(),
+  environmentRefreshAuth: vi.fn(),
+  environmentClearAuthCache: vi.fn(),
   messageError: vi.fn(),
   messageWarning: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
+  caseApi: { list: vi.fn().mockResolvedValue([]) },
   projectApi: { list: projectList },
   environmentApi: {
     list: environmentList,
-    getVariables: vi.fn(),
+    getVariables: vi.fn().mockResolvedValue([]),
     saveVariables: environmentSaveVariables,
     create: environmentCreate,
-    update: vi.fn(),
+    update: environmentUpdate,
     delete: vi.fn(),
+    refreshAuth: environmentRefreshAuth,
+    clearAuthCache: environmentClearAuthCache,
   },
 }))
 
@@ -55,6 +71,14 @@ const stubs = {
   'AInputPassword': passthrough,
   ASwitch: passthrough,
   ATable: passthrough,
+  ATabs: passthrough,
+  ATabPane: passthrough,
+  ATag: passthrough,
+  ARow: passthrough,
+  ACol: passthrough,
+  ARadioGroup: passthrough,
+  ARadioButton: passthrough,
+  AInputNumber: passthrough,
   ADropdown: passthrough,
   AMenu: passthrough,
   AMenuItem: passthrough,
@@ -189,5 +213,49 @@ describe('EnvironmentList', () => {
     vm.initialPresetId = 'rest_basic'
     await vm.handleSaveEnv()
     expect(messageWarning).toHaveBeenCalledWith('system_pages.environment.msg.save_vars_failed')
+  })
+
+  it('saves environment base_url/web_base_url and triggers auto-auth refresh and clear', async () => {
+    const envItem = {
+      id: 91,
+      name: 'PreProd',
+      project_id: 1,
+      base_url: 'https://api.preprod.test',
+      web_base_url: 'https://web.preprod.test',
+      auth_config: { enabled: true, mode: 'http', url: '/api/v1/login', method: 'POST', extractions: [] },
+      auth_cache_status: { has_cache: false, expired: true, variable_keys: [], cookie_names: [], header_names: [] },
+    }
+    environmentList.mockResolvedValue([envItem])
+    environmentUpdate.mockResolvedValueOnce(envItem)
+    environmentRefreshAuth.mockResolvedValueOnce({
+      has_cache: true,
+      expired: false,
+      variable_keys: ['token'],
+      cookie_names: ['sid'],
+      header_names: ['Authorization'],
+      refreshed: true,
+    })
+    environmentClearAuthCache.mockResolvedValueOnce(undefined)
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      selectEnv: (e: typeof envItem) => Promise<void>
+      authForm: { enabled: boolean; url: string; inject_header_name: string }
+      handleRefreshAuth: () => Promise<void>
+      handleClearAuthCache: () => Promise<void>
+      selectedEnv: typeof envItem | null
+    }
+    await vm.selectEnv(envItem)
+    vm.authForm.enabled = true
+    vm.authForm.url = '/api/v1/login'
+    await vm.handleRefreshAuth()
+
+    expect(environmentUpdate).toHaveBeenCalledWith(91, expect.objectContaining({ auth_config: expect.objectContaining({ enabled: true }) }))
+    expect(environmentRefreshAuth).toHaveBeenCalledWith(91)
+    expect(vm.selectedEnv?.auth_cache_status?.has_cache).toBe(true)
+
+    await vm.handleClearAuthCache()
+    expect(environmentClearAuthCache).toHaveBeenCalledWith(91)
   })
 })
