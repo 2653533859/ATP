@@ -52,7 +52,7 @@ from app.api import deps
 from app.api.v1 import projects as projects_api
 from app.models.bootstrap import load_all_models
 from app.models.user import User, UserRole
-from app.models.user_project import ProjectRole, UserProject
+from app.models.user_project import ProjectRole
 
 load_all_models()
 
@@ -112,9 +112,6 @@ class _FakeDB:
 
             uid_m = re.search(r"user_projects\.user_id\s*=\s*(\d+)", sql)
             pid_m = re.search(r"user_projects\.project_id\s*=\s*(\d+)", sql)
-            role_only = ("user_projects.role" in sql and "user_projects.id" not in sql) or (
-                "select user_projects.role" in sql
-            )
             if uid_m and pid_m:
                 role = self.user_projects.get((int(uid_m.group(1)), int(pid_m.group(1))))
 
@@ -148,7 +145,7 @@ def test_create_project_assigns_creator_as_owner():
     user = _user(role=UserRole.engineer, uid=10)
     body = types.SimpleNamespace(model_dump=lambda: {"name": "P1", "project_code": None}, name="P1")
 
-    result = asyncio.run(projects_api.create_project(body=body, db=db, current_user=user))
+    asyncio.run(projects_api.create_project(body=body, db=db, current_user=user))
 
     # project + UserProject 都被 add
     assert any(o.__class__.__name__ == "Project" for o in db.added)

@@ -361,6 +361,38 @@ def _cleanup_scope(
     mobile_ids_stmt = _mobile_run_ids_stmt(cutoff, project_id, exclude_project_ids)
     performance_ids_stmt = _performance_run_ids_stmt(cutoff, project_id, exclude_project_ids)
 
+    # 子关系与租约表没有 FK，必须在父 run 删除前按同一批 id 清理，否则只增不减。
+    from sqlalchemy import and_, or_
+
+    from app.models.execution_run_lease import ExecutionRunLease
+    from app.models.group_run_child import GroupRunChild
+
+    clean_pairs = (
+        ("case", test_ids_stmt),
+        ("suite", suite_ids_stmt),
+        ("plan", plan_ids_stmt),
+        ("android", mobile_ids_stmt),
+        ("performance", performance_ids_stmt),
+    )
+    session.execute(
+        delete(GroupRunChild).where(
+            or_(
+                and_(GroupRunChild.parent_kind == "suite", GroupRunChild.parent_run_id.in_(suite_ids_stmt)),
+                and_(GroupRunChild.parent_kind == "plan", GroupRunChild.parent_run_id.in_(plan_ids_stmt)),
+            )
+        )
+    )
+    session.execute(
+        delete(ExecutionRunLease).where(
+            or_(
+                *(
+                    and_(ExecutionRunLease.task_type == kind, ExecutionRunLease.run_id.in_(ids_stmt))
+                    for kind, ids_stmt in clean_pairs
+                )
+            )
+        )
+    )
+
     plan_runs, _ = _batched_delete_runs(session, PlanRun, plan_ids_stmt, batch_size)
     suite_runs, _ = _batched_delete_runs(session, SuiteRun, suite_ids_stmt, batch_size)
     test_runs, test_objects = _batched_delete_runs(

@@ -212,7 +212,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import {
   ArrowRightOutlined,
@@ -426,6 +426,13 @@ onMounted(() => {
   chatStore.loadFromStorage()
   void loadProjects()
   scrollToBottom()
+})
+
+onBeforeUnmount(() => {
+  // 离开页面时终止在途流，避免已销毁组件继续追加 token 或占用连接。
+  stoppedByUser = true
+  abortController.value?.abort()
+  abortController.value = null
 })
 </script>
 

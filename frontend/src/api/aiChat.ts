@@ -52,7 +52,7 @@ export async function executeAiChatAction(data: {
       resource_id?: number | null
       route?: string | null
     }
-  >('/ai/chat/execute-action', data)
+  >('/ai/chat/execute-action', data, { timeout: 120_000 })
 }
 
 export async function streamAiChat(
@@ -86,47 +86,64 @@ export async function streamAiChat(
   const decoder = new TextDecoder()
   let fullText = ''
   let buffer = ''
+  let drained = false
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split('\n')
-    buffer = lines.pop() || ''
+  try {
+    readStream: while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        drained = true
+        break
+      }
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
 
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed || !trimmed.startsWith('data:')) continue
-      const dataStr = trimmed.slice(5).trim()
-      if (dataStr === '[DONE]') break
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed || !trimmed.startsWith('data:')) continue
+        const dataStr = trimmed.slice(5).trim()
+        if (dataStr === '[DONE]') {
+          // 服务端已表示结束：主动取消读取器，避免连接与后续读取悬挂。
+          break readStream
+        }
+        try {
+          const parsed = JSON.parse(dataStr) as {
+            token?: string
+            reasoning?: string
+            error?: string
+            tool_event?: AiChatToolEvent
+            action_proposal?: AiChatActionProposal
+          }
+          if (parsed.error) {
+            throw new Error(parsed.error)
+          }
+          if (parsed.tool_event) {
+            callbacks?.onToolEvent?.(parsed.tool_event)
+          }
+          if (parsed.action_proposal) {
+            callbacks?.onActionProposal?.(parsed.action_proposal)
+          }
+          if (parsed.reasoning) {
+            callbacks?.onReasoning?.(parsed.reasoning)
+          }
+          if (parsed.token) {
+            fullText += parsed.token
+            onToken(parsed.token)
+          }
+        } catch (err: unknown) {
+          if (err instanceof Error && err.message !== dataStr) {
+            throw err
+          }
+        }
+      }
+    }
+  } finally {
+    if (!drained) {
       try {
-        const parsed = JSON.parse(dataStr) as {
-          token?: string
-          reasoning?: string
-          error?: string
-          tool_event?: AiChatToolEvent
-          action_proposal?: AiChatActionProposal
-        }
-        if (parsed.error) {
-          throw new Error(parsed.error)
-        }
-        if (parsed.tool_event) {
-          callbacks?.onToolEvent?.(parsed.tool_event)
-        }
-        if (parsed.action_proposal) {
-          callbacks?.onActionProposal?.(parsed.action_proposal)
-        }
-        if (parsed.reasoning) {
-          callbacks?.onReasoning?.(parsed.reasoning)
-        }
-        if (parsed.token) {
-          fullText += parsed.token
-          onToken(parsed.token)
-        }
-      } catch (err: unknown) {
-        if (err instanceof Error && err.message !== dataStr) {
-          throw err
-        }
+        await reader.cancel()
+      } catch {
+        // 连接可能已被服务端关闭，取消失败无需上抛。
       }
     }
   }

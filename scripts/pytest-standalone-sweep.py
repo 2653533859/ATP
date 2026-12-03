@@ -21,6 +21,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import tempfile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ROOT = REPO_ROOT / "backend" / "tests"
@@ -43,7 +44,9 @@ def discover(targets: list[Path]) -> list[Path]:
 def run_one(path: Path, timeout: int) -> tuple[Path, int, str]:
     relative = path.relative_to(REPO_ROOT).as_posix()
     key = hashlib.sha256(relative.encode("utf-8")).hexdigest()[:16]
-    basetemp = REPO_ROOT / ".local-run" / "pytest-standalone" / key
+    # 放在系统临时目录：Windows 工作区常被实时防护逐文件扫描，逐文件并发跑
+    # 时 SQLite DDL 会退化成分钟级等待，导致与测试本身无关的超时。
+    basetemp = Path(tempfile.gettempdir()) / "atp-pytest-standalone" / key
     basetemp.parent.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, "-m", "pytest", relative, "-q", "-p", "no:cacheprovider", "--basetemp", str(basetemp)]
     try:

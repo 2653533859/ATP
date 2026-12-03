@@ -394,7 +394,17 @@
         :loading="runsLoading"
         row-key="id"
         size="small"
-        :pagination="false"
+        :pagination="{
+          current: runsPage,
+          pageSize: RUNS_PAGE_SIZE,
+          total: runsTotal,
+          showSizeChanger: false,
+          size: 'small',
+          onChange: (nextPage: number) => {
+            runsPage = nextPage
+            void loadSuiteRuns()
+          },
+        }"
         :expandedRowKeys="expandedSuiteRunKeys"
         @expand="onSuiteRunExpand"
       >
@@ -686,6 +696,9 @@ const pendingRunSuite = ref<SuiteItem | null>(null)
 const runsDrawerOpen = ref(false)
 const runsDrawerTitle = ref('')
 const suiteRuns = ref<SuiteRunItem[]>([])
+const runsTotal = ref(0)
+const runsPage = ref(1)
+const RUNS_PAGE_SIZE = 20
 const runsLoading = ref(false)
 const expandedSuiteRunKeys = ref<number[]>([])
 const exportingSuiteRunHtmlId = ref<number | null>(null)
@@ -1278,6 +1291,7 @@ async function viewRuns(record: SuiteItem) {
   runsDrawerOpen.value = true
   activeRunsSuiteId.value = record.id
   expandedSuiteRunKeys.value = []
+  runsPage.value = 1
   await loadSuiteRuns(record.id, true)
 }
 
@@ -1293,9 +1307,16 @@ async function loadSuiteRuns(suiteId = activeRunsSuiteId.value, showLoading = fa
   }
 
   try {
-    const runs = await suiteApi.listRuns({ suite_id: suiteId })
-    suiteRuns.value = runs
-    if (runsDrawerOpen.value && hasActiveSuiteRuns(runs)) {
+    const result = await suiteApi.listRuns({
+      suite_id: suiteId,
+      page: runsPage.value,
+      page_size: RUNS_PAGE_SIZE,
+    })
+    // 用户已切到另一个套件：丢弃旧请求的结果。
+    if (suiteId !== activeRunsSuiteId.value) return
+    suiteRuns.value = result.items
+    runsTotal.value = result.total
+    if (runsDrawerOpen.value && hasActiveSuiteRuns(result.items)) {
       suiteRunsPolling.start()
     } else {
       stopSuiteRunsRefresh()

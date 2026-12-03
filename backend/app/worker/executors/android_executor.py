@@ -15,7 +15,6 @@ Android UI 测试执行器（uiautomator2 + pytest 脚本模式）
 import asyncio
 import json
 import logging
-import os
 import shutil
 import subprocess
 import sys
@@ -29,7 +28,6 @@ from app.services.direct_server_sink import DirectServerSink, ExecutionSink, Run
 from app.core.minio_client import download_file, upload_file, presigned_url
 from app.services.adb_service import adb_subprocess_env
 from app.services.script_dependencies import extend_pythonpath, prepare_script_dependencies
-from app.core.redis_client import publish_run_event
 from app.models.case import RunStatus, StepResult, TestCase, TestRun
 from app.services.adb_resilience import (
     HeartbeatMonitor,
@@ -38,15 +36,9 @@ from app.services.adb_resilience import (
     safe_run_adb,
 )
 from app.services.ai_healing import apply_healing_hook, enqueue_diagnosis, maybe_enqueue_run_healing
+from app.worker.executors.events import safe_publish_run_event as _safe_publish
 
 logger = logging.getLogger(__name__)
-
-
-async def _safe_publish(run_id: int, payload: dict) -> None:
-    try:
-        await publish_run_event(run_id, payload)
-    except Exception:
-        pass
 
 
 def _install_apk(serial: str, apk_path: str, timeout: int = 120) -> tuple[bool, str]:

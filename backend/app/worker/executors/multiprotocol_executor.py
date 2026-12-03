@@ -4,11 +4,9 @@ import logging
 import time
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.otel import get_tracer
-from app.core.redis_client import publish_run_event
-from app.models.case import RunStatus, StepResult, TestCase, TestRun
+from app.models.case import RunStatus, StepResult
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.execution_contract import assertion_result, extraction_result, response_contract
 from app.services.step_result_collector import StepResultBatchCollector
@@ -19,16 +17,10 @@ from app.worker.executors._assertion_helpers import (
     compare_assertion_operator,
 )
 from app.core.tracing import inject_w3c_trace_headers
+from app.worker.executors.events import safe_publish_run_event as _safe_publish_run_event
 
 logger = logging.getLogger(__name__)
 _tracer = get_tracer("atp.executor.multiprotocol")
-
-
-async def _safe_publish_run_event(run_id: int, payload: dict[str, Any]) -> None:
-    try:
-        await publish_run_event(run_id, payload)
-    except Exception:
-        return
 
 
 def render_template(text: Any, context: dict[str, Any]) -> Any:

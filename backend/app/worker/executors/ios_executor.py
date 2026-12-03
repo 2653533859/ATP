@@ -27,7 +27,6 @@ from app.services.strict_image_matcher import (
     validate_visual_template_object_name,
 )
 from app.services.visual_assertion import parse_image_template_bytes
-from app.core.redis_client import publish_run_event
 from app.models.case import RunStatus, StepResult, TestCase, TestRun
 from app.models.ios import IosApp, IosDevice
 from app.models.project import Module
@@ -45,6 +44,9 @@ from app.services.step_outcome import (
     normalize_error_strategy,
 )
 from app.services.step_retry import execute_ui_step_with_retry, parse_ui_retry_count
+from app.services.step_result_collector import StepResultBatchCollector
+from functools import partial
+from app.worker.executors.events import safe_publish_run_event
 
 logger = logging.getLogger(__name__)
 
@@ -259,11 +261,7 @@ def _touch_actions(params: dict[str, Any], mode: str) -> dict[str, Any]:
     return {"type": "pointer", "id": "atp-touch", "parameters": {"pointerType": "touch"}, "actions": actions}
 
 
-async def _safe_publish(run_id: int, payload: dict) -> None:
-    try:
-        await publish_run_event(run_id, payload)
-    except Exception:
-        logger.debug("Failed to publish iOS run event", exc_info=True)
+_safe_publish = partial(safe_publish_run_event, on_error_logger=logger)
 
 
 async def _resolve_project_id(db: AsyncSession, case: TestCase) -> int | None:
@@ -296,6 +294,7 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
         )
         return
     project_id = await _resolve_project_id(db, case)
+    step_collector = StepResultBatchCollector(db)
     device = await db.get(IosDevice, cfg.get("ios_device_id")) if cfg.get("ios_device_id") else None
     app = await db.get(IosApp, cfg.get("ios_app_id")) if cfg.get("ios_app_id") else None
     if app is not None and project_id is not None and app.project_id != project_id:
@@ -569,8 +568,7 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                 error_message=error_message,
                 screenshot_url=screenshot_url,
             )
-            db.add(result)
-            await db.commit()
+            await step_collector.add(result)
             await _safe_publish(
                 run.id,
                 {
@@ -598,8 +596,7 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                     step_name=skip_name,
                     reason=SKIP_REASON_UPSTREAM_ABORTED,
                 )
-                db.add(synthetic)
-                await db.commit()
+                await step_collector.add(synthetic)
                 await _safe_publish(
                     run.id,
                     {
@@ -637,6 +634,10 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
         run.status = RunStatus.error
         run.error_message = str(exc)[:2000]
     finally:
+        try:
+            await step_collector.flush()
+        except Exception:
+            logger.warning("Failed to flush iOS step results for run %s", run.id, exc_info=True)
         try:
             await client.quit()
         except Exception:

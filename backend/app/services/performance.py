@@ -11,7 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from app.core import minio_client
-from app.services.performance_process import PerformanceRunCancelled, run_performance_process
+from app.services.performance_process import PerformanceRunCancelled, run_performance_process  # noqa: F401
 
 
 _K6_OPTION_KEYS = {

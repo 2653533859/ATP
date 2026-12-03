@@ -6,6 +6,7 @@ class FakeWebSocket {
   static instances: FakeWebSocket[] = []
 
   onmessage: ((event: MessageEvent) => void) | null = null
+  onopen: ((event: Event) => void) | null = null
   onclose: ((event: CloseEvent) => void) | null = null
   onerror: (() => void) | null = null
   close = vi.fn((code = 1000) => {
@@ -59,6 +60,22 @@ describe('createRunWebSocket', () => {
 
     expect(FakeWebSocket.instances[1].close).toHaveBeenCalledWith(1000)
     expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('resets the retry budget after a successful reconnect', async () => {
+    createRunWebSocket(9, vi.fn())
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      FakeWebSocket.instances[attempt].onclose?.({ code: 1006 } as CloseEvent)
+      await vi.advanceTimersByTimeAsync(1000 * (attempt + 1))
+    }
+    expect(FakeWebSocket.instances).toHaveLength(4)
+
+    FakeWebSocket.instances[3].onopen?.(new Event('open'))
+    FakeWebSocket.instances[3].onclose?.({ code: 1006 } as CloseEvent)
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(FakeWebSocket.instances).toHaveLength(5)
   })
 
   it('adds the mobile run type to isolate Android special events', () => {

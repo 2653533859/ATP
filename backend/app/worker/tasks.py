@@ -1,7 +1,7 @@
 import asyncio
 import logging
-from app.core.config import settings
 from app.services.local_group_control import is_group_cancelled
+from app.services.web_run_control import is_cancel_requested
 
 from app.worker.celery_app import celery_app
 from app.worker.case_dispatch import dispatch_case
@@ -15,7 +15,6 @@ from app.core.tracing import (
     set_trace_id,
 )
 from app.worker.async_runner import run_async
-from app.services.api_hooks import ApiHookError, execute_api_hooks
 from app.services.execution_run_leases import ExecutionLeaseConflict, execution_run_lease
 
 logger = logging.getLogger(__name__)
@@ -32,19 +31,20 @@ async def _safe_publish_run_event(run_id: int, payload: dict) -> None:
 
 from app.services.suite_orchestrator import (
     _new_parallel_session,
-    create_case_run as _create_case_run,
     execute_case_run,
     execute_suite_cases,
     execute_suite_inline as _execute_suite_inline_service,
     mark_flaky_case_results as _mark_flaky_case_results,
-    normalize_suite_config as _normalize_suite_config,
-    suite_run_should_stop as _suite_run_should_stop,
 )
 from app.services.plan_orchestrator import (
     execute_plan_suite as _execute_plan_suite_service,
     execute_plan_suites,
-    normalize_plan_config as _normalize_plan_config,
-    plan_run_should_stop as _plan_run_should_stop,
+    plan_run_should_stop as _plan_run_should_stop,  # noqa: F401 - re-exported for task modules/tests
+    normalize_plan_config as _normalize_plan_config,  # noqa: F401 - re-exported for task modules/tests
+)
+from app.services.suite_orchestrator import (
+    normalize_suite_config as _normalize_suite_config,  # noqa: F401 - re-exported for task modules/tests
+    suite_run_should_stop as _suite_run_should_stop,  # noqa: F401 - re-exported for task modules/tests
 )
 
 
@@ -101,17 +101,7 @@ async def _safe_invalidate_stats_cache() -> None:
         logger.exception("Failed to invalidate stats cache")
 
 
-def _record_run_outcome(entity_type: str, status: object) -> None:
-    """Best-effort Prometheus signal for run success-rate SLOs."""
-    status_value = status.value if hasattr(status, "value") else str(status)
-    if status_value not in {"passed", "failed", "error", "skipped", "cancelled"}:
-        return
-    try:
-        from app.core.metrics import RUN_OUTCOMES
-
-        RUN_OUTCOMES.labels(entity_type=entity_type, status=status_value).inc()
-    except Exception:
-        logger.exception("Failed to record run outcome metric")
+from app.services.run_metrics import record_run_outcome as _record_run_outcome
 
 
 @celery_app.task(bind=True, name="run_test_case")
@@ -124,7 +114,6 @@ def run_test_case(self, run_id: int, extra_vars: dict, trace_id: str | None = No
     """
     from app.core.database import AsyncSessionLocal
     from app.models.case import TestRun, TestCase, RunStatus
-    from sqlalchemy import select
 
     async def _execute():
         token = set_trace_id(trace_id or generate_trace_id())
@@ -403,6 +392,18 @@ async def _execute_parameterized(
     redact_fields = case_config.get("dataset_redact_fields") or []
 
     for idx, row in enumerate(rows):
+        if await asyncio.to_thread(is_cancel_requested, parent_run.id):
+            parent_run.status = RunStatus.cancelled
+            await db.commit()
+            parent_run.result_summary = {
+                **(parent_run.result_summary or {}),
+                "iteration_cancelled": True,
+            }
+            await _safe_publish_run_event(
+                parent_run.id,
+                {"type": "run_status", "run_id": parent_run.id, "status": RunStatus.cancelled.value},
+            )
+            break
         raw_iteration_data = row if isinstance(row, dict) else {"value": row}
         persisted_iteration_data = redact_dataset_row(raw_iteration_data, redact_fields)
         child = TestRun(
@@ -442,13 +443,14 @@ async def _execute_parameterized(
         else:
             summary_counts["error"] += 1
 
-    # 聚合 parent 状态
-    if summary_counts["error"] > 0:
-        parent_run.status = RunStatus.error
-    elif summary_counts["failed"] > 0:
-        parent_run.status = RunStatus.failed
-    else:
-        parent_run.status = RunStatus.passed
+    # 聚合 parent 状态；用户中途取消时保留 cancelled，不被分项统计覆盖。
+    if parent_run.status != RunStatus.cancelled:
+        if summary_counts["error"] > 0:
+            parent_run.status = RunStatus.error
+        elif summary_counts["failed"] > 0:
+            parent_run.status = RunStatus.failed
+        else:
+            parent_run.status = RunStatus.passed
 
     parent_run.result_summary = {
         **(parent_run.result_summary or {}),
@@ -588,8 +590,7 @@ def run_test_plan(self, plan_run_id: int, extra_vars: dict, trace_id: str | None
     """测试计划执行入口：按配置顺序或分批并发执行计划内所有套件"""
     from app.core.database import AsyncSessionLocal
     from app.models.plan import TestPlan, PlanRun, PlanRunStatus
-    from app.models.suite import TestSuite, SuiteRun, SuiteRunStatus
-    import time
+    from app.models.suite import SuiteRun
     from datetime import datetime, timezone
     from sqlalchemy import select, update
     from app.core.database import sync_session_factory

@@ -29,6 +29,12 @@ from app.schemas.device import DeviceKeyEventIn, DeviceTextInputIn
 load_all_models()
 
 
+@pytest.fixture(autouse=True)
+def _force_local_mirror_mode(monkeypatch):
+    """仓库 .env 默认开启多节点；这些轻量用例按本地 ADB/队列分支断言。"""
+    monkeypatch.setattr(device_mirror.settings, "ANDROID_MULTI_NODE_ENABLED", False)
+
+
 def _online_device(serial: str = "SERIAL123") -> SimpleNamespace:
     return SimpleNamespace(serial=serial, status=DeviceStatus.online)
 

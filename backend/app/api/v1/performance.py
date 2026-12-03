@@ -638,7 +638,7 @@ async def upload_performance_script(
         extensions = ", ".join(capability.script_extensions)
         raise HTTPException(status_code=400, detail=f"{capability.label} 执行器仅支持上传 {extensions} 脚本")
 
-    content = await file.read()
+    content = await file.read(_MAX_PERFORMANCE_SCRIPT_SIZE + 1)
     if not content:
         raise HTTPException(status_code=400, detail="脚本文件不能为空")
     if len(content) > _MAX_PERFORMANCE_SCRIPT_SIZE:

@@ -46,16 +46,18 @@ def test_failure_diagnosis_endpoint_is_available_on_run_detail_api():
 def test_run_detail_frontend_exposes_failure_diagnosis_action():
     content = repo_path("frontend/src/views/run/RunDetail.vue").read_text(encoding="utf-8")
     api = repo_path("frontend/src/api/index.ts").read_text(encoding="utf-8")
+    api_types = repo_path("frontend/src/types/api.ts").read_text(encoding="utf-8")
     zh = repo_path("frontend/src/locales/zh-CN.ts").read_text(encoding="utf-8")
     en = repo_path("frontend/src/locales/en-US.ts").read_text(encoding="utf-8")
 
+    assert "export * from '@/types/api'" in api
     assert "generateFailureDiagnosis" in api
     assert "FailureDiagnosisResult" in api
     assert "failureDiagnosisLoading" in content
     assert "handleGenerateFailureDiagnosis" in content
     assert "failure-diagnosis-card" in content
     assert "repair-suggestion-list" in content
-    assert "repair_suggestions" in api
+    assert "repair_suggestions" in api_types
     assert "repair_type_update_assertion" in zh
     assert "repair_type_update_request" in zh
     assert "failure_diagnosis_source_llm" in zh

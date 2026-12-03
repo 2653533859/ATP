@@ -463,6 +463,7 @@ const leaseExpiresAt = ref<number | null>(null)
 const leaseRemainingSeconds = ref(0)
 let leaseCountdownTimer: ReturnType<typeof setInterval> | null = null
 let leaseHeartbeatTimer: ReturnType<typeof setInterval> | null = null
+let leaseHeartbeatSeq = 0
 let leaseRequestInFlight = false
 // 内部租约所属的设备 id：释放/续期必须针对申请时的设备，而不是当前 props.device。
 let leaseDeviceId: number | null = null
@@ -572,14 +573,19 @@ function startLeaseHeartbeat(ttl = LEASE_TTL_SECONDS) {
     const token = internalLeaseToken.value
     const deviceId = leaseDeviceId
     if (deviceId === null || !token) return
+    const attempt = ++leaseHeartbeatSeq
     try {
       await deviceApi.heartbeatLease(deviceId, token, LEASE_TTL_SECONDS)
-      // 续期在途时租约已被释放或换成了另一台设备的租约：结果作废。
+      // 后发的心跳已接管：本次结果（尤其失败）作废。
+      if (attempt !== leaseHeartbeatSeq) return
       if (internalLeaseToken.value !== token) return
       leaseExpiresAt.value = Date.now() + LEASE_TTL_SECONDS * 1000
       leaseRemainingSeconds.value = LEASE_TTL_SECONDS
     } catch {
+      if (attempt !== leaseHeartbeatSeq) return
       if (internalLeaseToken.value !== token) return
+      // 另一路续期已成功时本地到期时间仍在未来，旧超时不应撤销有效租约。
+      if ((leaseExpiresAt.value ?? 0) > Date.now()) return
       stopLeaseHeartbeat()
       internalLeaseToken.value = null
       leaseDeviceId = null
@@ -589,6 +595,7 @@ function startLeaseHeartbeat(ttl = LEASE_TTL_SECONDS) {
 }
 
 function stopLeaseHeartbeat() {
+  leaseHeartbeatSeq += 1
   if (leaseCountdownTimer) {
     clearInterval(leaseCountdownTimer)
     leaseCountdownTimer = null

@@ -14,7 +14,6 @@ Android 性能测试执行器
 import asyncio
 import csv
 import io
-import json
 import logging
 import subprocess
 import tempfile
@@ -26,7 +25,6 @@ from typing import Callable, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.minio_client import upload_bytes, upload_file
-from app.core.redis_client import publish_run_event
 from app.models.mobile_special import (
     MobileSpecialRun,
     MobileMetricSample,
@@ -58,15 +56,11 @@ from app.services.mobile_special.parsers import (
 )
 from app.services.mobile_special.preflight import AndroidPreflightError, launch_android_app
 from app.services.mobile_special_events import MobileRunEventRecorder
+from functools import partial
+from app.worker.executors.events import safe_publish_run_event
 
 logger = logging.getLogger(__name__)
-
-
-async def _safe_publish(run_id: int, payload: dict) -> None:
-    try:
-        await publish_run_event(run_id, payload, run_type="mobile")
-    except Exception:
-        pass
+_safe_publish = partial(safe_publish_run_event, run_type="mobile")
 
 
 def _sample_event_metrics(samples: list[dict]) -> list[dict]:
@@ -377,7 +371,6 @@ async def run_mobile_special_perf(
     recorder: MobileRunEventRecorder | None = None,
 ) -> None:
     """执行一个 Android 性能专项任务"""
-    task = run.task
     config = run.config_snapshot or {}
 
     device_serial = config.get("device_serial") or (run.device_serial if run.device_serial else None)

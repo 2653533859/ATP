@@ -55,7 +55,7 @@ def init_tracer(service_name: Optional[str] = None) -> None:
 
     resource = Resource.create({"service.name": service_name or settings.OTEL_SERVICE_NAME})
     provider = TracerProvider(resource=resource, sampler=_build_sampler())
-    exporter = OTLPSpanExporter(endpoint=endpoint, insecure=True)
+    exporter = OTLPSpanExporter(endpoint=endpoint, insecure=not endpoint.lower().startswith("https://"))
     provider.add_span_processor(BatchSpanProcessor(exporter))
     trace.set_tracer_provider(provider)
     _initialized = True

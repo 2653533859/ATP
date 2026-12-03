@@ -10,7 +10,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.models.bootstrap  # noqa: F401
 from app.api.deps import get_current_user, require_engineer
@@ -112,6 +112,9 @@ async def phase3_env(monkeypatch, tmp_path: Path):
     async def override_user():
         return owner
 
+    from tests.api.conftest import override_api_dependencies
+
+    override_api_dependencies(app, db_override=override_get_db, user_override=override_user)
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = override_user
     app.dependency_overrides[require_engineer] = override_user

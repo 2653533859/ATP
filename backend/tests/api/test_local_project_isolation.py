@@ -6,7 +6,6 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.api.deps import assert_project_access
 from app.api.v1.cases import crud as cases_crud
 from app.api.v1 import projects
 from app.models.base import Base

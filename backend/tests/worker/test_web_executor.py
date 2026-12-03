@@ -56,7 +56,9 @@ def events(monkeypatch):
     async def publish(run_id, payload):
         recorded.append(payload)
 
-    monkeypatch.setattr(web_executor, "publish_run_event", publish)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", publish)
     return recorded
 
 
@@ -265,7 +267,9 @@ def test_web_executor_safe_publish_swallows_redis_failure(monkeypatch):
     async def broken(_run_id, _payload):
         raise RuntimeError("redis down")
 
-    monkeypatch.setattr(web_executor, "publish_run_event", broken)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", broken)
     asyncio.run(web_executor._safe_publish(1, {"type": "completed"}))
 
 

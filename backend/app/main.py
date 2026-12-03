@@ -243,13 +243,6 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 app.add_middleware(CSRFMiddleware)
 app.add_middleware(TraceMiddleware)
 
@@ -284,6 +277,17 @@ async def reject_unsupported_local_writes(request: Request, call_next):
     ):
         return JSONResponse(status_code=409, content={"detail": "此功能尚未纳入 Windows 本地模式首版"})
     return await call_next(request)
+
+
+# Starlette 后注册的中间件在更外层。CORS 必须最后注册，否则上面 409 与
+# CSRF 的 403 短路响应不会带上 CORS 头，跨源页面只能看到浏览器报错。
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # Prometheus 指标必须在 include_router 之前，确保 instrumentator 覆盖所有 endpoint

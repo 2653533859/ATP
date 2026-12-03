@@ -19,23 +19,16 @@ from grpc_tools import protoc
 from jsonpath_ng import parse as jp_parse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.redis_client import publish_run_event
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.execution_contract import assertion_result, extraction_result, response_contract
 from app.models.case import RunStatus, StepResult, TestCase, TestRun
 from app.services.step_result_collector import StepResultBatchCollector
 from app.worker.executors._assertion_helpers import compare_assertion_operator
 from app.core.tracing import inject_w3c_trace_headers
+from app.worker.executors.events import safe_publish_run_event as _safe_publish_run_event
 
 
 _MAX_TLS_ROOT_CERTIFICATE_BYTES = 1024 * 1024
-
-
-async def _safe_publish_run_event(run_id: int, payload: dict) -> None:
-    try:
-        await publish_run_event(run_id, payload)
-    except Exception:
-        return
 
 
 def _grpc_mode(method_desc) -> str:

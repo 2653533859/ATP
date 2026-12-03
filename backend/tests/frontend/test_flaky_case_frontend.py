@@ -9,7 +9,8 @@ from tests._paths import repo_path
 def test_case_list_shows_flaky_stability_column():
     content = repo_path("frontend/src/views/case/CaseList.vue").read_text(encoding="utf-8")
 
-    assert "case.stats.flaky_cases" in content
+    # KPI 磁贴已改为工具栏内联指标：抖动用例数仍按 flakyCaseCount 渲染并做告警着色。
+    assert "flakyCaseCount > 0" in content
     assert "case.columns.stability" in content
     assert "record.flaky_stats?.is_flaky" in content
     assert "flakyTooltip(asCase(record))" in content

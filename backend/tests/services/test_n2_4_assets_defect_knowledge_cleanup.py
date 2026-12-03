@@ -8,9 +8,7 @@
 5. 本地对象存储产物精确清理（delete_run_artifacts 精确删除目标运行文件，零孤儿残留）。
 """
 
-import asyncio
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -19,7 +17,7 @@ from app.core import local_object_store
 from app.models.bootstrap import load_all_models
 from app.models.case import CaseStatus, CaseType, TestCase, TestRun, RunStatus
 from app.models.defect import Defect, DefectRunLink
-from app.models.project import Module, Project
+from app.models.project import Module
 from app.models.requirement import RequirementCaseLink, TestRequirement
 from app.models.user import User
 from app.schemas.defect import DefectCreateFromRun
@@ -69,7 +67,6 @@ async def test_requirement_case_linking_and_coverage(monkeypatch):
     from app.api.v1 import requirements
 
     now = datetime.now(timezone.utc)
-    project = Project(id=1, name="ATP Project")
     module = Module(id=10, project_id=1, name="用户模块")
     case = TestCase(
         id=101,
@@ -125,6 +122,9 @@ async def test_requirement_case_linking_and_coverage(monkeypatch):
                 created_links.append(obj)
 
         async def flush(self):
+            pass
+
+        async def refresh(self, _obj):
             pass
 
         async def commit(self):

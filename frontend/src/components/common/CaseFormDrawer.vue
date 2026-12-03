@@ -2063,12 +2063,20 @@ async function loadSchemaAssetOptions() {
 watch(() => props.open, async (v) => {
   resetPreview()
   if (!v) return
+  // 编辑不同用例时不能沿用上一条的 AI 建议/响应样本，否则 apply 会污染当前用例。
+  suggestedAssertions.value = []
+  suggestedExtractions.value = []
+  selectedAssertIndexes.value = []
+  cachedResponseSample.value = null
+  customResponseSampleText.value = ''
+  cachedStatusCode.value = null
   customRequestTemplates.value = loadCustomRequestTemplates(props.projectId ?? null)
   loadDatasetOptions()
   loadSchemaAssetOptions()
   if (props.editCase) {
     isEdit.value = true
     let c = props.editCase
+    const requestedId = c.id
     if (c.id && (!c.config || Object.keys(c.config).length === 0)) {
       try {
         const full = await caseApi.get(c.id)
@@ -2077,6 +2085,8 @@ watch(() => props.open, async (v) => {
         // keep c
       }
     }
+    // 请求期间用户可能关闭了抽屉或切换到另一条用例：丢弃过期结果，避免 A 的配置写入 B。
+    if (!props.open || props.editCase?.id !== requestedId) return
     form.name = c.name
     form.description = c.description ?? ''
     form.case_type = c.case_type

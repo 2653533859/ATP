@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import os
-import plistlib
 import tempfile
 import uuid
-import zipfile
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status

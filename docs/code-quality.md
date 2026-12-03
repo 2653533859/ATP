@@ -1,22 +1,32 @@
 # ATP Code Quality Gates
 
-> Last updated: 2026-07-08
+> Last updated: 2026-12-02
 
 ## Current Gate
 
-Q10 Phase 1 has started with a narrow, high-signal backend lint gate:
+Q10 Phase 2 keeps the narrow backend lint gate and adds high-signal correctness rules:
 
 ```bash
 python -m ruff check backend/app backend/tests
 ```
 
-The initial rule set is:
+The current rule set is:
 
+- `E9`: syntax / IO errors that break imports
+- `F811`: redefinition of an unused name (duplicate import blocks)
+- `F401`: unused import (package re-exports and Alembic env imports excluded)
 - `F821`: undefined name
 - `F822`: undefined name in `__all__`
 - `F823`: local variable referenced before assignment
+- `F841`: unused local variable
+- `ASYNC2xx`: blocking file / process calls inside async functions
 
-The first gate started small so CI could block clear correctness issues before the historical formatting cleanup landed. The Q10 format baseline is now applied across `backend/app` and `backend/tests`.
+`B023` (loop closure) and the broader `I` / `UP` / `SIM` sets still carry a
+historical baseline and remain tracked below.
+
+The mypy baseline now enables `check_untyped_defs` for `backend/app/core`,
+`backend/app/schemas`, and `backend/app/services`, so unannotated function bodies
+are type-checked too.
 
 ## Local Commands
 
@@ -64,7 +74,7 @@ make pre-commit
 
 ## CI
 
-`.github/workflows/ci.yml` now includes a `backend-lint` job on push and pull request events. The job installs `backend/requirements-dev.txt` and runs the same `ruff check` and `ruff format --check` commands.
+`.github/workflows/ci.yml` includes a `backend-lint` job on the weekly schedule and manual dispatch (push/PR triggers are disabled; see `docs/ci-workflows.md`). The job installs `backend/requirements-dev.txt` and runs the same `ruff check` and `ruff format --check` commands.
 The same job also runs `python -m mypy`.
 The same job also runs Bandit SAST with medium/high severity gating.
 
@@ -136,7 +146,7 @@ The format baseline was applied on 2026-07-08:
 Remaining broader-rule cleanup should still be rolled out separately:
 
 1. Add import-order and modernization rules with explicit per-file ignores where needed.
-2. Expand ruff beyond F821/F822/F823 once formatting noise is out of the review path.
+2. Phase 2 (done): expanded ruff to `E9`, `F811`, `F841`, and `ASYNC2xx`, and enabled `check_untyped_defs` for the mypy baseline. Next: `B023` (57 historical hits), `F401`, and the `I` / `UP` / `SIM` sets.
 
 ## Coverage Gate
 

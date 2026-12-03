@@ -1,5 +1,5 @@
 import enum
-from sqlalchemy import String, Text, Integer, Enum, ForeignKey
+from sqlalchemy import String, Text, Enum, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin

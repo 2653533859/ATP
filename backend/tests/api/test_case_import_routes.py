@@ -2,7 +2,6 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
 
 import app.api.v1.cases as cases
 from app.api.v1.cases import importing

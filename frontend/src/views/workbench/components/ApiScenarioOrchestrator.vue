@@ -3,47 +3,33 @@
     <!-- 顶部场景控制栏 (参考 AutoDroid ScenarioEditor Header) -->
     <header class="scenario-header">
       <div class="scenario-header-left">
-        <a-button type="text" size="small" class="back-btn" @click="emit('exit')">
-          ‹ 返回
-        </a-button>
+        <a-button type="text" size="small" class="back-btn" @click="emit('exit')">{{ t('api_scenario.ui_back') }}</a-button>
         <a-input
           v-model:value="scenarioName"
           class="scenario-name-input"
-          placeholder="输入场景名称（如：登录场景回归）"
+          :placeholder="t('api_scenario.ui_enter_a_scenario_name_e_g_login_regression')"
           :maxlength="160"
         />
         <span class="save-state-badge" :class="{ 'is-dirty': isDirty }">
-          {{ saving ? '保存中…' : isDirty ? '未保存' : editingCaseId ? '已保存' : '新场景' }}
+          {{ saving ? t('api_scenario.ui_saving_state') : isDirty ? t('api_scenario.ui_unsaved') : editingCaseId ? t('api_scenario.ui_saved_state') : t('api_scenario.ui_new_scenario_state') }}
         </span>
         <a-select
           v-model:value="selectedEnvId"
           allow-clear
           size="small"
-          placeholder="默认环境"
+          :placeholder="t('api_scenario.ui_default_environment')"
           class="env-select"
           :options="envOptions"
         />
-        <a-button type="link" size="small" class="env-var-btn" @click="envModalOpen = true">
-          环境变量
-        </a-button>
+        <a-button type="link" size="small" class="env-var-btn" @click="envModalOpen = true">{{ t('api_scenario.ui_environment_variables') }}</a-button>
       </div>
 
       <div class="scenario-header-right">
-        <a-button size="small" :disabled="!steps.length" :loading="precheckingScenario" @click="handlePrecheckScenario">
-          运行预检
-        </a-button>
-        <a-button size="small" :disabled="!steps.length || !canModify" :loading="batchSuggestLoading" @click="handleBatchAiSuggest">
-          AI 批量校验
-        </a-button>
-        <a-button size="small" :disabled="!steps.length" :loading="validatingDag" @click="handleValidateDagAndDataflow">
-          校验拓扑
-        </a-button>
-        <a-button size="small" :disabled="!steps.length || !canModify" @click="openDebugSessionDrawer">
-          断点调试
-        </a-button>
-        <a-button size="small" :disabled="!canModify" :loading="saving" @click="handleSaveScenario(false)">
-          保存
-        </a-button>
+        <a-button size="small" :disabled="!steps.length" :loading="precheckingScenario" @click="handlePrecheckScenario">{{ t('api_scenario.ui_precheck') }}</a-button>
+        <a-button size="small" :disabled="!steps.length || !canModify" :loading="batchSuggestLoading" @click="handleBatchAiSuggest">{{ t('api_scenario.ui_ai_batch_check') }}</a-button>
+        <a-button size="small" :disabled="!steps.length" :loading="validatingDag" @click="handleValidateDagAndDataflow">{{ t('api_scenario.ui_validate_topology') }}</a-button>
+        <a-button size="small" :disabled="!steps.length || !canModify" @click="openDebugSessionDrawer">{{ t('api_scenario.ui_breakpoint_debugging') }}</a-button>
+        <a-button size="small" :disabled="!canModify" :loading="saving" @click="handleSaveScenario(false)">{{ t('api_scenario.ui_save') }}</a-button>
         <a-button
           type="primary"
           size="small"
@@ -51,22 +37,20 @@
           :loading="runningScenario"
           @click="handleRunScenario"
         >
-          <PlayCircleOutlined /> 运行场景
-        </a-button>
+          <PlayCircleOutlined />{{ t('api_scenario.ui_run_scenario') }}</a-button>
         <a-dropdown :trigger="['click']" overlay-class-name="atp-compact-dropdown">
-          <a-button size="small">
-            更多 <DownOutlined />
+          <a-button size="small">{{ t('api_scenario.ui_more') }}<DownOutlined />
           </a-button>
           <template #overlay>
             <a-menu @click="handleMoreMenu">
-              <a-menu-item key="load_scenario">打开已有场景用例</a-menu-item>
-              <a-menu-item key="new_scenario">新建空白场景</a-menu-item>
+              <a-menu-item key="load_scenario">{{ t('api_scenario.ui_open_existing_scenario') }}</a-menu-item>
+              <a-menu-item key="new_scenario">{{ t('api_scenario.ui_new_blank_scenario') }}</a-menu-item>
               <a-menu-divider />
               <a-menu-item v-for="scTpl in SCENARIO_TEMPLATES" :key="`tpl:${scTpl.id}`">
-                场景模板：{{ scTpl.label }}
+                {{ t('api_scenario.ui_scenario_template', { label: scTpl.label }) }}
               </a-menu-item>
               <a-menu-divider />
-              <a-menu-item key="clear_debug">清空调试结果</a-menu-item>
+              <a-menu-item key="clear_debug">{{ t('api_scenario.ui_clear_debug_results') }}</a-menu-item>
             </a-menu>
           </template>
         </a-dropdown>
@@ -79,15 +63,15 @@
         v-model="scenarioDescription"
         type="text"
         class="scenario-note-input"
-        placeholder="添加说明，帮助接手的人理解这个场景在测什么"
+        :placeholder="t('api_scenario.ui_add_a_note_so_the_next_owner_understands_what_th')"
       />
     </div>
 
     <!-- 预检发现的问题横幅（点击直接定位到步骤与面板） -->
     <div v-if="precheckIssues.length" class="precheck-issues-banner" data-test="precheck-issues-banner">
       <div class="precheck-issues-head">
-        <strong>运行前预检发现 {{ precheckIssues.length }} 项问题</strong>
-        <a-button type="link" size="small" @click="precheckIssues = []">收起</a-button>
+        <strong>{{ t('api_scenario.ui_precheck_issue_banner', { count: precheckIssues.length }) }}</strong>
+        <a-button type="link" size="small" @click="precheckIssues = []">{{ t('api_scenario.ui_collapse') }}</a-button>
       </div>
       <div class="precheck-issues-list">
         <button
@@ -98,7 +82,7 @@
           @click="locatePrecheckIssue(issue)"
         >
           <span>{{ issue.step_name }} · {{ issue.section }}：{{ issue.message }}</span>
-          <span class="issue-locate-arrow">→ 定位</span>
+          <span class="issue-locate-arrow">{{ t('api_scenario.ui_locate') }}</span>
         </button>
       </div>
     </div>
@@ -108,10 +92,9 @@
       <!-- 第一栏：步骤流 (Steps Flow) -->
       <aside class="steps-flow-pane">
         <div class="flow-heading">
-          <span class="flow-title">步骤 ({{ steps.length }})</span>
+          <span class="flow-title">{{ t('api_scenario.ui_steps_title', { count: steps.length }) }}</span>
           <a-button type="link" size="small" class="add-step-btn" :disabled="!canModify" @click="openAddStepDrawer">
-            <PlusOutlined /> 添加步骤
-          </a-button>
+            <PlusOutlined />{{ t('api_scenario.ui_add_step') }}</a-button>
         </div>
 
         <draggable
@@ -131,27 +114,27 @@
               @click="selectStep(step.uid)"
             >
               <div class="step-card-top">
-                <span class="step-drag-handle" title="拖拽调整顺序">⋮⋮</span>
+                <span class="step-drag-handle" :title="t('api_scenario.ui_drag_reorder_title')">⋮⋮</span>
                 <span class="step-card-title" :title="step.name">
-                  {{ index + 1 }}. {{ step.name || '未命名步骤' }}
+                  {{ index + 1 }}. {{ step.name || t('api_scenario.ui_unnamed_step') }}
                 </span>
                 <a-dropdown :trigger="['click']" @click.stop>
                   <button type="button" class="step-more-btn" @click.stop>···</button>
                   <template #overlay>
                     <a-menu @click="({ key }) => handleStepAction(String(key), index)">
-                      <a-menu-item key="duplicate" :disabled="!canModify">复制步骤</a-menu-item>
-                      <a-menu-item key="up" :disabled="index === 0 || !canModify">上移一步</a-menu-item>
-                      <a-menu-item key="down" :disabled="index === steps.length - 1 || !canModify">下移一步</a-menu-item>
+                      <a-menu-item key="duplicate" :disabled="!canModify">{{ t('api_scenario.ui_duplicate_step') }}</a-menu-item>
+                      <a-menu-item key="up" :disabled="index === 0 || !canModify">{{ t('api_scenario.ui_move_up') }}</a-menu-item>
+                      <a-menu-item key="down" :disabled="index === steps.length - 1 || !canModify">{{ t('api_scenario.ui_move_down') }}</a-menu-item>
                       <a-menu-divider />
-                      <a-menu-item key="remove" danger :disabled="!canModify">删除步骤</a-menu-item>
+                      <a-menu-item key="remove" danger :disabled="!canModify">{{ t('api_scenario.ui_delete_step') }}</a-menu-item>
                     </a-menu>
                   </template>
                 </a-dropdown>
               </div>
               <div class="step-card-meta">
-                <span>{{ (step.method || 'GET').toUpperCase() }} · {{ (step.assertions || []).length }} 条校验</span>
+                <span>{{ (step.method || 'GET').toUpperCase() }} · {{ t('api_scenario.ui_assertions_count', { count: (step.assertions || []).length }) }}</span>
                 <span v-if="(step.extractions || []).length" class="meta-extract">
-                  · {{ step.extractions.length }} 项取值
+                  · {{ t('api_scenario.ui_extractions_count', { count: step.extractions.length }) }}
                 </span>
               </div>
               <div v-if="stepDebugResults[step.uid]" class="step-card-status">
@@ -160,7 +143,7 @@
                   size="small"
                 >
                   {{ stepDebugResults[step.uid]?.status_code || 'ERR' }}
-                  · {{ stepDebugResults[step.uid]?.passed ? '校验通过' : '校验未通过' }}
+                  · {{ stepDebugResults[step.uid]?.passed ? t('api_scenario.ui_verify_passed') : t('api_scenario.ui_verify_failed') }}
                 </a-tag>
               </div>
               <div v-if="isStepSyncStale(step.uid)" class="step-card-sync">
@@ -171,7 +154,7 @@
                   data-test="step-sync-stale-tag"
                   @click.stop="openStepSyncModal(step)"
                 >
-                  {{ stepSyncDiffs[step.uid]?.sync_status === 'conflict' ? '接口有冲突更新' : '接口有更新' }}
+                  {{ stepSyncDiffs[step.uid]?.sync_status === 'conflict' ? t('api_scenario.ui_sync_conflict_update') : t('api_scenario.ui_sync_has_update') }}
                 </a-tag>
               </div>
             </article>
@@ -179,14 +162,11 @@
         </draggable>
 
         <div v-if="!steps.length" class="steps-empty">
-          <p>按业务操作顺序添加接口步骤</p>
+          <p>{{ t('api_scenario.ui_add_api_steps_in_business_order') }}</p>
           <a-space direction="vertical" style="width: 100%">
             <a-button type="primary" size="small" block :disabled="!canModify" @click="openAddStepDrawer">
-              <PlusOutlined /> 从接口库选择
-            </a-button>
-            <a-button size="small" block :disabled="!canModify" @click="addBlankStep">
-              新建空白请求
-            </a-button>
+              <PlusOutlined />{{ t('api_scenario.ui_choose_from_library') }}</a-button>
+            <a-button size="small" block :disabled="!canModify" @click="addBlankStep">{{ t('api_scenario.ui_new_blank_request') }}</a-button>
           </a-space>
         </div>
       </aside>
@@ -198,12 +178,12 @@
           <div class="step-title-bar">
             <a-input
               v-model:value="currentStep.name"
-              placeholder="输入步骤名称"
+              :placeholder="t('api_scenario.ui_enter_a_step_name')"
               class="step-name-input"
               @change="markDirty"
             />
             <span class="step-origin-tag">
-              {{ currentStep.sourceCaseId ? '来自接口库' : '场景内步骤' }}
+              {{ currentStep.sourceCaseId ? t('api_scenario.ui_from_library') : t('api_scenario.ui_scenario_step') }}
             </span>
             <a-button
               v-if="currentStep.sourceCaseId"
@@ -212,14 +192,14 @@
               data-test="open-step-sync-btn"
               @click="openStepSyncModal(currentStep)"
             >
-              {{ isStepSyncStale(currentStep.uid) ? '同步接口变更' : '对比源接口' }}
+              {{ isStepSyncStale(currentStep.uid) ? t('api_scenario.ui_sync_changes') : t('api_scenario.ui_compare_source') }}
             </a-button>
           </div>
 
           <!-- 请求方法 + 请求地址 + 取值 + 调试本步 -->
           <div class="request-address-grid">
             <div class="addr-col-method">
-              <label class="field-label">请求方法</label>
+              <label class="field-label">{{ t('api_scenario.ui_method') }}</label>
               <a-select
                 v-model:value="currentStep.method"
                 class="method-select"
@@ -230,11 +210,11 @@
             </div>
 
             <div class="addr-col-url">
-              <label class="field-label">请求地址</label>
+              <label class="field-label">{{ t('api_scenario.ui_request_url') }}</label>
               <div class="url-input-group">
                 <a-input
                   v-model:value="currentStep.url"
-                  placeholder="https://example.com/api/v1/resource 或 /api/path"
+                  :placeholder="t('api_scenario.ui_https_example_com_api_v1_resource_or_api_path')"
                   class="url-input"
                   @change="markDirty"
                 />
@@ -242,21 +222,17 @@
                   class="var-picker-btn"
                   data-test="url-ref-picker-btn"
                   @click="openReferencePicker({ kind: 'url' }, true)"
-                >
-                  取值
-                </a-button>
+                >{{ t('api_scenario.ui_value_2') }}</a-button>
 
                 <a-dropdown-button
                   type="primary"
                   :disabled="!canModify"
                   :loading="debugging"
                   @click="debugCurrentStep('single')"
-                >
-                  调试本步
-                  <template #overlay>
+                >{{ t('api_scenario.ui_debug_step') }}<template #overlay>
                     <a-menu @click="({ key }) => debugCurrentStep(key as 'single' | 'through')">
-                      <a-menu-item key="single">仅调试当前步骤</a-menu-item>
-                      <a-menu-item key="through">从第 1 步连续执行到此步</a-menu-item>
+                      <a-menu-item key="single">{{ t('api_scenario.ui_debug_current_step_only') }}</a-menu-item>
+                      <a-menu-item key="through">{{ t('api_scenario.ui_run_from_step_1_to_here') }}</a-menu-item>
                     </a-menu>
                   </template>
                 </a-dropdown-button>
@@ -266,29 +242,29 @@
 
           <!-- 一级 Tab：请求 | 校验 (N) | 提取变量 (N) -->
           <a-tabs v-model:activeKey="inspectorMainTab" class="inspector-main-tabs" size="small">
-            <a-tab-pane key="request" tab="请求">
+            <a-tab-pane key="request" :tab="t('api_scenario.ui_request')">
               <!-- 二级 Tab：参数 | 请求体 | 请求头 | 鉴权 | 高级 -->
               <a-tabs v-model:activeKey="requestSubTab" class="inspector-sub-tabs" size="small">
-                <a-tab-pane key="params" :tab="`参数 (${queryParamRows.length})`">
+                <a-tab-pane key="params" :tab="t('api_scenario.ui_tab_params_count', { count: queryParamRows.length })">
                   <div class="kv-section">
                     <div class="kv-header">
-                      <span>查询参数 (Query Params)</span>
+                      <span>{{ t('api_scenario.ui_query_params') }}</span>
                       <a-space size="small">
                         <TemplatePickerPopover
                           :items="stepParamPickerItems"
                           :width="350"
                           @select="(item) => applyStepParamPreset(item.id)"
                         >
-                          <a-button type="link" size="small">常用参数 <DownOutlined /></a-button>
+                          <a-button type="link" size="small">{{ t('api_scenario.ui_common_params') }}<DownOutlined /></a-button>
                         </TemplatePickerPopover>
-                        <a-button type="link" size="small" @click="addQueryParamRow">+ 添加参数</a-button>
+                        <a-button type="link" size="small" @click="addQueryParamRow">{{ t('api_scenario.ui_add_param') }}</a-button>
                       </a-space>
                     </div>
-                    <div v-if="!queryParamRows.length" class="kv-empty">暂无查询参数</div>
+                    <div v-if="!queryParamRows.length" class="kv-empty">{{ t('api_scenario.ui_no_query_params') }}</div>
                     <div v-for="(row, idx) in queryParamRows" :key="idx" class="kv-row">
-                      <a-input v-model:value="row.key" placeholder="参数名" size="small" @change="syncQueryParamsToStep" />
-                      <a-input v-model:value="row.value" placeholder="参数值（支持 {{变量}}）" size="small" @change="syncQueryParamsToStep" />
-                      <a-button size="small" @click="openReferencePicker({ kind: 'query', index: idx }, true)">取值</a-button>
+                      <a-input v-model:value="row.key" :placeholder="t('api_scenario.ui_param_name')" size="small" @change="syncQueryParamsToStep" />
+                      <a-input v-model:value="row.value" :placeholder="t('api_scenario.ui_param_value_supports_var')" size="small" @change="syncQueryParamsToStep" />
+                      <a-button size="small" @click="openReferencePicker({ kind: 'query', index: idx }, true)">{{ t('api_scenario.ui_value_2') }}</a-button>
                       <a-button type="text" danger size="small" @click="removeQueryParamRow(idx)">
                         <MinusCircleOutlined />
                       </a-button>
@@ -296,7 +272,7 @@
                   </div>
                 </a-tab-pane>
 
-                <a-tab-pane key="body" tab="请求体">
+                <a-tab-pane key="body" :tab="t('api_scenario.ui_body')">
                   <div class="body-type-bar">
                     <a-radio-group
                       v-model:value="currentBodyType"
@@ -304,10 +280,10 @@
                       button-style="solid"
                       @change="handleBodyTypeChange"
                     >
-                      <a-radio-button value="none">无</a-radio-button>
+                      <a-radio-button value="none">{{ t('api_scenario.ui_none') }}</a-radio-button>
                       <a-radio-button value="json">JSON</a-radio-button>
-                      <a-radio-button value="form">表单</a-radio-button>
-                      <a-radio-button value="raw">文本</a-radio-button>
+                      <a-radio-button value="form">{{ t('api_scenario.ui_form') }}</a-radio-button>
+                      <a-radio-button value="raw">{{ t('api_scenario.ui_text') }}</a-radio-button>
                     </a-radio-group>
                   </div>
 
@@ -327,17 +303,13 @@
                           class="sub-pill"
                           :class="{ active: jsonEditMode === 'fields' }"
                           @click="switchToJsonFieldsMode"
-                        >
-                          字段与引用
-                        </button>
+                        >{{ t('api_scenario.ui_fields_references') }}</button>
                         <button
                           type="button"
                           class="sub-pill"
                           :class="{ active: jsonEditMode === 'preview' }"
                           @click="jsonEditMode = 'preview'"
-                        >
-                          请求预览
-                        </button>
+                        >{{ t('api_scenario.ui_request_preview') }}</button>
                       </div>
                       <a-space size="small">
                         <TemplatePickerPopover
@@ -346,9 +318,9 @@
                           searchable
                           @select="(item) => applyStepJsonBodyTemplate(item.id)"
                         >
-                          <a-button type="link" size="small">Body 模板 <DownOutlined /></a-button>
+                          <a-button type="link" size="small">{{ t('api_scenario.ui_body_template') }}<DownOutlined /></a-button>
                         </TemplatePickerPopover>
-                        <a-button type="link" size="small" @click="formatCurrentJsonBody">格式化</a-button>
+                        <a-button type="link" size="small" @click="formatCurrentJsonBody">{{ t('api_scenario.ui_format') }}</a-button>
                       </a-space>
                     </div>
 
@@ -362,23 +334,21 @@
                       />
                       <div v-if="jsonError" class="json-error-tip">{{ jsonError }}</div>
                       <div class="json-helper-note">
-                        直接粘贴 JSON，保留数字、布尔、空值、对象和数组类型。支持使用 {{ formatVarToken('变量名') }} 引用前序步骤返回值。
+                        {{ t('api_scenario.ui_body_helper', { token: formatVarToken(t('api_scenario.ui_var_name')) }) }}
                       </div>
                     </template>
 
                     <template v-else-if="jsonEditMode === 'fields'">
                       <div class="json-fields-table">
                         <div v-for="(fRow, fIdx) in jsonFieldRows" :key="fIdx" class="json-field-row">
-                          <a-input v-model:value="fRow.key" placeholder="字段名" size="small" @change="syncJsonFieldsToStep" />
-                          <a-input v-model:value="fRow.value" placeholder="字段值或 {{变量}}" size="small" @change="syncJsonFieldsToStep" />
-                          <a-button size="small" @click="openReferencePicker({ kind: 'json_field', index: fIdx }, false)">取值</a-button>
+                          <a-input v-model:value="fRow.key" :placeholder="t('api_scenario.ui_field_name')" size="small" @change="syncJsonFieldsToStep" />
+                          <a-input v-model:value="fRow.value" :placeholder="t('api_scenario.ui_field_value_or_var')" size="small" @change="syncJsonFieldsToStep" />
+                          <a-button size="small" @click="openReferencePicker({ kind: 'json_field', index: fIdx }, false)">{{ t('api_scenario.ui_value_2') }}</a-button>
                           <a-button type="text" danger size="small" @click="removeJsonFieldRow(fIdx)">
                             <MinusCircleOutlined />
                           </a-button>
                         </div>
-                        <a-button type="dashed" size="small" block style="margin-top: 8px" @click="addJsonFieldRow">
-                          + 添加 JSON 字段
-                        </a-button>
+                        <a-button type="dashed" size="small" block style="margin-top: 8px" @click="addJsonFieldRow">{{ t('api_scenario.ui_add_json_field') }}</a-button>
                       </div>
                     </template>
 
@@ -389,12 +359,12 @@
 
                   <div v-else-if="currentBodyType === 'form'" class="kv-section">
                     <div class="kv-header">
-                      <span>表单字段 (application/x-www-form-urlencoded)</span>
-                      <a-button type="link" size="small" @click="addFormBodyRow">+ 添加字段</a-button>
+                      <span>{{ t('api_scenario.ui_form_fields_application_x_www_form_urlencoded') }}</span>
+                      <a-button type="link" size="small" @click="addFormBodyRow">{{ t('api_scenario.ui_add_field') }}</a-button>
                     </div>
                     <div v-for="(row, idx) in formBodyRows" :key="idx" class="kv-row">
-                      <a-input v-model:value="row.key" placeholder="字段名" size="small" @change="syncFormBodyToStep" />
-                      <a-input v-model:value="row.value" placeholder="字段值" size="small" @change="syncFormBodyToStep" />
+                      <a-input v-model:value="row.key" :placeholder="t('api_scenario.ui_field_name')" size="small" @change="syncFormBodyToStep" />
+                      <a-input v-model:value="row.value" :placeholder="t('api_scenario.ui_field_value')" size="small" @change="syncFormBodyToStep" />
                       <a-button type="text" danger size="small" @click="removeFormBodyRow(idx)">
                         <MinusCircleOutlined />
                       </a-button>
@@ -406,34 +376,34 @@
                       v-model:value="rawBodyText"
                       :rows="8"
                       class="json-textarea"
-                      placeholder="输入原始文本请求体"
+                      :placeholder="t('api_scenario.ui_enter_the_raw_request_body')"
                       @change="syncRawBodyToStep"
                     />
                   </div>
 
-                  <div v-else class="kv-empty">该请求不携带请求体 (None)</div>
+                  <div v-else class="kv-empty">{{ t('api_scenario.ui_this_request_has_no_body_none') }}</div>
                 </a-tab-pane>
 
-                <a-tab-pane key="headers" :tab="`请求头 (${headerRows.length})`">
+                <a-tab-pane key="headers" :tab="t('api_scenario.ui_tab_headers_count', { count: headerRows.length })">
                   <div class="kv-section">
                     <div class="kv-header">
-                      <span>HTTP 请求头 (Headers)</span>
+                      <span>{{ t('api_scenario.ui_http_headers') }}</span>
                       <a-space size="small">
                         <TemplatePickerPopover
                           :items="stepHeaderPickerItems"
                           :width="350"
                           @select="(item) => applyStepHeaderPreset(item.id)"
                         >
-                          <a-button type="link" size="small">常用请求头 <DownOutlined /></a-button>
+                          <a-button type="link" size="small">{{ t('api_scenario.ui_common_headers') }}<DownOutlined /></a-button>
                         </TemplatePickerPopover>
-                        <a-button type="link" size="small" @click="addHeaderRow">+ 添加请求头</a-button>
+                        <a-button type="link" size="small" @click="addHeaderRow">{{ t('api_scenario.ui_add_header') }}</a-button>
                       </a-space>
                     </div>
-                    <div v-if="!headerRows.length" class="kv-empty">暂无自定义请求头</div>
+                    <div v-if="!headerRows.length" class="kv-empty">{{ t('api_scenario.ui_no_custom_headers') }}</div>
                     <div v-for="(row, idx) in headerRows" :key="idx" class="kv-row">
-                      <a-input v-model:value="row.key" placeholder="Header 名称 (如 Authorization)" size="small" @change="syncHeadersToStep" />
-                      <a-input v-model:value="row.value" placeholder="Header 值（支持 {{token}}）" size="small" @change="syncHeadersToStep" />
-                      <a-button size="small" @click="openReferencePicker({ kind: 'header', index: idx }, true)">取值</a-button>
+                      <a-input v-model:value="row.key" :placeholder="t('api_scenario.ui_header_name_e_g_authorization')" size="small" @change="syncHeadersToStep" />
+                      <a-input v-model:value="row.value" :placeholder="t('api_scenario.ui_header_value_supports_token')" size="small" @change="syncHeadersToStep" />
+                      <a-button size="small" @click="openReferencePicker({ kind: 'header', index: idx }, true)">{{ t('api_scenario.ui_value_2') }}</a-button>
                       <a-button type="text" danger size="small" @click="removeHeaderRow(idx)">
                         <MinusCircleOutlined />
                       </a-button>
@@ -441,29 +411,26 @@
                   </div>
                 </a-tab-pane>
 
-                <a-tab-pane key="auth" tab="鉴权">
+                <a-tab-pane key="auth" :tab="t('api_scenario.ui_auth')">
                   <div class="auth-section">
-                    <label class="field-label">快捷注入 Bearer Token 请求头</label>
+                    <label class="field-label">{{ t('api_scenario.ui_quick_inject_bearer_token_header') }}</label>
                     <div class="url-input-group">
                       <a-input
                         v-model:value="bearerTokenInput"
-                        placeholder="输入 Token 或 {{token}} 引用变量"
+                        :placeholder="t('api_scenario.ui_enter_a_token_or_token_reference')"
                         size="small"
                       />
-                      <a-button size="small" @click="openReferencePicker({ kind: 'auth_bearer' }, true)">取值</a-button>
-                      <a-button size="small" type="primary" @click="applyBearerTokenToHeader">
-                        应用到 Authorization 头
-                      </a-button>
+                      <a-button size="small" @click="openReferencePicker({ kind: 'auth_bearer' }, true)">{{ t('api_scenario.ui_value_2') }}</a-button>
+                      <a-button size="small" type="primary" @click="applyBearerTokenToHeader">{{ t('api_scenario.ui_apply_to_authorization_header') }}</a-button>
                     </div>
-                    <p class="json-helper-note" style="margin-top: 8px">
-                      可使用敏感环境变量或前序登录步骤提取的输出（如 <code>Bearer {{ formatVarToken('token') }}</code>）。
+                    <p class="json-helper-note" style="margin-top: 8px">{{ t('api_scenario.ui_you_can_use_sensitive_env_vars_or_outputs_extrac') }}<code>Bearer {{ formatVarToken('token') }}</code>）。
                     </p>
                   </div>
                 </a-tab-pane>
 
-                <a-tab-pane key="advanced" tab="高级">
+                <a-tab-pane key="advanced" :tab="t('api_scenario.ui_advanced')">
                   <div class="auth-section">
-                    <label class="field-label">超时时间（秒，1-60）</label>
+                    <label class="field-label">{{ t('api_scenario.ui_timeout_seconds_1_60') }}</label>
                     <a-input-number v-model:value="currentStep.timeout" :min="1" :max="60" size="small" @change="markDirty" />
                   </div>
                 </a-tab-pane>
@@ -471,10 +438,10 @@
             </a-tab-pane>
 
             <!-- 校验 (Assertions) Tab -->
-            <a-tab-pane key="assertions" :tab="`校验 (${(currentStep.assertions || []).length})`">
+            <a-tab-pane key="assertions" :tab="t('api_scenario.ui_tab_assertions_count', { count: (currentStep.assertions || []).length })">
               <div class="assertions-section">
                 <div class="kv-header">
-                  <span>响应断言校验规则</span>
+                  <span>{{ t('api_scenario.ui_response_assertion_rules') }}</span>
                   <a-space size="small">
                     <TemplatePickerPopover
                       :items="stepAssertionPickerItems"
@@ -482,16 +449,14 @@
                       :searchable="false"
                       @select="(item) => applyStepAssertionPreset(item.id)"
                     >
-                      <a-button size="small">断言模板 <DownOutlined /></a-button>
+                      <a-button size="small">{{ t('api_scenario.ui_assertion_templates') }}<DownOutlined /></a-button>
                     </TemplatePickerPopover>
-                    <a-button size="small" @click="addStatus200Assertion">+ 状态码 200</a-button>
-                    <a-button type="primary" size="small" @click="addAssertionRow">+ 添加校验</a-button>
+                    <a-button size="small" @click="addStatus200Assertion">{{ t('api_scenario.ui_status_200') }}</a-button>
+                    <a-button type="primary" size="small" @click="addAssertionRow">{{ t('api_scenario.ui_add_assertion') }}</a-button>
                   </a-space>
                 </div>
 
-                <div v-if="!(currentStep.assertions || []).length" class="kv-empty">
-                  暂无校验规则，可点击上方按钮或在右侧响应面板中点选字段快速生成。
-                </div>
+                <div v-if="!(currentStep.assertions || []).length" class="kv-empty">{{ t('api_scenario.ui_no_assertions_yet_use_the_buttons_above_or_pick_') }}</div>
 
                 <div
                   v-for="(assertItem, aIdx) in currentStep.assertions"
@@ -499,29 +464,29 @@
                   class="assertion-row"
                 >
                   <a-select v-model:value="assertItem.target" size="small" style="width: 120px" @change="markDirty">
-                    <a-select-option value="status_code">状态码</a-select-option>
+                    <a-select-option value="status_code">{{ t('api_scenario.ui_status_code') }}</a-select-option>
                     <a-select-option value="jsonpath">JSONPath</a-select-option>
-                    <a-select-option value="body_contains">响应体文本</a-select-option>
-                    <a-select-option value="response_header">响应头</a-select-option>
+                    <a-select-option value="body_contains">{{ t('api_scenario.ui_response_text') }}</a-select-option>
+                    <a-select-option value="response_header">{{ t('api_scenario.ui_response_headers') }}</a-select-option>
                   </a-select>
                   <a-input
                     v-if="assertItem.target === 'jsonpath' || assertItem.target === 'response_header'"
                     v-model:value="assertItem.expression"
-                    :placeholder="assertItem.target === 'jsonpath' ? '$.code 或 $.data.id' : 'Content-Type'"
+                    :placeholder="assertItem.target === 'jsonpath' ? t('api_scenario.ui_placeholder_jsonpath') : 'Content-Type'"
                     size="small"
                     style="width: 160px"
                     @change="markDirty"
                   />
                   <a-select v-model:value="assertItem.operator" size="small" style="width: 110px" @change="markDirty">
-                    <a-select-option value="eq">等于</a-select-option>
-                    <a-select-option value="ne">不等于</a-select-option>
-                    <a-select-option value="contains">包含</a-select-option>
-                    <a-select-option value="not_empty">不为空</a-select-option>
+                    <a-select-option value="eq">{{ t('api_scenario.ui_equals') }}</a-select-option>
+                    <a-select-option value="ne">{{ t('api_scenario.ui_not_equal') }}</a-select-option>
+                    <a-select-option value="contains">{{ t('api_scenario.ui_contains') }}</a-select-option>
+                    <a-select-option value="not_empty">{{ t('api_scenario.ui_not_empty') }}</a-select-option>
                   </a-select>
                   <a-input
                     v-if="assertItem.operator !== 'not_empty'"
                     v-model:value="assertItem.expected"
-                    placeholder="期望值"
+                    :placeholder="t('api_scenario.ui_expected_value')"
                     size="small"
                     style="flex: 1"
                     @change="markDirty"
@@ -530,30 +495,26 @@
                     v-if="assertItem.operator !== 'not_empty'"
                     size="small"
                     @click="openReferencePicker({ kind: 'assertion_expected', index: aIdx }, true)"
-                  >
-                    取值
-                  </a-button>
+                  >{{ t('api_scenario.ui_value_2') }}</a-button>
                   <a-button type="text" danger size="small" @click="removeAssertionRow(aIdx)">
                     <MinusCircleOutlined />
                   </a-button>
                   <div v-if="isDynamicAssertionItem(assertItem)" class="dynamic-assertion-warn">
-                    <span>动态字段用固定值易误报</span>
-                    <a-button type="link" size="small" @click="convertAssertionToNotEmpty(assertItem)">改为非空</a-button>
+                    <span>{{ t('api_scenario.ui_fixed_values_on_dynamic_fields_often_cause_false') }}</span>
+                    <a-button type="link" size="small" @click="convertAssertionToNotEmpty(assertItem)">{{ t('api_scenario.ui_make_not_empty') }}</a-button>
                   </div>
                 </div>
               </div>
             </a-tab-pane>
 
             <!-- 提取变量 (Extractions) Tab -->
-            <a-tab-pane key="extractions" :tab="`提取变量 (${(currentStep.extractions || []).length})`">
+            <a-tab-pane key="extractions" :tab="t('api_scenario.ui_tab_extractions_count', { count: (currentStep.extractions || []).length })">
               <div class="assertions-section">
                 <div class="kv-header">
-                  <span>提取响应字段供后续步骤引用</span>
-                  <a-button type="primary" size="small" @click="addExtractionRow">+ 添加提取变量</a-button>
+                  <span>{{ t('api_scenario.ui_extract_response_fields_for_later_steps') }}</span>
+                  <a-button type="primary" size="small" @click="addExtractionRow">{{ t('api_scenario.ui_add_extraction') }}</a-button>
                 </div>
-                <div v-if="!(currentStep.extractions || []).length" class="kv-empty">
-                  暂无提取变量。可在右侧调试响应中一键点选字段提取为变量。
-                </div>
+                <div v-if="!(currentStep.extractions || []).length" class="kv-empty">{{ t('api_scenario.ui_no_extractions_yet_pick_a_field_in_the_debug_res') }}</div>
                 <div
                   v-for="(extItem, eIdx) in currentStep.extractions"
                   :key="eIdx"
@@ -561,19 +522,19 @@
                 >
                   <a-input
                     v-model:value="extItem.variable"
-                    placeholder="变量名 (如 token)"
+                    :placeholder="t('api_scenario.ui_variable_name_e_g_token')"
                     size="small"
                     style="width: 140px"
                     @change="markDirty"
                   />
                   <a-select v-model:value="extItem.type" size="small" style="width: 110px" @change="markDirty">
                     <a-select-option value="jsonpath">JSONPath</a-select-option>
-                    <a-select-option value="header">响应头</a-select-option>
-                    <a-select-option value="regex">正则</a-select-option>
+                    <a-select-option value="header">{{ t('api_scenario.ui_response_headers') }}</a-select-option>
+                    <a-select-option value="regex">{{ t('api_scenario.ui_regex') }}</a-select-option>
                   </a-select>
                   <a-input
                     v-model:value="extItem.expression"
-                    placeholder="表达式 (如 $.data.token)"
+                    :placeholder="t('api_scenario.ui_expression_e_g_data_token')"
                     size="small"
                     style="flex: 1"
                     @change="markDirty"
@@ -589,36 +550,34 @@
           <!-- 底部环境说明与配置统计 -->
           <div class="inspector-footer-meta">
             <div class="config-override-note">
-              ▸ 本步骤配置了 {{ Object.keys(currentStep.headers || {}).length }} 项请求头 · {{ (currentStep.assertions || []).length }} 条校验
-              <span class="retry-inline">
-                · 连接重试:
-                <a-select
+              ▸ {{ t('api_scenario.ui_step_summary_headers', { headers: Object.keys(currentStep.headers || {}).length, assertions: (currentStep.assertions || []).length }) }}
+              <span class="retry-inline">{{ t('api_scenario.ui_retries') }}<a-select
                   :value="currentStep.retry_count ?? 0"
                   size="small"
                   style="width: 78px"
-                  title="仅在连接未到达服务端（ConnectError/ConnectTimeout）时重试，防止重复写入业务数据"
+                  :title="t('api_scenario.ui_retry_hint')"
                   @change="(val: unknown) => { currentStep!.retry_count = Number(val ?? 0); markDirty() }"
                 >
-                  <a-select-option :value="0">0 次</a-select-option>
-                  <a-select-option :value="1">1 次</a-select-option>
-                  <a-select-option :value="2">2 次</a-select-option>
-                  <a-select-option :value="3">3 次</a-select-option>
+                  <a-select-option :value="0">{{ t('api_scenario.ui_0_times') }}</a-select-option>
+                  <a-select-option :value="1">{{ t('api_scenario.ui_1_time') }}</a-select-option>
+                  <a-select-option :value="2">{{ t('api_scenario.ui_2_times') }}</a-select-option>
+                  <a-select-option :value="3">{{ t('api_scenario.ui_3_times') }}</a-select-option>
                 </a-select>
               </span>
             </div>
             <div class="env-execution-note">
-              {{ currentEnvName || '未选择环境' }} · 调试将发送真实请求
+              {{ currentEnvName || t('api_scenario.ui_env_unselected') }} · {{ t('api_scenario.ui_debug_real_request') }}
             </div>
           </div>
         </div>
       </section>
 
       <section v-else class="step-inspector-empty">
-        <h3>从第一个接口步骤开始</h3>
-        <p>从接口库选择已有接口或新建请求，按顺序编排业务链路并串联参数与断言。</p>
+        <h3>{{ t('api_scenario.ui_start_from_the_first_api_step') }}</h3>
+        <p>{{ t('api_scenario.ui_pick_existing_apis_or_create_requests_then_order') }}</p>
         <a-space>
-          <a-button type="primary" :disabled="!canModify" @click="openAddStepDrawer">从接口库选择</a-button>
-          <a-button :disabled="!canModify" @click="addBlankStep">新建空白请求</a-button>
+          <a-button type="primary" :disabled="!canModify" @click="openAddStepDrawer">{{ t('api_scenario.ui_choose_from_library') }}</a-button>
+          <a-button :disabled="!canModify" @click="addBlankStep">{{ t('api_scenario.ui_new_blank_request') }}</a-button>
         </a-space>
       </section>
 
@@ -631,20 +590,14 @@
                 HTTP {{ currentDebugResult?.status_code || 'ERR' }}
               </a-tag>
               <span class="elapsed-tag">{{ currentDebugResult?.elapsed_ms ?? 0 }} ms</span>
-              <a-tag v-if="!(currentStep.assertions || []).length" color="orange">
-                UNCHECKED（未校验）
-              </a-tag>
+              <a-tag v-if="!(currentStep.assertions || []).length" color="orange">{{ t('api_scenario.ui_unchecked') }}</a-tag>
               <a-tag v-else :color="currentDebugResult?.passed ? 'green' : 'red'">
-                {{ currentDebugResult?.passed ? '校验通过' : '存在失败校验' }}
+                {{ currentDebugResult?.passed ? t('api_scenario.ui_verify_passed') : t('api_scenario.ui_failed_assertions_exist') }}
               </a-tag>
             </div>
             <a-space size="small">
-              <a-button size="small" :loading="recheckingAssertions" @click="recheckCurrentStepAssertions">
-                离线重验
-              </a-button>
-              <a-button size="small" type="primary" ghost :disabled="!canModify" :loading="suggestionLoading" data-test="open-single-ai-suggest" @click="openSingleAiSuggestModal">
-                AI 校验建议
-              </a-button>
+              <a-button size="small" :loading="recheckingAssertions" @click="recheckCurrentStepAssertions">{{ t('api_scenario.ui_offline_re_check') }}</a-button>
+              <a-button size="small" type="primary" ghost :disabled="!canModify" :loading="suggestionLoading" data-test="open-single-ai-suggest" @click="openSingleAiSuggestModal">{{ t('api_scenario.ui_ai_assertions') }}</a-button>
               <a-button
                 v-if="hasUndoableSingleAiForCurrentStep"
                 size="small"
@@ -652,14 +605,12 @@
                 danger
                 data-test="undo-single-ai-btn"
                 @click="undoLastSingleAiSuggestions"
-              >
-                撤销 AI 建议
-              </a-button>
+              >{{ t('api_scenario.ui_undo_ai_suggestions') }}</a-button>
             </a-space>
           </div>
 
           <a-tabs v-model:activeKey="responseTab" size="small" class="response-tabs">
-            <a-tab-pane key="fields" tab="点选字段 (快速校验/取值)">
+            <a-tab-pane key="fields" :tab="t('api_scenario.ui_pick_fields_assert_extract')">
               <div v-if="flattenedResponseFields.length" class="response-fields-list">
                 <div
                   v-for="field in flattenedResponseFields"
@@ -671,12 +622,8 @@
                     <span class="field-val" :title="field.displayValue">{{ field.displayValue }}</span>
                   </div>
                   <div class="field-actions">
-                    <a-button type="link" size="small" @click="quickAddAssertionFromField(field)">
-                      + 校验
-                    </a-button>
-                    <a-button type="link" size="small" @click="quickAddExtractionFromField(field)">
-                      + 取值
-                    </a-button>
+                    <a-button type="link" size="small" @click="quickAddAssertionFromField(field)">{{ t('api_scenario.ui_assertion') }}</a-button>
+                    <a-button type="link" size="small" @click="quickAddExtractionFromField(field)">{{ t('api_scenario.ui_value') }}</a-button>
                     <a-button
                       v-if="field.valueType === 'string' || field.valueType === 'number'"
                       :type="isAuthCandidatePath(field.path) ? 'primary' : 'link'"
@@ -684,23 +631,19 @@
                       size="small"
                       data-test="use-for-auth-btn"
                       @click="openApplyAuthModal(field)"
-                    >
-                      用于鉴权
-                    </a-button>
+                    >{{ t('api_scenario.ui_use_for_auth') }}</a-button>
                   </div>
                 </div>
               </div>
-              <pre v-else class="response-raw-pre">{{ currentDebugResult?.body || '（空响应体）' }}</pre>
+              <pre v-else class="response-raw-pre">{{ currentDebugResult?.body || t('api_scenario.ui_empty_response_body') }}</pre>
             </a-tab-pane>
 
-            <a-tab-pane key="raw" tab="原始响应体">
+            <a-tab-pane key="raw" :tab="t('api_scenario.ui_raw_response')">
               <pre class="response-raw-pre">{{ formattedResponseBody }}</pre>
             </a-tab-pane>
 
-            <a-tab-pane key="assertions" :tab="`校验结果 (${(currentDebugResult?.assertionDetails || []).length})`">
-              <div v-if="!(currentDebugResult?.assertionDetails || []).length" class="kv-empty">
-                当前步骤未配置校验规则
-              </div>
+            <a-tab-pane key="assertions" :tab="t('api_scenario.ui_tab_assertion_results_count', { count: (currentDebugResult?.assertionDetails || []).length })">
+              <div v-if="!(currentDebugResult?.assertionDetails || []).length" class="kv-empty">{{ t('api_scenario.ui_no_assertions_configured_for_this_step') }}</div>
               <div
                 v-for="(ar, idx) in currentDebugResult?.assertionDetails || []"
                 :key="idx"
@@ -708,32 +651,30 @@
                 :class="ar.passed ? 'is-pass' : 'is-fail'"
               >
                 <span class="ar-badge">{{ ar.passed ? 'PASS' : 'FAIL' }}</span>
-                <span class="ar-text">{{ ar.label }}（实际值: <code>{{ ar.actual }}</code>）</span>
+                <span class="ar-text">{{ ar.label }}（{{ t('api_scenario.ui_actual_value') }}: <code>{{ ar.actual }}</code>）</span>
               </div>
             </a-tab-pane>
           </a-tabs>
         </template>
 
-        <div v-else class="response-empty-hint">
-          发送请求后，在这里查看响应，选择字段并添加校验。
-        </div>
+        <div v-else class="response-empty-hint">{{ t('api_scenario.ui_send_a_request_inspect_the_response_here_and_pic') }}</div>
       </aside>
     </div>
 
     <!-- 添加步骤抽屉 (从接口库选择 / 新建空白请求) -->
     <a-drawer
       v-model:open="addStepDrawerOpen"
-      title="添加步骤"
+      :title="t('api_scenario.ui_add_step')"
       :width="620"
     >
       <div class="add-step-toolbar">
         <a-input-search
           v-model:value="librarySearchKeyword"
-          placeholder="搜索接口名称或编号"
+          :placeholder="t('api_scenario.ui_search_api_name_or_code')"
           allow-clear
           style="flex: 1"
         />
-        <a-button @click="addBlankStepFromDrawer">+ 新建空白请求</a-button>
+        <a-button @click="addBlankStepFromDrawer">{{ t('api_scenario.ui_blank_request') }}</a-button>
       </div>
 
       <a-table
@@ -761,16 +702,16 @@
 
       <template #footer>
         <div class="drawer-footer-bar">
-          <span>已选 {{ selectedLibraryIds.length }} 个接口</span>
+          <span>{{ t('api_scenario.ui_selected_apis', { count: selectedLibraryIds.length }) }}</span>
           <a-space>
-            <a-button @click="addStepDrawerOpen = false">取消</a-button>
+            <a-button @click="addStepDrawerOpen = false">{{ t('api_scenario.ui_cancel') }}</a-button>
             <a-button
               type="primary"
               :disabled="!selectedLibraryIds.length"
               :loading="addingLibrarySteps"
               @click="confirmAddSelectedLibraryCases"
             >
-              添加 {{ selectedLibraryIds.length || '' }} 个接口步骤
+              {{ t('api_scenario.ui_add_api_steps', { count: selectedLibraryIds.length || '' }) }}
             </a-button>
           </a-space>
         </div>
@@ -780,12 +721,12 @@
     <!-- 打开已有场景用例弹窗 -->
     <a-modal
       v-model:open="loadScenarioModalOpen"
-      title="选择已有场景用例"
+      :title="t('api_scenario.ui_open_existing_scenario')"
       :footer="null"
       :width="560"
     >
       <div v-if="!scenarioRecordsList.length" class="kv-empty">
-        当前项目暂无已保存的自动化场景
+        {{ t('api_scenario.ui_no_saved_scenarios') }}
       </div>
       <div v-else class="scenario-Load-list">
         <div
@@ -796,9 +737,9 @@
         >
           <div>
             <strong>{{ sc.name }}</strong>
-            <small style="margin-left: 8px; color: var(--c-text-tertiary)">{{ sc.scenario_code }} · {{ sc.step_count }} 步</small>
+            <small style="margin-left: 8px; color: var(--c-text-tertiary)">{{ sc.scenario_code }} · {{ t('api_scenario.ui_steps_count', { count: sc.step_count }) }}</small>
           </div>
-          <a-button type="link" size="small">加载编排</a-button>
+          <a-button type="link" size="small">{{ t('api_scenario.ui_load_orchestration') }}</a-button>
         </div>
       </div>
     </a-modal>
@@ -806,19 +747,17 @@
     <!-- 环境变量预览弹窗 -->
     <a-modal
       v-model:open="envModalOpen"
-      :title="`环境变量 - ${currentEnvName || '未选择环境'}`"
+      :title="t('api_scenario.ui_env_modal_title', { name: currentEnvName || t('api_scenario.ui_env_unselected') })"
       :footer="null"
       :width="520"
     >
-      <div v-if="!selectedEnv" class="kv-empty">
-        请先在顶部下拉框中选择一个运行环境
-      </div>
+      <div v-if="!selectedEnv" class="kv-empty">{{ t('api_scenario.ui_select_a_runtime_environment_from_the_top_dropdo') }}</div>
       <div v-else class="env-vars-preview">
         <div class="env-base-url">
-          <strong>前置地址 (Base URL)：</strong>
-          <code>{{ selectedEnvBaseUrl || '未设置' }}</code>
+          <strong>{{ t('api_scenario.ui_base_url') }}</strong>
+          <code>{{ selectedEnvBaseUrl || t('api_scenario.ui_not_set') }}</code>
         </div>
-        <div v-if="!currentEnvVariables.length" class="kv-empty">该环境未配置自定义变量</div>
+        <div v-if="!currentEnvVariables.length" class="kv-empty">{{ t('api_scenario.ui_this_environment_has_no_custom_variables') }}</div>
         <div v-for="ev in currentEnvVariables" :key="ev.key" class="env-var-row">
           <code>{{ formatVarToken(ev.key) }}</code>
           <span>{{ ev.value }}</span>
@@ -829,7 +768,7 @@
     <!-- DAG 拓扑与数据流校验抽屉 -->
     <a-drawer
       v-model:open="dagDrawerOpen"
-      title="工作流拓扑与数据流校验"
+      :title="t('api_scenario.ui_topology_check_title')"
       :width="640"
     >
       <a-spin :spinning="validatingDag">
@@ -844,11 +783,11 @@
           <a-alert
             :type="dagResult.valid ? 'success' : 'error'"
             show-icon
-            :message="dagResult.valid ? `拓扑结构合法（共 ${dagResult.total_nodes} 个节点）` : '拓扑校验未通过'"
+            :message="dagResult.valid ? t('api_scenario.ui_dag_valid', { count: dagResult.total_nodes }) : t('api_scenario.ui_dag_invalid')"
             style="margin-bottom: 12px"
           />
           <div class="dag-block">
-            <div class="dag-block-title">拓扑执行顺序</div>
+            <div class="dag-block-title">{{ t('api_scenario.ui_topological_execution_order') }}</div>
             <a-space wrap>
               <a-tag v-for="nid in dagResult.execution_order" :key="nid" color="blue">{{ nid }}</a-tag>
             </a-space>
@@ -856,14 +795,12 @@
         </template>
         <template v-if="dataflowResult">
           <div class="dag-block">
-            <div class="dag-block-title">
-              变量数据流检查
-              <a-tag :color="dataflowResult.valid ? 'green' : 'orange'" style="margin-left: 8px">
-                {{ dataflowResult.valid ? '通过' : '存在引用风险' }}
+            <div class="dag-block-title">{{ t('api_scenario.ui_variable_data_flow_check') }}<a-tag :color="dataflowResult.valid ? 'green' : 'orange'" style="margin-left: 8px">
+                {{ dataflowResult.valid ? t('api_scenario.ui_dataflow_ok') : t('api_scenario.ui_dataflow_risk') }}
               </a-tag>
             </div>
             <p class="dag-meta">
-              总变量 {{ dataflowResult.total_variables }} 个 · 缺失 {{ dataflowResult.missing_variable_count }} · 逆向引用 {{ dataflowResult.reverse_reference_count }} · 未使用 {{ dataflowResult.unused_variable_count }}
+              {{ t('api_scenario.ui_dataflow_stats', { total: dataflowResult.total_variables, missing: dataflowResult.missing_variable_count, reverse: dataflowResult.reverse_reference_count, unused: dataflowResult.unused_variable_count }) }}
             </p>
             <a-alert
               v-for="(item, idx) in [...dataflowResult.reverse_references, ...dataflowResult.missing_variables]"
@@ -889,42 +826,42 @@
     <!-- 断点单步调试抽屉 -->
     <a-drawer
       v-model:open="debugDrawerOpen"
-      title="工作流断点单步调试"
+      :title="t('api_scenario.ui_debug_drawer_title')"
       :width="720"
     >
       <a-form layout="vertical" style="margin-bottom: 12px">
-        <a-form-item label="断点节点">
+        <a-form-item :label="t('api_scenario.ui_breakpoint_nodes')">
           <a-checkbox-group v-model:value="debugBreakpoints" :options="debugNodeOptions" />
         </a-form-item>
-        <a-form-item label="变量观察器 (逗号分隔)">
-          <a-input v-model:value="debugWatchersText" placeholder="例如：token, user_id" />
+        <a-form-item :label="t('api_scenario.ui_variable_watcher_comma_separated')">
+          <a-input v-model:value="debugWatchersText" :placeholder="t('api_scenario.ui_e_g_token_user_id')" />
         </a-form-item>
         <a-space wrap>
-          <a-button type="primary" size="small" :loading="debugBusy" @click="handleStartDebug">启动调试</a-button>
-          <a-button size="small" :disabled="!debugSession || debugSession.state !== 'paused'" :loading="debugBusy" @click="handleStepDebug">单步执行 (Step Over)</a-button>
-          <a-button size="small" :disabled="!debugSession || debugSession.state !== 'paused'" :loading="debugBusy" @click="handleResumeDebug">继续执行 (Resume)</a-button>
-          <a-button size="small" danger :disabled="!debugSession" :loading="debugBusy" @click="handleStopDebug">停止调试</a-button>
+          <a-button type="primary" size="small" :loading="debugBusy" @click="handleStartDebug">{{ t('api_scenario.ui_start_debugging') }}</a-button>
+          <a-button size="small" :disabled="!debugSession || debugSession.state !== 'paused'" :loading="debugBusy" @click="handleStepDebug">{{ t('api_scenario.ui_step_over') }}</a-button>
+          <a-button size="small" :disabled="!debugSession || debugSession.state !== 'paused'" :loading="debugBusy" @click="handleResumeDebug">{{ t('api_scenario.ui_resume') }}</a-button>
+          <a-button size="small" danger :disabled="!debugSession" :loading="debugBusy" @click="handleStopDebug">{{ t('api_scenario.ui_stop_debugging') }}</a-button>
         </a-space>
       </a-form>
 
       <template v-if="debugSession">
         <a-descriptions :column="2" size="small" bordered style="margin-bottom: 12px">
-          <a-descriptions-item label="会话 ID"><code>{{ debugSession.session_id }}</code></a-descriptions-item>
-          <a-descriptions-item label="当前状态">
+          <a-descriptions-item :label="t('api_scenario.ui_session_id')"><code>{{ debugSession.session_id }}</code></a-descriptions-item>
+          <a-descriptions-item :label="t('api_scenario.ui_current_state')">
             <a-tag :color="debugSession.state === 'completed' ? 'green' : debugSession.state === 'error' ? 'red' : 'blue'">
               {{ debugSession.state }}
             </a-tag>
           </a-descriptions-item>
-          <a-descriptions-item label="节点进度">{{ debugSession.current_node_index }} / {{ debugSession.total_nodes }}</a-descriptions-item>
-          <a-descriptions-item label="当前暂停节点">{{ debugSession.current_node?.name || '-' }}</a-descriptions-item>
+          <a-descriptions-item :label="t('api_scenario.ui_node_progress')">{{ debugSession.current_node_index }} / {{ debugSession.total_nodes }}</a-descriptions-item>
+          <a-descriptions-item :label="t('api_scenario.ui_current_paused_node')">{{ debugSession.current_node?.name || '-' }}</a-descriptions-item>
         </a-descriptions>
         <a-alert v-if="debugSession.error" type="error" show-icon :message="debugSession.error" style="margin-bottom: 12px" />
         <div class="dag-block">
-          <div class="dag-block-title">变量观察器 / 上下文差分</div>
+          <div class="dag-block-title">{{ t('api_scenario.ui_variable_watcher_context_diff') }}</div>
           <pre class="dag-pre">{{ JSON.stringify({ watchers: debugSession.watchers, context_diff: debugSession.context_diff, context: debugSession.context }, null, 2) }}</pre>
         </div>
         <div class="dag-block">
-          <div class="dag-block-title">已执行历史 ({{ debugSession.history.length }})</div>
+          <div class="dag-block-title">{{ t('api_scenario.ui_history_count', { count: debugSession.history.length }) }}</div>
           <pre class="dag-pre">{{ JSON.stringify(debugSession.history, null, 2) }}</pre>
         </div>
       </template>
@@ -944,31 +881,31 @@
     <!-- 一键将响应 Token 用于后续步骤鉴权弹窗 -->
     <a-modal
       v-model:open="applyAuthModalOpen"
-      title="应用到后续步骤的鉴权"
+      :title="t('api_scenario.ui_apply_auth_title')"
       width="620px"
       @ok="confirmApplyAuthToDownstream"
     >
       <div v-if="applyAuthField" class="apply-auth-body">
         <div class="apply-auth-source">
-          <strong>源字段：</strong>
+          <strong>{{ t('api_scenario.ui_source_field') }}</strong>
           <span>{{ currentStep?.name }} → <code>{{ applyAuthField.path }}</code></span>
         </div>
         <div class="apply-auth-mode">
           <a-radio-group v-model:value="applyAuthMode" size="small">
             <a-radio-button value="bearer">Bearer Token</a-radio-button>
-            <a-radio-button value="header">自定义请求头</a-radio-button>
+            <a-radio-button value="header">{{ t('api_scenario.ui_custom_headers') }}</a-radio-button>
           </a-radio-group>
           <a-input
             v-if="applyAuthMode === 'header'"
             v-model:value="applyAuthHeaderName"
             size="small"
-            placeholder="例如 X-Auth-Token / AT"
+            :placeholder="t('api_scenario.ui_e_g_x_auth_token_at')"
             style="width: 220px"
           />
         </div>
         <div class="apply-auth-targets">
-          <div class="apply-auth-label">选择要自动注入鉴权的后续步骤：</div>
-          <div v-if="!downstreamAuthCandidates.length" class="kv-empty">后续暂无其他接口步骤</div>
+          <div class="apply-auth-label">{{ t('api_scenario.ui_choose_later_steps_to_auto_inject_auth') }}</div>
+          <div v-if="!downstreamAuthCandidates.length" class="kv-empty">{{ t('api_scenario.ui_no_later_api_steps') }}</div>
           <div v-for="cand in downstreamAuthCandidates" :key="cand.uid" class="auth-target-row">
             <a-checkbox
               :checked="applyAuthTargetUids.includes(cand.uid)"
@@ -980,11 +917,11 @@
               v-if="applyAuthTargetUids.includes(cand.uid) && hasStepAuthConflict(cand.step)"
               v-model:value="applyAuthConflicts[cand.uid]"
               size="small"
-              placeholder="检测到已有鉴权，请选择处理方式"
+              :placeholder="t('api_scenario.ui_existing_auth_detected_choose_how_to_handle_it')"
               style="width: 210px"
             >
-              <a-select-option value="keep">保留已有配置</a-select-option>
-              <a-select-option value="replace">替换为当前引用</a-select-option>
+              <a-select-option value="keep">{{ t('api_scenario.ui_keep_existing_config') }}</a-select-option>
+              <a-select-option value="replace">{{ t('api_scenario.ui_replace_with_current_reference') }}</a-select-option>
             </a-select>
           </div>
         </div>
@@ -994,41 +931,37 @@
     <!-- 步骤源接口变更对比与同步弹窗 -->
     <a-modal
       v-model:open="stepSyncModalOpen"
-      title="同步源接口变更"
+      :title="t('api_scenario.ui_sync_source_title')"
       width="740px"
       :confirm-loading="stepSyncApplying"
       @ok="confirmStepSync"
     >
       <template v-if="stepSyncPreview">
-        <p class="json-helper-note" style="margin-top: 0">
-          状态：<strong>{{ stepSyncPreview.sync_status === 'up_to_date' ? '已与源接口保持一致' : stepSyncPreview.sync_status === 'conflict' ? '存在局部修改冲突，请逐项确认' : '有可自动同步的更新' }}</strong>
-        </p>
-        <div v-if="!stepSyncPreview.auto_updates.length && !stepSyncPreview.conflicts.length" class="kv-empty">
-          当前步骤请求配置与源接口完全一致，无需同步。
-        </div>
+        <p class="json-helper-note" style="margin-top: 0">{{ t('api_scenario.ui_sync_status', { status: stepSyncPreview.sync_status === 'up_to_date' ? t('api_scenario.ui_sync_up_to_date') : stepSyncPreview.sync_status === 'conflict' ? t('api_scenario.ui_sync_local_conflict') : t('api_scenario.ui_sync_auto_available') }) }}</p>
+        <div v-if="!stepSyncPreview.auto_updates.length && !stepSyncPreview.conflicts.length" class="kv-empty">{{ t('api_scenario.ui_this_step_already_matches_the_source_api_no_sync') }}</div>
         <div v-for="upd in stepSyncPreview.auto_updates" :key="`upd-${upd.field}`" class="sync-diff-block">
-          <div class="sync-diff-title">{{ upd.field }}（可自动更新）</div>
+          <div class="sync-diff-title">{{ t('api_scenario.ui_sync_updatable', { field: upd.field }) }}</div>
           <div class="sync-diff-cols">
-            <div><span class="diff-col-label">当前基线</span><pre>{{ formatDiffVal(upd.base) }}</pre></div>
-            <div><span class="diff-col-label">最新源接口</span><pre>{{ formatDiffVal(upd.latest) }}</pre></div>
+            <div><span class="diff-col-label">{{ t('api_scenario.ui_current_baseline') }}</span><pre>{{ formatDiffVal(upd.base) }}</pre></div>
+            <div><span class="diff-col-label">{{ t('api_scenario.ui_latest_source_api') }}</span><pre>{{ formatDiffVal(upd.latest) }}</pre></div>
           </div>
         </div>
         <div v-for="conf in stepSyncPreview.conflicts" :key="`conf-${conf.field}`" class="sync-diff-block is-conflict">
           <div class="sync-diff-title">
-            <span>{{ conf.field }}（存在本步骤覆盖修改）</span>
+            <span>{{ t('api_scenario.ui_sync_overridden', { field: conf.field }) }}</span>
             <a-select
               v-model:value="stepSyncChoices[conf.field]"
               size="small"
-              placeholder="请选择处理策略"
+              :placeholder="t('api_scenario.ui_choose_a_strategy')"
               style="width: 190px"
             >
-              <a-select-option value="keep_local">保留本步骤修改</a-select-option>
-              <a-select-option value="use_latest">使用最新源接口</a-select-option>
+              <a-select-option value="keep_local">{{ t('api_scenario.ui_keep_local_change') }}</a-select-option>
+              <a-select-option value="use_latest">{{ t('api_scenario.ui_use_latest_source_api') }}</a-select-option>
             </a-select>
           </div>
           <div class="sync-diff-cols">
-            <div><span class="diff-col-label">当前本地值</span><pre>{{ formatDiffVal(conf.local) }}</pre></div>
-            <div><span class="diff-col-label">最新源接口</span><pre>{{ formatDiffVal(conf.latest) }}</pre></div>
+            <div><span class="diff-col-label">{{ t('api_scenario.ui_current_local_value') }}</span><pre>{{ formatDiffVal(conf.local) }}</pre></div>
+            <div><span class="diff-col-label">{{ t('api_scenario.ui_latest_source_api') }}</span><pre>{{ formatDiffVal(conf.latest) }}</pre></div>
           </div>
         </div>
       </template>
@@ -1037,29 +970,27 @@
     <!-- 单步 AI 校验与取值建议弹窗 -->
     <a-modal
       v-model:open="aiSuggestModalOpen"
-      title="AI 校验与取值建议"
+      :title="t('api_scenario.ui_ai_suggest_title')"
       width="700px"
     >
-      <p class="json-helper-note" style="margin-top: 0">
-        基于真实响应结构与下游引用生成；所有校验建议均已通过当前真实响应自验证。
-      </p>
+      <p class="json-helper-note" style="margin-top: 0">{{ t('api_scenario.ui_generated_from_the_real_response_shape_and_downs') }}</p>
       <a-textarea
         v-model:value="aiBusinessGoal"
         :rows="2"
-        placeholder="可选：补充想验证的业务规则（如：订单号非空且状态为 paid）"
+        :placeholder="t('api_scenario.ui_optional_extra_business_rules_e_g_order_id_not_e')"
         style="margin-bottom: 10px"
       />
       <div class="single-ai-actions-row">
         <a-button type="primary" size="small" :loading="suggestionLoading" @click="requestSuggestions">
-          {{ pendingSuggestions ? '重新生成建议' : '生成建议' }}
+          {{ pendingSuggestions ? t('api_scenario.ui_regen_suggestions') : t('api_scenario.ui_generate_suggestions') }}
         </a-button>
         <template v-if="pendingSuggestions">
-          <a-tag color="blue">{{ pendingSuggestions.result.source === 'llm' ? 'AI 生成' : '规则引擎' }}</a-tag>
+          <a-tag color="blue">{{ pendingSuggestions.result.source === 'llm' ? t('api_scenario.ui_source_llm') : t('api_scenario.ui_source_rules') }}</a-tag>
           <a-tag v-if="pendingSuggestions.result.filtered_count" color="orange">
-            已过滤 {{ pendingSuggestions.result.filtered_count }} 条动态/无效值
+            {{ t('api_scenario.ui_filtered_count', { count: pendingSuggestions.result.filtered_count }) }}
           </a-tag>
           <a-tag v-if="pendingSuggestions.result.already_exists_count">
-            跳过已存在 {{ pendingSuggestions.result.already_exists_count }} 条
+            {{ t('api_scenario.ui_skipped_existing', { count: pendingSuggestions.result.already_exists_count }) }}
           </a-tag>
         </template>
       </div>
@@ -1067,12 +998,12 @@
         v-if="pendingSuggestions && !suggestionsCurrent"
         type="warning"
         show-icon
-        message="当前步骤配置或响应已改变，请重新生成后再应用。"
+        :message="t('api_scenario.ui_suggestions_changed')"
         style="margin-top: 10px"
       />
       <template v-if="pendingSuggestions && suggestionsCurrent">
         <div v-if="pendingSuggestions.result.assertions.length" class="ai-check-section">
-          <div class="ai-check-title">推荐断言 ({{ selectedSingleAssertionIdxs.length }}/{{ pendingSuggestions.result.assertions.length }})</div>
+          <div class="ai-check-title">{{ t('api_scenario.ui_recommended_assertions', { selected: selectedSingleAssertionIdxs.length, total: pendingSuggestions.result.assertions.length }) }}</div>
           <label
             v-for="(item, idx) in pendingSuggestions.result.assertions"
             :key="`sa-${idx}`"
@@ -1084,12 +1015,12 @@
             />
             <code>{{ item.expression || item.target }}</code>
             <span>{{ item.operator }}</span>
-            <code>{{ item.expected || '非空' }}</code>
+            <code>{{ item.expected || t('api_scenario.ui_not_empty') }}</code>
             <small v-if="item.description">{{ item.description }}</small>
           </label>
         </div>
         <div v-if="pendingSuggestions.result.extractions.length" class="ai-check-section">
-          <div class="ai-check-title">推荐提取变量 ({{ selectedSingleExtractionIdxs.length }}/{{ pendingSuggestions.result.extractions.length }})</div>
+          <div class="ai-check-title">{{ t('api_scenario.ui_recommended_extractions', { selected: selectedSingleExtractionIdxs.length, total: pendingSuggestions.result.extractions.length }) }}</div>
           <label
             v-for="(item, idx) in pendingSuggestions.result.extractions"
             :key="`se-${idx}`"
@@ -1105,19 +1036,17 @@
             <small v-if="item.description">{{ item.description }}</small>
           </label>
         </div>
-        <div v-if="!pendingSuggestions.result.assertions.length && !pendingSuggestions.result.extractions.length" class="kv-empty" style="margin-top: 10px">
-          当前响应未发现需要新增的高价值校验规则。
-        </div>
+        <div v-if="!pendingSuggestions.result.assertions.length && !pendingSuggestions.result.extractions.length" class="kv-empty" style="margin-top: 10px">{{ t('api_scenario.ui_no_high_value_assertions_were_found_for_the_curr') }}</div>
       </template>
       <template #footer>
         <a-space>
-          <a-button @click="aiSuggestModalOpen = false">关闭</a-button>
+          <a-button @click="aiSuggestModalOpen = false">{{ t('api_scenario.ui_close') }}</a-button>
           <a-button
             type="primary"
             :disabled="!suggestionsCurrent || (!selectedSingleAssertionIdxs.length && !selectedSingleExtractionIdxs.length)"
             @click="applySuggestions"
           >
-            应用选中的 {{ selectedSingleAssertionIdxs.length + selectedSingleExtractionIdxs.length }} 条并离线重验
+            {{ t('api_scenario.ui_apply_selected', { count: selectedSingleAssertionIdxs.length + selectedSingleExtractionIdxs.length }) }}
           </a-button>
         </a-space>
       </template>
@@ -1126,14 +1055,12 @@
     <!-- 全场景 AI 批量校验分组审阅抽屉 -->
     <a-drawer
       v-model:open="batchAiDrawerOpen"
-      title="AI 批量校验建议（全部步骤审阅）"
+      :title="t('api_scenario.ui_batch_ai_title')"
       :width="720"
     >
-      <p class="json-helper-note" style="margin-top: 0">
-        先以收集模式执行全场景并保留每步真实响应，随后按步骤审阅并勾选采纳，最后离线顺序重验（不重发写入请求）。
-      </p>
+      <p class="json-helper-note" style="margin-top: 0">{{ t('api_scenario.ui_run_the_scenario_in_collect_mode_to_capture_real') }}</p>
       <div v-if="batchAiPhase === 'running' || batchAiPhase === 'generating'" class="batch-ai-loading">
-        <a-spin :tip="batchAiPhase === 'running' ? '正在以收集模式执行场景获取各步真实响应…' : '正在基于真实响应生成断言与取值建议…'" />
+        <a-spin :tip="batchAiPhase === 'running' ? t('api_scenario.ui_batch_tip_running') : t('api_scenario.ui_batch_tip_generating')" />
       </div>
       <template v-else-if="batchAiPhase === 'review' || batchAiPhase === 'done'">
         <a-alert
@@ -1142,14 +1069,14 @@
           show-icon
           style="margin-bottom: 12px"
           :message="batchApplyOutcome.failedStepName
-            ? `已应用 ${batchApplyOutcome.addedTotal} 条建议；「${batchApplyOutcome.failedStepName}」离线重验未通过，请调整后重试`
-            : `已成功应用 ${batchApplyOutcome.addedTotal} 条建议，并完成 ${batchApplyOutcome.recheckedSteps} 步离线重验`"
+            ? t('api_scenario.ui_batch_applied_failed', { applied: batchApplyOutcome.addedTotal, step: batchApplyOutcome.failedStepName })
+            : t('api_scenario.ui_batch_applied_ok', { applied: batchApplyOutcome.addedTotal, rechecked: batchApplyOutcome.recheckedSteps })"
         />
         <div v-for="item in batchAiItems" :key="item.step_uid" class="batch-step-block">
           <div class="batch-step-head">
             <strong>{{ item.step_index + 1 }}. {{ item.step_name }}</strong>
             <a-tag :color="item.failure_kind === 'response_error' || item.failure_kind === 'not_executed' ? 'default' : item.failure_kind === 'assertion_mismatch' ? 'orange' : 'green'">
-              {{ item.failure_kind === 'response_error' ? '响应异常' : item.failure_kind === 'not_executed' ? '未执行' : item.failure_kind === 'assertion_mismatch' ? '原校验失败' : '响应正常' }}
+              {{ item.failure_kind === 'response_error' ? t('api_scenario.ui_response_error') : item.failure_kind === 'not_executed' ? t('api_scenario.ui_not_executed') : item.failure_kind === 'assertion_mismatch' ? t('api_scenario.ui_assertion_mismatch') : t('api_scenario.ui_response_ok') }}
             </a-tag>
             <span v-if="item.note" class="batch-step-note">{{ item.note }}</span>
             <a-button
@@ -1158,7 +1085,7 @@
               size="small"
               @click="toggleAllBatchForStep(item)"
             >
-              {{ isBatchStepAllSelected(item) ? '取消全选' : '全选' }}
+              {{ isBatchStepAllSelected(item) ? t('api_scenario.ui_clear_selection') : t('api_scenario.ui_select_all') }}
             </a-button>
           </div>
           <template v-if="item.assertions.length || item.extractions.length">
@@ -1168,7 +1095,7 @@
                 :checked="(batchChosenAssertions[item.step_uid] || []).includes(aIdx)"
                 @change="(e: any) => toggleBatchChoice(batchChosenAssertions, item.step_uid, aIdx, Boolean(e?.target?.checked))"
               />
-              <code>[断言] {{ a.expression || a.target }} {{ a.operator }} {{ a.expected || '非空' }}</code>
+              <code>{{ t('api_scenario.ui_assertion_prefix') }} {{ a.expression || a.target }} {{ a.operator }} {{ a.expected || t('api_scenario.ui_not_empty') }}</code>
               <small v-if="a.description">{{ a.description }}</small>
             </label>
             <label v-for="(ex, eIdx) in item.extractions" :key="`be-${item.step_uid}-${eIdx}`" class="ai-check-item">
@@ -1177,11 +1104,11 @@
                 :checked="(batchChosenExtractions[item.step_uid] || []).includes(eIdx)"
                 @change="(e: any) => toggleBatchChoice(batchChosenExtractions, item.step_uid, eIdx, Boolean(e?.target?.checked))"
               />
-              <code>[取值] {{ ex.variable }} ← {{ ex.expression }}</code>
+              <code>{{ t('api_scenario.ui_extraction_prefix') }} {{ ex.variable }} ← {{ ex.expression }}</code>
               <small v-if="ex.description">{{ ex.description }}</small>
             </label>
           </template>
-          <div v-else class="batch-step-empty">本步骤暂无可新增的建议</div>
+          <div v-else class="batch-step-empty">{{ t('api_scenario.ui_no_new_suggestions_for_this_step') }}</div>
         </div>
       </template>
       <template #footer>
@@ -1192,12 +1119,10 @@
             size="small"
             data-test="undo-batch-ai-btn"
             @click="undoLastBatchAiSuggestions"
-          >
-            撤销本次批量应用
-          </a-button>
+          >{{ t('api_scenario.ui_undo_this_batch_application') }}</a-button>
           <span v-else />
           <a-space>
-            <a-button @click="batchAiDrawerOpen = false">关闭</a-button>
+            <a-button @click="batchAiDrawerOpen = false">{{ t('api_scenario.ui_close') }}</a-button>
             <a-button
               v-if="batchAiPhase === 'review'"
               type="primary"
@@ -1206,7 +1131,7 @@
               data-test="confirm-batch-ai-apply"
               @click="applyBatchReviewedSuggestions"
             >
-              应用选中的 {{ batchSelectedTotal }} 条并离线重验
+              {{ t('api_scenario.ui_apply_selected', { count: batchSelectedTotal }) }}
             </a-button>
           </a-space>
         </div>
@@ -1217,6 +1142,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import draggable from 'vuedraggable'
 import { message, Modal } from 'ant-design-vue'
 import {
@@ -1306,8 +1232,8 @@ const stepBodyTemplates = computed(() => [
 ])
 const stepBodyPickerItems = computed(() =>
   toBodyTemplatePickerItems(stepBodyTemplates.value, {
-    builtin: '内置模板',
-    schema: 'Schema / 契约生成',
+    builtin: t('api_scenario.ui_builtin_template'),
+    schema: t('api_scenario.ui_schema_template'),
   }),
 )
 const stepParamPickerItems = toKvPresetPickerItems(PARAM_PRESETS)
@@ -1317,6 +1243,8 @@ const stepAssertionPickerItems = ASSERTION_PRESETS.map((ap) => ({
   label: ap.label,
   preview: ap.preview,
 }))
+
+const { t } = useI18n()
 
 const emit = defineEmits<{
   exit: []
@@ -1335,7 +1263,7 @@ function formatVarToken(name: string) {
   return `{{${name}}}`
 }
 
-const scenarioName = ref('登录场景回归')
+const scenarioName = ref(t('api_scenario.ui_default_scenario_name'))
 const scenarioDescription = ref('')
 const editingCaseId = ref<number | null>(null)
 const selectedEnvId = ref<number | undefined>(undefined)
@@ -1501,7 +1429,7 @@ const availableUpstreamVars = computed(() => {
     const s = steps.value[i]
     for (const ext of s.extractions || []) {
       if (ext.variable?.trim()) {
-        list.push({ name: ext.variable.trim(), stepName: s.name || `步骤 ${i + 1}` })
+        list.push({ name: ext.variable.trim(), stepName: s.name || t('api_scenario.ui_step_n', { index: i + 1 }) })
       }
     }
   }
@@ -1520,7 +1448,7 @@ const filteredLibraryCases = computed(() => {
 const scenarioRecordsList = computed(() => props.scenarios || [])
 
 const libraryColumns = [
-  { title: '接口名称', key: 'name', dataIndex: 'name' },
+  { title: t('api_scenario.ui_api_name_column'), key: 'name', dataIndex: 'name' },
 ]
 
 function draftStorageKey() {
@@ -1549,7 +1477,7 @@ function restoreDraftFromStorage(): boolean {
     const parsed = JSON.parse(raw)
     if (!parsed || !Array.isArray(parsed.steps) || !parsed.steps.length) return false
     editingCaseId.value = parsed.editingCaseId ?? null
-    scenarioName.value = parsed.scenarioName || '登录场景回归'
+    scenarioName.value = parsed.scenarioName || t('api_scenario.ui_default_scenario_name')
     scenarioDescription.value = parsed.scenarioDescription || ''
     if (parsed.selectedEnvId) selectedEnvId.value = parsed.selectedEnvId
     steps.value = parsed.steps
@@ -1608,7 +1536,7 @@ function toOrchestratorStep(raw: ApiScenarioStep, sourceCaseId?: number): Orches
     uid: nextUid(),
     sourceCaseId: sourceCaseId ?? (typeof raw.sourceCaseId === 'number' ? raw.sourceCaseId : undefined),
     sourceCaseFingerprint: typeof raw.sourceCaseFingerprint === 'string' ? raw.sourceCaseFingerprint : undefined,
-    name: raw.name || '未命名步骤',
+    name: raw.name || t('api_scenario.ui_unnamed_step'),
     method: (raw.method || 'GET').toUpperCase(),
     url: raw.url || '',
     headers: { ...(raw.headers || {}) },
@@ -1724,7 +1652,7 @@ watch(
     resetExecutionState()
     editingCaseId.value = null
     editingScenarioVersion.value = undefined
-    scenarioName.value = '登录场景回归'
+    scenarioName.value = t('api_scenario.ui_default_scenario_name')
     scenarioDescription.value = ''
     selectedEnvId.value = undefined
     loadedEnvVariables.value = []
@@ -1773,7 +1701,7 @@ watch(
       editingCaseId.value = null
       steps.value = initSteps.map((s) => toOrchestratorStep(s))
       const names = steps.value.map((s) => s.name).filter(Boolean)
-      scenarioName.value = `场景编排 - ${names.slice(0, 2).join(' → ')}${names.length > 2 ? ` 等${names.length}步` : ''}`
+      scenarioName.value = t('api_scenario.ui_scenario_from_flow', { names: names.slice(0, 2).join(' → '), suffix: names.length > 2 ? t('api_scenario.ui_flow_suffix_etc', { count: names.length }) : '' })
       selectedStepUid.value = steps.value[0]?.uid ?? null
       loadStepIntoEditor(steps.value[0] ?? null)
       isDirty.value = true
@@ -1821,7 +1749,7 @@ watch(
 
 function addBlankStep() {
   const newStep = toOrchestratorStep({
-    name: `请求步骤 ${steps.value.length + 1}`,
+    name: t('api_scenario.ui_request_step_n', { index: steps.value.length + 1 }),
     method: 'POST',
     url: '',
     headers: { 'Content-Type': 'application/json' },
@@ -1884,7 +1812,7 @@ function handleStepAction(action: string, index: number) {
   if (action === 'duplicate') {
     const clone: OrchestratorStep = JSON.parse(JSON.stringify(target))
     clone.uid = nextUid()
-    clone.name = `${target.name} (副本)`
+    clone.name = t('api_scenario.ui_step_copy', { name: target.name })
     steps.value.splice(index + 1, 0, clone)
     selectStep(clone.uid)
     markDirty()
@@ -1963,7 +1891,7 @@ function syncJsonTextToStep() {
     jsonError.value = ''
     currentStep.value.body = parsed
   } catch (e: any) {
-    jsonError.value = `JSON 格式有误: ${e?.message || '请检查括号或引号'}`
+    jsonError.value = t('api_scenario.ui_json_parse_error', { detail: e?.message || t('api_scenario.ui_check_brackets') })
     currentStep.value.body = jsonBodyText.value
   }
   markDirty()
@@ -1976,7 +1904,7 @@ function formatCurrentJsonBody() {
     jsonError.value = ''
     if (currentStep.value) currentStep.value.body = parsed
   } catch {
-    message.warning('当前 JSON 格式有误，无法格式化')
+    message.warning(t('api_scenario.ui_json_invalid_format'))
   }
 }
 
@@ -2072,7 +2000,7 @@ function applyBearerTokenToHeader() {
   }
   syncHeadersToStep()
   requestSubTab.value = 'headers'
-  message.success('已写入 Authorization 请求头')
+  message.success(t('api_scenario.ui_auth_header_written'))
 }
 
 function insertVariableIntoUrl(varName: string) {
@@ -2098,7 +2026,7 @@ function applyStepParamPreset(presetId: string) {
   if (!preset || !currentStep.value) return
   applyKvEntriesToRows(queryParamRows, preset.entries)
   syncQueryParamsToStep()
-  message.success(`已应用参数预设：${preset.label}`)
+  message.success(t('api_scenario.ui_preset_params_applied', { label: preset.label }))
 }
 
 function applyStepHeaderPreset(presetId: string) {
@@ -2106,7 +2034,7 @@ function applyStepHeaderPreset(presetId: string) {
   if (!preset || !currentStep.value) return
   applyKvEntriesToRows(headerRows, preset.entries)
   syncHeadersToStep()
-  message.success(`已应用请求头预设：${preset.label}`)
+  message.success(t('api_scenario.ui_preset_headers_applied', { label: preset.label }))
 }
 
 function applyStepJsonBodyTemplate(templateId: string) {
@@ -2115,7 +2043,7 @@ function applyStepJsonBodyTemplate(templateId: string) {
   jsonBodyText.value = tpl.value
   syncJsonTextToStep()
   refreshJsonFieldRowsFromStep(currentStep.value)
-  message.success(`已填充 Body 模板：${tpl.label}`)
+  message.success(t('api_scenario.ui_body_template_applied', { label: tpl.label }))
 }
 
 function applyStepAssertionPreset(presetId: string) {
@@ -2143,7 +2071,7 @@ function applyScenarioTemplate(templateId: string) {
   loadStepIntoEditor(steps.value[0] ?? null)
   isDirty.value = true
   saveDraftToStorage()
-  message.success(`已加载场景模板：${tpl.label}`)
+  message.success(t('api_scenario.ui_scenario_template_loaded', { label: tpl.label }))
 }
 
 function addStatus200Assertion() {
@@ -2304,13 +2232,13 @@ function extractStepVariables(
 
 async function executeSingleStepDebug(step: OrchestratorStep): Promise<boolean> {
   if (!props.projectId) {
-    message.warning('请先选择项目后再执行调试')
+    message.warning(t('api_scenario.ui_select_project_first'))
     return false
   }
   const vars = buildEffectiveVarMap()
   let rawUrl = interpolateString(step.url || '', vars).trim()
   if (!rawUrl) {
-    message.warning(`步骤【${step.name}】缺少请求地址`)
+    message.warning(t('api_scenario.ui_step_missing_url', { name: step.name }))
     return false
   }
   if (rawUrl.startsWith('/') && selectedEnvBaseUrl.value) {
@@ -2402,12 +2330,12 @@ async function debugCurrentStep(mode: 'single' | 'through') {
         selectStep(s.uid)
         await executeSingleStepDebug(s)
       }
-      message.success(`已从第 1 步连续执行至步骤 ${targetIdx + 1}`)
+      message.success(t('api_scenario.ui_ran_to_step', { step: targetIdx + 1 }))
     } else {
       await executeSingleStepDebug(currentStep.value)
     }
   } catch (err: unknown) {
-    message.error(`调试请求失败: ${extractApiError(err, '请检查地址或网络')}`)
+    message.error(t('api_scenario.ui_debug_request_failed', { detail: extractApiError(err, t('api_scenario.ui_check_url_or_network')) }))
   } finally {
     debugging.value = false
   }
@@ -2456,7 +2384,7 @@ function flattenDebugJsonFields(json: unknown): Array<UpstreamFieldItem & { rawV
           path: nextPath,
           rawValue: v,
           valueType: Array.isArray(v) ? 'array' : 'object',
-          displayValue: Array.isArray(v) ? `Array(${v.length})` : '{对象}',
+          displayValue: Array.isArray(v) ? `Array(${v.length})` : t('api_scenario.ui_object_value'),
         })
         walk(v, nextPath, depth + 1)
       } else {
@@ -2484,7 +2412,7 @@ const upstreamReferenceSources = computed<UpstreamStepSource[]>(() => {
   return steps.value.slice(0, idx).map((s, stepIndex) => ({
     stepUid: s.uid,
     stepIndex,
-    stepName: s.name || `步骤 ${stepIndex + 1}`,
+    stepName: s.name || t('api_scenario.ui_step_n', { index: stepIndex + 1 }),
     fields: flattenDebugJsonFields(stepDebugResults.value[s.uid]?.body_json),
     extractions: (s.extractions || []).map((ex) => ({
       variable: String(ex.variable || ''),
@@ -2526,7 +2454,7 @@ function handleReferencePicked(payload: RefPickPayload) {
           variable: varName,
           type: 'jsonpath',
           expression: payload.path,
-          description: `从 ${srcStep.name} 提取引用`,
+          description: t('api_scenario.ui_extract_ref_description', { name: srcStep.name }),
         })
         const rawVal = flattenDebugJsonFields(stepDebugResults.value[srcStep.uid]?.body_json)
           .find((f) => f.path === payload.path)?.rawValue
@@ -2534,7 +2462,7 @@ function handleReferencePicked(payload: RefPickPayload) {
           runtimeVariables.value[varName] = String(rawVal)
         }
         token = `{{${varName}}}`
-        message.success(`已在「${srcStep.name}」自动提取 ${token}`)
+        message.success(t('api_scenario.ui_extracted_token', { name: srcStep.name, token }))
       }
     }
   }
@@ -2579,7 +2507,7 @@ const downstreamAuthCandidates = computed(() => {
   return steps.value.slice(idx + 1).map((step, offset) => ({
     uid: step.uid,
     index: idx + 1 + offset,
-    name: step.name || `步骤 ${idx + 2 + offset}`,
+    name: step.name || t('api_scenario.ui_step_n', { index: idx + 2 + offset }),
     step,
   }))
 })
@@ -2614,17 +2542,17 @@ function openApplyAuthModal(field: { path: string; rawValue: unknown }) {
 function confirmApplyAuthToDownstream() {
   if (!currentStep.value || !applyAuthField.value) return
   if (!applyAuthTargetUids.value.length) {
-    message.warning('请至少选择一个后续步骤')
+    message.warning(t('api_scenario.ui_choose_later_steps'))
     return
   }
   if (applyAuthMode.value === 'header' && !applyAuthHeaderName.value.trim()) {
-    message.warning('请输入自定义请求头名称')
+    message.warning(t('api_scenario.ui_enter_custom_header_name'))
     return
   }
 
   const targets = downstreamAuthCandidates.value.filter((c) => applyAuthTargetUids.value.includes(c.uid))
   if (targets.some((c) => hasStepAuthConflict(c.step) && !applyAuthConflicts.value[c.uid])) {
-    message.warning('存在已有鉴权配置的步骤，请逐项选择保留或替换')
+    message.warning(t('api_scenario.ui_auth_conflict_choose'))
     return
   }
 
@@ -2636,7 +2564,7 @@ function confirmApplyAuthToDownstream() {
       variable: varName,
       type: 'jsonpath',
       expression: applyAuthField.value.path,
-      description: '自动提取鉴权凭证',
+      description: t('api_scenario.ui_auto_extract_credential'),
     })
   }
   if (applyAuthField.value.rawValue !== undefined && applyAuthField.value.rawValue !== null) {
@@ -2662,7 +2590,7 @@ function confirmApplyAuthToDownstream() {
 
   markDirty()
   applyAuthModalOpen.value = false
-  message.success(`已为 ${appliedCount} 个后续步骤注入 ${headerName} 引用 {{${varName}}}`)
+  message.success(t('api_scenario.ui_injected_auth', { count: appliedCount, header: headerName, var: varName }))
 }
 
 const formattedResponseBody = computed(() => {
@@ -2724,10 +2652,10 @@ async function requestSuggestions() {
     selectedSingleAssertionIdxs.value = result.assertions.map((_, i) => i)
     selectedSingleExtractionIdxs.value = result.extractions.map((_, i) => i)
     if (result.filtered_count && result.filtered_reasons?.length) {
-      message.info(`已过滤 ${result.filtered_count} 条无效/动态固定值建议`)
+      message.info(t('api_scenario.ui_filtered_invalid_suggestions', { count: result.filtered_count }))
     }
   } catch (error: unknown) {
-    message.error(`生成建议失败: ${extractApiError(error, '请稍后重试')}`)
+    message.error(t('api_scenario.ui_generate_failed', { detail: extractApiError(error, t('api_scenario.ui_try_later')) }))
   } finally {
     suggestionLoading.value = false
   }
@@ -2784,7 +2712,7 @@ async function applySuggestions() {
   pendingSuggestions.value = null
   aiSuggestModalOpen.value = false
   if (!addedAssertions.length && !addedExtractions.length) {
-    message.info('建议均已存在或未勾选任何建议')
+    message.info(t('api_scenario.ui_suggestions_exist'))
     return
   }
   lastAppliedAiSnapshot.value = {
@@ -2810,7 +2738,7 @@ async function undoLastSingleAiSuggestions() {
   if (currentDebugResult.value) {
     await recheckCurrentStepAssertions()
   }
-  message.success('已撤销上次应用的 AI 建议')
+  message.success(t('api_scenario.ui_undo_ai'))
 }
 
 function quickAddAssertionFromField(field: { path: string; rawValue: unknown }) {
@@ -2824,7 +2752,7 @@ function quickAddAssertionFromField(field: { path: string; rawValue: unknown }) 
   })
   inspectorMainTab.value = 'assertions'
   markDirty()
-  message.success(`已添加校验: ${field.path}`)
+  message.success(t('api_scenario.ui_assertion_added', { path: field.path }))
 }
 
 function quickAddExtractionFromField(field: { path: string; rawValue: unknown }) {
@@ -2841,20 +2769,20 @@ function quickAddExtractionFromField(field: { path: string; rawValue: unknown })
   }
   inspectorMainTab.value = 'extractions'
   markDirty()
-  message.success(`已提取变量 {{${varName}}} = ${field.path}`)
+  message.success(t('api_scenario.ui_extracted_variable', { var: varName, path: field.path }))
 }
 
 async function handleSaveScenario(silent = false): Promise<number | null> {
   if (!props.projectId) {
-    message.warning('请先选择所属项目')
+    message.warning(t('api_scenario.ui_select_project'))
     return null
   }
   if (!scenarioName.value.trim()) {
-    message.warning('请输入场景名称')
+    message.warning(t('api_scenario.ui_enter_scenario_name'))
     return null
   }
   if (!steps.value.length) {
-    message.warning('请至少添加一个接口步骤')
+    message.warning(t('api_scenario.ui_add_one_step'))
     return null
   }
 
@@ -2862,7 +2790,7 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
   try {
     const serializedSteps = steps.value.map((s, idx) => ({
       uid: s.uid,
-      name: s.name || `步骤 ${idx + 1}`,
+      name: s.name || t('api_scenario.ui_step_n', { index: idx + 1 }),
       method: (s.method || 'GET').toUpperCase(),
       url: s.url || '/',
       headers: s.headers || {},
@@ -2896,7 +2824,7 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
       editingScenarioVersion.value = updated.version ?? editingScenarioVersion.value
       isDirty.value = false
       saveDraftToStorage()
-      if (!silent) message.success('已保存到自动化场景列表')
+      if (!silent) message.success(t('api_scenario.ui_saved_scenarios'))
       emit('saved', updated.id)
       return updated.id
     } else {
@@ -2905,12 +2833,12 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
       editingScenarioVersion.value = created.version ?? 1
       isDirty.value = false
       saveDraftToStorage()
-      if (!silent) message.success(`已保存到自动化场景列表（${created.scenario_code}）`)
+      if (!silent) message.success(t('api_scenario.ui_saved_scenarios_code', { code: created.scenario_code }))
       emit('saved', created.id)
       return created.id
     }
   } catch (err: unknown) {
-    message.error(`保存场景失败: ${extractApiError(err, '请检查输入')}`)
+    message.error(t('api_scenario.ui_save_failed', { detail: extractApiError(err, t('api_scenario.ui_check_input')) }))
     return null
   } finally {
     saving.value = false
@@ -2949,9 +2877,9 @@ async function handleRunScenario() {
       emit('saved', scenarioId)
     }
     if (allPassed) {
-      message.success(`场景执行全部通过（${passedCount}/${steps.value.length} 步，耗时 ${durationMs} ms）`)
+      message.success(t('api_scenario.ui_run_all_passed', { passed: passedCount, total: steps.value.length, duration: durationMs }))
     } else {
-      message.warning(`场景执行完成：${passedCount}/${steps.value.length} 步通过（耗时 ${durationMs} ms）`)
+      message.warning(t('api_scenario.ui_run_completed', { passed: passedCount, total: steps.value.length, duration: durationMs }))
     }
   } catch (err: unknown) {
     const durationMs = Math.round(performance.now() - startedAt)
@@ -2961,7 +2889,7 @@ async function handleRunScenario() {
         emit('saved', scenarioId)
       } catch {}
     }
-    message.error(`运行场景失败: ${extractApiError(err, '请稍后重试')}`)
+    message.error(t('api_scenario.ui_run_failed', { detail: extractApiError(err, t('api_scenario.ui_try_later')) }))
   } finally {
     runningScenario.value = false
   }
@@ -2978,7 +2906,7 @@ function handleMoreMenu({ key }: { key: string | number }) {
   } else if (key === 'new_scenario') {
     editingCaseId.value = null
     editingScenarioVersion.value = undefined
-    scenarioName.value = '新接口自动化场景'
+    scenarioName.value = t('api_scenario.ui_new_api_scenario')
     scenarioDescription.value = ''
     steps.value = []
     stepDebugResults.value = {}
@@ -2986,11 +2914,11 @@ function handleMoreMenu({ key }: { key: string | number }) {
     isDirty.value = false
     saveDraftToStorage()
     runtimeVariables.value = {}
-    message.success('已新建空白场景')
+    message.success(t('api_scenario.ui_new_blank_scenario_done'))
   } else if (key === 'clear_debug') {
     stepDebugResults.value = {}
     runtimeVariables.value = {}
-    message.info('已清空调试结果')
+    message.info(t('api_scenario.ui_debug_cleared'))
   }
 }
 
@@ -3017,7 +2945,7 @@ const debugWatchersText = ref('')
 
 const debugNodeOptions = computed(() =>
   steps.value.map((step, idx) => ({
-    label: `${idx + 1}. ${step.name || `步骤 ${idx + 1}`}`,
+    label: `${idx + 1}. ${step.name || t('api_scenario.ui_step_n', { index: idx + 1 })}`,
     value: `step_${idx + 1}`,
   })),
 )
@@ -3068,7 +2996,7 @@ function buildScenarioDagNodes() {
     }
     return {
       id,
-      name: step.name || `步骤 ${idx + 1}`,
+      name: step.name || t('api_scenario.ui_step_n', { index: idx + 1 }),
       type: 'http',
       depends_on: dependsOn,
       config: {
@@ -3103,7 +3031,7 @@ async function releaseActiveDebugSession(silent = true) {
     await apiScenarioApi.stopDebug(sid)
   } catch (err: unknown) {
     if (!silent) {
-      message.error(extractApiError(err, '停止调试失败'))
+      message.error(extractApiError(err, t('api_scenario.ui_stop_debug_failed')))
     }
   }
 }
@@ -3168,12 +3096,12 @@ async function openStepSyncModal(step: OrchestratorStep) {
     stepSyncChoices.value = {}
     stepSyncModalOpen.value = true
   } catch (err: unknown) {
-    message.error(extractApiError(err, '获取源接口变更对比失败'))
+    message.error(extractApiError(err, t('api_scenario.ui_sync_compare_failed')))
   }
 }
 
 function formatDiffVal(val: unknown): string {
-  if (val === undefined || val === null || val === '') return '（空）'
+  if (val === undefined || val === null || val === '') return t('api_scenario.ui_empty_value')
   if (typeof val === 'string') return val
   return JSON.stringify(val, null, 2)
 }
@@ -3194,7 +3122,7 @@ function confirmStepSync() {
   const targetStep = steps.value.find((s) => s.uid === stepSyncTargetUid.value)
   if (!preview || !targetStep) return
   if (preview.conflicts.some((c) => !stepSyncChoices.value[c.field])) {
-    message.warning('存在局部修改冲突字段，请逐项选择保留或覆盖')
+    message.warning(t('api_scenario.ui_sync_conflict_fields'))
     return
   }
   stepSyncApplying.value = true
@@ -3228,7 +3156,7 @@ function confirmStepSync() {
     }
     markDirty()
     stepSyncModalOpen.value = false
-    message.success('已同步最新源接口配置到当前场景草稿，请记得保存')
+    message.success(t('api_scenario.ui_sync_applied'))
   } finally {
     stepSyncApplying.value = false
   }
@@ -3282,7 +3210,7 @@ function collectDownstreamReferencedPaths(step: OrchestratorStep, stepIdx: numbe
 function buildScenarioDebugStepsPayload(): Array<Record<string, unknown>> {
   return steps.value.map((step, idx) => ({
     uid: step.uid,
-    name: step.name || `步骤 ${idx + 1}`,
+    name: step.name || t('api_scenario.ui_step_n', { index: idx + 1 }),
     method: step.method || 'GET',
     url: normalizeScenarioNodeUrl(step.url || ''),
     headers: step.headers || {},
@@ -3310,15 +3238,15 @@ async function handlePrecheckScenario() {
     })
     if (res.valid) {
       precheckIssues.value = []
-      message.success('运行前预检全部通过')
+      message.success(t('api_scenario.ui_precheck_passed'))
     } else {
       precheckIssues.value = res.issues || []
       const first = res.issues[0]
       if (first) locatePrecheckIssue(first)
-      message.warning(`预检发现 ${res.issues.length} 项问题：${first?.message || '请检查步骤配置'}`)
+      message.warning(t('api_scenario.ui_precheck_issues', { count: res.issues.length, first: first?.message || t('api_scenario.ui_check_step_config') }))
     }
   } catch (err: unknown) {
-    message.error(extractApiError(err, '预检失败'))
+    message.error(extractApiError(err, t('api_scenario.ui_precheck_failed')))
   } finally {
     precheckingScenario.value = false
   }
@@ -3345,15 +3273,15 @@ async function recheckCurrentStepAssertions() {
           actual: a.message || '',
         }))
       }
-      message.success(stepRes.status === 'unchecked' ? '离线重验完成：当前未配置断言（UNCHECKED）' : '已基于缓存响应完成离线重验（未重发请求）')
+      message.success(stepRes.status === 'unchecked' ? t('api_scenario.ui_recheck_unchecked') : t('api_scenario.ui_recheck_done_cached'))
       return
     }
     const { allPassed, details } = evaluateStepAssertions(step, response)
     response.assertionDetails = details
     response.passed = (step.assertions || []).length > 0 ? allPassed : false
-    message.success((step.assertions || []).length > 0 ? '已基于当前缓存响应完成离线重验（未重发请求）' : '当前步骤尚未配置断言（UNCHECKED）')
+    message.success((step.assertions || []).length > 0 ? t('api_scenario.ui_recheck_done_current_cached') : t('api_scenario.ui_step_unchecked'))
   } catch (err: unknown) {
-    message.error(extractApiError(err, '离线重验失败'))
+    message.error(extractApiError(err, t('api_scenario.ui_recheck_failed')))
   } finally {
     recheckingAssertions.value = false
   }
@@ -3460,7 +3388,7 @@ async function runBatchAiSuggest() {
     batchAiPhase.value = 'review'
   } catch (err: unknown) {
     batchAiPhase.value = 'review'
-    message.error(extractApiError(err, 'AI 批量生成校验失败'))
+    message.error(extractApiError(err, t('api_scenario.ui_batch_generate_failed')))
   } finally {
     batchSuggestLoading.value = false
   }
@@ -3550,9 +3478,9 @@ async function applyBatchReviewedSuggestions() {
           }
         }
       }
-      message.success(`AI 批量校验完成：已应用 ${addedTotal} 条建议并离线重验 ${recheckedSteps} 步`)
+      message.success(t('api_scenario.ui_batch_done', { applied: addedTotal, rechecked: recheckedSteps }))
     } else {
-      message.info('未选中需要新增的断言或取值建议')
+      message.info(t('api_scenario.ui_batch_nothing_selected'))
     }
     batchApplyOutcome.value = { addedTotal, recheckedSteps, failedStepName }
     batchAiPhase.value = 'done'
@@ -3576,16 +3504,16 @@ function undoLastBatchAiSuggestions() {
   batchAiPhase.value = 'review'
   batchApplyOutcome.value = null
   markDirty()
-  message.success('已撤销上次批量应用的 AI 建议')
+  message.success(t('api_scenario.ui_batch_undo'))
 }
 
 function handleBatchAiSuggest() {
   if (!steps.value.length || !props.canModify || !props.projectId) return
   Modal.confirm({
-    title: '确认执行「AI 批量生成校验」',
-    content: '该操作会以收集模式真实请求当前场景全部步骤以获取响应（写入接口可能产生业务数据），是否继续？',
-    okText: '继续执行',
-    cancelText: '取消',
+    title: t('api_scenario.ui_batch_confirm_title'),
+    content: t('api_scenario.ui_batch_confirm_content'),
+    okText: t('api_scenario.ui_continue'),
+    cancelText: t('api_scenario.ui_cancel'),
     onOk: () => runBatchAiSuggest(),
   })
 }
@@ -3614,7 +3542,7 @@ async function handleValidateDagAndDataflow() {
     dagResult.value = dagRes
     dataflowResult.value = dfRes
   } catch (err: unknown) {
-    dagValidationError.value = extractApiError(err, '工作流拓扑校验失败')
+    dagValidationError.value = extractApiError(err, t('api_scenario.ui_topology_failed'))
   } finally {
     validatingDag.value = false
   }
@@ -3642,7 +3570,7 @@ async function handleStartDebug() {
       watchers,
     })
   } catch (err: unknown) {
-    message.error(extractApiError(err, '启动调试会话失败'))
+    message.error(extractApiError(err, t('api_scenario.ui_start_debug_failed')))
   } finally {
     debugBusy.value = false
   }
@@ -3654,7 +3582,7 @@ async function handleStepDebug() {
   try {
     debugSession.value = await apiScenarioApi.stepDebug(debugSession.value.session_id)
   } catch (err: unknown) {
-    message.error(extractApiError(err, '单步执行失败'))
+    message.error(extractApiError(err, t('api_scenario.ui_step_over_failed')))
   } finally {
     debugBusy.value = false
   }
@@ -3666,7 +3594,7 @@ async function handleResumeDebug() {
   try {
     debugSession.value = await apiScenarioApi.resumeDebug(debugSession.value.session_id)
   } catch (err: unknown) {
-    message.error(extractApiError(err, '继续执行失败'))
+    message.error(extractApiError(err, t('api_scenario.ui_resume_failed')))
   } finally {
     debugBusy.value = false
   }
@@ -3677,7 +3605,7 @@ async function handleStopDebug() {
   debugBusy.value = true
   try {
     await releaseActiveDebugSession(false)
-    message.info('已停止调试会话')
+    message.info(t('api_scenario.ui_debug_stopped'))
   } finally {
     debugBusy.value = false
   }

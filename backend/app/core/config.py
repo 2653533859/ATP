@@ -67,6 +67,10 @@ class Settings(BaseSettings):
     APP_ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
     APP_REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     APP_CORS_ORIGINS: str = "http://localhost:5173,http://localhost:80"
+    # 反代后取 X-Forwarded-For 首个地址作为限流键；仅当入口可信时开启。
+    TRUST_PROXY_HEADERS: bool = False
+    # 显式覆盖限流存储；留空时生产用 Redis、开发/测试用内存。
+    RATE_LIMIT_STORAGE_URI: str = ""
     APP_AUTH_COOKIE_SECURE: bool = False
     APP_AUTH_COOKIE_SAMESITE: str = "lax"
     APP_AUTO_CREATE_TABLES: bool = False
@@ -221,6 +225,8 @@ class Settings(BaseSettings):
     # queue when multiple ATP releases share the same broker.
     PROTOCOL_EXECUTION_QUEUE: str = "default"
     SUITE_CHILD_TASK_TIMEOUT_SECONDS: int = 3600
+    # 单个矩阵执行任务内同时运行的变体上限，避免一次拉起过多浏览器/设备会话。
+    MATRIX_MAX_CONCURRENCY: int = 2
 
     # Performance Center guardrails
     PERFORMANCE_TARGET_ALLOWLIST: str = ""  # comma-separated hostnames; empty = allow all
@@ -354,6 +360,10 @@ class Settings(BaseSettings):
             raise ValueError(
                 "APP_ENV=production requires a private WEBHOOK_API_KEY; default/placeholder value rejected"
             )
+        if len(self.APP_SECRET_KEY) < 32:
+            raise ValueError("APP_ENV=production requires APP_SECRET_KEY with at least 32 characters")
+        if len(self.WEBHOOK_API_KEY) < 24:
+            raise ValueError("APP_ENV=production requires WEBHOOK_API_KEY with at least 24 characters")
         return self
 
     @property

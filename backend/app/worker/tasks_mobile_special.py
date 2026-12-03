@@ -513,7 +513,7 @@ async def _get_device_serial(db, device_id: int | None) -> str | None:
 def check_mobile_special_schedules():
     """每分钟检查启用的专项任务调度，到期则触发执行"""
     from app.core.database import AsyncSessionLocal
-    from app.models.mobile_special import MobileSpecialTask, MobileSpecialRun, RunStatus, TriggerType, TaskType
+    from app.models.mobile_special import MobileSpecialTask, MobileSpecialRun, RunStatus, TriggerType
     from sqlalchemy import select
 
     async def _check():

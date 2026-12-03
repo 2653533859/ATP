@@ -9,6 +9,7 @@ persisted dataset.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -106,33 +107,36 @@ async def _execute_request(
         else:
             kwargs["content"] = str(body)
 
-    response = await client.request(method, url, timeout=timeout, **kwargs)
-    if len(response.content) > MAX_RESPONSE_BYTES:
-        raise _action_error(index, f"响应体超过 {MAX_RESPONSE_BYTES // 1024}KB 限制")
-    response_body = _parse_response(response)
+    async with client.stream(method, url, timeout=timeout, **kwargs) as response:
+        content = bytearray()
+        async for chunk in response.aiter_bytes():
+            content.extend(chunk)
+            if len(content) > MAX_RESPONSE_BYTES:
+                raise _action_error(index, f"响应体超过 {MAX_RESPONSE_BYTES // 1024}KB 限制")
+        response_body = _parse_response(bytes(content), response.encoding or "utf-8")
 
-    _assert_preparation_results(index, action.get("assertions"), response, response_body, context)
-    post_actions = action.get("post_actions")
-    if post_actions is not None:
-        if not isinstance(post_actions, list):
-            raise _action_error(index, "post_actions 必须是 JSON 数组")
-        try:
-            execute_api_hooks(
-                post_actions,
-                context,
-                response_body=response_body,
-                response_headers=dict(response.headers),
-            )
-        except ApiHookError as exc:
-            raise _action_error(index, str(exc)) from exc
+        _assert_preparation_results(index, action.get("assertions"), response, response_body, context)
+        post_actions = action.get("post_actions")
+        if post_actions is not None:
+            if not isinstance(post_actions, list):
+                raise _action_error(index, "post_actions 必须是 JSON 数组")
+            try:
+                execute_api_hooks(
+                    post_actions,
+                    context,
+                    response_body=response_body,
+                    response_headers=dict(response.headers),
+                )
+            except ApiHookError as exc:
+                raise _action_error(index, str(exc)) from exc
 
-    return {
-        "action": "request",
-        "name": str(action.get("name", "")).strip()[:128] or f"request_{index + 1}",
-        "method": method,
-        "status_code": response.status_code,
-        "post_action_count": len(post_actions or []),
-    }
+        return {
+            "action": "request",
+            "name": str(action.get("name", "")).strip()[:128] or f"request_{index + 1}",
+            "method": method,
+            "status_code": response.status_code,
+            "post_action_count": len(post_actions or []),
+        }
 
 
 def _assert_preparation_results(
@@ -189,17 +193,11 @@ def _compare(actual: Any, operator: str, expected: Any) -> bool:
     raise DatasetPreparationError(f"不支持的断言操作符: {operator}")
 
 
-def _parse_response(response: httpx.Response) -> Any:
-    content_type = response.headers.get("content-type", "").lower()
-    if "json" in content_type:
-        try:
-            return response.json()
-        except ValueError:
-            return response.text
+def _parse_response(content: bytes, encoding: str) -> Any:
     try:
-        return response.json()
+        return json.loads(content)
     except ValueError:
-        return response.text
+        return content.decode(encoding or "utf-8", errors="replace")
 
 
 def _render(value: Any, context: Mapping[str, Any]) -> Any:

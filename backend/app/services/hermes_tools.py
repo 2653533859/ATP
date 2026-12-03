@@ -18,7 +18,7 @@ from app.models.knowledge import KnowledgeEntry
 from app.models.mobile_special import MobileSpecialRun, MobileSpecialTask
 from app.models.performance import PerformanceRun, PerformanceTest
 from app.models.plan import PlanRun, TestPlan
-from app.models.project import Module, Project
+from app.models.project import Module
 from app.models.requirement import RequirementCaseLink, TestRequirement
 from app.models.suite import SuiteRun, TestSuite
 from app.models.user import User, UserRole

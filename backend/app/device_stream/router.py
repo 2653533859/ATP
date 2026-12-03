@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
@@ -33,6 +34,9 @@ from app.services.scrcpy_relay import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 每个观看端等待 chunk 时占一个线程；专用池避免挤占全仓默认 executor（adb/上传/邮件共用）。
+_SCRCPY_CHUNK_POOL = ThreadPoolExecutor(max_workers=32, thread_name_prefix="scrcpy-chunk")
 
 rest_router = APIRouter(tags=["devices", "device-stream"], dependencies=[Depends(get_current_user)])
 ws_router = APIRouter()
@@ -528,7 +532,7 @@ async def scrcpy_device_video_stream(
                     chunk = await remote_stream.recv_chunk(timeout=1.0)
                 else:
                     assert local_stream is not None
-                    chunk = await loop.run_in_executor(None, local_stream.get_chunk, 1.0)
+                    chunk = await loop.run_in_executor(_SCRCPY_CHUNK_POOL, local_stream.get_chunk, 1.0)
                 if chunk is None:
                     if remote_stream is not None and remote_stream.error_code:
                         await _send_ws_error_and_close(
@@ -683,7 +687,7 @@ async def scrcpy_video_stream(websocket: WebSocket, serial: str):
 
         async def _send_video_loop():
             while True:
-                chunk = await loop.run_in_executor(None, stream.get_chunk, 1.0)
+                chunk = await loop.run_in_executor(_SCRCPY_CHUNK_POOL, stream.get_chunk, 1.0)
                 if chunk is None:
                     break
                 if chunk:
@@ -709,7 +713,10 @@ async def scrcpy_video_stream(websocket: WebSocket, serial: str):
                         lease_cache=lease_cache,
                     )
                     if cmd_type == "touch":
-                        scrcpy_manager.send_touch_event(
+                        # 控制 socket 设了 3s 超时；同步 sendall 会卡住整个事件循环。
+                        await loop.run_in_executor(
+                            None,
+                            scrcpy_manager.send_touch_event,
                             serial,
                             int(cmd.get("action", 0)),
                             int(cmd.get("x", 0)),

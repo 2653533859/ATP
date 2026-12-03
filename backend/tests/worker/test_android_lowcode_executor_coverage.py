@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.config import settings
 from app.models.bootstrap import load_all_models
 
 load_all_models()
@@ -17,6 +18,12 @@ from app.models.case import RunStatus  # noqa: E402
 from app.services.device_leases import DeviceLeaseConflict  # noqa: E402
 from app.services.mobile_special.preflight import AndroidPreflightError  # noqa: E402
 from app.worker.executors import android_lowcode_executor as ale  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _force_local_lowcode_mode(monkeypatch):
+    """仓库 .env 默认开启多节点；本文件按本地低代码/矩阵执行链断言。"""
+    monkeypatch.setattr(settings, "ANDROID_MULTI_NODE_ENABLED", False)
 
 
 @pytest.fixture(autouse=True)
@@ -356,7 +363,7 @@ def test_execute_step_sync_input_keys_apps(monkeypatch):
     assert result["success"] is True and adb.calls[-1][1] == ("shell", "input", "keyevent", "3")
 
     result = ale._execute_step_sync("S1", "foreground", {})
-    assert result["success"] is False and result["error"] == "前台步骤需要 package"
+    assert result["success"] is False and result["error"] == "前台步骤包名非法或缺失: -"
 
     result = ale._execute_step_sync("S1", "foreground", {"package": "com.x"})
     assert result["success"] is True
@@ -521,7 +528,9 @@ def _install_android_run_env(
     monkeypatch.setattr(ale, "release_device_lease", _release)
     monkeypatch.setattr(ale, "precheck_android_execution", _precheck)
     monkeypatch.setattr(ale, "_run_android_lowcode_steps", _steps)
-    monkeypatch.setattr(ale, "publish_run_event", _publish)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", _publish)
     return events, db, run, case
 
 
@@ -628,7 +637,9 @@ def _android_steps_env(monkeypatch, config):
         events.matrix_calls.append(case_arg)
         run_arg.status = RunStatus.passed
 
-    monkeypatch.setattr(ale, "publish_run_event", _publish)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", _publish)
     monkeypatch.setattr(ale, "_run_android_device_matrix", _matrix)
     return events, db, run, case
 
@@ -1139,7 +1150,9 @@ def test_replace_vars_in_params_and_safe_publish(monkeypatch):
     async def _boom(run_id, payload):
         raise RuntimeError("redis down")
 
-    monkeypatch.setattr(ale, "publish_run_event", _boom)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", _boom)
     asyncio.run(ale._safe_publish(1, {"type": "x"}))
 
 

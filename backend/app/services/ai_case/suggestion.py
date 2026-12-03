@@ -129,8 +129,6 @@ def heuristic_suggestions(
     """Heuristic rule engine to derive high-precision assertions and extractions from actual API data."""
     assertions: list[AIAssertionSuggestion] = []
     extractions: list[AIExtractionSuggestion] = []
-    method_upper = (method or "GET").upper()
-    url_lower = (url or "").lower()
     sc = status_code if status_code and 100 <= status_code <= 599 else 200
     assertions.append(
         AIAssertionSuggestion(

@@ -175,7 +175,7 @@ def test_requirement_links_and_knowledge_detail_are_safe_and_scoped(monkeypatch)
     from app.models.case import TestCase
     from app.models.knowledge import KnowledgeEntry
     from app.models.project import Module
-    from app.models.requirement import RequirementCaseLink, TestRequirement
+    from app.models.requirement import TestRequirement
 
     requirement = SimpleNamespace(
         id=11,
@@ -239,7 +239,7 @@ def test_requirement_links_and_knowledge_detail_are_safe_and_scoped(monkeypatch)
 def test_requirement_links_drop_cross_project_requirement_rows():
     from app.models.case import TestCase
     from app.models.project import Module
-    from app.models.requirement import RequirementCaseLink, TestRequirement
+    from app.models.requirement import TestRequirement
 
     requirement = SimpleNamespace(
         id=11,

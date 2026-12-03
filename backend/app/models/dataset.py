@@ -5,10 +5,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 
 from sqlalchemy import ForeignKey, Integer, JSON, String, Text, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
 

@@ -67,7 +67,9 @@ def _events_recorder(monkeypatch, module):
     async def publish(run_id, payload):
         events.append(payload)
 
-    monkeypatch.setattr(module, "publish_run_event", publish)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", publish)
     return events
 
 
@@ -1548,7 +1550,6 @@ def test_grpc_assert_matrix(assertion, expected_ok):
 
 def test_grpc_executor_uses_tls_channel_when_configured(monkeypatch):
     _events_recorder(monkeypatch, grpc_executor)
-    import grpc as grpc_lib
 
     channel = _FakeChannel(lambda _m: None)
     secure_calls = []
@@ -1621,7 +1622,9 @@ def test_executor_safe_publish_swallows_redis_failures(monkeypatch, module):
     async def broken_publish(_run_id, _payload):
         raise RuntimeError("redis down")
 
-    monkeypatch.setattr(module, "publish_run_event", broken_publish)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", broken_publish)
     asyncio.run(module._safe_publish_run_event(1, {"type": "step_result"}))
 
 

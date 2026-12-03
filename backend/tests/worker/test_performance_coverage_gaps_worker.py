@@ -36,9 +36,10 @@ class _FakeCeleryApp:
 
 
 class _Result:
-    def __init__(self, rows=None, scalar=None):
+    def __init__(self, rows=None, scalar=None, rowcount=1):
         self.rows = rows or []
         self.scalar = scalar
+        self.rowcount = rowcount
 
     def scalars(self):
         return self
@@ -58,6 +59,7 @@ class _GapSession:
         self.execute_queue = list(execute_queue or [])
         self.added = []
         self.commits = 0
+        self.rollbacks = 0
         self.flushes = 0
         self.refreshed = []
 
@@ -88,6 +90,9 @@ class _GapSession:
 
     async def commit(self):
         self.commits += 1
+
+    async def rollback(self):
+        self.rollbacks += 1
 
     async def refresh(self, item):
         self.refreshed.append(item)
@@ -239,13 +244,14 @@ def test_notify_performance_run_returns_when_already_sent(monkeypatch, perf_task
         sent.append(notification)
 
     monkeypatch.setattr(importlib.import_module("app.services.notifier"), "send_notifications", fake_send)
-    run = _run(7, summary={"__performance_notification_sent": True})
-    session = _GapSession()
+    run = _run(7)
+    session = _GapSession(execute_queue=[_Result(rowcount=0)])
 
     asyncio.run(perf_task._notify_performance_run(session, run, _test(), []))
 
     assert sent == []
     assert session.commits == 0
+    assert session.rollbacks == 1
 
 
 def test_notify_performance_run_flags_regression_node_and_resource_issues(monkeypatch, perf_task):
@@ -293,8 +299,8 @@ def test_notify_performance_run_flags_regression_node_and_resource_issues(monkey
     assert captured["test_name"] == "Load test"
     assert captured["gate"] == {"passed": False}
     assert sent == [(2, {"summary": "fake"})]
-    assert run.summary["__performance_notification_sent"] is True
     assert session.commits == 1
+    assert session.rollbacks == 0
 
 
 def test_aggregate_sharded_run_returns_without_parent(perf_task):

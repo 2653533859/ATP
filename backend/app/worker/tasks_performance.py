@@ -6,11 +6,12 @@ from datetime import datetime, timezone
 import logging
 
 import redis
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.config import settings
 from app.core.encryption import decrypt
 from app.models.bootstrap import load_all_models
+from app.models.performance import PerformanceRun
 from app.models.performance_node import PerformanceNode
 from app.services.performance_control import clear_cancel_request, create_control_client, is_cancel_requested
 from app.services.performance_options import ENVIRONMENT_SNAPSHOT_KEY
@@ -53,12 +54,41 @@ def _node_is_worker_managed(node: PerformanceNode) -> bool:
     return isinstance(labels, dict) and labels.get("managed_by") == "worker_env"
 
 
+async def _claim_performance_notification(db, run_id: int) -> bool:
+    """原子占用通知资格。
+
+    分片聚合会用新 dict 重写 run.summary，因此不能把已发送标记放在 summary 里；
+    这里改存独立列，并用 ``UPDATE ... WHERE notified_at IS NULL`` 保证并发/重复调用
+    只有一次能拿到 rowcount=1。
+    """
+    claimed = await db.execute(
+        update(PerformanceRun)
+        .where(PerformanceRun.id == run_id, PerformanceRun.notified_at.is_(None))
+        .values(notified_at=datetime.now(timezone.utc))
+    )
+    if claimed.rowcount != 1:
+        await db.rollback()
+        return False
+    await db.commit()
+    return True
+
+
+async def _release_performance_notification(db, run_id: int) -> None:
+    """发送失败时释放占用，让后续重试仍有机会推送。"""
+    await db.execute(update(PerformanceRun).where(PerformanceRun.id == run_id).values(notified_at=None))
+    await db.commit()
+
+
 async def _notify_performance_run(db, run, test, metric_samples: list[dict]) -> None:
     """Send performance notifications best-effort after the run is persisted."""
 
+    run_id = getattr(run, "id", None)
+    if run_id is None:
+        return
+    if not await _claim_performance_notification(db, run_id):
+        return
+
     try:
-        if (run.summary or {}).get("__performance_notification_sent"):
-            return
         from app.services.notifier import send_notifications
         from app.services.performance_report import build_baseline_comparison, build_performance_gate
 
@@ -90,10 +120,9 @@ async def _notify_performance_run(db, run, test, metric_samples: list[dict]) -> 
             resource_issue=resource_issue,
         )
         await send_notifications(db, run.project_id, notification)
-        run.summary = {**(run.summary or {}), "__performance_notification_sent": True}
-        await db.commit()
     except Exception:
-        logger.exception("Failed to send performance notification for run %s", getattr(run, "id", None))
+        logger.exception("Failed to send performance notification for run %s", run_id)
+        await _release_performance_notification(db, run_id)
 
 
 async def _finish_and_notify_performance_run(db, run, test, *, status: str, error_message: str) -> None:

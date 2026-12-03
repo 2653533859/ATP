@@ -103,7 +103,7 @@ async def test_hybrid_suite_serial_execution_and_summary(monkeypatch):
             "status": "passed",
         }
 
-    res = await execute_suite_cases(
+    await execute_suite_cases(
         fake_db,
         suite_run,
         suite,
@@ -173,7 +173,7 @@ async def test_suite_fast_fail_strategy_stops_remaining_cases(monkeypatch):
             return {"case_id": 201, "run_id": 3001, "status": "failed", "error": "断言不匹配"}
         return {"case_id": 202, "run_id": 3002, "status": "passed"}
 
-    res = await execute_suite_cases(
+    await execute_suite_cases(
         FakeDB(),
         suite_run,
         suite,
@@ -295,7 +295,7 @@ async def test_cancellation_converges_immediately_without_deadlock(monkeypatch):
         cancelled_checked.append((kind, run_id))
         return True
 
-    res = await execute_suite_cases(
+    await execute_suite_cases(
         FakeDB(),
         suite_run,
         suite,

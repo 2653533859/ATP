@@ -2,7 +2,6 @@
 
 import asyncio
 from pathlib import Path
-from types import SimpleNamespace
 
 from app.services.ios_step_autofill import autofill_android_steps_to_ios, resolve_step_for_platform
 from app.services.scrcpy_ring_recorder import RollingScrcpyRecorder

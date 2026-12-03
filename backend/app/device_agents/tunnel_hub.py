@@ -133,7 +133,7 @@ class AgentSession:
         self._data_queues: Dict[int, Deque[bytes]] = {}
         self._data_pending_bytes: Dict[int, int] = {}
         self._round_robin_connections: Deque[int] = deque()
-        self._closed_connections: Set[int] = set()
+        self._closed_connections: Deque[int] = deque(maxlen=4096)
         self._sender_task: Optional[asyncio.Task] = None
 
     def allocate_conn_id(self) -> int:
@@ -181,7 +181,7 @@ class AgentSession:
 
     async def discard_connection_data(self, conn_id: int) -> None:
         async with self._send_condition:
-            self._closed_connections.add(conn_id)
+            self._closed_connections.append(conn_id)
             self._data_queues.pop(conn_id, None)
             self._data_pending_bytes.pop(conn_id, None)
             self._send_condition.notify_all()
@@ -276,7 +276,15 @@ class TunnelHub:
     def __init__(self):
         self._sessions: Dict[str, AgentSession] = {}
         self._lock = asyncio.Lock()
+        self._registration_locks: Dict[str, asyncio.Lock] = {}
         self._keeper = None
+
+    def _registration_lock(self, name: str) -> asyncio.Lock:
+        lock = self._registration_locks.get(name)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._registration_locks[name] = lock
+        return lock
 
     def set_keeper(self, keeper) -> None:
         self._keeper = keeper
@@ -454,16 +462,17 @@ class TunnelHub:
             )
             return
 
-        async with self._lock:
-            stale = self._sessions.get(name)
-        if stale is not None:
-            logger.info("接入点 %s 重复注册，替换旧会话", name)
-            await self._teardown_session(stale, reason="replaced by new session")
+        async with self._registration_lock(name):
+            async with self._lock:
+                stale = self._sessions.get(name)
+            if stale is not None:
+                logger.info("接入点 %s 重复注册，替换旧会话", name)
+                await self._teardown_session(stale, reason="replaced by new session")
 
-        agent_id = self._persist_agent_online(name, agent_info, token_user)
-        agent_session = AgentSession(self, websocket, name, agent_id)
-        async with self._lock:
-            self._sessions[name] = agent_session
+            agent_id = await asyncio.to_thread(self._persist_agent_online, name, agent_info, token_user)
+            agent_session = AgentSession(self, websocket, name, agent_id)
+            async with self._lock:
+                self._sessions[name] = agent_session
 
         logger.info(
             "远程接入点上线: name=%s version=%s os=%s user=%s",
@@ -555,7 +564,7 @@ class TunnelHub:
     async def _on_control(self, agent_session: AgentSession, control: Dict[str, Any]) -> None:
         msg_type = str(control.get("type") or "")
         if msg_type == "ping":
-            self._touch_last_seen(agent_session)
+            await asyncio.to_thread(self._touch_last_seen, agent_session)
             rtt_raw = control.get("rtt_ms")
             if isinstance(rtt_raw, (int, float)) and 0 <= float(rtt_raw) < 60_000:
                 agent_session.link_rtt_ms = float(rtt_raw)
@@ -623,7 +632,9 @@ class TunnelHub:
         rejected: List[Dict[str, Any]] = []
 
         async with self._lock:
-            port_map, alloc_errors = self._persist_device_mappings(agent_session.agent_id, reported)
+            port_map, alloc_errors = await asyncio.to_thread(
+                self._persist_device_mappings, agent_session.agent_id, reported
+            )
 
         for usb_serial, error in alloc_errors.items():
             rejected.append({"usb_serial": usb_serial, "error": error})
@@ -738,7 +749,7 @@ class TunnelHub:
                 await conn.writer.drain()
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception:
             if not conn.closed:
                 await self._close_conn(agent_session, conn.conn_id, notify_agent=True)
 
@@ -776,6 +787,9 @@ class TunnelHub:
         async with self._lock:
             if self._sessions.get(agent_session.name) is agent_session:
                 self._sessions.pop(agent_session.name, None)
+                reg_lock = self._registration_locks.get(agent_session.name)
+                if reg_lock is not None and not reg_lock.locked():
+                    self._registration_locks.pop(agent_session.name, None)
 
         for usb_serial in list(agent_session.devices.keys()):
             await self._remove_device_runtime(agent_session, usb_serial)
@@ -957,7 +971,7 @@ def tunnel_worker_id(agent_name: str | None = None, agent_id: int | None = None)
     raw_text = str(agent_name or "").strip()
     slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw_text).strip("-._")
     if raw_text and slug != raw_text:
-        digest = hashlib.sha1(raw_text.encode("utf-8")).hexdigest()[:8]
+        digest = hashlib.sha1(raw_text.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
         slug = f"{slug}-{digest}" if slug else f"agent-{digest}"
     if not slug:
         slug = f"agent-{agent_id}" if agent_id is not None else "agent"

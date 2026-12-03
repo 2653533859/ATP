@@ -37,6 +37,9 @@ class _DB:
     async def execute(self, _statement):
         return _Result([self.llm_config] if self.llm_config else [])
 
+    async def close(self):
+        return None
+
 
 def _user() -> User:
     return cast(User, SimpleNamespace(id=1, username="test_user", role="admin"))

@@ -19,7 +19,6 @@ from typing import Any, Protocol
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from app.core.tracing import get_trace_id
 from app.core.config import settings
 from app.models.android_agent import AndroidAgentCommand, AndroidAgentSession
 from app.schemas.android_agent import AgentErrorCode, AgentSessionStatus
@@ -38,7 +37,7 @@ from app.services.android_agent.contracts import (
 )
 from app.services.android_agent.control import ControlRejected, ControlState, DeviceControlGate
 from app.services.android_agent.coordinator import AgentCoordinator, InvalidStateTransitionError
-from app.services.android_agent.device_adapter import AndroidDeviceAdapter, DeviceAdapterError, UiTarget
+from app.services.android_agent.device_adapter import DeviceAdapterError, UiTarget
 from app.services.android_agent.model_probe import probe_model
 from app.services.android_agent.observation import ObservationRejected
 

@@ -286,15 +286,16 @@ def _ncc_patch(
     patch_sum = 0.0
     patch_sq = 0.0
     dot = 0.0
-    idx = 0
+    tpl_offset = 0
+    # 逐行交给 math.sumprod（C 层乘加），替代逐像素 Python 解释循环。
     for dy in range(th):
         row_off = (sy + dy) * sw + sx
-        for dx in range(tw):
-            pv = screen_gray[row_off + dx]
-            patch_sum += pv
-            patch_sq += pv * pv
-            dot += pv * tpl_centered[idx]
-            idx += 1
+        row = screen_gray[row_off : row_off + tw]
+        tpl_row = tpl_centered[tpl_offset : tpl_offset + tw]
+        tpl_offset += tw
+        patch_sum += sum(row)
+        patch_sq += math.sumprod(row, row)
+        dot += math.sumprod(row, tpl_row)
     patch_var = patch_sq - (patch_sum * patch_sum) / n
     if patch_var <= 1e-6:
         return -1.0
@@ -508,45 +509,69 @@ def match_image_strict_single_frame(
         if tpl_norm <= 1e-6:
             continue
 
-        # Coarse-to-fine NCC scan on 2x bilinear-downsampled images so sharp edges remain smooth across grid shifts
-        coarse_factor = 2 if (tw >= 20 and th >= 20) else 1
-        if coarse_factor == 2:
-            cw, ch = max(8, tw // 2), max(8, th // 2)
-            sw_c, sh_c = max(cw, sw // 2), max(ch, sh // 2)
+        # Coarse-to-fine NCC scan on downsampled images so sharp edges remain smooth across grid shifts.
+        # 大模板用 4x 粗扫（位置数与模板像素各降 4 倍），小模板保留 2x；4x 无命中时回退 2x 保召回。
+        coarse_factor = 4 if (tw >= 40 and th >= 40) else 2 if (tw >= 20 and th >= 20) else 1
+
+        def _coarse_scan(factor: int, threshold: float, stride: int = 2) -> tuple[list[tuple[float, int, int]], float]:
+            hits: list[tuple[float, int, int]] = []
+            best = -1.0
+            if factor == 1:
+                step_x = max(1, min(3, tw // 6))
+                step_y = max(1, min(3, th // 6))
+                for y in range(0, sh - th + 1, step_y):
+                    for x in range(0, sw - tw + 1, step_x):
+                        score = _ncc_patch(screen_gray, sw, x, y, tpl_centered, tpl_norm, tw, th)
+                        if score > best:
+                            best = score
+                        if score >= threshold:
+                            hits.append((score, x, y))
+                return hits, best
+            cw, ch = max(8, tw // factor), max(8, th // factor)
+            sw_c, sh_c = max(cw, sw // factor), max(ch, sh // factor)
             _, screen_gray_c, _, _ = _rgb_and_gray(roi_img.resize((sw_c, sh_c), Image.Resampling.BILINEAR))
             _, tpl_gray_c, _, _ = _rgb_and_gray(tpl_scaled.resize((cw, ch), Image.Resampling.BILINEAR))
             tc_mean = sum(tpl_gray_c) / len(tpl_gray_c)
             tc_centered = [v - tc_mean for v in tpl_gray_c]
             tc_norm = math.sqrt(sum(v * v for v in tc_centered))
-            coarse_stride = 2
-            coarse_hits: list[tuple[float, int, int]] = []
-            if tc_norm > 1e-6:
-                for cy in range(0, sh_c - ch + 1, coarse_stride):
-                    for cx in range(0, sw_c - cw + 1, coarse_stride):
-                        score = _ncc_patch(screen_gray_c, sw_c, cx, cy, tc_centered, tc_norm, cw, ch)
-                        if score >= 0.55:
-                            coarse_hits.append((score, cx * 2, cy * 2))
-            refine_radius_x = 4
-            refine_radius_y = 4
+            if tc_norm <= 1e-6:
+                return [], best
+            for cy in range(0, sh_c - ch + 1, stride):
+                for cx in range(0, sw_c - cw + 1, stride):
+                    score = _ncc_patch(screen_gray_c, sw_c, cx, cy, tc_centered, tc_norm, cw, ch)
+                    if score > best:
+                        best = score
+                    if score >= threshold:
+                        hits.append((score, cx * factor, cy * factor))
+            return hits, best
+
+        coarse_hits, best_coarse = _coarse_scan(coarse_factor, 0.50 if coarse_factor == 4 else 0.55)
+        if coarse_factor == 4:
+            refine_radius_x = refine_radius_y = 4
+            if not coarse_hits:
+                if best_coarse < 0.35:
+                    # 4x 最高分都接近无关（随机纹理），该尺度直接放弃，避免昂贵的 2x 全扫。
+                    continue
+                coarse_hits, best_coarse = _coarse_scan(2, 0.55, stride=3)
+                refine_radius_x = refine_radius_y = 3
+        elif coarse_factor == 2:
+            refine_radius_x = refine_radius_y = 2
         else:
-            stride_x = max(1, min(3, tw // 6))
-            stride_y = max(1, min(3, th // 6))
-            coarse_hits = []
-            for y in range(0, sh - th + 1, stride_y):
-                for x in range(0, sw - tw + 1, stride_x):
-                    score = _ncc_patch(screen_gray, sw, x, y, tpl_centered, tpl_norm, tw, th)
-                    if score >= 0.55:
-                        coarse_hits.append((score, x, y))
-            refine_radius_x = stride_x
-            refine_radius_y = stride_y
+            refine_radius_x = refine_radius_y = max(1, min(3, min(tw, th) // 6))
 
         if not coarse_hits:
             continue
+        # 只细化接近本尺度最佳粗分的峰值；非匹配尺度可因此从数秒降到数百毫秒。
+        best_coarse = max(hit[0] for hit in coarse_hits)
+        relative_cutoff = max(0.0, best_coarse - 0.12)
+        coarse_hits = [hit for hit in coarse_hits if hit[0] >= relative_cutoff]
 
-        # Sort coarse peaks & suppress immediate neighbors before pixel refinement
+        # Sort coarse peaks & suppress immediate neighbors before pixel refinement.
+        # 粗分明显偏低的尺度只验少量候选，避免在肯定不匹配的尺度上做满量细化。
+        refine_limit = 40 if best_coarse >= 0.72 else 4
         coarse_hits.sort(key=lambda item: item[0], reverse=True)
         refined_peaks: list[tuple[float, int, int]] = []
-        for c_score, cx, cy in coarse_hits[:80]:
+        for c_score, cx, cy in coarse_hits[:refine_limit]:
             if any(abs(cx - px) < tw // 2 and abs(cy - py) < th // 2 for _, px, py in refined_peaks):
                 continue
             best_s, best_x, best_y = -1.0, cx, cy

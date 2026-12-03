@@ -69,6 +69,10 @@ export async function installCommonMocks(page: Page) {
   await page.route('**/api/v1/cases?**', (route) =>
     route.fulfill({ json: data.cases }),
   )
+  // 单条用例详情：RunDetail 会用它反查 project_id；真实后端 401 会触发全局登出。
+  await page.route('**/api/v1/cases/*', (route) =>
+    route.fulfill({ json: { ...data.cases[0], project_id: 1, config: {} } }),
+  )
   await page.route('**/api/v1/runs?**', (route) =>
     route.fulfill({ json: { items: [data.completedRun], total: 1, page: 1, page_size: 5 } }),
   )
@@ -82,33 +86,59 @@ export async function installCommonMocks(page: Page) {
     route.fulfill({ json: data.environments }),
   )
 
-  await page.route('**/api/v1/suites/200/run', (route) =>
-    route.fulfill({ status: 202, json: data.triggeredSuiteRun }),
-  )
-  await page.route('**/api/v1/suite-runs**', (route) =>
-    route.fulfill({ json: data.suiteRuns }),
-  )
+  // Playwright 后注册的路由优先匹配：catch-all 必须先注册，专用路由后注册。
   await page.route('**/api/v1/suites**', (route) => {
     if (route.request().method() === 'GET') {
       return route.fulfill({ json: data.suites })
     }
     return route.fulfill({ status: 201, json: data.suites[0] })
   })
+  await page.route('**/api/v1/suite-runs**', (route) =>
+    route.fulfill({
+      json: { items: data.suiteRuns, total: data.suiteRuns.length, page: 1, page_size: 20 },
+    }),
+  )
+  await page.route('**/api/v1/suites/200/run', (route) =>
+    route.fulfill({ status: 202, json: data.triggeredSuiteRun }),
+  )
 
-  await page.route('**/api/v1/plans/300/run', (route) =>
-    route.fulfill({ status: 202, json: data.triggeredPlanRun }),
-  )
-  await page.route('**/api/v1/plan-runs**', (route) =>
-    route.fulfill({ json: data.planRuns }),
-  )
+  // 同上：/plans** 先注册，/plans/300/run 与 /plan-runs 后注册才会命中。
   await page.route('**/api/v1/plans**', (route) => {
     if (route.request().method() === 'GET') {
       return route.fulfill({ json: data.plans })
     }
     return route.fulfill({ status: 201, json: data.plans[0] })
   })
+  await page.route('**/api/v1/plan-runs**', (route) =>
+    route.fulfill({ json: data.planRuns }),
+  )
+  await page.route('**/api/v1/plans/300/run', (route) =>
+    route.fulfill({ status: 202, json: data.triggeredPlanRun }),
+  )
 
   // user/session-adjacent best-effort reads used by first-screen dashboards.
+  // 未 mock 时真实后端的 401 会触发响应拦截器清理会话并把页面踢回 /login。
+  await page.route('**/api/v1/users/me/settings', (route) =>
+    route.fulfill({ json: [] }),
+  )
+  await page.route('**/api/v1/remote-toolbox/overview', (route) =>
+    route.fulfill({ json: { status: 'ok', checked_at: new Date().toISOString(), checks: [] } }),
+  )
+  await page.route('**/api/v1/web-recordings/workers', (route) =>
+    route.fulfill({
+      json: {
+        mode: 'local',
+        ready: false,
+        local_available: false,
+        workers: [],
+        registered_count: 0,
+        available_count: 0,
+      },
+    }),
+  )
+  await page.route('**/api/v1/recording-records?**', (route) =>
+    route.fulfill({ json: [] }),
+  )
   await page.route('**/api/v1/users/me/settings/dashboard.layout', (route) =>
     route.fulfill({ status: 404, json: { detail: 'Not found' } }),
   )
@@ -119,7 +149,10 @@ export async function installCommonMocks(page: Page) {
     route.fulfill({ json: { jaeger_ui_url: '' } }),
   )
 
-  // statistics
+  // statistics：catch-all 先注册，专用端点后注册（Playwright 后注册优先）。
+  await page.route('**/api/v1/statistics/**', (route) =>
+    route.fulfill({ json: [] }),
+  )
   await page.route('**/api/v1/statistics/overview**', (route) =>
     route.fulfill({ json: data.overviewStats }),
   )
@@ -128,9 +161,6 @@ export async function installCommonMocks(page: Page) {
   )
   await page.route('**/api/v1/statistics/duration-trend**', (route) =>
     route.fulfill({ json: data.durationTrend }),
-  )
-  await page.route('**/api/v1/statistics/**', (route) =>
-    route.fulfill({ json: [] }),
   )
 
   // WebSocket：mock 模式直接拒绝建连，让前端走 fallback；

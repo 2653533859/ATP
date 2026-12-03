@@ -13,7 +13,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.bootstrap import load_all_models
 from app.api.deps import get_current_user, require_engineer
@@ -151,6 +151,10 @@ async def phase4_env(monkeypatch):
         async with sessions() as session:
             yield session
 
+    from tests.api.conftest import override_api_dependencies
+
+    override_api_dependencies(app, db_override=_override_get_db, user_override=lambda: owner)
+    # 保留直接覆盖，兼容路由在本文件 import 前已绑定的对象。
     app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_current_user] = lambda: owner
     app.dependency_overrides[require_engineer] = lambda: owner

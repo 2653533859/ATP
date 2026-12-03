@@ -64,6 +64,12 @@ export function generateDateRange(startDate: string, endDate: string): string[] 
   return dates
 }
 
+function localDateKey(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
 /**
  * 按 [today-numDays+1, today] 的每一天补齐趋势数据缺口。
  * weekly 聚合时不补零（密度低，X 轴是周一日期）；空数据直接返回空。
@@ -82,7 +88,7 @@ export function fillTrendGaps<T extends { date: string }>(
   const start = new Date(today)
   start.setDate(start.getDate() - numDays + 1)
 
-  const allDates = generateDateRange(start.toISOString().slice(0, 10), today.toISOString().slice(0, 10))
+  const allDates = generateDateRange(localDateKey(start), localDateKey(today))
   const dataMap = new Map(data.map((item) => [item.date, item]))
 
   return allDates.map((date) => dataMap.get(date) ?? makeZero(date))

@@ -688,6 +688,37 @@ def test_scan_devices_aggregate_marks_queue_mismatch_without_hanging(monkeypatch
     assert status_res.failed_workers == 1
 
 
+def test_match_image_preview_enforces_project_access_for_object_template(monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
+    async def deny(_db, _user, project_id, _role):
+        raise HTTPException(status_code=403, detail=f"no access to project {project_id}")
+
+    monkeypatch.setattr(devices, "assert_project_access", deny)
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), color=(255, 255, 255)).save(buf, format="PNG")
+    screenshot = f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            devices.match_image_preview_endpoint(
+                device_id=7,
+                body=devices.MatchImagePreviewIn(
+                    project_id=1,
+                    image_object_name="visuals/template.png",
+                    screenshot_base64=screenshot,
+                ),
+                db=_DB(),
+                current_user=SimpleNamespace(id=1),
+            )
+        )
+
+    assert exc.value.status_code == 403
+
+
 def test_match_image_preview_routes_screenshot_via_device_mirror_worker(monkeypatch):
     import io
     from PIL import Image

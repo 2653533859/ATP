@@ -11,6 +11,20 @@ def allow_test_urls(monkeypatch):
     monkeypatch.setattr("app.services.dataset_preparation.validate_public_http_url", lambda value: value)
 
 
+class _FakeStream:
+    def __init__(self, response: httpx.Response):
+        self.response = response
+
+    async def __aenter__(self):
+        return self.response
+
+    async def __aexit__(self, *_args):
+        return None
+
+    async def aiter_bytes(self):
+        yield self.response.content
+
+
 class _FakeClient:
     def __init__(self, **_kwargs):
         self.requests: list[dict] = []
@@ -21,14 +35,21 @@ class _FakeClient:
     async def __aexit__(self, *_args):
         return None
 
-    async def request(self, method, url, **kwargs):
-        self.requests.append({"method": method, "url": url, **kwargs})
+    def _response(self, method, url):
         return httpx.Response(
             201,
             json={"id": "u-1", "name": "alice"},
             headers={"content-type": "application/json"},
             request=httpx.Request(method, url),
         )
+
+    async def request(self, method, url, **kwargs):
+        self.requests.append({"method": method, "url": url, **kwargs})
+        return self._response(method, url)
+
+    def stream(self, method, url, **kwargs):
+        self.requests.append({"method": method, "url": url, **kwargs})
+        return _FakeStream(self._response(method, url))
 
 
 def test_preparation_request_extracts_run_scoped_variable(monkeypatch):

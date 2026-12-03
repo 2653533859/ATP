@@ -2,22 +2,22 @@
   <div class="page-shell system-page dataset-library">
     <div class="page-hero header">
       <div>
-        <h2 class="page-title">{{ t('dataset.title') }}</h2>
+        <h2 class="page-title">{{ t('system_pages.dataset.title') }}</h2>
       </div>
       <a-space>
         <a-select
           v-model:value="(projectId as number | undefined)"
           :options="projectOptions"
-          :placeholder="t('dataset.select_project')"
+          :placeholder="t('system_pages.dataset.select_project')"
           style="width: 240px"
           allow-clear
           @change="loadList"
         />
         <a-button type="primary" :disabled="!projectId || !canModify" @click="openCreate">
-          + {{ t('dataset.create') }}
+          + {{ t('system_pages.dataset.create') }}
         </a-button>
         <a-button :disabled="!projectId || !canModify" @click="openAIDatasetGeneration()">
-          <ThunderboltOutlined />{{ t('dataset.ai_generate_data') }}
+          <ThunderboltOutlined />{{ t('system_pages.dataset.ai_generate_data') }}
         </a-button>
         <a-button :disabled="!projectId" :loading="loading" @click="loadList">
           {{ t('common.refresh') }}
@@ -29,25 +29,25 @@
       v-if="!projectLoading && !projectId"
       :type="projectLoadError ? 'error' : 'warning'"
       show-icon
-      :message="projectLoadError ? t('dataset.projects_load_failed') : t('dataset.select_project_before_create')"
+      :message="projectLoadError ? t('system_pages.dataset.projects_load_failed') : t('system_pages.dataset.select_project_before_create')"
       class="page-notice"
     />
 
     <a-row :gutter="12" class="summary-row">
-      <a-col :span="6"><a-card size="small"><a-statistic :title="t('dataset.summary.datasets')" :value="datasets.length" /></a-card></a-col>
-      <a-col :span="6"><a-card size="small"><a-statistic :title="t('dataset.summary.rows')" :value="totalRows" /></a-card></a-col>
-      <a-col :span="6"><a-card size="small"><a-statistic :title="t('dataset.summary.schema_fields')" :value="totalSchemaFields" /></a-card></a-col>
-      <a-col :span="6"><a-card size="small"><a-statistic :title="t('dataset.summary.hard_block')" :value="hardBlockCount" /></a-card></a-col>
+      <a-col :span="6"><a-card size="small"><a-statistic :title="t('system_pages.dataset.summary.datasets')" :value="datasets.length" /></a-card></a-col>
+      <a-col :span="6"><a-card size="small"><a-statistic :title="t('system_pages.dataset.summary.rows')" :value="totalRows" /></a-card></a-col>
+      <a-col :span="6"><a-card size="small"><a-statistic :title="t('system_pages.dataset.summary.schema_fields')" :value="totalSchemaFields" /></a-card></a-col>
+      <a-col :span="6"><a-card size="small"><a-statistic :title="t('system_pages.dataset.summary.hard_block')" :value="hardBlockCount" /></a-card></a-col>
     </a-row>
 
     <div class="toolbar">
       <a-input-search
         v-model:value="keyword"
-        :placeholder="t('dataset.search_placeholder')"
+        :placeholder="t('system_pages.dataset.search_placeholder')"
         allow-clear
         style="width: 320px"
       />
-      <span class="toolbar-hint">{{ t('dataset.limit_hint') }}</span>
+      <span class="toolbar-hint">{{ t('system_pages.dataset.limit_hint') }}</span>
     </div>
 
     <a-table
@@ -57,7 +57,7 @@
       :pagination="{ pageSize: 10, showSizeChanger: true }"
       row-key="id"
       :scroll="filteredDatasets.length ? { x: 1120 } : undefined"
-      :locale="{ emptyText: t('dataset.empty') }"
+      :locale="{ emptyText: t('system_pages.dataset.empty') }"
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'format'">
@@ -65,33 +65,33 @@
         </template>
         <template v-else-if="column.key === 'storage_mode'">
           <a-tag :color="record.storage_mode === 'minio' ? 'purple' : 'cyan'">
-            {{ record.storage_mode === 'minio' ? t('dataset.storage_minio') : t('dataset.storage_database') }}
+            {{ record.storage_mode === 'minio' ? t('system_pages.dataset.storage_minio') : t('system_pages.dataset.storage_database') }}
           </a-tag>
         </template>
         <template v-else-if="column.key === 'validation_policy'">
           <a-tag :color="record.validation_policy === 'hard' ? 'red' : 'gold'">
-            {{ record.validation_policy === 'hard' ? t('dataset.validation_hard') : t('dataset.validation_soft') }}
+            {{ record.validation_policy === 'hard' ? t('system_pages.dataset.validation_hard') : t('system_pages.dataset.validation_soft') }}
           </a-tag>
         </template>
         <template v-else-if="column.key === 'actions'">
           <a-space>
             <a-button size="small" type="primary" ghost :disabled="!canModify" @click="openAIGeneration(asDataset(record))">
-              <ThunderboltOutlined />{{ t('dataset.ai_generate') }}
+              <ThunderboltOutlined />{{ t('system_pages.dataset.ai_generate') }}
             </a-button>
             <a-button size="small" :disabled="!canModify" @click="openAIDatasetGeneration(asDataset(record))">
-              <ThunderboltOutlined />{{ t('dataset.ai_generate_data') }}
+              <ThunderboltOutlined />{{ t('system_pages.dataset.ai_generate_data') }}
             </a-button>
             <a-button size="small" :disabled="!canModify" @click="openEdit(asDataset(record))">{{ t('common.edit') }}</a-button>
-            <a-button size="small" @click="openImpact(asDataset(record))">{{ t('dataset.impact') }}</a-button>
-            <a-button size="small" @click="openVersions(asDataset(record))">{{ t('dataset.versions') }}</a-button>
+            <a-button size="small" @click="openImpact(asDataset(record))">{{ t('system_pages.dataset.impact') }}</a-button>
+            <a-button size="small" @click="openVersions(asDataset(record))">{{ t('system_pages.dataset.versions') }}</a-button>
             <a-upload
               :disabled="!canModify"
               :show-upload-list="false"
               :before-upload="(f: File) => onUpload(record.id, f)"
             >
-              <a-button size="small" :disabled="!canModify">{{ t('dataset.upload') }}</a-button>
+              <a-button size="small" :disabled="!canModify">{{ t('system_pages.dataset.upload') }}</a-button>
             </a-upload>
-            <a-popconfirm :disabled="!canModify" :title="t('dataset.delete_confirm')" @confirm="onDelete(record.id)">
+            <a-popconfirm :disabled="!canModify" :title="t('system_pages.dataset.delete_confirm')" @confirm="onDelete(record.id)">
               <a-button size="small" danger :disabled="!canModify">{{ t('common.delete') }}</a-button>
             </a-popconfirm>
           </a-space>
@@ -102,46 +102,46 @@
     <a-drawer
       v-model:open="editorOpen"
       :mask-closable="false"
-      :title="editing ? t('dataset.edit_title') : t('dataset.create_title')"
+      :title="editing ? t('system_pages.dataset.edit_title') : t('system_pages.dataset.create_title')"
       :width="860"
     >
       <a-alert
         type="info"
         show-icon
-        :message="t('dataset.purpose')"
-        :description="t('dataset.purpose_hint')"
+        :message="t('system_pages.dataset.purpose')"
+        :description="t('system_pages.dataset.purpose_hint')"
         class="drawer-notice"
       />
       <a-form layout="vertical">
-        <a-form-item :label="t('dataset.name')">
-          <a-input v-model:value="form.name" :placeholder="t('dataset.name_placeholder')" />
+        <a-form-item :label="t('system_pages.dataset.name')">
+          <a-input v-model:value="form.name" :placeholder="t('system_pages.dataset.name_placeholder')" />
         </a-form-item>
-        <a-form-item :label="t('dataset.description')">
+        <a-form-item :label="t('system_pages.dataset.description')">
           <a-textarea v-model:value="form.description" :rows="2" />
         </a-form-item>
-        <a-form-item :label="t('dataset.format')">
+        <a-form-item :label="t('system_pages.dataset.format')">
           <a-radio-group v-model:value="form.format" :disabled="!!editing">
             <a-radio value="json">JSON</a-radio>
             <a-radio value="csv">CSV</a-radio>
           </a-radio-group>
         </a-form-item>
-        <a-form-item :label="t('dataset.storage_mode')">
+        <a-form-item :label="t('system_pages.dataset.storage_mode')">
           <a-radio-group v-model:value="form.storage_mode">
-            <a-radio-button value="database">{{ t('dataset.storage_database') }}</a-radio-button>
-            <a-radio-button value="minio">{{ t('dataset.storage_minio') }}</a-radio-button>
+            <a-radio-button value="database">{{ t('system_pages.dataset.storage_database') }}</a-radio-button>
+            <a-radio-button value="minio">{{ t('system_pages.dataset.storage_minio') }}</a-radio-button>
           </a-radio-group>
-          <div class="form-hint">{{ t('dataset.storage_hint') }}</div>
+          <div class="form-hint">{{ t('system_pages.dataset.storage_hint') }}</div>
         </a-form-item>
-        <a-form-item :label="t('dataset.validation_policy')">
+        <a-form-item :label="t('system_pages.dataset.validation_policy')">
           <a-radio-group v-model:value="form.validation_policy">
-            <a-radio-button value="soft">{{ t('dataset.validation_soft') }}</a-radio-button>
-            <a-radio-button value="hard">{{ t('dataset.validation_hard') }}</a-radio-button>
+            <a-radio-button value="soft">{{ t('system_pages.dataset.validation_soft') }}</a-radio-button>
+            <a-radio-button value="hard">{{ t('system_pages.dataset.validation_hard') }}</a-radio-button>
           </a-radio-group>
           <div class="form-hint">
-            {{ form.validation_policy === 'hard' ? t('dataset.validation_hard_hint') : t('dataset.validation_soft_hint') }}
+            {{ form.validation_policy === 'hard' ? t('system_pages.dataset.validation_hard_hint') : t('system_pages.dataset.validation_soft_hint') }}
           </div>
         </a-form-item>
-        <a-form-item :label="t('dataset.schema_fields')">
+        <a-form-item :label="t('system_pages.dataset.schema_fields')">
           <a-table
             :columns="schemaColumns"
             :data-source="schemaRows"
@@ -160,7 +160,7 @@
                 <a-checkbox v-model:checked="form.schema_fields[index].required" />
               </template>
               <template v-else-if="column.key === 'default'">
-                <a-input v-model:value="form.schema_fields[index].defaultText" :placeholder="t('dataset.default_placeholder')" />
+                <a-input v-model:value="form.schema_fields[index].defaultText" :placeholder="t('system_pages.dataset.default_placeholder')" />
               </template>
               <template v-else-if="column.key === 'actions'">
                 <a-button size="small" danger @click="removeSchemaField(index)">{{ t('common.delete') }}</a-button>
@@ -168,22 +168,22 @@
             </template>
           </a-table>
           <a-button size="small" style="margin-top: 8px" @click="addSchemaField">
-            {{ t('dataset.add_schema_field') }}
+            {{ t('system_pages.dataset.add_schema_field') }}
           </a-button>
         </a-form-item>
-        <a-form-item :label="t('dataset.rows_editor') + ` (${liveRowCount})`">
+        <a-form-item :label="t('system_pages.dataset.rows_editor') + ` (${liveRowCount})`">
           <DatasetRowsEditor
             v-model:value="rowsText"
             :schema-fields="form.schema_fields"
             :rows-count="10"
-            :placeholder="t('dataset.rows_editor_placeholder')"
+            :placeholder="t('system_pages.dataset.rows_editor_placeholder')"
           />
           <div v-if="rowsTextError" class="input-error">{{ rowsTextError }}</div>
-          <div v-else class="form-hint">{{ t('dataset.rows_editor_hint') }}</div>
+          <div v-else class="form-hint">{{ t('system_pages.dataset.rows_editor_hint') }}</div>
         </a-form-item>
         <a-space>
-          <a-button @click="formatRowsText">{{ t('dataset.format_json') }}</a-button>
-          <a-button :loading="validating" @click="validateCurrentRows">{{ t('dataset.validate_rows') }}</a-button>
+          <a-button @click="formatRowsText">{{ t('system_pages.dataset.format_json') }}</a-button>
+          <a-button :loading="validating" @click="validateCurrentRows">{{ t('system_pages.dataset.validate_rows') }}</a-button>
         </a-space>
       </a-form>
       <template #footer>
@@ -196,34 +196,34 @@
 
     <a-modal
       v-model:open="aiDatasetOpen"
-      :title="aiDatasetTarget ? t('dataset.ai_generate_existing_title') : t('dataset.ai_generate_data')"
+      :title="aiDatasetTarget ? t('system_pages.dataset.ai_generate_existing_title') : t('system_pages.dataset.ai_generate_data')"
       :confirm-loading="aiDatasetLoading"
-      :ok-text="t('dataset.ai_generate_confirm')"
+      :ok-text="t('system_pages.dataset.ai_generate_confirm')"
       :cancel-text="t('common.cancel')"
       @ok="generateAIDataset"
     >
       <a-alert
         type="info"
         show-icon
-        :message="t('dataset.ai_generate_hint')"
-        :description="t('dataset.ai_generate_review_hint')"
+        :message="t('system_pages.dataset.ai_generate_hint')"
+        :description="t('system_pages.dataset.ai_generate_review_hint')"
         class="drawer-notice"
       />
       <a-form layout="vertical">
-        <a-form-item v-if="!aiDatasetTarget" :label="t('dataset.name')" required>
-          <a-input v-model:value="aiDatasetName" :placeholder="t('dataset.ai_name_placeholder')" />
+        <a-form-item v-if="!aiDatasetTarget" :label="t('system_pages.dataset.name')" required>
+          <a-input v-model:value="aiDatasetName" :placeholder="t('system_pages.dataset.ai_name_placeholder')" />
         </a-form-item>
-        <a-form-item v-else :label="t('dataset.name')">
+        <a-form-item v-else :label="t('system_pages.dataset.name')">
           <a-input :value="aiDatasetTarget.name" disabled />
         </a-form-item>
-        <a-form-item :label="t('dataset.ai_row_count')">
+        <a-form-item :label="t('system_pages.dataset.ai_row_count')">
           <a-input-number v-model:value="aiDatasetRowCount" :min="1" :max="200" style="width: 160px" />
         </a-form-item>
-        <a-form-item :label="t('dataset.ai_requirement')">
+        <a-form-item :label="t('system_pages.dataset.ai_requirement')">
           <a-textarea
             v-model:value="aiDatasetRequirement"
             :rows="5"
-            :placeholder="t('dataset.ai_requirement_placeholder')"
+            :placeholder="t('system_pages.dataset.ai_requirement_placeholder')"
           />
         </a-form-item>
       </a-form>
@@ -231,8 +231,8 @@
 
     <a-modal
       v-model:open="validationOpen"
-      :title="t('dataset.validation_title')"
-      :ok-text="pendingUpload ? t('dataset.confirm_upload') : t('common.ok')"
+      :title="t('system_pages.dataset.validation_title')"
+      :ok-text="pendingUpload ? t('system_pages.dataset.confirm_upload') : t('common.ok')"
       :cancel-text="t('common.cancel')"
       :confirm-loading="uploading"
       :ok-button-props="{ disabled: pendingUpload ? !!validationResult && validationResult.can_upload === false : false }"
@@ -243,26 +243,26 @@
         v-if="validationResult"
         :type="validationResult.valid ? 'success' : 'warning'"
         :message="validationResult.valid
-          ? t('dataset.validation_passed', { count: validationResult.row_count })
-          : t('dataset.validation_failed', { count: validationResult.issues.length })"
+          ? t('system_pages.dataset.validation_passed', { count: validationResult.row_count })
+          : t('system_pages.dataset.validation_failed', { count: validationResult.issues.length })"
         show-icon
       />
       <a-alert
         v-if="pendingUpload && validationResult && !validationResult.valid && validationResult.can_upload"
         type="warning"
-        :message="t('dataset.soft_policy_allows_upload')"
+        :message="t('system_pages.dataset.soft_policy_allows_upload')"
         show-icon
         class="validation-section"
       />
       <a-alert
         v-if="pendingUpload && validationResult?.can_upload === false"
         type="error"
-        :message="t('dataset.hard_policy_blocks_upload')"
+        :message="t('system_pages.dataset.hard_policy_blocks_upload')"
         show-icon
         class="validation-section"
       />
       <div v-if="validationResult?.issues.length" class="validation-section">
-        <div class="section-label">{{ t('dataset.validation_issues') }}</div>
+        <div class="section-label">{{ t('system_pages.dataset.validation_issues') }}</div>
         <a-table
           :columns="issueColumns"
           :data-source="validationIssues"
@@ -272,14 +272,14 @@
         />
       </div>
       <div v-if="validationResult?.normalized_rows.length" class="validation-section">
-        <div class="section-label">{{ t('dataset.normalized_preview') }}</div>
+        <div class="section-label">{{ t('system_pages.dataset.normalized_preview') }}</div>
         <pre class="rows-preview">{{ JSON.stringify(validationResult.normalized_rows, null, 2) }}</pre>
       </div>
     </a-modal>
 
     <a-modal
       v-model:open="versionOpen"
-      :title="t('dataset.version_title')"
+      :title="t('system_pages.dataset.version_title')"
       :footer="null"
       width="760px"
     >
@@ -293,8 +293,8 @@
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'action'">
-            <a-popconfirm :disabled="!canModify" :title="t('dataset.rollback_confirm', { version: record.version })" @confirm="rollbackVersion(record.version)">
-              <a-button size="small" :disabled="!canModify">{{ t('dataset.rollback') }}</a-button>
+            <a-popconfirm :disabled="!canModify" :title="t('system_pages.dataset.rollback_confirm', { version: record.version })" @confirm="rollbackVersion(record.version)">
+              <a-button size="small" :disabled="!canModify">{{ t('system_pages.dataset.rollback') }}</a-button>
             </a-popconfirm>
           </template>
         </template>
@@ -303,7 +303,7 @@
 
     <a-modal
       v-model:open="impactOpen"
-      :title="activeImpactDataset ? t('dataset.impact_title_with_name', { name: activeImpactDataset.name }) : t('dataset.impact_title')"
+      :title="activeImpactDataset ? t('system_pages.dataset.impact_title_with_name', { name: activeImpactDataset.name }) : t('system_pages.dataset.impact_title')"
       :footer="null"
       width="860px"
     >
@@ -312,39 +312,39 @@
           v-if="impact"
           :type="impact.total_count > 0 ? 'warning' : 'success'"
           :message="impact.total_count > 0
-            ? t('dataset.impact_found', { count: impact.total_count })
-            : t('dataset.impact_empty')"
+            ? t('system_pages.dataset.impact_found', { count: impact.total_count })
+            : t('system_pages.dataset.impact_empty')"
           show-icon
         />
         <a-row v-if="impact" :gutter="[12, 12]" class="impact-summary">
           <a-col :xs="12" :sm="6">
             <div class="impact-stat">
               <div class="impact-stat-value">{{ impact.total_count }}</div>
-              <div class="impact-stat-label">{{ t('dataset.impact_total') }}</div>
+              <div class="impact-stat-label">{{ t('system_pages.dataset.impact_total') }}</div>
             </div>
           </a-col>
           <a-col :xs="12" :sm="6">
             <div class="impact-stat">
               <div class="impact-stat-value">{{ impact.cases.length }}</div>
-              <div class="impact-stat-label">{{ t('dataset.impact_cases') }}</div>
+              <div class="impact-stat-label">{{ t('system_pages.dataset.impact_cases') }}</div>
             </div>
           </a-col>
           <a-col :xs="12" :sm="6">
             <div class="impact-stat">
               <div class="impact-stat-value">{{ impact.suites.length }}</div>
-              <div class="impact-stat-label">{{ t('dataset.impact_suites') }}</div>
+              <div class="impact-stat-label">{{ t('system_pages.dataset.impact_suites') }}</div>
             </div>
           </a-col>
           <a-col :xs="12" :sm="6">
             <div class="impact-stat">
               <div class="impact-stat-value">{{ impact.plans.length }}</div>
-              <div class="impact-stat-label">{{ t('dataset.impact_plans') }}</div>
+              <div class="impact-stat-label">{{ t('system_pages.dataset.impact_plans') }}</div>
             </div>
           </a-col>
         </a-row>
         <div v-if="impact" class="validation-section">
-          <div class="section-label">{{ t('dataset.impact_cases') }}</div>
-          <a-table :columns="impactColumns" :data-source="impactRows('case', impact.cases)" :pagination="false" :locale="{ emptyText: t('dataset.impact_no_cases') }" size="small" row-key="key">
+          <div class="section-label">{{ t('system_pages.dataset.impact_cases') }}</div>
+          <a-table :columns="impactColumns" :data-source="impactRows('case', impact.cases)" :pagination="false" :locale="{ emptyText: t('system_pages.dataset.impact_no_cases') }" size="small" row-key="key">
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'reason'">
                 <a-space wrap :size="[4, 4]">
@@ -352,14 +352,14 @@
                 </a-space>
               </template>
               <template v-else-if="column.key === 'action'">
-                <a-button size="small" type="link" @click="openImpactTarget(asImpact(record))">{{ t('dataset.view_reference') }}</a-button>
+                <a-button size="small" type="link" @click="openImpactTarget(asImpact(record))">{{ t('system_pages.dataset.view_reference') }}</a-button>
               </template>
             </template>
           </a-table>
         </div>
         <div v-if="impact" class="validation-section">
-          <div class="section-label">{{ t('dataset.impact_suites') }}</div>
-          <a-table :columns="impactColumns" :data-source="impactRows('suite', impact.suites)" :pagination="false" :locale="{ emptyText: t('dataset.impact_no_suites') }" size="small" row-key="key">
+          <div class="section-label">{{ t('system_pages.dataset.impact_suites') }}</div>
+          <a-table :columns="impactColumns" :data-source="impactRows('suite', impact.suites)" :pagination="false" :locale="{ emptyText: t('system_pages.dataset.impact_no_suites') }" size="small" row-key="key">
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'reason'">
                 <a-space wrap :size="[4, 4]">
@@ -367,14 +367,14 @@
                 </a-space>
               </template>
               <template v-else-if="column.key === 'action'">
-                <a-button size="small" type="link" @click="openImpactTarget(asImpact(record))">{{ t('dataset.view_reference') }}</a-button>
+                <a-button size="small" type="link" @click="openImpactTarget(asImpact(record))">{{ t('system_pages.dataset.view_reference') }}</a-button>
               </template>
             </template>
           </a-table>
         </div>
         <div v-if="impact" class="validation-section">
-          <div class="section-label">{{ t('dataset.impact_plans') }}</div>
-          <a-table :columns="impactColumns" :data-source="impactRows('plan', impact.plans)" :pagination="false" :locale="{ emptyText: t('dataset.impact_no_plans') }" size="small" row-key="key">
+          <div class="section-label">{{ t('system_pages.dataset.impact_plans') }}</div>
+          <a-table :columns="impactColumns" :data-source="impactRows('plan', impact.plans)" :pagination="false" :locale="{ emptyText: t('system_pages.dataset.impact_no_plans') }" size="small" row-key="key">
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'reason'">
                 <a-space wrap :size="[4, 4]">
@@ -382,7 +382,7 @@
                 </a-space>
               </template>
               <template v-else-if="column.key === 'action'">
-                <a-button size="small" type="link" @click="openImpactTarget(asImpact(record))">{{ t('dataset.view_reference') }}</a-button>
+                <a-button size="small" type="link" @click="openImpactTarget(asImpact(record))">{{ t('system_pages.dataset.view_reference') }}</a-button>
               </template>
             </template>
           </a-table>
@@ -412,13 +412,9 @@ const auth = useAuthStore()
 const asDataset = (record: unknown) => record as DatasetListItem
 const asImpact = (record: unknown) => record as ImpactRow
 
-const { t: translate } = useI18n()
+const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
-
-function t(key: string, params?: Record<string, string | number>) {
-  return translate(key.startsWith('dataset.') ? `system_pages.${key}` : key, params ?? {})
-}
 
 const projects = ref<ProjectItem[]>([])
 const projectId = ref<number | null>(null)
@@ -472,13 +468,13 @@ const form = ref<{ name: string; description: string; format: DatasetFormat; sto
 
 const columns = computed(() => [
   { title: 'ID', dataIndex: 'id', key: 'id', width: 80 },
-  { title: t('dataset.name'), dataIndex: 'name', key: 'name' },
-  { title: t('dataset.format'), key: 'format', width: 100 },
-  { title: t('dataset.storage_mode'), key: 'storage_mode', width: 120 },
-  { title: t('dataset.validation_policy'), dataIndex: 'validation_policy', key: 'validation_policy', width: 120 },
-  { title: t('dataset.row_count'), dataIndex: 'row_count', key: 'row_count', width: 120 },
-  { title: t('dataset.schema_field_count'), dataIndex: 'schema_field_count', key: 'schema_field_count', width: 120 },
-  { title: t('dataset.updated_at'), dataIndex: 'updated_at', key: 'updated_at', width: 180 },
+  { title: t('system_pages.dataset.name'), dataIndex: 'name', key: 'name' },
+  { title: t('system_pages.dataset.format'), key: 'format', width: 100 },
+  { title: t('system_pages.dataset.storage_mode'), key: 'storage_mode', width: 120 },
+  { title: t('system_pages.dataset.validation_policy'), dataIndex: 'validation_policy', key: 'validation_policy', width: 120 },
+  { title: t('system_pages.dataset.row_count'), dataIndex: 'row_count', key: 'row_count', width: 120 },
+  { title: t('system_pages.dataset.schema_field_count'), dataIndex: 'schema_field_count', key: 'schema_field_count', width: 120 },
+  { title: t('system_pages.dataset.updated_at'), dataIndex: 'updated_at', key: 'updated_at', width: 180 },
   { title: t('common.actions'), key: 'actions', width: 540 },
 ])
 
@@ -496,32 +492,32 @@ const totalSchemaFields = computed(() => datasets.value.reduce((total, item) => 
 const hardBlockCount = computed(() => datasets.value.filter((item) => item.validation_policy === 'hard').length)
 
 const issueColumns = computed(() => [
-  { title: t('dataset.issue_row'), dataIndex: 'row_index', key: 'row_index', width: 110 },
-  { title: t('dataset.issue_field'), dataIndex: 'field', key: 'field', width: 180 },
-  { title: t('dataset.issue_message'), dataIndex: 'message', key: 'message' },
+  { title: t('system_pages.dataset.issue_row'), dataIndex: 'row_index', key: 'row_index', width: 110 },
+  { title: t('system_pages.dataset.issue_field'), dataIndex: 'field', key: 'field', width: 180 },
+  { title: t('system_pages.dataset.issue_message'), dataIndex: 'message', key: 'message' },
 ])
 
 const schemaColumns = computed(() => [
-  { title: t('dataset.schema_name'), key: 'name', width: 160 },
-  { title: t('dataset.schema_type'), key: 'type', width: 140 },
-  { title: t('dataset.schema_required'), key: 'required', width: 90 },
-  { title: t('dataset.schema_default'), key: 'default' },
+  { title: t('system_pages.dataset.schema_name'), key: 'name', width: 160 },
+  { title: t('system_pages.dataset.schema_type'), key: 'type', width: 140 },
+  { title: t('system_pages.dataset.schema_required'), key: 'required', width: 90 },
+  { title: t('system_pages.dataset.schema_default'), key: 'default' },
   { title: t('common.actions'), key: 'actions', width: 90 },
 ])
 
 const versionColumns = computed(() => [
-  { title: t('dataset.version'), dataIndex: 'version', key: 'version', width: 90 },
-  { title: t('dataset.change_type'), dataIndex: 'change_type', key: 'change_type', width: 140 },
-  { title: t('dataset.row_count'), dataIndex: 'row_count', key: 'row_count', width: 100 },
-  { title: t('dataset.validation_policy'), dataIndex: 'validation_policy', key: 'validation_policy', width: 120 },
-  { title: t('dataset.created_at'), dataIndex: 'created_at', key: 'created_at', width: 180 },
+  { title: t('system_pages.dataset.version'), dataIndex: 'version', key: 'version', width: 90 },
+  { title: t('system_pages.dataset.change_type'), dataIndex: 'change_type', key: 'change_type', width: 140 },
+  { title: t('system_pages.dataset.row_count'), dataIndex: 'row_count', key: 'row_count', width: 100 },
+  { title: t('system_pages.dataset.validation_policy'), dataIndex: 'validation_policy', key: 'validation_policy', width: 120 },
+  { title: t('system_pages.dataset.created_at'), dataIndex: 'created_at', key: 'created_at', width: 180 },
   { title: t('common.actions'), key: 'action', width: 100 },
 ])
 
 const impactColumns = computed(() => [
   { title: 'ID', dataIndex: 'id', key: 'id', width: 90 },
-  { title: t('dataset.name'), dataIndex: 'name', key: 'name' },
-  { title: t('dataset.impact_reason'), dataIndex: 'reason', key: 'reason', width: 220 },
+  { title: t('system_pages.dataset.name'), dataIndex: 'name', key: 'name' },
+  { title: t('system_pages.dataset.impact_reason'), dataIndex: 'reason', key: 'reason', width: 220 },
   { title: t('common.actions'), key: 'action', width: 100 },
 ])
 
@@ -588,7 +584,7 @@ async function loadProjects() {
   } catch (error) {
     projectOptions.value = []
     projectLoadError.value = true
-    message.error(errorMessage(error, t('dataset.projects_load_failed')))
+    message.error(errorMessage(error, t('system_pages.dataset.projects_load_failed')))
   } finally {
     projectLoading.value = false
   }
@@ -604,7 +600,7 @@ async function loadList() {
     datasets.value = await datasetApi.list(projectId.value)
   } catch (error) {
     datasets.value = []
-    message.error(errorMessage(error, t('dataset.load_failed')))
+    message.error(errorMessage(error, t('system_pages.dataset.load_failed')))
   } finally {
     loading.value = false
   }
@@ -612,7 +608,7 @@ async function loadList() {
 
 function openCreate() {
   if (!projectId.value) {
-    message.warning(t('dataset.select_project_before_create'))
+    message.warning(t('system_pages.dataset.select_project_before_create'))
     return
   }
   editing.value = null
@@ -624,7 +620,7 @@ function openCreate() {
 
 function openAIDatasetGeneration(dataset?: DatasetListItem) {
   if (!projectId.value) {
-    message.warning(t('dataset.select_project_before_create'))
+    message.warning(t('system_pages.dataset.select_project_before_create'))
     return
   }
   aiDatasetTarget.value = dataset ?? null
@@ -637,7 +633,7 @@ function openAIDatasetGeneration(dataset?: DatasetListItem) {
 async function generateAIDataset() {
   if (aiDatasetLoading.value || !projectId.value) return
   if (!aiDatasetTarget.value && !aiDatasetName.value.trim()) {
-    message.warning(t('dataset.ai_name_required'))
+    message.warning(t('system_pages.dataset.ai_name_required'))
     return
   }
   aiDatasetLoading.value = true
@@ -678,9 +674,9 @@ async function generateAIDataset() {
     aiDatasetOpen.value = false
     editorOpen.value = true
     if (result.warnings.length) message.warning(result.warnings.join('；'))
-    else message.success(t('dataset.ai_generate_success'))
+    else message.success(t('system_pages.dataset.ai_generate_success'))
   } catch (error) {
-    message.error(errorMessage(error, t('dataset.ai_generate_failed')))
+    message.error(errorMessage(error, t('system_pages.dataset.ai_generate_failed')))
   } finally {
     aiDatasetLoading.value = false
   }
@@ -699,7 +695,7 @@ async function openAIGeneration(dataset: DatasetListItem) {
       }),
     })
   } catch (error: unknown) {
-    message.error(errorMessage(error, t('dataset.load_failed')))
+    message.error(errorMessage(error, t('system_pages.dataset.load_failed')))
   }
 }
 
@@ -727,7 +723,7 @@ function normalizedSchemaFields(): DatasetSchemaField[] | null {
   for (const field of form.value.schema_fields) {
     const name = field.name.trim()
     if (!name) {
-      message.warning(t('dataset.schema_name_required'))
+      message.warning(t('system_pages.dataset.schema_name_required'))
       return null
     }
     fields.push({
@@ -765,7 +761,7 @@ async function openEdit(record: DatasetListItem) {
     rowsTextError.value = ''
     editorOpen.value = true
   } catch (error) {
-    message.error(errorMessage(error, t('dataset.load_detail_failed')))
+    message.error(errorMessage(error, t('system_pages.dataset.load_detail_failed')))
   }
 }
 
@@ -780,14 +776,14 @@ function applyRowsText(): boolean {
   try {
     const parsed: unknown = JSON.parse(text)
     if (!Array.isArray(parsed) || !parsed.every((row) => typeof row === 'object' && row !== null && !Array.isArray(row))) {
-      rowsTextError.value = t('dataset.rows_array_required')
+      rowsTextError.value = t('system_pages.dataset.rows_array_required')
       return false
     }
     form.value.rows = parsed as Record<string, unknown>[]
     rowsTextError.value = ''
     return true
   } catch {
-    rowsTextError.value = t('dataset.rows_parse_failed')
+    rowsTextError.value = t('system_pages.dataset.rows_parse_failed')
     return false
   }
 }
@@ -799,11 +795,11 @@ function formatRowsText() {
 
 async function onSave() {
   if (!projectId.value) {
-    message.warning(t('dataset.select_project_before_create'))
+    message.warning(t('system_pages.dataset.select_project_before_create'))
     return
   }
   if (!form.value.name.trim()) {
-    message.warning(t('dataset.name_required'))
+    message.warning(t('system_pages.dataset.name_required'))
     return
   }
   if (!applyRowsText()) return
@@ -836,7 +832,7 @@ async function onSave() {
     await loadList()
     message.success(t('common.saved'))
   } catch (error) {
-    message.error(errorMessage(error, t('dataset.save_failed')))
+    message.error(errorMessage(error, t('system_pages.dataset.save_failed')))
   } finally {
     saving.value = false
   }
@@ -860,7 +856,7 @@ async function validateCurrentRows() {
     })
     validationOpen.value = true
   } catch (error) {
-    message.error(errorMessage(error, t('dataset.validate_failed')))
+    message.error(errorMessage(error, t('system_pages.dataset.validate_failed')))
   } finally {
     validating.value = false
   }
@@ -872,7 +868,7 @@ async function onDelete(id: number) {
     await loadList()
     message.success(t('common.deleted'))
   } catch (error) {
-    message.error(errorMessage(error, t('dataset.delete_failed')))
+    message.error(errorMessage(error, t('system_pages.dataset.delete_failed')))
   }
 }
 
@@ -884,7 +880,7 @@ async function openImpact(record: DatasetListItem) {
   try {
     impact.value = await datasetApi.getImpact(record.id)
   } catch (error) {
-    message.error(errorMessage(error, t('dataset.impact_load_failed')))
+    message.error(errorMessage(error, t('system_pages.dataset.impact_load_failed')))
   } finally {
     impactLoading.value = false
   }
@@ -897,7 +893,7 @@ async function openVersions(record: DatasetListItem) {
   try {
     versions.value = await datasetApi.listVersions(record.id)
   } catch (error) {
-    message.error(errorMessage(error, t('dataset.versions_load_failed')))
+    message.error(errorMessage(error, t('system_pages.dataset.versions_load_failed')))
   } finally {
     versionLoading.value = false
   }
@@ -909,9 +905,9 @@ async function rollbackVersion(version: number) {
     await datasetApi.rollback(versionDatasetId.value, version)
     versions.value = await datasetApi.listVersions(versionDatasetId.value)
     await loadList()
-    message.success(t('dataset.rollback_success'))
+    message.success(t('system_pages.dataset.rollback_success'))
   } catch (error) {
-    message.error(errorMessage(error, t('dataset.rollback_failed')))
+    message.error(errorMessage(error, t('system_pages.dataset.rollback_failed')))
   }
 }
 
@@ -922,7 +918,7 @@ async function onUpload(id: number, file: File) {
     validationResult.value = await datasetApi.previewUpload(id, file)
     validationOpen.value = true
   } catch (error) {
-    message.error(errorMessage(error, t('dataset.upload_preview_failed')))
+    message.error(errorMessage(error, t('system_pages.dataset.upload_preview_failed')))
   }
   return false  // 阻止默认上传行为
 }
@@ -938,9 +934,9 @@ async function confirmValidationAction() {
     validationOpen.value = false
     pendingUpload.value = null
     await loadList()
-    message.success(t('dataset.upload_success'))
+    message.success(t('system_pages.dataset.upload_success'))
   } catch (error) {
-    message.error(errorMessage(error, t('dataset.upload_failed')))
+    message.error(errorMessage(error, t('system_pages.dataset.upload_failed')))
   } finally {
     uploading.value = false
   }

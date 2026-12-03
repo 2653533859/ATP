@@ -272,7 +272,7 @@ describe('SuiteList mount', () => {
 
     await wrapper.findAll('button').find((button) => button.text().includes('suite.actions.records'))!.trigger('click')
     await flushPromises()
-    expect(suiteListRuns).toHaveBeenCalledWith({ suite_id: 1 })
+    expect(suiteListRuns).toHaveBeenCalledWith({ suite_id: 1, page: 1, page_size: 20 })
   })
 
   it('opens the requested suite run from a defect evidence link', async () => {
@@ -281,7 +281,7 @@ describe('SuiteList mount', () => {
     await chooseProject(wrapper)
 
     expect(suiteGetRun).toHaveBeenCalledWith(66)
-    expect(suiteListRuns).toHaveBeenCalledWith({ suite_id: 1 })
+    expect(suiteListRuns).toHaveBeenCalledWith({ suite_id: 1, page: 1, page_size: 20 })
     expect((wrapper.vm as any).runsDrawerOpen).toBe(true)
     expect((wrapper.vm as any).expandedSuiteRunKeys).toEqual([66])
     wrapper.unmount()

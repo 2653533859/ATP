@@ -91,6 +91,11 @@ export function createRunWebSocket(
     // WebSocket 会自动携带同源 HttpOnly Cookie，避免 JWT 出现在 URL、历史记录或代理日志中。
     ws = new WebSocket(baseUrl)
 
+    ws.onopen = () => {
+      // 每次连接成功都重置预算：否则长期连接在多次服务器重启后会永久放弃重连。
+      retries = 0
+    }
+
     ws.onmessage = (e) => {
       try {
         const msg: WsMessage = JSON.parse(e.data)

@@ -19,7 +19,6 @@ from app.core.minio_client import read_bytes
 from app.models.case import TestRun, TestCase, StepResult, RunStatus
 from app.models.api_schema import ApiSchemaAsset
 from app.models.project import Module
-from app.core.redis_client import publish_run_event
 from app.services.ai_healing import apply_healing_hook, enqueue_diagnosis, maybe_enqueue_run_healing
 from app.services.api_session import (
     apply_cookies,
@@ -42,6 +41,7 @@ from app.worker.executors._assertion_helpers import (
     compare_assertion_operator,
 )
 from app.core.tracing import inject_w3c_trace_headers
+from app.worker.executors.events import safe_publish_run_event as _safe_publish_run_event
 
 _tracer = get_tracer("atp.executor.api")
 _API_RETRY_DELAY_SECONDS = 1.0
@@ -125,14 +125,6 @@ async def _send_request_with_write_safe_retry(
             if delay > 0:
                 await asyncio.sleep(delay)
     raise RuntimeError("unreachable retry loop")
-
-
-async def _safe_publish_run_event(run_id: int, payload: dict) -> None:
-    try:
-        await publish_run_event(run_id, payload)
-    except Exception:
-        # 实时通知是 best-effort，不影响执行结果落库
-        return
 
 
 async def _resolve_case_project_id(db: AsyncSession, case: TestCase) -> int | None:
@@ -316,7 +308,6 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                         if isinstance(env_auth_cookies, dict) and env_auth_cookies:
                             cookies = {**{str(k): str(v) for k, v in env_auth_cookies.items()}, **cookies}
                             step_redact_fields.extend(str(k) for k in env_auth_cookies.keys() if k)
-                        body = step.get("body")
                         timeout = step.get("timeout", 30)
                         step_span.set_attribute("http.request.method", method)
                         step_span.set_attribute("http.url", url)

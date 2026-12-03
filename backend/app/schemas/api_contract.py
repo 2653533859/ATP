@@ -2,8 +2,6 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.schemas.api_contract_asset import ApiContractAssetCompareIn
-
 
 class ApiContractCompareIn(BaseModel):
     baseline: dict = Field(description="基线 OpenAPI/Swagger 或 JSON Schema")

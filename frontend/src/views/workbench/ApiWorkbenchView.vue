@@ -54,7 +54,7 @@
           data-test="toggle-collections-pane"
           @click="sidebarCollapsed = !sidebarCollapsed"
         >
-          {{ sidebarCollapsed ? '展开集合栏' : '收起集合栏' }}
+          {{ sidebarCollapsed ? t('api_workbench.expand_collections') : t('api_workbench.collapse_collections') }}
         </a-button>
       </div>
 
@@ -715,7 +715,7 @@
               <span>#{{ st.step_index + 1 }} {{ st.step_name }}</span>
               <a-space size="small">
                 <a-tag :color="st.sync_status === 'up_to_date' ? 'green' : st.sync_status === 'conflict' ? 'red' : 'orange'">
-                  {{ st.sync_status === 'up_to_date' ? '已是最新' : st.sync_status === 'conflict' ? `冲突 (${st.conflict_fields.join(',')})` : '可自动同步' }}
+                  {{ st.sync_status === 'up_to_date' ? t('api_workbench.sync_up_to_date') : st.sync_status === 'conflict' ? t('api_workbench.sync_conflict', { fields: st.conflict_fields.join(',') }) : t('api_workbench.sync_auto') }}
                 </a-tag>
                 <a-button
                   v-if="canModify && st.sync_status === 'conflict'"

@@ -30,6 +30,7 @@ from app.models.android_agent import (
     AndroidAgentSession,
 )
 from app.models.base import Base
+from app.core.config import settings
 from app.models.bootstrap import load_all_models
 from app.models.device import Device, DeviceLease
 from app.models.case import RunStatus, TestCase, TestRun
@@ -44,6 +45,12 @@ from app.schemas.android_agent import (
 from app.services.android_agent.compiler import DRAFT_SCHEMA_VERSION, compile_session_draft
 
 load_all_models()
+
+
+@pytest.fixture(autouse=True)
+def _force_local_replay_mode(monkeypatch):
+    """仓库 .env 默认开启多节点；本文件在本地单机模式下验证回放/发布。"""
+    monkeypatch.setattr(settings, "ANDROID_MULTI_NODE_ENABLED", False)
 
 
 @pytest.fixture(autouse=True)

@@ -14,7 +14,7 @@ from app.core.database import get_db
 from app.core.redis_client import delete_json_cache_pattern, get_json_cache, set_json_cache
 import logging
 from app.models.case import TestCase, TestRun, RunStatus, CaseType
-from app.models.plan import TestPlan, PlanRun, PlanRunStatus, TriggerType
+from app.models.plan import TestPlan, PlanRun, PlanRunStatus
 from app.models.suite import TestSuite, SuiteRun, SuiteRunStatus
 from app.models.project import Module
 from app.models.user import User

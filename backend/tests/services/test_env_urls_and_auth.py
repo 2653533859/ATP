@@ -11,10 +11,13 @@ import pytest
 from fastapi import HTTPException
 
 from app.core.encryption import encrypt
+from app.models.bootstrap import load_all_models
 from app.models.environment import Environment, EnvVariable
 from app.services import env_auth, url_resolver, variable_loader
 from app.services.url_resolver import normalize_base_url, resolve_relative_url
 from atp_device_engine.web_runner import _resolve_web_goto_url
+
+load_all_models()
 
 
 def test_normalize_base_url_and_resolve_relative_url():

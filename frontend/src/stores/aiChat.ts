@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import type { AiChatActionProposal, AiChatToolEvent } from '@/api/aiChat'
+import { useAuthStore } from './auth'
 
 export interface ChatMessage {
   id: string
@@ -23,18 +24,22 @@ export interface ChatSession {
 const STORAGE_KEY = 'atp_ai_chat_sessions'
 const ACTIVE_KEY = 'atp_ai_chat_active_id'
 
+// 会话含项目名、粘贴的凭据等敏感内容；按用户分区，避免共享浏览器上串号。
+function storageKeys(): { sessions: string; active: string } {
+  const userId = useAuthStore().user?.id
+  const suffix = userId ? `:${userId}` : ''
+  return { sessions: `${STORAGE_KEY}${suffix}`, active: `${ACTIVE_KEY}${suffix}` }
+}
+
 function nowTime(): string {
   const d = new Date()
   return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}:${d.getSeconds().toString().padStart(2, '0')}`
 }
 
 function formatDate(iso: string): string {
-  try {
-    const d = new Date(iso)
-    return `${d.getMonth() + 1}月${d.getDate()}日 ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
-  } catch {
-    return iso
-  }
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
 }
 
 export const useAiChatStore = defineStore('aiChat', () => {
@@ -52,8 +57,9 @@ export const useAiChatStore = defineStore('aiChat', () => {
 
   function loadFromStorage() {
     if (initialized.value) return
+    const keys = storageKeys()
     try {
-      const raw = localStorage.getItem(STORAGE_KEY)
+      const raw = localStorage.getItem(keys.sessions)
       if (raw) {
         const parsed = JSON.parse(raw) as unknown
         if (Array.isArray(parsed)) {
@@ -68,7 +74,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
         }
       }
 
-      const activeId = localStorage.getItem(ACTIVE_KEY)
+      const activeId = localStorage.getItem(keys.active)
       if (activeId && sessions.value.some((s) => s.id === activeId)) {
         currentSessionId.value = activeId
       } else if (sessions.value.length > 0) {
@@ -87,8 +93,9 @@ export const useAiChatStore = defineStore('aiChat', () => {
 
   function saveToStorage() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions.value))
-      localStorage.setItem(ACTIVE_KEY, currentSessionId.value)
+      const keys = storageKeys()
+      localStorage.setItem(keys.sessions, JSON.stringify(sessions.value))
+      localStorage.setItem(keys.active, currentSessionId.value)
     } catch {
       // 容错处理
     }

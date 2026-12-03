@@ -1,7 +1,6 @@
 """Tests for mobile_special and global_variable Pydantic schemas."""
 
 import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -9,7 +8,6 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from app.models.bootstrap import load_all_models
 from app.schemas.mobile_special import (
     TaskType,
     SourceType,

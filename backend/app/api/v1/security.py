@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -24,6 +26,20 @@ from app.services.sensitive_data_redactor import apply_pii_redaction_gateway
 
 router = APIRouter(prefix="/security", tags=["安全与合规"])
 
+# 脱敏需要 deepcopy + 递归正则；限制输入体积，避免低成本阻塞事件循环。
+_MAX_PII_PAYLOAD_BYTES = 1024 * 1024
+
+
+class _PayloadTooLargeError(Exception):
+    """Raised when the JSON-encoded PII payload exceeds the byte limit."""
+
+
+def _redact_pii_bounded(payload: Any, custom_keywords: list[str]) -> Any:
+    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if len(encoded) > _MAX_PII_PAYLOAD_BYTES:
+        raise _PayloadTooLargeError()
+    return apply_pii_redaction_gateway(payload, custom_keywords=custom_keywords)
+
 
 class PiiMaskRequest(BaseModel):
     payload: Any = Field(..., description="待脱敏的文本字符串或 JSON 数据对象")
@@ -41,10 +57,16 @@ async def mask_pii_endpoint(
     _user: User = Depends(get_current_user),
 ) -> PiiMaskResponse:
     """动态识别并脱敏文本或 JSON 数据中的手机号、身份证、银行卡、邮箱及凭证密钥。"""
-    redacted_result = apply_pii_redaction_gateway(
-        body.payload,
-        custom_keywords=body.custom_keywords,
-    )
+    try:
+        redacted_result = await asyncio.to_thread(
+            _redact_pii_bounded,
+            body.payload,
+            body.custom_keywords,
+        )
+    except _PayloadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail="待脱敏数据超过 1MB 限制") from exc
+    except TypeError as exc:
+        raise HTTPException(status_code=400, detail="待脱敏数据无法序列化为 JSON") from exc
     return PiiMaskResponse(redacted=redacted_result, success=True)
 
 

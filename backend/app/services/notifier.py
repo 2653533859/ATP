@@ -10,7 +10,6 @@
 import hashlib
 import hmac
 import base64
-import json
 import logging
 import asyncio
 import math
@@ -759,8 +758,8 @@ async def _send_email(config: dict, summary: dict, html_body: str | None = None)
 
 def _smtp_send(msg: MIMEMultipart, recipients: list[str]):
     """同步 SMTP 发送"""
+    server: SMTP | None = None
     try:
-        server: SMTP
         if settings.SMTP_SSL:
             server = smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10)
         else:
@@ -772,11 +771,16 @@ def _smtp_send(msg: MIMEMultipart, recipients: list[str]):
             server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
 
         server.sendmail(settings.SMTP_FROM, recipients, msg.as_string())
-        server.quit()
         logger.info(f"邮件通知发送成功 -> {recipients}")
     except Exception as e:
         logger.error("SMTP 发送失败: %s", _safe_exception_message(e))
         raise
+    finally:
+        if server is not None:
+            try:
+                server.quit()
+            except Exception:
+                pass
 
 
 async def _send_wechat(config: dict, summary: dict):

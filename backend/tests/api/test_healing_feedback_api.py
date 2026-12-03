@@ -65,7 +65,14 @@ class _FakeDB:
     async def execute(self, _stmt):
         self.execute_calls += 1
         if self.execute_calls % 2:
-            return _FakeResult(types.SimpleNamespace(id=10, case_id=20))
+            return _FakeResult(
+                types.SimpleNamespace(
+                    id=10,
+                    case_id=20,
+                    steps=[self._step] if self._step is not None else [],
+                    result_summary={},
+                )
+            )
         return _FakeResult(self._step)
 
     async def get(self, model, _pk):

@@ -1,7 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 
 from app.services import performance_jmeter
 from app.services.performance_jmeter import parse_jmeter_jtl

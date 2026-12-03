@@ -218,7 +218,7 @@
         <a-empty :description="emptyDescription">
           <a-space>
             <a-button type="primary" @click="goToCaseManagement(projectId)">{{ t('dashboard.go_cases') }}</a-button>
-            <a-button @click="loadFirstScreen">{{ t('common.refresh') }}</a-button>
+            <a-button @click="loadFirstScreen()">{{ t('common.refresh') }}</a-button>
           </a-space>
         </a-empty>
       </a-card>
@@ -954,6 +954,12 @@ async function saveDashboardLayoutSetting(layout: LayoutItem[]) {
 }
 
 const overview = reactive(createEmptyOverview())
+
+// 筛选条件变化时递增；旧请求返回后按代号丢弃，避免慢响应覆盖新筛选的数据。
+let loadGeneration = 0
+function isCurrentLoad(generation: number): boolean {
+  return generation === loadGeneration
+}
 const workbench = reactive<WorkbenchData>({
   todayRuns: 0,
   todayFailed: 0,
@@ -1002,15 +1008,15 @@ function onChartVisible(key: ChartKey, loader: () => Promise<void>) {
   void loader()
 }
 
-const chartLoaders: Record<ChartKey, () => Promise<void>> = {
-  passRate: () => loadPassRateTrend(),
-  duration: () => loadDurationTrend(),
-  failure: () => loadFailureTop(),
-  executor: () => loadExecutorTop(),
-  trigger: () => loadTriggerTypeStats(),
-  plan: () => loadPlanTrend(),
-  suite: () => loadSuiteTrend(),
-  caseTypeDist: () => loadCaseTypeDistribution(),
+const chartLoaders: Record<ChartKey, (generation?: number) => Promise<void>> = {
+  passRate: (generation) => loadPassRateTrend(generation),
+  duration: (generation) => loadDurationTrend(generation),
+  failure: (generation) => loadFailureTop(generation),
+  executor: (generation) => loadExecutorTop(generation),
+  trigger: (generation) => loadTriggerTypeStats(generation),
+  plan: (generation) => loadPlanTrend(generation),
+  suite: (generation) => loadSuiteTrend(generation),
+  caseTypeDist: (generation) => loadCaseTypeDistribution(generation),
 }
 
 function chartTitle(key: LayoutChartKey): string {
@@ -1126,15 +1132,15 @@ async function loadProjects() {
   }
 }
 
-async function loadFirstScreen() {
+async function loadFirstScreen(generation = loadGeneration) {
   loading.value = true
   try {
     await Promise.all([
-      loadOverview(),
-      loadPassRateTrend(),
+      loadOverview(generation),
+      loadPassRateTrend(generation),
     ])
   } finally {
-    loading.value = false
+    if (isCurrentLoad(generation)) loading.value = false
   }
 }
 
@@ -1186,7 +1192,7 @@ async function loadServices() {
   }
 }
 
-async function loadWorkbench() {
+async function loadWorkbench(generation = loadGeneration) {
   workbenchLoading.value = true
   workbenchLoadFailed.value = false
   try {
@@ -1199,6 +1205,7 @@ async function loadWorkbench() {
       }),
       runApi.list({ page: 1, page_size: 5 }),
     ])
+    if (!isCurrentLoad(generation)) return
     const today = trend.find(item => isToday(item.date))
     workbench.todayRuns = today?.total ?? 0
     workbench.todayFailed = today ? Math.max(today.total - today.passed, 0) : 0
@@ -1207,6 +1214,7 @@ async function loadWorkbench() {
     recentRuns.value = runs.items
     workbenchUpdatedAt.value = new Date().toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
   } catch {
+    if (!isCurrentLoad(generation)) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       workbench.todayRuns = 18
       workbench.todayFailed = 0
@@ -1224,25 +1232,27 @@ async function loadWorkbench() {
     recentRuns.value = []
     resetWorkbench()
   } finally {
-    workbenchLoading.value = false
+    if (isCurrentLoad(generation)) workbenchLoading.value = false
   }
 }
 
-async function refreshLoadedCharts() {
+async function refreshLoadedCharts(generation = loadGeneration) {
   const tasks: Promise<void>[] = []
   for (const key of loadedCharts.value) {
     const loader = chartLoaders[key as ChartKey]
-    if (loader) tasks.push(loader())
+    if (loader) tasks.push(loader(generation))
   }
   if (tasks.length) await Promise.all(tasks)
 }
 
-async function loadOverview() {
+async function loadOverview(generation = loadGeneration) {
   const params = currentDashboardParams()
   try {
     const data = await statisticsApi.overview({ project_id: params.project_id, days: params.days })
+    if (!isCurrentLoad(generation)) return
     Object.assign(overview, data)
   } catch {
+    if (!isCurrentLoad(generation)) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       Object.assign(overview, {
         total_cases: 128,
@@ -1256,92 +1266,104 @@ async function loadOverview() {
   }
 }
 
-async function loadPassRateTrend() {
+async function loadPassRateTrend(generation = loadGeneration) {
   const params = currentTrendParams()
   try {
     const data = await statisticsApi.passRateTrend(params)
+    if (!isCurrentLoad(generation)) return
     const filled = fillPassRateGaps(data, params.days)
     passRateOption.value = buildPassRateOption(filled)
   } catch {
-    passRateOption.value = buildPassRateOption()
+    if (isCurrentLoad(generation)) passRateOption.value = buildPassRateOption()
   }
 }
 
-async function loadDurationTrend() {
+async function loadDurationTrend(generation = loadGeneration) {
   const params = currentTrendParams()
   try {
     const data = await statisticsApi.durationTrend(params)
+    if (!isCurrentLoad(generation)) return
     const filled = fillDurationGaps(data, params.days)
     durationOption.value = buildDurationOption(filled)
   } catch {
-    durationOption.value = buildDurationOption()
+    if (isCurrentLoad(generation)) durationOption.value = buildDurationOption()
   }
 }
 
-async function loadFailureTop() {
+async function loadFailureTop(generation = loadGeneration) {
   const params = currentDashboardParams()
   try {
     const data = await statisticsApi.failureTop({ ...params, top: 10 })
+    if (!isCurrentLoad(generation)) return
     failureTopOption.value = buildFailureTopOption(data)
   } catch {
-    failureTopOption.value = buildFailureTopOption()
+    if (isCurrentLoad(generation)) failureTopOption.value = buildFailureTopOption()
   }
 }
 
-async function loadExecutorTop() {
+async function loadExecutorTop(generation = loadGeneration) {
   const params = currentDashboardParams()
   try {
     const data = await statisticsApi.executorTop({ ...params, top: 10 })
+    if (!isCurrentLoad(generation)) return
     executorTopOption.value = buildExecutorTopOption(data)
   } catch {
-    executorTopOption.value = buildExecutorTopOption()
+    if (isCurrentLoad(generation)) executorTopOption.value = buildExecutorTopOption()
   }
 }
 
-async function loadTriggerTypeStats() {
+async function loadTriggerTypeStats(generation = loadGeneration) {
   try {
     const data = await statisticsApi.triggerTypeStats({ project_id: effectiveProjectId.value, days: days.value })
+    if (!isCurrentLoad(generation)) return
     triggerTypeOption.value = buildTriggerTypeOption(data)
   } catch {
-    triggerTypeOption.value = buildTriggerTypeOption()
+    if (isCurrentLoad(generation)) triggerTypeOption.value = buildTriggerTypeOption()
   }
 }
 
-async function loadPlanTrend() {
+async function loadPlanTrend(generation = loadGeneration) {
   const params = currentAggregateParams()
   try {
     const data = await statisticsApi.planTrend(params)
+    if (!isCurrentLoad(generation)) return
     planTrendOption.value = buildAggregateTrendOption(data, t('dashboard.charts.plan'))
   } catch {
-    planTrendOption.value = buildAggregateTrendOption([], t('dashboard.charts.plan'))
+    if (isCurrentLoad(generation)) planTrendOption.value = buildAggregateTrendOption([], t('dashboard.charts.plan'))
   }
 }
 
-async function loadSuiteTrend() {
+async function loadSuiteTrend(generation = loadGeneration) {
   const params = currentAggregateParams()
   try {
     const data = await statisticsApi.suiteTrend(params)
+    if (!isCurrentLoad(generation)) return
     suiteTrendOption.value = buildAggregateTrendOption(data, t('dashboard.charts.suite'))
   } catch {
-    suiteTrendOption.value = buildAggregateTrendOption([], t('dashboard.charts.suite'))
+    if (isCurrentLoad(generation)) suiteTrendOption.value = buildAggregateTrendOption([], t('dashboard.charts.suite'))
   }
 }
 
-async function loadCaseTypeDistribution() {
+async function loadCaseTypeDistribution(generation = loadGeneration) {
   const params = currentDashboardParams()
   try {
     const data = await statisticsApi.caseTypeDistribution({ project_id: params.project_id, days: params.days })
+    if (!isCurrentLoad(generation)) return
     caseTypeDistributionOption.value = buildCaseTypeDistributionOption(data)
   } catch {
-    caseTypeDistributionOption.value = buildCaseTypeDistributionOption()
+    if (isCurrentLoad(generation)) caseTypeDistributionOption.value = buildCaseTypeDistributionOption()
   }
 }
 
 watch([dashboardScope, projectId, days, caseType], async () => {
-  await loadFirstScreen()
-  await loadDashboardAlerts()
-  await loadWorkbench()
-  await refreshLoadedCharts()
+  const generation = ++loadGeneration
+  await loadFirstScreen(generation)
+  if (!isCurrentLoad(generation)) return
+  await loadDashboardAlerts(generation)
+  if (!isCurrentLoad(generation)) return
+  await loadWorkbench(generation)
+  if (!isCurrentLoad(generation)) return
+  await refreshLoadedCharts(generation)
 })
 
 watch(dashboardScope, (scope) => {
@@ -1371,8 +1393,10 @@ watch(dashboardLayout, (layout) => {
 
 // 语言切换：重新拉取数据以让 echarts 配置中的 t() 文案刷新
 watch(locale, async () => {
-  await loadFirstScreen()
-  await refreshLoadedCharts()
+  const generation = ++loadGeneration
+  await loadFirstScreen(generation)
+  if (!isCurrentLoad(generation)) return
+  await refreshLoadedCharts(generation)
 })
 
 onMounted(() => {
@@ -1393,19 +1417,23 @@ async function loadStorageAlert() {
   }
 }
 
-async function loadDashboardAlerts() {
+async function loadDashboardAlerts(generation = loadGeneration) {
   if (dashboardScope.value !== 'project' || !projectId.value) {
+    if (!isCurrentLoad(generation)) return
     dashboardAlertEvents.value = []
     workbench.alertCount = 0
     return
   }
   try {
-    dashboardAlertEvents.value = await dashboardAlertApi.listEvents({
+    const data = await dashboardAlertApi.listEvents({
       project_id: projectId.value,
       limit: 3,
     })
+    if (!isCurrentLoad(generation)) return
+    dashboardAlertEvents.value = data
     workbench.alertCount = dashboardAlertEvents.value.length
   } catch {
+    if (!isCurrentLoad(generation)) return
     dashboardAlertEvents.value = []
     workbench.alertCount = 0
   }

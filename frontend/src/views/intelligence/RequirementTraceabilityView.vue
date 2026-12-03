@@ -308,7 +308,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
@@ -376,6 +376,7 @@ const linkDraft = ref<{ case_id?: number; relation_type: RequirementRelationType
 })
 let loadSequence = 0
 let detailSequence = 0
+let requirementsSequence = 0
 let filterTimer: ReturnType<typeof setTimeout> | undefined
 
 const projectOptions = computed(() => projects.value.map((project) => ({ label: project.name, value: project.id })))
@@ -515,17 +516,20 @@ async function loadProjectData() {
 
 async function loadRequirements() {
   if (!selectedProjectId.value) return
+  const projectId = selectedProjectId.value
+  const sequence = ++requirementsSequence
   loadingRequirements.value = true
   try {
-    const result = await requirementsApi.list({ project_id: selectedProjectId.value, status: statusFilter.value, keyword: keyword.value.trim() || undefined })
+    const result = await requirementsApi.list({ project_id: projectId, status: statusFilter.value, keyword: keyword.value.trim() || undefined })
+    if (sequence !== requirementsSequence || projectId !== selectedProjectId.value) return
     requirements.value = result.items
     if (selectedRequirementId.value && requirements.value.some((item) => item.id === selectedRequirementId.value)) await selectRequirement(selectedRequirementId.value)
     else if (requirements.value[0]) await selectRequirement(requirements.value[0].id)
     else { selectedRequirementId.value = null; selectedRequirement.value = null; impact.value = null }
   } catch (error) {
-    loadError.value = errorMessage(error, t('requirement_trace.requirements_load_failed'))
+    if (sequence === requirementsSequence) loadError.value = errorMessage(error, t('requirement_trace.requirements_load_failed'))
   } finally {
-    loadingRequirements.value = false
+    if (sequence === requirementsSequence) loadingRequirements.value = false
   }
 }
 
@@ -683,6 +687,10 @@ function priorityColor(value: CasePriority) {
 }
 
 onMounted(() => { void loadProjects() })
+onBeforeUnmount(() => {
+  if (filterTimer) clearTimeout(filterTimer)
+  requirementsSequence += 1
+})
 </script>
 
 <style scoped>

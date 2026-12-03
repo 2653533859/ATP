@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_project_access, get_current_user
 from app.core.database import get_db
-from app.models.case import CaseType, RunStatus, StepResult, TestCase, TestRun
+from app.models.case import RunStatus, StepResult, TestCase, TestRun
 from app.models.defect import Defect
 from app.models.project import Module
 from app.models.user import User

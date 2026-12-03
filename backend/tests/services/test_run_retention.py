@@ -234,6 +234,8 @@ def test_execute_processes_simple_batch():
     fake_session = _FakeSession(
         responses=[
             _FakeResult(all_rows=[]),  # override projects -> none
+            _FakeResult(all_rows=[]),  # orphan children cleanup
+            _FakeResult(all_rows=[]),  # stale leases cleanup
             _FakeResult(all_rows=[(1,), (2,)]),  # plan select -> 2 ids
             _FakeResult(all_rows=[]),  # plan delete (Result unused but pop'd)
             _FakeResult(all_rows=[]),  # suite select empty
@@ -369,6 +371,8 @@ def test_execute_partitions_override_projects_from_global_pass():
     fake_session = _FakeSession(
         responses=[
             _FakeResult(all_rows=[(5, "alpha", 7)]),  # override projects
+            _FakeResult(all_rows=[]),  # project 5 orphan children cleanup
+            _FakeResult(all_rows=[]),  # project 5 stale leases cleanup
             # 项目 5 范围：plan 2 条 → delete；suite/test/mobile 空
             _FakeResult(all_rows=[(11,), (12,)]),  # plan select (project 5)
             _FakeResult(all_rows=[]),  # plan delete
@@ -377,6 +381,8 @@ def test_execute_partitions_override_projects_from_global_pass():
             _FakeResult(all_rows=[]),  # mobile select
             _FakeResult(all_rows=[]),  # performance select
             # 全局范围（排除项目 5）：plan 1 条，其余空
+            _FakeResult(all_rows=[]),  # global orphan children cleanup
+            _FakeResult(all_rows=[]),  # global stale leases cleanup
             _FakeResult(all_rows=[(31,)]),  # plan select (global, excl 5)
             _FakeResult(all_rows=[]),  # plan delete
             _FakeResult(all_rows=[]),  # suite select
@@ -405,8 +411,9 @@ def test_execute_partitions_override_projects_from_global_pass():
     assert fake_session.commits == 2
 
     # 项目 pass 的 plan 查询按 project_id 过滤；全局 pass 用 NOT IN 排除
-    project_plan_sql = str(fake_session.statements[1])
-    global_plan_sql = str(fake_session.statements[7])
+    plan_selects = [str(stmt) for stmt in fake_session.statements if "PLAN_RUNS" in str(stmt).upper()]
+    project_plan_sql = next(sql for sql in plan_selects if "JOIN" in sql.upper() and "PROJECT_ID" in sql.upper())
+    global_plan_sql = next(sql for sql in plan_selects if "NOT IN" in sql.upper())
     assert "project_id" in project_plan_sql and "JOIN" in project_plan_sql.upper()
     assert "NOT IN" in global_plan_sql.upper()
 

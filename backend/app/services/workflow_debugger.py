@@ -26,6 +26,26 @@ logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
 _DEBUG_SESSIONS: dict[str, WorkflowDebugSession] = {}
+_DEBUG_SESSION_TTL_SECONDS = 3600
+_DEBUG_SESSIONS_PER_USER = 20
+
+
+def _reap_debug_sessions_locked(owner_id: int | None) -> None:
+    """Drop expired sessions and cap a user's active sessions (caller holds _LOCK)."""
+    now = time.time()
+    for sid, session in list(_DEBUG_SESSIONS.items()):
+        if now - getattr(session, "updated_at", now) > _DEBUG_SESSION_TTL_SECONDS:
+            _DEBUG_SESSIONS.pop(sid, None)
+    if owner_id is None:
+        return
+    owned = sorted(
+        (getattr(session, "updated_at", 0.0), sid)
+        for sid, session in _DEBUG_SESSIONS.items()
+        if session.owner_id == owner_id
+    )
+    while len(owned) >= _DEBUG_SESSIONS_PER_USER:
+        _updated, sid = owned.pop(0)
+        _DEBUG_SESSIONS.pop(sid, None)
 
 
 class WorkflowDebuggerError(ValueError):
@@ -214,6 +234,7 @@ def create_debug_session(
         owner_id=owner_id,
     )
     with _LOCK:
+        _reap_debug_sessions_locked(owner_id)
         _DEBUG_SESSIONS[sid] = session
     return session.snapshot()
 

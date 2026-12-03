@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
 import { useAiChatStore } from './aiChat'
+import { useAuthStore } from './auth'
 
 describe('useAiChatStore', () => {
   beforeEach(() => {
@@ -44,6 +45,17 @@ describe('useAiChatStore', () => {
     expect(store2.sessions.length).toBe(1)
     expect(store2.currentMessages.length).toBe(2)
     expect(store2.currentMessages[0].text).toBe('第一条会话')
+  })
+
+  it('scopes persisted sessions to the signed-in user', () => {
+    const auth = useAuthStore()
+    auth.user = { id: 7, username: 'alice', email: 'alice@example.com', role: 'engineer' }
+    const store = useAiChatStore()
+    store.loadFromStorage()
+    store.appendMessage('user', '用户 7 的私有会话')
+
+    expect(localStorage.getItem('atp_ai_chat_sessions:7')).toContain('用户 7 的私有会话')
+    expect(localStorage.getItem('atp_ai_chat_sessions')).toBeNull()
   })
 
   it('supports creating, switching and deleting sessions', () => {

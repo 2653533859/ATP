@@ -201,7 +201,7 @@ class _Upload:
         self.filename = filename
         self._content = content
 
-    async def read(self):
+    async def read(self, _size: int = -1):
         return self._content
 
 
@@ -1324,7 +1324,7 @@ def test_upload_performance_script_rejects_an_empty_file():
     class _EmptyUpload:
         filename = "load.js"
 
-        async def read(self):
+        async def read(self, _size: int = -1):
             return b""
 
     try:
@@ -1341,7 +1341,7 @@ def test_upload_performance_script_enforces_the_two_megabyte_limit():
     class _BigUpload:
         filename = "load.js"
 
-        async def read(self):
+        async def read(self, _size: int = -1):
             return b"a" * (2 * 1024 * 1024 + 1)
 
     try:

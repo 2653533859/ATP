@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import types
 
+import pytest
+
+from app.core.config import settings
 from app.models.case import CaseType
 from app.services.execution_routing import (
     ANDROID_EXECUTION_QUEUE,
@@ -11,6 +14,12 @@ from app.services.execution_routing import (
     execution_queue_for_case_type,
     resolve_suite_execution_queue,
 )
+
+
+@pytest.fixture(autouse=True)
+def _force_local_routing_mode(monkeypatch):
+    """仓库 .env 默认开启多节点；本文件按单机专用队列断言。"""
+    monkeypatch.setattr(settings, "ANDROID_MULTI_NODE_ENABLED", False)
 
 
 class _ScalarResult:

@@ -20,7 +20,6 @@ from typing import Any, Callable, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.redis_client import publish_run_event
 from app.models.mobile_special import (
     ArtifactType,
     MobileRunArtifact,
@@ -40,15 +39,11 @@ from app.services.mobile_special.preflight import (
     launch_android_app,
 )
 from app.services.mobile_special_events import MobileRunEventRecorder
+from functools import partial
+from app.worker.executors.events import safe_publish_run_event
 
 logger = logging.getLogger(__name__)
-
-
-async def _safe_publish(run_id: int, payload: dict) -> None:
-    try:
-        await publish_run_event(run_id, payload, run_type="mobile")
-    except Exception:
-        pass
+_safe_publish = partial(safe_publish_run_event, run_type="mobile")
 
 
 def _check_device_reachable(serial: str, timeout: int = 10) -> tuple[bool, str]:

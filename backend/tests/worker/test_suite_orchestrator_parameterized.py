@@ -6,6 +6,21 @@ from app.models.case import RunStatus
 from app.services import suite_orchestrator
 
 
+def _load_real_worker_tasks():
+    """跨文件桩可能把 sys.modules["app.worker.tasks"] 换成缺少参数化执行函数的命名空间。
+
+    本文件依赖真实的 _execute_parameterized，因此先探测，命中污染桩时按真实路径重新导入。
+    """
+    import importlib
+    import sys
+
+    current = sys.modules.get("app.worker.tasks")
+    if current is not None and hasattr(current, "_execute_parameterized"):
+        return current
+    sys.modules.pop("app.worker.tasks", None)
+    return importlib.import_module("app.worker.tasks")
+
+
 class _FakeScalarResult:
     def __init__(self, values):
         self._values = list(values)
@@ -58,7 +73,10 @@ class _FakeSuiteDB:
 
 
 def test_suite_execute_case_run_runs_parameterized_iterations(monkeypatch):
-    from app.worker import tasks
+    import sys
+
+    tasks = _load_real_worker_tasks()
+    monkeypatch.setitem(sys.modules, "app.worker.tasks", tasks)
 
     dataset = types.SimpleNamespace(
         id=36,

@@ -7,17 +7,7 @@ from app.services.api_hooks import ApiHookError, execute_api_hooks
 logger = logging.getLogger(__name__)
 
 
-def _record_run_outcome(entity_type: str, status: object) -> None:
-    """Best-effort Prometheus signal for run success-rate SLOs."""
-    status_value = getattr(status, "value", str(status))
-    if status_value not in {"passed", "failed", "error", "skipped", "cancelled"}:
-        return
-    try:
-        from app.core.metrics import RUN_OUTCOMES
-
-        RUN_OUTCOMES.labels(entity_type=entity_type, status=status_value).inc()
-    except Exception:
-        logger.exception("Failed to record run outcome metric")
+from app.services.run_metrics import record_run_outcome as _record_run_outcome
 
 
 def normalize_suite_config(config: dict | None) -> dict:
@@ -632,9 +622,6 @@ async def execute_suite_inline(
     if record_outcome_fn is None:
         record_outcome_fn = _record_run_outcome
     """内联执行套件（在 plan 上下文中直接调用，避免嵌套 Celery 任务）"""
-    import time
-    from sqlalchemy import update
-    from app.models.suite import SuiteRunStatus
 
     if is_cancelled_fn("suite", suite_run.id, suite_run.identity_token):
         suite_run.status = SuiteRunStatus.error

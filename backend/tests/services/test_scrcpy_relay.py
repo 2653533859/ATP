@@ -14,7 +14,6 @@ import pytest
 from app.services import scrcpy_relay
 from app.services.scrcpy_relay import (
     FRAME_ERROR,
-    FRAME_HEARTBEAT,
     FRAME_METADATA,
     FRAME_VIDEO,
     RemoteScrcpyStream,

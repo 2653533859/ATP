@@ -186,6 +186,7 @@ const savingSnapshot = ref(false)
 const editingSnapshotId = ref<number | null>(null)
 const editSnapshotForm = reactive({ name: '', description: '' })
 const currentPage = ref(1)
+let snapshotSeq = 0
 const pageSize = 20
 const total = ref(0)
 
@@ -246,6 +247,7 @@ watch(() => props.open, async (val) => {
     compareSelection.value = []
     await loadSnapshots()
   } else {
+    snapshotSeq += 1
     snapshots.value = []
     total.value = 0
   }
@@ -253,18 +255,22 @@ watch(() => props.open, async (val) => {
 
 async function loadSnapshots() {
   if (!props.caseId) return
+  const caseId = props.caseId
+  const page = currentPage.value
+  const seq = ++snapshotSeq
   loading.value = true
   try {
-    const res = await caseApi.listSnapshots(props.caseId, {
-      page: currentPage.value,
+    const res = await caseApi.listSnapshots(caseId, {
+      page,
       page_size: pageSize,
     })
+    if (seq !== snapshotSeq || caseId !== props.caseId || page !== currentPage.value) return
     snapshots.value = res.items
     total.value = res.total
   } catch (e: unknown) {
-    message.error(errorMessage(e, t('case.history.msg.load_failed')))
+    if (seq === snapshotSeq) message.error(errorMessage(e, t('case.history.msg.load_failed')))
   } finally {
-    loading.value = false
+    if (seq === snapshotSeq) loading.value = false
   }
 }
 

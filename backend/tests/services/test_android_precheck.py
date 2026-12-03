@@ -2,23 +2,29 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.core.config import settings
 from app.models.bootstrap import load_all_models
 from app.models.apk import Apk
 from app.models.case import CaseType, TestCase, TestRun, RunStatus
 from app.models.device import Device, DeviceLease, DeviceStatus
 from app.models.environment import Environment, EnvVariable
 from app.models.ios import IosDevice, IosDeviceStatus
-from app.schemas.android_precheck import PrecheckScope, PrecheckStatus
+from app.schemas.android_precheck import PrecheckStatus
 from app.services.android_precheck import precheck_android_execution
 
 load_all_models()
+
+
+@pytest.fixture(autouse=True)
+def _force_local_precheck_mode(monkeypatch):
+    """仓库 .env 默认开启多节点；本文件按本地 ADB/租约预检分支断言。"""
+    monkeypatch.setattr(settings, "ANDROID_MULTI_NODE_ENABLED", False)
 
 
 class _MockResult:

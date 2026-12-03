@@ -22,11 +22,11 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.models.case import RunStatus, TestCase, TestRun
 from app.models.device import Device, DeviceStatus
-from app.models.mobile_special import MobileSpecialRun, MobileSpecialTask, RunStatus as MobileRunStatus
-from app.models.performance import PerformanceRun, PerformanceRunStatus, PerformanceTest
-from app.models.plan import PlanRun, PlanRunStatus, ScheduleType, TestPlan
+from app.models.mobile_special import MobileSpecialRun, MobileSpecialTask
+from app.models.performance import PerformanceRun, PerformanceTest
+from app.models.plan import PlanRun, ScheduleType, TestPlan
 from app.models.project import Module, Project
-from app.models.suite import SuiteRun, SuiteRunStatus, TestSuite
+from app.models.suite import SuiteRun, TestSuite
 from app.models.user import User, UserRole
 from app.models.user_project import ProjectRole, UserProject
 from app.models.workbench import WorkbenchArchivedTask, WorkbenchTodoSnooze
@@ -450,23 +450,14 @@ async def _collect_tasks(
             kwargs["only_run_ids"] = only_run_ids[selected_type]
 
         collector_fn = collectors[selected_type]
-        try:
-            items, source_has_more = await collector_fn(
-                db,
-                user,
-                project_id,
-                _status_filter_for_type(status_filter, selected_type),
-                per_type_limit,
-                **kwargs,
-            )
-        except TypeError:
-            items, source_has_more = await collector_fn(
-                db,
-                user,
-                project_id,
-                _status_filter_for_type(status_filter, selected_type),
-                per_type_limit,
-            )
+        items, source_has_more = await collector_fn(
+            db,
+            user,
+            project_id,
+            _status_filter_for_type(status_filter, selected_type),
+            per_type_limit,
+            **kwargs,
+        )
         collected.extend(items)
         has_more = has_more or source_has_more
 
@@ -684,25 +675,16 @@ async def _count_todos(
 
     failed_exclude = targets["failed_by_type"] if snooze_filter == "exclude" else None
     failed_only = targets["failed_by_type"] if snooze_filter == "only" else None
-    try:
-        failed_runs = await _count_tasks(
-            db,
-            user,
-            project_id,
-            _FAILED_STATUSES,
-            None,
-            archived_filter="exclude",
-            exclude_run_ids=failed_exclude,
-            only_run_ids=failed_only,
-        )
-    except TypeError:
-        failed_runs = await _count_tasks(
-            db,
-            user,
-            project_id,
-            _FAILED_STATUSES,
-            None,
-        )
+    failed_runs = await _count_tasks(
+        db,
+        user,
+        project_id,
+        _FAILED_STATUSES,
+        None,
+        archived_filter="exclude",
+        exclude_run_ids=failed_exclude,
+        only_run_ids=failed_only,
+    )
 
     overdue_stmt = select(func.count(TestPlan.id)).where(
         TestPlan.status == "active",
@@ -738,10 +720,7 @@ async def _count_todos(
                 device_stmt = device_stmt.where(Device.id.in_(targets["devices"]))
         device_anomalies = int((await db.execute(device_stmt)).scalar_one() or 0)
 
-    try:
-        active_tasks = await _count_tasks(db, user, project_id, _ACTIVE_STATUSES, None, archived_filter="exclude")
-    except TypeError:
-        active_tasks = await _count_tasks(db, user, project_id, _ACTIVE_STATUSES, None)
+    active_tasks = await _count_tasks(db, user, project_id, _ACTIVE_STATUSES, None, archived_filter="exclude")
 
     total_todos = pending_reviews + failed_runs + overdue_plans + device_anomalies
     res = {
@@ -812,27 +791,17 @@ async def _collect_todos(
 
     failed_exclude = targets["failed_by_type"] if snooze_filter == "exclude" else None
     failed_only = targets["failed_by_type"] if snooze_filter == "only" else None
-    try:
-        failed_tasks, failed_has_more = await _collect_tasks(
-            db,
-            user,
-            project_id,
-            _FAILED_STATUSES,
-            None,
-            source_limit,
-            archived_filter="exclude",
-            exclude_run_ids=failed_exclude,
-            only_run_ids=failed_only,
-        )
-    except TypeError:
-        failed_tasks, failed_has_more = await _collect_tasks(
-            db,
-            user,
-            project_id,
-            _FAILED_STATUSES,
-            None,
-            source_limit,
-        )
+    failed_tasks, failed_has_more = await _collect_tasks(
+        db,
+        user,
+        project_id,
+        _FAILED_STATUSES,
+        None,
+        source_limit,
+        archived_filter="exclude",
+        exclude_run_ids=failed_exclude,
+        only_run_ids=failed_only,
+    )
     has_more = has_more or failed_has_more
     todos.extend(
         WorkbenchTodoItem(
@@ -960,12 +929,9 @@ async def get_workbench_overview(
         await assert_project_access(db, current_user, project_id, ProjectRole.viewer)
     generated_at = datetime.now(timezone.utc)
     todos, has_more_todos = await _collect_todos(db, current_user, project_id, todo_limit, todo_offset, snooze_filter)
-    try:
-        tasks, has_more_tasks = await _collect_tasks(
-            db, current_user, project_id, None, None, task_limit, archived_filter="exclude"
-        )
-    except TypeError:
-        tasks, has_more_tasks = await _collect_tasks(db, current_user, project_id, None, None, task_limit)
+    tasks, has_more_tasks = await _collect_tasks(
+        db, current_user, project_id, None, None, task_limit, archived_filter="exclude"
+    )
     counts = await _count_todos(db, current_user, project_id, snooze_filter)
     if snooze_filter == "exclude":
         active_todos = counts["total_todos"]

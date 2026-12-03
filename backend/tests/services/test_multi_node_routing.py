@@ -9,9 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.orm import Session
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -245,7 +243,9 @@ def test_device_id_only_lowcode_case_and_extra_vars_override(monkeypatch):
     monkeypatch.setattr(ale, "_execute_step_sync", fake_exec_step)
     monkeypatch.setattr(ale, "precheck_android_execution", fake_precheck)
     monkeypatch.setattr(ale, "_take_screenshot", fake_screenshot)
-    monkeypatch.setattr(ale, "publish_run_event", lambda *_a, **_k: asyncio.sleep(0))
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", lambda *_a, **_k: asyncio.sleep(0))
 
     async def run():
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")

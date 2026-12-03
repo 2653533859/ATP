@@ -42,13 +42,34 @@ class _FakeSession:
     async def get(self, model, _pk):
         return self._objects.get(model.__name__)
 
+    async def execute(self, statement):
+        if getattr(statement, "is_update", False):
+            # 通知占位 UPDATE 需要一行 rowcount 才算抢占成功。
+            return _DatasetResult(True)
+        return _EmptyResult()
+
+    async def rollback(self):
+        return None
+
     async def commit(self):
         self.commits += 1
+
+
+class _EmptyResult:
+    def scalars(self):
+        return self
+
+    def all(self):
+        return []
+
+    def scalar_one_or_none(self):
+        return None
 
 
 class _DatasetResult:
     def __init__(self, value):
         self.value = value
+        self.rowcount = 1
 
     def scalar_one_or_none(self):
         return self.value
@@ -205,7 +226,8 @@ def test_successful_k6_run_records_summary_and_success_status(perf_task, monkeyp
     assert run.error_message is None
     assert run.started_at is not None and run.finished_at is not None
     # running 一次 + 结束一次
-    assert session.commits == 2
+    # run start/finish + notification claim/release
+    assert session.commits == 4
 
 
 def test_cancel_requested_after_executor_wins_over_success_status(perf_task, monkeypatch):
@@ -222,7 +244,8 @@ def test_cancel_requested_after_executor_wins_over_success_status(perf_task, mon
     assert run.status == PerformanceRunStatus.cancelled.value
     assert run.error_message == "用户已停止压测"
     assert run.finished_at is not None
-    assert session.commits == 2
+    # run start/finish + notification claim/release
+    assert session.commits == 4
 
 
 def test_environment_snapshot_is_decrypted_only_for_k6(perf_task, monkeypatch):
@@ -242,7 +265,8 @@ def test_environment_snapshot_is_decrypted_only_for_k6(perf_task, monkeypatch):
 
     assert calls[0]["options"] == {"vus": 5, "env": {"API_TOKEN": "plain:ciphertext"}}
     assert ENVIRONMENT_SNAPSHOT_KEY not in calls[0]["options"]
-    assert session.commits == 2
+    # run start/finish + notification claim/release
+    assert session.commits == 4
 
 
 def test_pinned_dataset_rows_are_injected_only_into_k6_runtime_env(perf_task, monkeypatch):
@@ -292,7 +316,8 @@ def test_k6_exception_still_closes_the_run(perf_task, monkeypatch):
     assert run.error_message is not None
     assert len(run.error_message) == 1000, "错误信息按 1000 字符截断，避免撑爆列"
     assert run.finished_at is not None
-    assert session.commits == 2
+    # run start/finish + notification claim/release
+    assert session.commits == 4
 
 
 def test_cancelled_before_worker_start_never_launches_k6(perf_task, monkeypatch):

@@ -1,7 +1,7 @@
 import enum
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -139,6 +139,10 @@ class CaseStep(Base, TimestampMixin):
 
 class TestRun(Base, TimestampMixin):
     __tablename__ = "test_runs"
+    __table_args__ = (
+        Index("ix_test_runs_created_at", "created_at"),
+        Index("ix_test_runs_case_id_status_created_at", "case_id", "status", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     case_id: Mapped[int] = mapped_column(ForeignKey("test_cases.id", ondelete="CASCADE"), nullable=False)
@@ -163,6 +167,7 @@ class TestRun(Base, TimestampMixin):
 
 class StepResult(Base, TimestampMixin):
     __tablename__ = "step_results"
+    __table_args__ = (Index("ix_step_results_run_id", "run_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     run_id: Mapped[int] = mapped_column(ForeignKey("test_runs.id", ondelete="CASCADE"), nullable=False)

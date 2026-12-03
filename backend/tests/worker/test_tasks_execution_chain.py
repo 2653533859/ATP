@@ -630,7 +630,7 @@ def test_execute_plan_suite_creates_run_and_falls_back_to_creator(monkeypatch):
 
 
 def test_execute_plan_suite_marks_error_when_inline_execution_raises(monkeypatch):
-    SuiteRunStatus = _suite_models()
+    _suite_models()
     parent = _running_plan_run()
     db = _FakeDB({("PlanRun", 60): parent, ("TestSuite", 7): _Obj(id=7, name="Broken", project_id=3)})
     _install_session(monkeypatch, db)

@@ -13,12 +13,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
 from sqlalchemy import event, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.android_agent import AndroidAgentCommand, AndroidAgentEvent, AndroidAgentSession
 from app.models.base import Base
+from app.core.config import settings
 from app.models.bootstrap import load_all_models
 from app.models.device import Device, DeviceLease
 from app.models.project import Module, Project
@@ -31,6 +31,14 @@ from app.services.android_agent.device_adapter import DeviceAdapterError
 from app.services.android_agent.loop import AgentLoopError, run_agent_session
 
 load_all_models()
+
+
+@pytest.fixture(autouse=True)
+def _force_local_agent_loop_mode(monkeypatch):
+    """交互式 Android Agent 仅单机模式开放；仓库 .env 默认开启多节点。"""
+    monkeypatch.setattr(settings, "ANDROID_MULTI_NODE_ENABLED", False)
+
+
 PACKAGE = "com.example.shop"
 # 模型请求只作为"已配置"的占位，真正的模型调用由 probe_model 替身接管
 LLM_REQUEST = SimpleNamespace(provider="openai", api_key="test", model_name="stub", prompt="")

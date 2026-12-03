@@ -155,7 +155,9 @@ def test_safe_publish_swallows_publish_errors(monkeypatch):
         calls.append((run_id, payload))
         raise RuntimeError("redis down")
 
-    monkeypatch.setattr(ios, "publish_run_event", _boom)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", _boom)
     asyncio.run(ios._safe_publish(9, {"type": "x"}))
     assert calls == [(9, {"type": "x"})]
 
@@ -309,7 +311,9 @@ def ios_env(monkeypatch):
     monkeypatch.setattr(ios, "acquire_ios_device_lease", _acquire)
     monkeypatch.setattr(ios, "heartbeat_ios_device_lease", _heartbeat)
     monkeypatch.setattr(ios, "release_ios_device_lease", _release)
-    monkeypatch.setattr(ios, "publish_run_event", _publish)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", _publish)
     monkeypatch.setattr(ios, "upload_bytes", lambda *a, **kw: None)
     monkeypatch.setattr(ios, "presigned_url", lambda name, expires_seconds=None: f"https://minio/{name}")
     return events

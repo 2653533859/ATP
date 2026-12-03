@@ -35,7 +35,7 @@ from app.core.encryption import decrypt_env_vars
 from app.services.adb_service import adb_subprocess_kwargs
 from app.services.android_agent.strict_replay import STRICT_ACTIONS, StrictStepError, validate_strict_step
 from app.services.device_leases import lease_is_active
-from app.services.device_resolution import DeviceResolutionError, extract_device_id, resolve_device_async
+from app.services.device_resolution import DeviceResolutionError, resolve_device_async
 
 logger = logging.getLogger(__name__)
 
@@ -408,7 +408,6 @@ async def precheck_android_execution(
             )
 
     # 执行器的应用控制动作只读取步骤 params.package，不会继承用例级 app_package。
-    app_control_actions = {"start_app", "stop_app", "foreground", "grant_permission", "revoke_permission"}
 
     # 4. 变量定义诊断
     available_vars: set[str] = {"DEVICE_SERIAL"}

@@ -8,7 +8,6 @@ from jsonpath_ng import parse as jp_parse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.case import TestRun, TestCase, StepResult, RunStatus
-from app.core.redis_client import publish_run_event
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.execution_contract import assertion_result, extraction_result, response_contract
 from app.services.step_result_collector import StepResultBatchCollector
@@ -17,13 +16,7 @@ from app.worker.executors._assertion_helpers import (
     collect_auth_redact_fields,
     compare_assertion_operator,
 )
-
-
-async def _safe_publish_run_event(run_id: int, payload: dict) -> None:
-    try:
-        await publish_run_event(run_id, payload)
-    except Exception:
-        return
+from app.worker.executors.events import safe_publish_run_event as _safe_publish_run_event
 
 
 async def run_websocket_case(db: AsyncSession, run: TestRun, case: TestCase, extra_vars: dict):

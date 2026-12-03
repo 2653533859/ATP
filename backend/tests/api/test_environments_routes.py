@@ -7,6 +7,7 @@
 import asyncio
 import sys
 import types
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,9 @@ class _Obj(types.SimpleNamespace):
         return None
 
 
+_NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
 class _FakeResult:
     def __init__(self, rows):
         self._rows = rows
@@ -77,6 +81,11 @@ class _FakeDB:
         if not getattr(obj, "id", None):
             obj.id = self._next_id
             self._next_id += 1
+        # 真实模型依赖数据库默认值填充时间戳；FakeDB 需要补上。
+        if not getattr(obj, "created_at", None):
+            obj.created_at = _NOW
+        if not getattr(obj, "updated_at", None):
+            obj.updated_at = _NOW
         self.added.append(obj)
 
     async def delete(self, obj):
@@ -110,7 +119,13 @@ def _user():
 
 
 def _env(env_id=1, project_id=5, name="staging"):
-    return _Obj(id=env_id, project_id=project_id, name=name)
+    return _Obj(
+        id=env_id,
+        project_id=project_id,
+        name=name,
+        created_at=_NOW,
+        updated_at=_NOW,
+    )
 
 
 def _var(var_id, key, value, is_secret=False):
@@ -137,7 +152,8 @@ def test_create_environment_persists_and_checks_editor(access):
 
     assert env.name == "prod" and env.project_id == 5
     assert access == [(5, envs.ProjectRole.editor)]
-    assert db.commits == 1 and db.added == [env]
+    assert db.commits == 1 and len(db.added) == 1
+    assert db.added[0].id == env.id and db.added[0].name == "prod"
 
 
 # ── update / delete ─────────────────────────────────────────

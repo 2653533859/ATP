@@ -602,7 +602,7 @@ async function saveVisualBaseline() {
     return
   }
   if (!visualBaselineForm.value.name.trim()) {
-    message.warning(t('web_assets.name_required', t('web_assets.name')))
+    message.warning(t('web_assets.name_required'))
     return
   }
   if (!visualBaselineFile.value) {
@@ -761,7 +761,7 @@ function openElementEdit(item: WebElementAssetItem) {
 async function saveElement() {
   if (!canModify.value || !selectedProjectId.value) return
   if (!elementForm.value.name.trim()) {
-    message.warning(t('web_assets.name_required', t('web_assets.name')))
+    message.warning(t('web_assets.name_required'))
     return
   }
   const locator = parseJson<Record<string, unknown>>(elementForm.value.locatorText, t('web_assets.locator'))
@@ -877,7 +877,7 @@ function openPageObjectEdit(item: WebPageObjectItem) {
 async function savePageObject() {
   if (!canModify.value || !selectedProjectId.value) return
   if (!pageObjectForm.value.name.trim()) {
-    message.warning(t('web_assets.name_required', t('web_assets.name')))
+    message.warning(t('web_assets.name_required'))
     return
   }
   const refs = parseJson<Array<Record<string, unknown>>>(pageObjectForm.value.elementRefsText, t('web_assets.element_refs'))

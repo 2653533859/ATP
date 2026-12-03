@@ -11,6 +11,7 @@ from app.core.security import (
     create_refresh_token,
     decode_token,
     hash_password,
+    pwd_context,
     verify_password,
 )
 from app.models.user import User
@@ -92,6 +93,13 @@ async def login(request: Request, response: Response, body: LoginRequest, db: As
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="账号已被禁用")
+    try:
+        needs_update = pwd_context.needs_update(user.hashed_password)
+    except ValueError:
+        # 存储值不是 passlib 可识别的格式（历史脏数据/测试桩），无法判断成本参数。
+        needs_update = False
+    if needs_update:
+        user.hashed_password = hash_password(body.password)
     await write_audit_log(
         db,
         action="login",

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +23,7 @@ from app.core.database import get_db
 from app.core.security import hash_password
 from app.models.base import Base
 from app.models.case import CaseStatus, CaseType, RunStatus, StepResult, TestCase, TestRun
-from app.models.desktop_client import ClientDispatchJob, ClientNode, ClientNodeStatus
+from app.models.desktop_client import ClientDispatchJob
 from app.models.ios import IosDevice, IosDeviceStatus
 from app.models.bootstrap import load_all_models
 from app.models.project import Module, Project
@@ -111,6 +110,9 @@ async def phase5_env(monkeypatch, tmp_path: Path):
         async with sessions() as session:
             yield session
 
+    from tests.api.conftest import override_api_dependencies
+
+    override_api_dependencies(app, db_override=_override_get_db, user_override=lambda: owner)
     app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_current_user] = lambda: owner
     app.dependency_overrides[require_engineer] = lambda: owner

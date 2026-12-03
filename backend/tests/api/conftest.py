@@ -51,10 +51,42 @@ sys.modules.setdefault(
     "app.core.redis_client",
     types.SimpleNamespace(
         get_json_cache=lambda *a, **kw: None,
+        get_json_cache_many=lambda *a, **kw: [],
         set_json_cache=lambda *a, **kw: None,
+        set_json_cache_many=lambda *a, **kw: None,
         delete_json_cache=lambda *a, **kw: None,
         delete_json_cache_pattern=lambda *a, **kw: None,
         publish_run_event=lambda *a, **kw: None,
         get_async_redis=lambda *a, **kw: None,
     ),
 )
+
+
+def override_api_dependencies(app, *, db_override, user_override):
+    """按依赖参数名覆盖 db/current_user，避免跨测试文件时模块身份漂移导致 override 失配。"""
+
+    def dependant_roots(routes):
+        roots = []
+        for route in routes:
+            original = getattr(route, "original_router", None)
+            if original is not None:
+                roots.extend(dependant_roots(getattr(original, "routes", [])))
+                continue
+            dependant = getattr(route, "dependant", None)
+            if dependant is not None:
+                roots.append(dependant)
+        return roots
+
+    stack = dependant_roots(app.routes)
+    while stack:
+        dependant = stack.pop()
+        stack.extend(dependant.dependencies)
+        call = getattr(dependant, "call", None)
+        if call is None:
+            continue
+        name = getattr(dependant, "name", "") or ""
+        call_name = getattr(call, "__name__", "")
+        if name == "db" or call_name == "get_db":
+            app.dependency_overrides[call] = db_override
+        elif name == "current_user":
+            app.dependency_overrides[call] = user_override

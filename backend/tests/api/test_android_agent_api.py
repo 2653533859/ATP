@@ -17,6 +17,7 @@ from app.api.v1.android_agent import (
 )
 from app.models.android_agent import AndroidAgentCommand, AndroidAgentEvent, AndroidAgentSession
 from app.models.base import Base
+from app.core.config import settings
 from app.models.bootstrap import load_all_models
 from app.models.device import Device, DeviceLease, DeviceStatus
 from app.models.project import Project
@@ -32,6 +33,12 @@ from app.schemas.android_agent import (
 from app.services.device_leases import acquire_device_lease
 
 load_all_models()
+
+
+@pytest.fixture(autouse=True)
+def _force_local_agent_mode(monkeypatch):
+    """交互式 Android Agent 仅单机模式开放；仓库 .env 默认开启多节点。"""
+    monkeypatch.setattr(settings, "ANDROID_MULTI_NODE_ENABLED", False)
 
 
 async def _setup_api_test_db(tmp_path: Path):

@@ -159,10 +159,11 @@ async def ws_run_events(websocket: WebSocket, run_id: int):
         await pubsub.subscribe(channel)
         logger.info(f"WS client connected for run {run_id}")
 
-        # 轮询 Redis 消息，同时检测 WebSocket 断开
+        # 轮询 Redis 消息，同时检测 WebSocket 断开。
+        # get_message 本身会 await 让出事件循环；不再额外 sleep(0.05)，
+        # 避免吞吐被钉在 20 msg/s、每条事件固定 +50ms。
         while True:
-            # 非阻塞获取，避免长时间挂起导致 WebSocket 心跳失败
-            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.1)
+            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.5)
             if message and message["type"] == "message":
                 data: str = message["data"]
                 await websocket.send_text(data)
@@ -176,8 +177,6 @@ async def ws_run_events(websocket: WebSocket, run_id: int):
                         break
                 except Exception:
                     pass
-
-            await asyncio.sleep(0.05)  # 让出事件循环
 
     except WebSocketDisconnect:
         logger.info(f"WS client disconnected for run {run_id}")

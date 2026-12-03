@@ -14,7 +14,6 @@ Android 稳定性测试执行器（智能稳定性 / Monkey 探索模式）
 import asyncio
 from contextlib import suppress
 import inspect
-import json
 import logging
 import subprocess
 import time
@@ -24,7 +23,6 @@ from typing import Callable, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.redis_client import publish_run_event
 from app.models.mobile_special import (
     MobileSpecialRun,
     MobileIncident,
@@ -33,19 +31,14 @@ from app.models.mobile_special import (
 )
 from app.services.adb_resilience import HeartbeatMonitor, ensure_reachable
 from app.services.adb_service import adb_subprocess_kwargs
-from app.services.mobile_special.adb_client import run_adb_shell
 from app.services.mobile_special.parsers import parse_logcat_crash, parse_logcat_anr
 from app.services.mobile_special.preflight import AndroidPreflightError, launch_android_app
 from app.services.mobile_special_events import MobileRunEventRecorder
+from functools import partial
+from app.worker.executors.events import safe_publish_run_event
 
 logger = logging.getLogger(__name__)
-
-
-async def _safe_publish(run_id: int, payload: dict) -> None:
-    try:
-        await publish_run_event(run_id, payload, run_type="mobile")
-    except Exception:
-        pass
+_safe_publish = partial(safe_publish_run_event, run_type="mobile")
 
 
 def _check_device_reachable(serial: str, timeout: int = 10) -> tuple[bool, str]:

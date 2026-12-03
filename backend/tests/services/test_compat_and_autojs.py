@@ -5,7 +5,6 @@ import io
 import zipfile
 
 from PIL import Image
-from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.api.v1 import compat_page_sets
@@ -162,9 +161,7 @@ def test_compat_page_set_models_crud_and_review_workflow():
 
 def test_compat_key_validation_missing_baseline_and_storage_media_access(monkeypatch):
     import pytest
-    from fastapi import HTTPException
     from pydantic import ValidationError
-    from types import SimpleNamespace
     from app.api.v1 import storage
     from app.models.device import Device, DeviceStatus
 

@@ -105,7 +105,13 @@ def _ensure_canonical_stub(module_name: str, defaults: dict) -> None:
     """
     canonical = _CANONICAL_STUBS.get(module_name)
     if canonical is None:
-        canonical = types.ModuleType(module_name)
+        # conftest 可能被同时导入为插件与 ``tests.conftest``。第二次执行时
+        # sys.modules 里已有插件创建的唯一对象，必须复用，否则路由模块在
+        # 两个窗口里绑定到不同函数，dependency_overrides 会静默失效。
+        existing = sys.modules.get(module_name)
+        reusable = isinstance(existing, types.ModuleType) and getattr(existing, "_atp_canonical_stub", False)
+        canonical = existing if reusable else types.ModuleType(module_name)
+        canonical._atp_canonical_stub = True
         _CANONICAL_STUBS[module_name] = canonical
     for name, value in defaults.items():
         if not hasattr(canonical, name):
@@ -181,6 +187,18 @@ def _inert_sync_session_factory():
 _INTEGRATION_MODE = os.getenv("ATP_INTEGRATION_TESTS") == "1"
 
 
+def _noop_get_current_user():
+    return None
+
+
+def _noop_require_engineer():
+    return None
+
+
+def _noop_require_admin():
+    return None
+
+
 def _refresh_common_test_stubs() -> None:
     """补回被历史测试模块替换掉的公共 stub 属性。
 
@@ -209,7 +227,9 @@ def _refresh_common_test_stubs() -> None:
         "app.core.redis_client",
         {
             "get_json_cache": lambda *_a, **_kw: None,
+            "get_json_cache_many": lambda *_a, **_kw: [],
             "set_json_cache": lambda *_a, **_kw: None,
+            "set_json_cache_many": lambda *_a, **_kw: None,
             "delete_json_cache": lambda *_a, **_kw: None,
             "delete_json_cache_pattern": lambda *_a, **_kw: None,
             "publish_run_event": lambda *_a, **_kw: None,
@@ -217,10 +237,10 @@ def _refresh_common_test_stubs() -> None:
             "close_async_redis": _noop_async,
         },
     )
-    _ensure_stub_attrs(
+    _ensure_canonical_stub(
         "app.core.database",
         {
-            "get_db": lambda: None,
+            "get_db": _noop_get_db,
             "AsyncSessionLocal": lambda *_a, **_kw: None,
             "engine": types.SimpleNamespace(dispose=lambda: None, sync_engine=None),
             "sync_session_factory": _inert_sync_session_factory,
@@ -236,9 +256,9 @@ def _refresh_common_test_stubs() -> None:
     _ensure_canonical_stub(
         "app.api.deps",
         {
-            "get_current_user": lambda: None,
-            "require_engineer": lambda: None,
-            "require_admin": lambda: None,
+            "get_current_user": _noop_get_current_user,
+            "require_engineer": _noop_require_engineer,
+            "require_admin": _noop_require_admin,
             "assert_project_access": _noop_async,
             "assert_project_role": _noop_async,
             "get_project_role": _noop_async,
@@ -272,6 +292,10 @@ def pytest_runtest_setup(item):
 
 
 if not _INTEGRATION_MODE:
+
+    def _noop_get_db():
+        return None
+
     # ── 单元模式：立即应用所有 stub（必须在测试文件 import 之前）──
     async def _noop_async(*_a, **_kw):
         return None
@@ -295,7 +319,9 @@ if not _INTEGRATION_MODE:
         "app.core.redis_client",
         {
             "get_json_cache": lambda *_a, **_kw: None,
+            "get_json_cache_many": lambda *_a, **_kw: [],
             "set_json_cache": lambda *_a, **_kw: None,
+            "set_json_cache_many": lambda *_a, **_kw: None,
             "delete_json_cache": lambda *_a, **_kw: None,
             "delete_json_cache_pattern": lambda *_a, **_kw: None,
             "publish_run_event": lambda *_a, **_kw: None,
@@ -307,9 +333,9 @@ if not _INTEGRATION_MODE:
     _ensure_canonical_stub(
         "app.api.deps",
         {
-            "get_current_user": lambda: None,
-            "require_engineer": lambda: None,
-            "require_admin": lambda: None,
+            "get_current_user": _noop_get_current_user,
+            "require_engineer": _noop_require_engineer,
+            "require_admin": _noop_require_admin,
             # 路由模块在 import 期就 `from app.api.deps import assert_project_access`，
             # 缺这两项时任何 import 这类路由的测试文件只有在别的文件先 hard-set 过
             # 更全的 stub 时才能通过。默认值沿用各文件既有约定（异步 no-op + 返回
@@ -322,10 +348,10 @@ if not _INTEGRATION_MODE:
         },
     )
 
-    _ensure_stub_attrs(
+    _ensure_canonical_stub(
         "app.core.database",
         {
-            "get_db": lambda: None,
+            "get_db": _noop_get_db,
             "AsyncSessionLocal": lambda *_a, **_kw: None,
             "engine": types.SimpleNamespace(dispose=lambda: None, sync_engine=None),
             "sync_session_factory": _inert_sync_session_factory,

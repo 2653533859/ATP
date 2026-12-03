@@ -11,8 +11,9 @@ import copy
 from datetime import datetime, timezone
 import json
 import asyncio
+from typing import Annotated
 import app.api.v1.cases as _cases
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, or_, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import assert_project_access, get_current_user
 from app.core.database import get_db
 from app.core.config import settings
-from app.models.case import CaseStatus, RunStatus, TestCase, TestRun
+from app.models.case import CaseStatus, RunStatus, TestCase
 from app.models.dataset import TestDataset, TestDatasetVersion
 from app.models.project import Module
 from app.models.user import User
@@ -91,6 +92,7 @@ async def _attach_flaky_stats(db: AsyncSession, cases: list[TestCase]) -> None:
 
 @router.get("/cases", response_model=list[TestCaseOut])
 async def list_cases(
+    response: Response = None,  # type: ignore[assignment]
     project_id: int | None = None,
     module_id: int | None = None,
     case_type: str | None = None,
@@ -102,6 +104,8 @@ async def list_cases(
     tag: str | None = None,
     keyword: str | None = None,
     case_mode: str | None = None,
+    limit: Annotated[int | None, Query(ge=1, le=5000)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_user),
 ):
@@ -140,12 +144,26 @@ async def list_cases(
                 TestCase.case_code.ilike(like_keyword),
             )
         )
-    result = await db.execute(query.order_by(TestCase.updated_at.desc(), TestCase.created_at.desc()))
-    items = result.scalars().all()
-    if tag:
-        items = [case for case in items if tag in (case.tags or [])]
-    if case_mode in ("single", "scenario"):
-        items = [case for case in items if case.case_mode == case_mode]
+    if tag or case_mode in ("single", "scenario"):
+        # tag/case_mode 依赖 JSON/Python 过滤，无法在 SQL 端可靠分页；保持全量路径。
+        result = await db.execute(query.order_by(TestCase.updated_at.desc(), TestCase.created_at.desc()))
+        items = result.scalars().all()
+        if tag:
+            items = [case for case in items if tag in (case.tags or [])]
+        if case_mode in ("single", "scenario"):
+            items = [case for case in items if case.case_mode == case_mode]
+        if response is not None:
+            response.headers["X-Total-Count"] = str(len(items))
+    else:
+        total = int((await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one() or 0)
+        if response is not None:
+            response.headers["X-Total-Count"] = str(total)
+        if offset:
+            query = query.offset(offset)
+        if limit is not None:
+            query = query.limit(limit)
+        result = await db.execute(query.order_by(TestCase.updated_at.desc(), TestCase.created_at.desc()))
+        items = result.scalars().all()
     await _attach_flaky_stats(db, items)
     return items
 

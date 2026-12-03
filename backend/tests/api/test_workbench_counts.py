@@ -53,7 +53,7 @@ def test_count_tasks_includes_each_domain_and_can_select_one():
 def test_count_todos_adds_failed_runs_and_device_anomalies(monkeypatch):
     calls = []
 
-    async def count_tasks(_db, _user, _project_id, status_filter, _task_type):
+    async def count_tasks(_db, _user, _project_id, status_filter, _task_type, **_kwargs):
         calls.append(status_filter)
         return 3 if status_filter == workbench._FAILED_STATUSES else 4
 
@@ -82,7 +82,7 @@ def test_workbench_overview_and_task_page_preserve_access_and_counts(monkeypatch
     async def collect_todos(*_args):
         return [], True
 
-    async def collect_tasks(*_args):
+    async def collect_tasks(*_args, **_kwargs):
         return [], False
 
     async def count_todos(*_args):
@@ -95,7 +95,7 @@ def test_workbench_overview_and_task_page_preserve_access_and_counts(monkeypatch
             "total_todos": 0,
         }
 
-    async def count_tasks(*_args):
+    async def count_tasks(*_args, **_kwargs):
         return 7
 
     monkeypatch.setattr(workbench, "assert_project_access", access)
@@ -160,7 +160,7 @@ def test_collect_todos_merges_review_failure_overdue_and_device_sources(monkeypa
         error_message="请求失败",
     )
 
-    async def collect_tasks(*_args):
+    async def collect_tasks(*_args, **_kwargs):
         return [failed], False
 
     monkeypatch.setattr(workbench, "_collect_tasks", collect_tasks)

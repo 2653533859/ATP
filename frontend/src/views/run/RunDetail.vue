@@ -101,10 +101,10 @@
           <a-descriptions-item :label="t('run.labels.triggered_at')" :span="2">
             {{ formatTime(run.created_at) }}
           </a-descriptions-item>
-          <a-descriptions-item v-if="executionTargetInfo" :label="t('run.labels.execution_target', '执行节点')" :span="2">
+          <a-descriptions-item v-if="executionTargetInfo" :label="t('run.labels.execution_target')" :span="2">
             <a-space size="small" wrap>
               <a-tag :color="executionTargetInfo.target === 'client' ? 'green' : 'blue'">
-                {{ executionTargetInfo.target === 'client' ? '桌面客户端 (本机 Chromium)' : '服务端节点' }}
+                {{ executionTargetInfo.target === 'client' ? t('run.labels.execution_target_client') : t('run.labels.execution_target_server') }}
               </a-tag>
               <span v-if="executionTargetInfo.fallbackReason" style="font-size: 12px; color: var(--c-text-secondary)">
                 ({{ executionTargetInfo.fallbackReason }})

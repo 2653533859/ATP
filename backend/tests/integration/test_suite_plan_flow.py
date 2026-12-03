@@ -102,7 +102,7 @@ async def test_suite_run_and_plan_run_chain(async_client, auth_headers, unique_n
 
     resp = await async_client.get(f"/api/v1/suite-runs?suite_id={suite_id}", headers=auth_headers)
     assert resp.status_code == 200, resp.text
-    assert any(item["id"] == suite_run["id"] for item in resp.json())
+    assert any(item["id"] == suite_run["id"] for item in resp.json()["items"])
 
     resp = await async_client.post(
         "/api/v1/plans",

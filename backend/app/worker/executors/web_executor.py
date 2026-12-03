@@ -26,11 +26,11 @@ from pathlib import Path
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.minio_client import download_file, upload_file, presigned_url
-from app.core.redis_client import publish_run_event
 from app.models.case import RunStatus, StepResult, TestCase, TestRun
 from app.services.ai_healing import apply_healing_hook, enqueue_diagnosis, maybe_enqueue_run_healing
 from app.services.script_dependencies import extend_pythonpath, prepare_script_dependencies
 from app.services.web_run_control import clear_cancel_request, is_cancel_requested
+from app.worker.executors.events import safe_publish_run_event as _safe_publish
 
 logger = logging.getLogger(__name__)
 _REAL_SUBPROCESS_RUN = subprocess.run
@@ -54,13 +54,6 @@ def _terminate_popen_tree(popen: subprocess.Popen[str], *, force: bool = False) 
             popen.kill()
         else:
             popen.terminate()
-    except Exception:
-        pass
-
-
-async def _safe_publish(run_id: int, payload: dict) -> None:
-    try:
-        await publish_run_event(run_id, payload)
     except Exception:
         pass
 
@@ -172,7 +165,7 @@ def browser_context_args(browser_context_args):
             if subprocess.run is not _REAL_SUBPROCESS_RUN:
                 proc = await asyncio.get_event_loop().run_in_executor(
                     None,
-                    lambda: subprocess.run(
+                    lambda: subprocess.run(  # noqa: ASYNC221 - 已通过 run_in_executor 下沉到线程
                         cmd,
                         capture_output=True,
                         text=True,
@@ -185,8 +178,8 @@ def browser_context_args(browser_context_args):
                 stdout_log = tmpdir / "pytest_stdout.log"
                 stderr_log = tmpdir / "pytest_stderr.log"
                 with (
-                    open(stdout_log, "w", encoding="utf-8", errors="replace") as stdout_fp,
-                    open(stderr_log, "w", encoding="utf-8", errors="replace") as stderr_fp,
+                    open(stdout_log, "w", encoding="utf-8", errors="replace") as stdout_fp,  # noqa: ASYNC230
+                    open(stderr_log, "w", encoding="utf-8", errors="replace") as stderr_fp,  # noqa: ASYNC230
                 ):
                     popen_kwargs: dict[str, object] = {
                         "stdout": stdout_fp,
@@ -199,7 +192,7 @@ def browser_context_args(browser_context_args):
                         popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                     else:
                         popen_kwargs["start_new_session"] = True
-                    popen = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]
+                    popen = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]  # noqa: ASYNC220
                     run_deadline = time.monotonic() + timeout_sec
                     try:
                         while popen.poll() is None:

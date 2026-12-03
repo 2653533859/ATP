@@ -47,7 +47,9 @@ def _run_case(monkeypatch, steps, *, extra_vars=None, failure_strategy="continue
     async def _publish(run_id, payload):
         events.append(payload)
 
-    monkeypatch.setattr(mp, "publish_run_event", _publish)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", _publish)
     db, run = _FakeDB(), _FakeRun()
     case = _FakeCase({"steps": steps, "failure_strategy": failure_strategy})
     asyncio.run(mp.run_multiprotocol_case(db, run, case, extra_vars or {}))

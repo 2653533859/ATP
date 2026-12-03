@@ -116,6 +116,15 @@ async def chat_stream(
         await assert_project_access(db, user, body.project_id, ProjectRole.viewer)
     config, api_key = await _resolve_active_llm(db, body.project_id)
 
+    project_context_block = ""
+    tool_events: list[Any] = []
+    if config and body.project_id is not None:
+        project_context_block, tool_events = await gather_project_context_for_chat(
+            db, user, body.project_id, body.query
+        )
+    # 生成器在流式响应期间不再访问数据库；提前关闭，避免每路对话占用一条连接池连接。
+    await db.close()
+
     async def event_generator():
         if not config:
             fallback = (
@@ -131,20 +140,15 @@ async def chat_stream(
             yield "data: [DONE]\n\n"
             return
 
-        project_context_block = ""
-        if body.project_id is not None:
-            project_context_block, tool_events = await gather_project_context_for_chat(
-                db, user, body.project_id, body.query
-            )
-            for evt in tool_events:
-                yield (
-                    "data: "
-                    + json.dumps(
-                        {"tool_event": {"tool": evt.tool, "label": evt.label, "summary": evt.summary}},
-                        ensure_ascii=False,
-                    )
-                    + "\n\n"
+        for evt in tool_events:
+            yield (
+                "data: "
+                + json.dumps(
+                    {"tool_event": {"tool": evt.tool, "label": evt.label, "summary": evt.summary}},
+                    ensure_ascii=False,
                 )
+                + "\n\n"
+            )
 
         history_lines = []
         for item in body.history[-10:]:

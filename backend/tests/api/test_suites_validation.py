@@ -1,12 +1,15 @@
 import asyncio
 import sys
 import types
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from app.models.suite import SuiteRunStatus  # noqa: E402
 
 sys.modules["app.core.database"] = types.SimpleNamespace(get_db=lambda: None)
 
@@ -50,12 +53,20 @@ class _ExecuteResult:
     def scalars(self):
         return _ScalarResult(self._items)
 
+    def scalar_one(self):
+        return len(self._items)
+
 
 class _FakeSuiteRun:
     def __init__(self, **kwargs):
         self.identity_token = "test-suite-identity"
         self.id = kwargs.get("id")
-        self.created_at = kwargs.get("created_at")
+        self.created_at = kwargs.get("created_at", datetime(2026, 1, 1, tzinfo=timezone.utc))
+        self.status = kwargs.get("status", SuiteRunStatus.pending)
+        self.environment = kwargs.get("environment")
+        self.triggered_by = kwargs.get("triggered_by", 1)
+        self.trace_id = kwargs.get("trace_id")
+        self.cancel_requested_at = kwargs.get("cancel_requested_at")
         self.duration_ms = kwargs.get("duration_ms")
         self.error_message = kwargs.get("error_message")
         self.result_summary = kwargs.get("result_summary", {})
@@ -321,7 +332,7 @@ def test_update_suite_updates_execution_config():
     )
     db = _FakeDB(suite=suite, cases=[])
 
-    result = asyncio.run(
+    asyncio.run(
         suites.update_suite(
             suite_id=33,
             body=TestSuiteUpdate(
@@ -570,8 +581,11 @@ def test_list_and_get_suite_runs():
     suite = _FakeSuiteRun(id=33, project_id=1)
     db = _FakeDB(cases=[row], run=row, suite=suite)
 
-    assert asyncio.run(suites.list_suite_runs(suite_id=33, db=db, _=None)) == [row]
-    assert asyncio.run(suites.list_suite_runs(suite_id=None, db=db, _=None)) == [row]
+    first = asyncio.run(suites.list_suite_runs(suite_id=33, db=db, _=None))
+    assert [item.id for item in first.items] == [row.id]
+    assert first.total == 1
+    all_runs = asyncio.run(suites.list_suite_runs(suite_id=None, db=db, _=None))
+    assert [item.id for item in all_runs.items] == [row.id]
     assert asyncio.run(suites.get_suite_run(run_id=88, db=db, _=None)) is row
 
     with pytest.raises(HTTPException) as exc:

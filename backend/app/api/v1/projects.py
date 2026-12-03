@@ -44,7 +44,6 @@ from app.schemas.project import (
     ProjectUpdate,
 )
 from app.schemas.user_project import (
-    AuditLogOut,
     PaginatedAuditLogsOut,
     ProjectMemberAddIn,
     ProjectMemberOut,

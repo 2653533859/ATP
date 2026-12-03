@@ -10,25 +10,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app.core.config import settings
 from app.core.database_privileges import grant_runtime_privileges
 from app.models.base import Base
+from app.models.bootstrap import load_all_models
 
-# 导入所有模型以确保 metadata 包含全部表
-from app.models.user import User  # noqa
-from app.models.system_setting import SystemSetting  # noqa
-from app.models.project import Project, Module  # noqa
-from app.models.case import TestCase, CaseStep, TestRun, StepResult, CaseSnapshot  # noqa
-from app.models.bug_tracker import BugTracker  # noqa
-from app.models.environment import Environment, EnvVariable  # noqa
-from app.models.suite import TestSuite, SuiteRun  # noqa
-from app.models.hermes_action import HermesAction  # noqa
-from app.models.execution_dispatch import ExecutionDispatch  # noqa
-from app.models.group_run_child import GroupRunChild  # noqa
-from app.models.plan import TestPlan, PlanRun  # noqa
-from app.models.notification import NotificationConfig  # noqa
-from app.models.ios import IosApp, IosDevice, IosDeviceLease  # noqa
-from app.models.dataset import TestDataset, TestDatasetVersion  # noqa
-from app.models.defect import Defect, DefectRunLink  # noqa
-from app.models.defect_external import DefectExternalLink  # noqa
-from app.models.configuration_revision import ConfigurationRevision  # noqa
+# 加载全部模型，确保 autogenerate 与运行时 metadata 一致；
+# 缺模型会生成破坏性的 drop_table 迁移。
+load_all_models()
 
 config = context.config
 if config.config_file_name is not None:

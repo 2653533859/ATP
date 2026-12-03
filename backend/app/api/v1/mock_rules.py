@@ -22,7 +22,6 @@ from app.schemas.mock import (
     MockAIGenerateOut,
     MockRuleOut,
     MockRulePromoteSampleRequest,
-    MockRuleSnapshotOut,
     MockRuleUpdate,
     MockRulesExportOut,
     MockRulesImportRequest,

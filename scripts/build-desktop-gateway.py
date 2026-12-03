@@ -184,6 +184,8 @@ def build_gateway_binary(
         "desktop.gateway",
         "--collect-submodules",
         "atp_device_engine",
+        "--collect-data",
+        "atp_device_engine",
         "--collect-submodules",
         "uvicorn",
         "--collect-submodules",

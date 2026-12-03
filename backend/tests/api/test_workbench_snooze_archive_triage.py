@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 from fastapi import HTTPException
@@ -438,7 +437,6 @@ def test_workbench_overview_snooze_count_excludes_stale_and_deletes_todos(tmp_pa
     from sqlalchemy import select
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    from app.api.deps import get_current_user
     from app.api.deps import get_current_user
     from app.core.database import get_db
     from app.models.base import Base

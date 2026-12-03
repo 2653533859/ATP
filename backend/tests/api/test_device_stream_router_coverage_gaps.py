@@ -356,6 +356,7 @@ def test_video_stream_completes_when_send_and_recv_finish_together(monkeypatch):
         loop = asyncio.get_running_loop()
         executor = _ManualExecutor()
         loop.set_default_executor(executor)
+        monkeypatch.setattr(ds_router, "_SCRCPY_CHUNK_POOL", executor)
         ws = _FakeWebSocket(wake_first_send=executor.pending)
         await ds_router.scrcpy_video_stream(ws, "SER-8")
         return ws, executor

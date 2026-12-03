@@ -101,21 +101,18 @@ class DeviceInfo:
 
 
 def _collect_h264_nal_types(data: bytes) -> Set[int]:
+    """用 C 层 bytes.find 定位起始码，避免逐字节 Python 循环。"""
     nal_types: Set[int] = set()
     length = len(data)
-    i = 0
-    while i < length - 3:
-        if data[i : i + 4] == b"\x00\x00\x00\x01":
-            start_code_len = 4
-        elif data[i : i + 3] == b"\x00\x00\x01":
-            start_code_len = 3
-        else:
-            i += 1
-            continue
-        nal_index = i + start_code_len
+    pos = 0
+    while True:
+        start = data.find(b"\x00\x00\x01", pos)
+        if start < 0:
+            break
+        nal_index = start + 3  # 4 字节起始码 00 00 00 01 也命中这里（偏移 +1 的 3 字节码）
         if nal_index < length:
             nal_types.add(data[nal_index] & 0x1F)
-        i = nal_index + 1
+        pos = nal_index + 1
     if not nal_types and data:
         nal_types.add(data[0] & 0x1F)
     return nal_types

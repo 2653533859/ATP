@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -28,4 +29,4 @@ def test_each_standalone_file_receives_a_unique_basetemp(monkeypatch):
     assert module.run_one(second, timeout=5)[1] == 0
     basetemps = [Path(command[command.index("--basetemp") + 1]) for command in calls]
     assert basetemps[0] != basetemps[1]
-    assert all(path.parent == ROOT / ".local-run" / "pytest-standalone" for path in basetemps)
+    assert all(path.parent == Path(tempfile.gettempdir()) / "atp-pytest-standalone" for path in basetemps)

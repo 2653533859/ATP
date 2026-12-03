@@ -66,6 +66,13 @@ class SuiteRunOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class SuiteRunListOut(BaseModel):
+    items: list[SuiteRunOut]
+    total: int
+    page: int
+    page_size: int
+
+
 class SuiteBatchDeleteIn(BaseModel):
     suite_ids: list[int] = Field(min_length=1, max_length=200)
 

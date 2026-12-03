@@ -36,7 +36,7 @@ from app.schemas.device_lease import (
     DeviceLeaseOut,
     DeviceLeaseTokenIn,
 )
-from app.api.deps import get_current_user, require_admin, require_engineer
+from app.api.deps import assert_project_access, get_current_user, require_admin, require_engineer
 from app.services.adb_service import (
     async_scan_devices,
     async_connect_remote_device,
@@ -1036,7 +1036,6 @@ async def match_image_preview_endpoint(
     current_user: User = Depends(require_engineer),
 ):
     """基于 strict-v1 在当前设备截图上试算候选框与拟点击点（不执行点击）。"""
-    from app.api.deps import assert_project_access
     from app.core.minio_client import read_bytes as _read_bytes
     from app.models.user_project import ProjectRole
     from app.services.strict_image_matcher import (
@@ -1093,7 +1092,6 @@ async def crop_visual_template_endpoint(
 ):
     """从无损 PNG 截图裁切视觉模板并存入 MinIO，返回 template_sha256 / source_size / tap_anchor / quality。"""
     import uuid as _uuid
-    from app.api.deps import assert_project_access
     from app.core.minio_client import upload_bytes as _upload_bytes
     from app.models.user_project import ProjectRole
     from app.services.strict_image_matcher import crop_lossless_png_template

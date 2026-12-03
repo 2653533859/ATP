@@ -39,12 +39,18 @@ from app.models.bootstrap import load_all_models  # noqa: E402
 
 load_all_models()
 
+
+@pytest.fixture(autouse=True)
+def _force_local_mobile_special_routes(monkeypatch):
+    """仓库 .env 默认开启多节点；本文件按本地设备校验/入队分支断言。"""
+    monkeypatch.setattr(ms.settings, "ANDROID_MULTI_NODE_ENABLED", False)
+
+
 from app.models.mobile_special import (  # noqa: E402
     DeviceScopeType,
     IncidentType,
     MetricType,
     MobileSpecialRun,
-    MobileSpecialTask,
     RunStatus,
     TaskType,
     TriggerType,

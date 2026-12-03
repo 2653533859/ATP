@@ -16,7 +16,7 @@ from sqlalchemy.engine import Connection
 
 from app.models.base import Base
 
-CURRENT_LOCAL_SCHEMA_VERSION = 25
+CURRENT_LOCAL_SCHEMA_VERSION = 28
 
 
 def _create_sync_outbox(connection: Connection) -> None:
@@ -847,6 +847,52 @@ def _add_device_worker_ownership(connection: Connection) -> None:
 
 
 LOCAL_MIGRATIONS[25] = _add_device_worker_ownership
+
+
+def _add_performance_run_notified_at(connection: Connection) -> None:
+    columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(performance_runs)")}
+    if "notified_at" not in columns:
+        connection.exec_driver_sql("ALTER TABLE performance_runs ADD COLUMN notified_at DATETIME")
+
+
+LOCAL_MIGRATIONS[26] = _add_performance_run_notified_at
+
+
+def _add_device_client_ownership_columns(connection: Connection) -> None:
+    """对齐 Alembic 0095：devices 增加客户端归属与连接模式列。
+
+    v25 的 devices 重建只覆盖 worker 归属；0095 之后模型新增的 client_id /
+    owner_id / connection_mode 一直缺少 SQLite 迁移，旧库会在列校验时报错。
+    """
+    columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(devices)")}
+    if "client_id" not in columns:
+        connection.exec_driver_sql("ALTER TABLE devices ADD COLUMN client_id VARCHAR(128)")
+    if "owner_id" not in columns:
+        connection.exec_driver_sql(
+            "ALTER TABLE devices ADD COLUMN owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL"
+        )
+    if "connection_mode" not in columns:
+        connection.exec_driver_sql(
+            "ALTER TABLE devices ADD COLUMN connection_mode VARCHAR(32) NOT NULL DEFAULT 'server_local'"
+        )
+    connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_devices_client_id ON devices(client_id)")
+    connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_devices_owner_id ON devices(owner_id)")
+
+
+LOCAL_MIGRATIONS[27] = _add_device_client_ownership_columns
+
+
+def _add_query_plan_indexes(connection: Connection) -> None:
+    for statement in (
+        "CREATE INDEX IF NOT EXISTS ix_suite_runs_created_at ON suite_runs(created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_test_runs_created_at ON test_runs(created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_test_runs_case_id_status_created_at ON test_runs(case_id, status, created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_step_results_run_id ON step_results(run_id)",
+    ):
+        connection.exec_driver_sql(statement)
+
+
+LOCAL_MIGRATIONS[28] = _add_query_plan_indexes
 
 
 def _read_version(connection: Connection) -> int:

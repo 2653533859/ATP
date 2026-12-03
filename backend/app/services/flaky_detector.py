@@ -3,8 +3,8 @@ import time
 from typing import Any
 from sqlalchemy import func, select
 from app.core.config import settings
-from app.core.redis_client import get_json_cache, set_json_cache, delete_json_cache
-from app.models.case import RunStatus, TestRun, TestCase
+from app.core.redis_client import get_json_cache_many, set_json_cache_many, delete_json_cache
+from app.models.case import RunStatus, TestRun
 
 logger = logging.getLogger(__name__)
 
@@ -52,41 +52,50 @@ async def get_flaky_stats_for_cases(
     missing_ids: list[int] = []
 
     if use_cache:
+        redis_candidates: list[int] = []
         for cid in valid_ids:
             # 1. 检查内存缓存
             cached_mem = _MEMORY_CACHE.get(cid)
             if cached_mem and (now - cached_mem[1]) < FLAKY_CACHE_TTL_SECONDS:
                 result_map[cid] = dict(cached_mem[0])
                 continue
+            if settings.ATP_LOCAL_MODE:
+                missing_ids.append(cid)
+            else:
+                redis_candidates.append(cid)
 
-            # 2. 若无内存缓存且处于 Server 模式，检查 Redis 缓存
-            if not settings.ATP_LOCAL_MODE:
-                try:
-                    cached_redis = await get_json_cache(_cache_key(cid))
-                    if isinstance(cached_redis, dict):
-                        result_map[cid] = cached_redis
-                        _MEMORY_CACHE[cid] = (cached_redis, now)
-                        continue
-                except Exception as exc:
-                    logger.debug("Redis cache read failed for case %s: %s", cid, exc)
-
-            missing_ids.append(cid)
+        # 2. 一次 MGET 取回所有 Redis 缓存，避免逐条往返
+        if redis_candidates:
+            try:
+                cached_values = await get_json_cache_many([_cache_key(cid) for cid in redis_candidates])
+            except Exception as exc:
+                logger.debug("Redis batch cache read failed: %s", exc)
+                cached_values = [None] * len(redis_candidates)
+            for cid, cached_redis in zip(redis_candidates, cached_values):
+                if isinstance(cached_redis, dict):
+                    result_map[cid] = cached_redis
+                    _MEMORY_CACHE[cid] = (cached_redis, now)
+                else:
+                    missing_ids.append(cid)
     else:
         missing_ids = list(valid_ids)
 
     # 3. 对缓存未命中的 case_ids 执行精准窗口聚合 SQL
     if missing_ids:
         db_stats = await _query_flaky_stats_from_db(db, missing_ids)
+        pending_writes: dict[str, Any] = {}
         for cid in missing_ids:
             stats = db_stats.get(cid, _empty_flaky_stats())
             result_map[cid] = stats
             if use_cache:
                 _MEMORY_CACHE[cid] = (stats, now)
                 if not settings.ATP_LOCAL_MODE:
-                    try:
-                        await set_json_cache(_cache_key(cid), stats, ttl_seconds=FLAKY_CACHE_TTL_SECONDS)
-                    except Exception as exc:
-                        logger.debug("Redis cache write failed for case %s: %s", cid, exc)
+                    pending_writes[_cache_key(cid)] = stats
+        if pending_writes:
+            try:
+                await set_json_cache_many(pending_writes, ttl_seconds=FLAKY_CACHE_TTL_SECONDS)
+            except Exception as exc:
+                logger.debug("Redis batch cache write failed: %s", exc)
 
     return result_map
 

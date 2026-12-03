@@ -11,10 +11,10 @@
           <h3 class="device-model-title" :title="device.model || device.name || device.serial">
             {{ device.model || device.name || device.serial }}
           </h3>
-          <span class="device-brand-subtitle">{{ device.brand || '品牌未上报' }}</span>
+          <span class="device-brand-subtitle">{{ device.brand || t('device.brand_unknown') }}</span>
         </div>
         <div class="card-tags">
-          <span v-if="device.serial && device.serial.includes(':')" class="protocol-tag" style="background: rgba(22, 119, 255, 0.15); color: #1677ff">远程</span>
+          <span v-if="device.serial && device.serial.includes(':')" class="protocol-tag" style="background: rgba(22, 119, 255, 0.15); color: #1677ff">{{ t('device.remote_tag') }}</span>
           <span class="protocol-tag">ADB</span>
           <span :class="['status-chip', `chip-${device.status}`]">{{ statusText(device.status) }}</span>
         </div>
@@ -27,7 +27,7 @@
           </div>
           <div class="device-telemetry-status">
             <span class="telemetry-dot" />
-            <span class="telemetry-state-text">{{ device.status === 'online' ? '连接活跃' : (device.status === 'busy' ? '正在执行' : '设备离线') }}</span>
+            <span class="telemetry-state-text">{{ device.status === 'online' ? t('device.telemetry_online') : (device.status === 'busy' ? t('device.telemetry_busy') : t('device.telemetry_offline')) }}</span>
           </div>
           <span class="telemetry-serial-code" :title="device.serial">{{ device.serial || '--' }}</span>
         </div>
@@ -99,9 +99,9 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 function statusText(status: DeviceStatus) {
-  if (status === 'online') return '空闲'
-  if (status === 'busy') return '使用中'
-  return '离线'
+  if (status === 'online') return t('device.status_idle')
+  if (status === 'busy') return t('device.status_busy')
+  return t('device.status_offline')
 }
 </script>
 

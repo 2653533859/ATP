@@ -65,6 +65,8 @@ from app.services.dataset_storage import (
 from app.services.ai_dataset_generator import generate_dataset_rows
 from app.services.audit import write_audit_log
 
+_MAX_DATASET_UPLOAD_BYTES = 20 * 1024 * 1024
+
 router = APIRouter(tags=["测试数据集"])
 
 _DATASET_LIST_CACHE_TTL = 60
@@ -432,7 +434,10 @@ async def preview_upload_dataset(
         raise HTTPException(status_code=404, detail="数据集不存在")
     await assert_project_access(db, user, dataset.project_id, ProjectRole.editor)
 
-    rows, _new_format = _parse_dataset_file(await file.read(), file.filename or "", dataset.format)
+    content = await file.read(_MAX_DATASET_UPLOAD_BYTES + 1)
+    if len(content) > _MAX_DATASET_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="数据集文件超过 20MB 限制")
+    rows, _new_format = _parse_dataset_file(content, file.filename or "", dataset.format)
     _validate_rows(rows, _storage_mode(dataset))
     result = validate_dataset_rows(
         rows=rows,
@@ -927,7 +932,10 @@ async def upload_dataset(
         raise HTTPException(status_code=404, detail="数据集不存在")
     await assert_project_access(db, user, dataset.project_id, ProjectRole.editor)
 
-    rows, new_format = _parse_dataset_file(await file.read(), file.filename or "", dataset.format)
+    content = await file.read(_MAX_DATASET_UPLOAD_BYTES + 1)
+    if len(content) > _MAX_DATASET_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="数据集文件超过 20MB 限制")
+    rows, new_format = _parse_dataset_file(content, file.filename or "", dataset.format)
 
     _validate_rows(rows, _storage_mode(dataset))
     _enforce_schema_policy(rows, dataset.schema_fields or [], _validation_policy(dataset), action_label="覆盖")

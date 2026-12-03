@@ -218,6 +218,14 @@ from app.models.case import RunStatus  # noqa: E402
 
 load_all_models()
 
+from app.core.config import settings as _app_settings
+
+
+@pytest.fixture(autouse=True)
+def _force_local_executor_mode(monkeypatch):
+    """仓库 .env 默认开启多节点；本文件按本地串口执行链断言。"""
+    monkeypatch.setattr(_app_settings, "ANDROID_MULTI_NODE_ENABLED", False)
+
 
 class _FakeDB:
     def __init__(self):

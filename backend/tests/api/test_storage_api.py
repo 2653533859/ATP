@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import inspect
 import sys
 import types
@@ -10,7 +11,10 @@ from tests.api.conftest import fake_require_admin as _fake_require_admin
 from tests.api.conftest import fake_require_engineer as _fake_require_engineer
 
 
-sys.modules["app.core.database"] = types.SimpleNamespace(get_db=lambda: None)
+sys.modules["app.core.database"] = types.SimpleNamespace(
+    get_db=lambda: None,
+    sync_session_factory=lambda: contextlib.nullcontext(object()),
+)
 
 
 def _p3c_noop(*_a, **_kw):

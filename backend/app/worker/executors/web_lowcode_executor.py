@@ -39,9 +39,9 @@ from typing import Any
 from playwright.async_api import async_playwright, Page, Browser, BrowserContext
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.minio_client import download_file, read_bytes, upload_bytes, upload_file, presigned_url
 from app.services.gif_recorder import generate_and_upload_run_gif
-from app.core.redis_client import publish_run_event
 from app.models.case import RunStatus, StepResult, TestCase, TestRun
 from app.models.project import Module
 from app.models.web_assets import WebElementAsset, WebPageObject, WebVisualBaseline
@@ -57,6 +57,7 @@ from app.services.step_result_collector import StepResultBatchCollector
 from app.services.browser_pool import acquire_browser_context, release_browser_context
 from app.services.runtime_locator_healer import is_locator_failure, runtime_locator_healer
 from app.services.url_resolver import resolve_relative_url
+from app.worker.executors.events import safe_publish_run_event as _safe_publish
 
 logger = logging.getLogger(__name__)
 
@@ -230,13 +231,6 @@ async def _clear_element_asset_failure(db: AsyncSession, asset: WebElementAsset 
     asset.last_failed_at = None
     asset.last_failure_reason = None
     await db.commit()
-
-
-async def _safe_publish(run_id: int, payload: dict) -> None:
-    try:
-        await publish_run_event(run_id, payload)
-    except Exception:
-        pass
 
 
 async def _take_screenshot(page: Page, run_id: int, step_index: int) -> tuple[str | None, bytes | None]:
@@ -620,17 +614,25 @@ async def _run_web_matrix(
         await _propagate_parent_cancel()
 
     watcher = asyncio.create_task(_watch_parent_cancel())
+    semaphore = asyncio.Semaphore(max(1, int(settings.MATRIX_MAX_CONCURRENCY)))
+
+    async def _bounded(coro):
+        async with semaphore:
+            return await coro
+
     try:
         matrix_results = await asyncio.gather(
             *(
-                _run_web_matrix_variant(
-                    child_id=child_id,
-                    case_id=case.id,
-                    module_id=case.module_id,
-                    base_config=case.config or {},
-                    extra_vars=extra_vars,
-                    index=index,
-                    variant=variant,
+                _bounded(
+                    _run_web_matrix_variant(
+                        child_id=child_id,
+                        case_id=case.id,
+                        module_id=case.module_id,
+                        base_config=case.config or {},
+                        extra_vars=extra_vars,
+                        index=index,
+                        variant=variant,
+                    )
                 )
                 for child_id, index, variant in child_specs
             )

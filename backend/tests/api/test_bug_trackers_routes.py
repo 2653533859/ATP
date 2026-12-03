@@ -36,7 +36,6 @@ from app.models.bootstrap import load_all_models  # noqa: E402
 load_all_models()
 
 from app.models.bug_tracker import TrackerType  # noqa: E402
-from app.models.user_project import ProjectRole  # noqa: E402
 from app.schemas.bug_tracker import (  # noqa: E402
     BugTrackerConnectionTestRequest,
     BugTrackerCreate,

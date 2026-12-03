@@ -460,7 +460,9 @@ def wired(monkeypatch, tmp_path):
     async def fake_publish(run_id, payload):
         events.append(payload)
 
-    monkeypatch.setattr(wlc, "publish_run_event", fake_publish)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", fake_publish)
     monkeypatch.setattr(wlc, "upload_bytes", lambda name, data, ct: uploads["bytes"].append((name, ct)))
     monkeypatch.setattr(wlc, "upload_file", lambda name, path, ct: uploads["files"].append((name, ct)))
     monkeypatch.setattr(wlc, "presigned_url", lambda name: f"https://minio/{name}")
@@ -678,5 +680,7 @@ def test_safe_publish_swallows_publish_errors(monkeypatch):
     async def broken_publish(run_id, payload):
         raise RuntimeError("redis down")
 
-    monkeypatch.setattr(wlc, "publish_run_event", broken_publish)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", broken_publish)
     asyncio.run(wlc._safe_publish(1, {"type": "x"}))  # 不抛异常即通过

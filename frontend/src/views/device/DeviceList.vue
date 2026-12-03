@@ -88,9 +88,9 @@
     <div v-if="remoteAgents.length > 0" class="agent-strip">
       <div class="agent-strip-header" @click="agentsExpanded = !agentsExpanded">
         <span class="agent-strip-title">
-          <LinkOutlined style="color: var(--c-primary)" /> 远程工位接入点 · {{ remoteAgents.length }}
+          <LinkOutlined style="color: var(--c-primary)" /> {{ t('device.agent_strip_title') }} · {{ remoteAgents.length }}
         </span>
-        <span class="agent-strip-toggle">{{ agentsExpanded ? '收起' : '展开' }}</span>
+        <span class="agent-strip-toggle">{{ agentsExpanded ? t('device.agent_strip_collapse') : t('device.agent_strip_expand') }}</span>
       </div>
       <div v-if="agentsExpanded" class="agent-chips-wrap">
         <div

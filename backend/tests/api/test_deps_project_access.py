@@ -64,7 +64,7 @@ deps = importlib.import_module("app.api.deps")
 _real_get_current_user = deps.get_current_user
 from app.models.bootstrap import load_all_models
 from app.models.user import User, UserRole
-from app.models.user_project import ProjectRole, UserProject, role_satisfies
+from app.models.user_project import ProjectRole, role_satisfies
 
 load_all_models()
 

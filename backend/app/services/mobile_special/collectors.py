@@ -8,9 +8,8 @@ and can be run in a loop by the executor.
 import asyncio
 import logging
 from datetime import datetime
-from typing import Callable, Optional
+from typing import Optional
 
-from app.models.mobile_special import MetricType
 from app.services.mobile_special.adb_client import (
     run_adb_shell,
     build_meminfo_cmd,

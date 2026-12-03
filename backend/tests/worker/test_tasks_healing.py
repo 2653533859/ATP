@@ -1,13 +1,20 @@
-"""P3.A Celery 任务包装层测试：成功路径 + 异常吞掉不抛。"""
+"""P3.A Celery 任务包装层测试：成功路径 + 异常吞掉不抛。
 
+任务在导入时绑定 celery_app。为了让本文件在整包运行和单独运行下都稳定，
+每个用例先把 ``app.worker.celery_app`` 替换成假实现，再重新导入任务模块，
+避免依赖其他测试文件的导入顺序。
+"""
+
+import importlib
 import sys
 import types
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
-# stub celery_app 避免真 celery 依赖
 class _FakeCelery:
     def task(self, *a, **kw):
         def deco(fn):
@@ -16,14 +23,17 @@ class _FakeCelery:
         return deco
 
 
-sys.modules.setdefault(
-    "app.worker.celery_app",
-    types.SimpleNamespace(celery_app=_FakeCelery()),
-)
+@pytest.fixture
+def tasks_healing(monkeypatch):
+    fake_app = types.SimpleNamespace(celery_app=_FakeCelery())
+    monkeypatch.setitem(sys.modules, "app.worker.celery_app", fake_app)
+    sys.modules.pop("app.worker.tasks_healing", None)
+    module = importlib.import_module("app.worker.tasks_healing")
+    monkeypatch.setitem(sys.modules, "app.worker.tasks_healing", module)
+    return module
 
 
-def test_diagnose_step_failure_invokes_run_diagnosis(monkeypatch):
-    from app.worker import tasks_healing
+def test_diagnose_step_failure_invokes_run_diagnosis(monkeypatch, tasks_healing):
     from app.services import ai_healing
     import app.core.database as db_mod
 
@@ -50,8 +60,7 @@ def test_diagnose_step_failure_invokes_run_diagnosis(monkeypatch):
     assert called == [42]
 
 
-def test_diagnose_step_failure_swallows_exceptions(monkeypatch):
-    from app.worker import tasks_healing
+def test_diagnose_step_failure_swallows_exceptions(monkeypatch, tasks_healing):
     from app.services import ai_healing
     import app.core.database as db_mod
 

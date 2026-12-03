@@ -30,7 +30,6 @@ import json
 import logging
 import base64
 from datetime import datetime, timezone
-from typing import Iterable
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -138,13 +137,24 @@ def build_healing_prompt(
 
 
 # ── 主诊断流程（异步）─────────────────────────────────────────
-def _make_cache_key(case_type: str, step_name: str, error_message: str | None, response_status_code) -> str:
+def _make_cache_key(
+    case_type: str,
+    step_name: str,
+    error_message: str | None,
+    response_status_code,
+    *,
+    project_id: int | None = None,
+    config_id: int | None = None,
+) -> str:
     """构造错误特征 hash，作为缓存键。
 
-    粒度：case_type + step_name + error_message[:500] + response.status_code（若有）
-    粒度过粗会复用错位（不同断言失败拿到相同建议），过细则几乎不命中。
+    粒度：project + LLM 配置 + case_type + step_name + error_message[:500] +
+    response.status_code（若有）。项目/配置维度必须入键，否则 A 项目的诊断
+    建议会被 B 项目同特征复用。
     """
     parts = [
+        f"project:{project_id if project_id is not None else 0}",
+        f"config:{config_id if config_id is not None else 0}",
         case_type or "",
         step_name or "",
         (error_message or "")[:500],
@@ -305,7 +315,14 @@ async def run_diagnosis(db: AsyncSession, step_result_id: int) -> None:
     response_status = None
     if isinstance(step.response_data, dict):
         response_status = step.response_data.get("status_code")
-    cache_key = _make_cache_key(case_type, step.name, step.error_message, response_status)
+    cache_key = _make_cache_key(
+        case_type,
+        step.name,
+        step.error_message,
+        response_status,
+        project_id=project.id,
+        config_id=getattr(config, "id", None),
+    )
 
     cached = await _get_cached_suggestion(cache_key)
     if cached:
@@ -485,9 +502,19 @@ async def maybe_enqueue_run_healing(db: AsyncSession, run: TestRun) -> None:
     enqueue_run_diagnosis(run.id)
 
 
-def _make_run_cache_key(case_type: str, step_error_hashes: list[str]) -> str:
-    """run 级 cache key：case_type + sorted(失败 step 错误 hash 列表)。"""
-    payload = case_type + "|" + ",".join(sorted(step_error_hashes))
+def _make_run_cache_key(
+    case_type: str,
+    step_error_hashes: list[str],
+    *,
+    project_id: int | None = None,
+    config_id: int | None = None,
+) -> str:
+    """run 级 cache key：project + 配置 + case_type + sorted(失败 step 错误 hash)。"""
+    payload = (
+        f"project:{project_id if project_id is not None else 0}|"
+        f"config:{config_id if config_id is not None else 0}|"
+        f"{case_type}|{','.join(sorted(step_error_hashes))}"
+    )
     digest = hashlib.sha256(payload.encode("utf-8", errors="replace")).hexdigest()
     return f"{_CACHE_KEY_PREFIX}run:{digest[:32]}"
 
@@ -578,10 +605,22 @@ async def run_diagnosis_for_run(db: AsyncSession, run_id: int) -> None:
         response_status = None
         if isinstance(s.response_data, dict):
             response_status = s.response_data.get("status_code")
-        sub = _make_cache_key(case_type, s.name, s.error_message, response_status)
+        sub = _make_cache_key(
+            case_type,
+            s.name,
+            s.error_message,
+            response_status,
+            project_id=project.id,
+            config_id=getattr(config, "id", None),
+        )
         step_hashes.append(sub.split(":")[-1])
 
-    cache_key = _make_run_cache_key(case_type, step_hashes)
+    cache_key = _make_run_cache_key(
+        case_type,
+        step_hashes,
+        project_id=project.id,
+        config_id=getattr(config, "id", None),
+    )
     cached = await _get_cached_suggestion(cache_key)
     if cached:
         await _finalize_run_healing(db, run, status="done", suggestion=cached, cache_hit=True)

@@ -5,12 +5,19 @@ import types
 
 import pytest
 
+from app.core.config import settings
 from app.models.bootstrap import load_all_models
 from app.models.case import RunStatus, StepResult
 from app.services.device_leases import DeviceLeaseConflict
 from app.worker.executors import android_lowcode_executor as executor
 
 load_all_models()
+
+
+@pytest.fixture(autouse=True)
+def _force_local_lowcode_mode(monkeypatch):
+    """仓库 .env 默认开启多节点；本文件按本地低代码控制链断言。"""
+    monkeypatch.setattr(settings, "ANDROID_MULTI_NODE_ENABLED", False)
 
 
 class _Obj(types.SimpleNamespace):
@@ -87,7 +94,9 @@ def env(monkeypatch):
     async def precheck(*_args, **_kwargs):
         return _Obj(ok=True)
 
-    monkeypatch.setattr(executor, "publish_run_event", publish)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", publish)
     monkeypatch.setattr(executor, "_execute_step_sync", step)
     monkeypatch.setattr(executor, "_take_screenshot", screenshot)
     monkeypatch.setattr(executor, "acquire_device_lease", acquire)

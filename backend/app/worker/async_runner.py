@@ -38,6 +38,12 @@ def _run_in_new_thread(coro: Awaitable[T]) -> T:
             error.append(exc)
         finally:
             try:
+                from app.core.redis_client import close_loop_redis_pools
+
+                loop.run_until_complete(close_loop_redis_pools())
+            except Exception:
+                pass
+            try:
                 loop.run_until_complete(loop.shutdown_asyncgens())
             except Exception:
                 pass
@@ -76,5 +82,11 @@ def reset_worker_loop() -> None:
     global _worker_loop
 
     if _worker_loop is not None and not _worker_loop.is_closed():
+        try:
+            from app.core.redis_client import close_loop_redis_pools
+
+            _worker_loop.run_until_complete(close_loop_redis_pools())
+        except Exception:
+            pass
         _worker_loop.close()
     _worker_loop = None

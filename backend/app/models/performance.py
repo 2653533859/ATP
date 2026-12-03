@@ -97,6 +97,8 @@ class PerformanceRun(Base, TimestampMixin):
     summary: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     raw_result_object_name: Mapped[str | None] = mapped_column(String(512))
     error_message: Mapped[str | None] = mapped_column(Text)
+    # 通知资格占位：行级 UPDATE ... WHERE notified_at IS NULL 保证同一 run 只推送一次。
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     test: Mapped["PerformanceTest"] = relationship(
         back_populates="runs",

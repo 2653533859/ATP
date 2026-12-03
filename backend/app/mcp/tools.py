@@ -143,7 +143,7 @@ async def handle_list_cases(db: AsyncSession, user: User, args: dict[str, Any]) 
     if case_type:
         query = query.where(TestCase.case_type == CaseType(case_type))
 
-    limit = min(int(args.get("limit", 20)), 100)
+    limit = max(1, min(int(args.get("limit", 20)), 100))
     query = query.order_by(TestCase.id.desc()).limit(limit)
 
     result = await db.execute(query)

@@ -6,7 +6,6 @@ from app.models.case import CaseType, RunStatus
 load_all_models()
 from app.worker.case_dispatch import _is_multiprotocol_case
 from app.worker.executors.multiprotocol_executor import (
-    _execute_http_step,
     evaluate_assertion,
     extract_json_value,
     render_dict,
@@ -112,7 +111,7 @@ def test_multiprotocol_cross_protocol_execution_flow(monkeypatch):
     async def fake_publish(_run_id, payload):
         published_events.append(payload)
 
-    monkeypatch.setattr("app.worker.executors.multiprotocol_executor.publish_run_event", fake_publish)
+    monkeypatch.setattr("app.worker.executors.events.publish_run_event", fake_publish)
 
     # Step 1 (HTTP) returns order_id and token
     async def fake_http(step, context):

@@ -744,10 +744,11 @@ def test_build_text_control_packet_empty_text():
 
 
 def test_sanitize_adb_input_text_filters_non_printable_and_escapes_all_meta():
-    """验证不可打印字符被剔除、制表符保留、全部 Shell 元字符转义。"""
+    """验证不可打印字符被剔除、制表符按空格转义、全部 Shell 元字符转义。"""
     assert _sanitize_adb_input_text("") == ""
     assert _sanitize_adb_input_text("\x00\x1f\n\r") == ""
-    assert _sanitize_adb_input_text("a\tb") == "a\tb"
+    # adb shell input text 无可靠 tab 语义；与空格一样转成 %s 交给设备端。
+    assert _sanitize_adb_input_text("a\tb") == "a%sb"
     assert _sanitize_adb_input_text("hi 你好") == "hi%s你好"
 
     meta = "\\'\"$&;|<>()`~*?[]{}!^"

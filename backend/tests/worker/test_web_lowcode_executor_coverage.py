@@ -4,7 +4,6 @@
 """
 
 import asyncio
-import json
 import tempfile
 import types
 from pathlib import Path
@@ -246,7 +245,9 @@ def _install_web_env(
     monkeypatch.setattr(wlc, "build_web_matrix", lambda cfg: [{}])
     monkeypatch.setattr(wlc, "acquire_browser_context", _acquire)
     monkeypatch.setattr(wlc, "release_browser_context", _release)
-    monkeypatch.setattr(wlc, "publish_run_event", _publish)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", _publish)
     monkeypatch.setattr(wlc, "upload_bytes", lambda name, data, ct: events.uploaded.append((name, data, ct)))
     monkeypatch.setattr(wlc, "upload_file", lambda name, path, ct: events.upload_files.append((name, str(path), ct)))
     monkeypatch.setattr(wlc, "download_file", lambda name, path: Path(path).write_bytes(b"file-bytes"))
@@ -1298,7 +1299,9 @@ def test_safe_publish_swallows_errors(monkeypatch):
     async def _boom(run_id, payload):
         raise RuntimeError("redis down")
 
-    monkeypatch.setattr(wlc, "publish_run_event", _boom)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", _boom)
     asyncio.run(wlc._safe_publish(1, {"type": "x"}))
 
 

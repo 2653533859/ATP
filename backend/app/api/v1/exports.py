@@ -18,7 +18,6 @@ import asyncio
 import hashlib
 import io
 import logging
-import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import datetime, timezone, timedelta
@@ -563,29 +562,30 @@ def _extract_minio_object(url: str) -> str | None:
     return extract_object_name(url)
 
 
-def _build_report_steps_view(steps: list[StepResult]) -> list[dict]:
-    rendered_steps: list[dict] = []
-    for step in steps:
+async def _build_report_steps_view(steps: list[StepResult]) -> list[dict]:
+    semaphore = asyncio.Semaphore(8)
+
+    async def _render_step(step: StepResult) -> dict:
         screenshot_b64 = ""
         if step.screenshot_url:
             obj_name = _extract_minio_object(step.screenshot_url)
             if obj_name:
                 try:
-                    img_bytes = read_bytes(obj_name)
+                    async with semaphore:
+                        img_bytes = await asyncio.to_thread(read_bytes, obj_name)
                     screenshot_b64 = base64.b64encode(img_bytes).decode()
                 except Exception:
                     logger.warning(f"Failed to read screenshot: {obj_name}")
-        rendered_steps.append(
-            {
-                "step_index": step.step_index,
-                "name": step.name,
-                "status": getattr(step.status, "value", step.status),
-                "duration_ms": step.duration_ms,
-                "error_message": step.error_message,
-                "screenshot_b64": screenshot_b64,
-            }
-        )
-    return rendered_steps
+        return {
+            "step_index": step.step_index,
+            "name": step.name,
+            "status": getattr(step.status, "value", step.status),
+            "duration_ms": step.duration_ms,
+            "error_message": step.error_message,
+            "screenshot_b64": screenshot_b64,
+        }
+
+    return await asyncio.gather(*(_render_step(step) for step in steps))
 
 
 def _build_device_matrix_report_view(summary: object) -> dict | None:
@@ -646,7 +646,7 @@ async def _build_report_html(
     run_status = getattr(run.status, "value", str(run.status))
     tz_cst = timezone(timedelta(hours=8))
     rendered_steps = (
-        _build_report_steps_view(steps)
+        await _build_report_steps_view(steps)
         if template_mode == "full"
         else [
             {
@@ -921,7 +921,7 @@ async def export_run_html(
     cover_sig = f"{cover_title or ''}|{cover_logo_url or ''}"
     cache_obj = _report_cache_object_name(run, template, cover_sig)
     if use_cache:
-        cached = _try_read_cached_report(cache_obj)
+        cached = await asyncio.to_thread(_try_read_cached_report, cache_obj)
         if cached:
             return Response(
                 content=cached,
@@ -948,7 +948,7 @@ async def export_run_html(
         cover_title=cover_title,
         cover_logo_url=cover_logo_url,
     )
-    _try_write_cached_report(cache_obj, html)
+    await asyncio.to_thread(_try_write_cached_report, cache_obj, html)
     return Response(
         content=html,
         media_type="text/html; charset=utf-8",

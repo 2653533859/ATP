@@ -73,6 +73,12 @@ export function extractApiError(err: unknown, fallback = '操作失败'): string
     if (typeof record.detail === 'string' && record.detail.trim()) {
       return record.detail.trim()
     }
+    if (Array.isArray(record.detail) && record.detail.length > 0) {
+      const first = record.detail[0] as { msg?: unknown }
+      if (typeof first?.msg === 'string' && first.msg.trim()) {
+        return first.msg.trim()
+      }
+    }
     if (record.detail && typeof record.detail === 'object' && !Array.isArray(record.detail)) {
       const formatted = formatDetailObject(record.detail as Record<string, unknown>)
       if (formatted) return formatted

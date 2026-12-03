@@ -19,9 +19,8 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.api.deps import assert_project_access, get_current_user
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.encryption import decrypt_env_vars
 from app.models.case import CaseType, RunStatus, TestCase, TestRun
-from app.models.environment import Environment, EnvVariable
+from app.models.environment import Environment
 from app.models.project import Module
 from app.models.user import User
 from app.models.user_project import ProjectRole

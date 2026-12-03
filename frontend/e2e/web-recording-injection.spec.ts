@@ -2,15 +2,36 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { expect, test } from '@playwright/test'
 
-function injectedScript(source: string, name: string): string {
-  const script = source.split(`${name} = r"""`)[1]?.split('"""')[0]?.trim()
-  if (!script) throw new Error(`Missing recorder script ${name}`)
-  return script.replace(/;$/, '')
+/**
+ * 录制脚本已从 Python 源码拆成随包发布的 .js 资产。
+ * 这里直接读取后端/引擎实际加载的文件并注入页面验证行为，
+ * 不再用正则解析 Python 原始字符串，避免格式化改动导致假失败。
+ */
+interface RecorderAssets {
+  label: string
+  recording: string
+  assertion: string
 }
 
-for (const file of ['backend/app/api/v1/web_recordings.py', 'atp_device_engine/web_recorder.py']) {
-  test(`录制脚本识别 data-test-id 与中文文本断言 (${file})`, async ({ page }) => {
-    const source = readFileSync(resolve('..', file), 'utf-8')
+const ASSET_SETS: RecorderAssets[] = [
+  {
+    label: 'backend',
+    recording: 'backend/app/api/v1/web_recording_injected.js',
+    assertion: 'backend/app/api/v1/web_recording_assertion.js',
+  },
+  {
+    label: 'device engine',
+    recording: 'atp_device_engine/web_recorder_injected.js',
+    assertion: 'atp_device_engine/web_recorder_assertion.js',
+  },
+]
+
+function loadScript(file: string): string {
+  return readFileSync(resolve('..', file), 'utf-8').trim().replace(/;$/, '')
+}
+
+for (const assets of ASSET_SETS) {
+  test(`录制脚本识别 data-test-id 与中文文本断言 (${assets.label})`, async ({ page }) => {
     const result = await page.evaluate(({ recording, assertion }) => {
       const doc = document.implementation.createHTMLDocument()
       const button = doc.createElement('button')
@@ -33,8 +54,8 @@ for (const file of ['backend/app/api/v1/web_recordings.py', 'atp_device_engine/w
       }, doc, Element)
       return { clicks, matched: !!clicks[0] && doc.querySelector(clicks[0].selector) === button, proposed }
     }, {
-      recording: injectedScript(source, '_RECORDING_SCRIPT'),
-      assertion: injectedScript(source, '_PAGE_ASSERTION_SCRIPT'),
+      recording: loadScript(assets.recording),
+      assertion: loadScript(assets.assertion),
     })
 
     expect(result.clicks).toEqual([{ type: 'click', selector: '[data-test-id="continue"]' }])

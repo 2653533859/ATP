@@ -5,9 +5,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 
+from app.worker.async_runner import run_async
 from app.worker.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 def diagnose_step_failure(self, step_result_id: int) -> None:
     """异步诊断一个失败 step。失败时只记录日志，不重试（LLM 调用不幂等）。"""
     try:
-        asyncio.run(_run_step(step_result_id))
+        run_async(_run_step(step_result_id))
     except Exception:
         logger.exception("diagnose_step_failure crashed for step_result_id=%s", step_result_id)
 
@@ -26,7 +26,7 @@ def diagnose_step_failure(self, step_result_id: int) -> None:
 def diagnose_run_failure(self, run_id: int) -> None:
     """异步综合诊断一个 run（多 failed step 关联分析，iter3）。"""
     try:
-        asyncio.run(_run_run(run_id))
+        run_async(_run_run(run_id))
     except Exception:
         logger.exception("diagnose_run_failure crashed for run_id=%s", run_id)
 
@@ -35,7 +35,7 @@ def diagnose_run_failure(self, run_id: int) -> None:
 def aggregate_healing_feedback_task(self) -> dict | None:
     """周期聚合 adopted/rejected 的 AI 自愈反馈。"""
     try:
-        return asyncio.run(_run_feedback_aggregate())
+        return run_async(_run_feedback_aggregate())
     except Exception as exc:
         logger.exception("aggregate_healing_feedback crashed")
         raise self.retry(exc=exc)

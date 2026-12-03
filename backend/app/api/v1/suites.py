@@ -12,9 +12,10 @@ GET    /suite-runs/{id}     套件执行记录详情
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from typing import Annotated
 from sqlalchemy.exc import IntegrityError
 from app.models.hermes_action import HermesAction
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -33,6 +34,7 @@ from app.schemas.suite import (
     TestSuiteOut,
     SuiteRunTrigger,
     SuiteRunOut,
+    SuiteRunListOut,
     SuiteBatchCopyIn,
     SuiteBatchDeleteIn,
     SuiteBatchOpOut,
@@ -494,9 +496,11 @@ async def get_suite_run_dispatch(
     return await get_suite_dispatch(db, run)
 
 
-@router.get("/suite-runs", response_model=list[SuiteRunOut])
+@router.get("/suite-runs", response_model=SuiteRunListOut)
 async def list_suite_runs(
     suite_id: int | None = Query(None),
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -507,8 +511,14 @@ async def list_suite_runs(
     ).order_by(SuiteRun.created_at.desc())
     if suite_id is not None:
         q = q.where(SuiteRun.suite_id == suite_id)
-    result = await db.execute(q)
-    return result.scalars().all()
+    total = int((await db.execute(select(func.count()).select_from(q.subquery()))).scalar_one() or 0)
+    result = await db.execute(q.offset((page - 1) * page_size).limit(page_size))
+    return SuiteRunListOut(
+        items=result.scalars().all(),
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.get("/suite-runs/{run_id}", response_model=SuiteRunOut)

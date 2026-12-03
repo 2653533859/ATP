@@ -1,11 +1,13 @@
 [tool.pytest.ini_options]
 testpaths = ["backend/tests"]
+addopts = "--strict-markers"
 markers = [
     "integration: 集成测试，需要真实 postgres/redis/minio（ATP_INTEGRATION_TESTS=1 跳过 conftest stub）",
     "flaky: 已确认存在环境/时序抖动的测试；必须在 docs/flaky-governance.md 记录原因、证据与退出条件",
 ]
 filterwarnings = [
     "error::pytest.PytestCollectionWarning",
+    "error::pytest.PytestConfigWarning",
     "ignore::DeprecationWarning",
 ]
 # 单个用例挂起不得拖垮整轮门禁（pytest-timeout，见 requirements-dev.txt）
@@ -19,9 +21,15 @@ extend-exclude = [
 ]
 
 [tool.ruff.lint]
-# Q10 Phase 1 starts with a narrow but high-signal gate. Broader E/I/UP/B/SIM
-# rules and format checks are tracked in docs/code-quality.md for later rollout.
-select = ["F821", "F822", "F823"]
+# Q10 Phase 3 adds unused-import detection with per-file exclusions for package
+# re-exports. B023 (loop closure) and broader style sets remain tracked in
+# docs/code-quality.md for later rollout.
+select = ["E9", "F401", "F811", "F821", "F822", "F823", "F841", "ASYNC2"]
+
+[tool.ruff.lint.per-file-ignores]
+# Package re-exports and Alembic model imports exist for import-time side effects.
+"__init__.py" = ["F401"]
+"backend/alembic/*" = ["F401"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -54,6 +62,7 @@ ignore_missing_imports = true
 follow_imports = "silent"
 warn_unused_configs = true
 show_error_codes = true
+check_untyped_defs = true
 files = [
     "backend/app/core",
     "backend/app/schemas",

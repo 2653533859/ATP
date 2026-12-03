@@ -273,6 +273,7 @@ const columns = computed(() => [
 ])
 
 let unmounted = false
+let loadSeq = 0
 
 // 标签页隐藏时暂停；仅在存在未结束的运行且当前没有加载中时刷新
 const reportPolling = useVisiblePolling(() => {
@@ -315,27 +316,34 @@ function handleResize() {
 }
 
 async function onProjectChange() {
+  loadSeq += 1
   await Promise.all([loadOverview(), loadRuns()])
 }
 
 async function loadOverview() {
+  const seq = loadSeq
+  const projectId = selectedProjectId.value
   try {
     const data = await mobileSpecialApi.getOverview({
-      project_id: selectedProjectId.value ?? undefined,
+      project_id: projectId ?? undefined,
       days: 30,
     })
+    if (seq !== loadSeq || projectId !== selectedProjectId.value) return
     overview.value = data
   } catch { /* ignore */ }
 }
 
 async function loadRuns() {
+  const seq = loadSeq
+  const projectId = selectedProjectId.value
   loading.value = true
   try {
     const data = await mobileSpecialApi.listRuns(buildMobileRunQuery({
-      projectId: selectedProjectId.value,
+      projectId,
       taskType: selectedTaskType.value,
       status: selectedStatus.value,
     }))
+    if (seq !== loadSeq || projectId !== selectedProjectId.value) return
     const filtered = filterMobileRunsByDateRange(data, dateRange.value)
     runs.value = addMobileRunTaskFallback(
       filtered,
@@ -343,20 +351,21 @@ async function loadRuns() {
     )
 
     // Load trend data
-    await loadTrend()
+    await loadTrend(seq, projectId)
   } catch (e: unknown) {
-    message.error(errorMessage(e, t('mobile_special.reports.msg.load_failed')))
+    if (seq === loadSeq) message.error(errorMessage(e, t('mobile_special.reports.msg.load_failed')))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
-async function loadTrend() {
+async function loadTrend(seq = loadSeq, projectId = selectedProjectId.value) {
   try {
     const trend = await mobileSpecialApi.getTrend({
-      project_id: selectedProjectId.value ?? undefined,
+      project_id: projectId ?? undefined,
       days: 14,
     })
+    if (seq !== loadSeq || projectId !== selectedProjectId.value) return
     const summary = summarizeMobileTrend(trend)
     trendCompleted.value = summary.completed
     trendFailed.value = summary.failed

@@ -169,7 +169,12 @@ const visibleRows = computed(() => {
 })
 const textLines = computed(() => props.body.split(/\r?\n/).slice(0, 200).map((line) => previewValue(line)))
 const textLimited = computed(() => props.body.split(/\r?\n/).length > 200 || props.body.split(/\r?\n/).some((line) => line.length > MAX_VALUE))
-const rawDisplay = computed(() => props.sizeBytes === 0 ? t('api_workbench.console.no_response_body_detail') : props.body)
+const MAX_RAW_CHARS = 200_000
+const rawDisplay = computed(() => {
+  if (props.sizeBytes === 0) return t('api_workbench.console.no_response_body_detail')
+  if (props.body.length <= MAX_RAW_CHARS) return props.body
+  return `${props.body.slice(0, MAX_RAW_CHARS)}\n\n${t('api_workbench.console.body_view.truncated', { shown: MAX_RAW_CHARS, total: props.body.length })}`
+})
 </script>
 
 <style scoped>

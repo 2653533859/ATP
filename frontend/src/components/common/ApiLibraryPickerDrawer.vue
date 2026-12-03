@@ -291,28 +291,33 @@ function getTargetUrl(item: CaseSummaryItem): string {
   return summary || t('api_workbench.target_missing')
 }
 
+let loadSeq = 0
+
 async function loadData() {
   if (!props.projectId) return
+  const projectId = props.projectId
+  const seq = ++loadSeq
   loading.value = true
   try {
     const [caseList, modules] = await Promise.all([
-      caseApi.list({ project_id: props.projectId }),
-      projectApi.getModules(props.projectId).catch(() => []),
+      caseApi.list({ project_id: projectId }),
+      projectApi.getModules(projectId).catch(() => []),
     ])
+    if (seq !== loadSeq || projectId !== props.projectId) return
     // 过滤出接口库候选列表：仅限单步 HTTP/API 原子请求（过滤多步场景及非 HTTP 协议，防止导入后丢失协议字段）
     rawCases.value = (caseList || []).filter((c) => c.case_type === 'api' && !c.is_scenario)
     moduleTree.value = modules || []
   } catch (error) {
-    message.error(extractApiError(error, t('api_scenario.picker_load_failed')))
+    if (seq === loadSeq) message.error(extractApiError(error, t('api_scenario.picker_load_failed')))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 watch(
-  () => props.open,
-  (val) => {
-    if (val) {
+  [() => props.open, () => props.projectId],
+  ([open]) => {
+    if (open) {
       pipelineSteps.value = []
       searchKeyword.value = ''
       selectedModuleId.value = undefined

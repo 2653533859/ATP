@@ -34,7 +34,6 @@ from app.models.environment import Environment
 from app.models.plan import TestPlan
 from app.models.project import Project
 from app.schemas.plan import TestPlanCreate, TestPlanUpdate
-from app.models.suite import TestSuite
 
 
 class _ScalarResult:

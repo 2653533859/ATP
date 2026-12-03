@@ -128,7 +128,7 @@ async def upload_script(
     if case.case_type not in (CaseType.web, CaseType.android):
         raise HTTPException(status_code=400, detail="仅脚本类用例支持上传脚本")
 
-    content = await file.read()
+    content = await file.read(_MAX_SCRIPT_SIZE + 1)
     if len(content) > _MAX_SCRIPT_SIZE:
         raise HTTPException(status_code=413, detail="脚本文件超过 1MB 限制")
 

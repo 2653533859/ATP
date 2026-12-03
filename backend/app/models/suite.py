@@ -1,7 +1,7 @@
 import enum
 from datetime import datetime
 from uuid import uuid4
-from sqlalchemy import String, Text, ForeignKey, JSON, Enum, Integer, DateTime
+from sqlalchemy import String, Text, ForeignKey, JSON, Enum, Integer, DateTime, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, TimestampMixin
 
@@ -47,6 +47,7 @@ class SuiteRunStatus(str, enum.Enum):
 
 class SuiteRun(Base, TimestampMixin):
     __tablename__ = "suite_runs"
+    __table_args__ = (Index("ix_suite_runs_created_at", "created_at"),)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     identity_token: Mapped[str] = mapped_column(String(32), default=lambda: uuid4().hex, nullable=False)

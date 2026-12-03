@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_project_access, get_current_user, require_admin, require_engineer
-from app.core.database import get_db
+from app.core.database import get_db, sync_session_factory
 from app.models.case import TestCase, TestRun
 from app.models.mobile_special import MobileSpecialRun, MobileSpecialTask
 from app.models.performance import PerformanceRun
@@ -36,6 +36,13 @@ from app.services.storage_cleanup import (
     preview_storage_cleanup,
 )
 
+
+def _run_with_sync_session(operation):
+    """在独立线程里用同步 Session 执行 MinIO/全表扫描，避免阻塞事件循环。"""
+    with sync_session_factory() as session:
+        return operation(session)
+
+
 router = APIRouter(tags=["存储治理"])
 
 
@@ -53,7 +60,7 @@ async def storage_stats(
     db: AsyncSession = Depends(get_db),
     _: User = Depends(require_admin),
 ):
-    stats = await db.run_sync(lambda session: get_storage_stats(session))
+    stats = await asyncio.to_thread(lambda: _run_with_sync_session(get_storage_stats))
     try:
         from app.core.metrics import STORAGE_TOTAL_BYTES, STORAGE_TOTAL_OBJECTS
 
@@ -80,7 +87,7 @@ async def storage_cleanup_preview(
             retention_days=body.retention_days,
         )
 
-    return await db.run_sync(_run)
+    return await asyncio.to_thread(lambda: _run_with_sync_session(_run))
 
 
 @router.post("/storage/cleanup-execute", response_model=StorageCleanupExecuteOut)
@@ -89,12 +96,14 @@ async def storage_cleanup_execute(
     db: AsyncSession = Depends(get_db),
     _: User = Depends(require_admin),
 ):
-    return await db.run_sync(
-        lambda session: execute_storage_cleanup(
-            session,
-            object_names=body.object_names,
-            prefixes=body.prefixes,
-            repair_orphan_references=body.repair_orphan_references,
+    return await asyncio.to_thread(
+        lambda: _run_with_sync_session(
+            lambda session: execute_storage_cleanup(
+                session,
+                object_names=body.object_names,
+                prefixes=body.prefixes,
+                repair_orphan_references=body.repair_orphan_references,
+            )
         )
     )
 

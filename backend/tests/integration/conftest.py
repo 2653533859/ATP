@@ -8,15 +8,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 import uuid
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 assert (
     os.getenv("ATP_INTEGRATION_TESTS") == "1"

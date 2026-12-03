@@ -27,6 +27,7 @@ async def test_local_lifespan_starts_schema_workspace_and_queue(monkeypatch):
             CLOUD_SYNC_ENABLED=False,
             CLOUD_SYNC_URL="",
             CLOUD_SYNC_API_KEY="",
+            LEGACY_DEVICE_AGENT_ENABLED=False,
         ),
     )
     monkeypatch.setattr(sys.modules["app.core.database"], "sync_engine", sync_engine, raising=False)
@@ -102,6 +103,7 @@ async def test_server_lifespan_checks_alembic_without_local_queue(monkeypatch, a
             OTEL_SERVICE_NAME="test",
             APP_AUTO_CREATE_TABLES=False,
             ANDROID_AGENT_ENABLED=agent_enabled,
+            LEGACY_DEVICE_AGENT_ENABLED=False,
         ),
     )
     monkeypatch.setattr(main, "setup_logging", lambda: None)

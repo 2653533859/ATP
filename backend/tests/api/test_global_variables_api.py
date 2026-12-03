@@ -28,7 +28,6 @@ sys.modules["app.api.deps"] = types.SimpleNamespace(
     ProjectRole=type("ProjectRole", (), {"owner": "owner", "editor": "editor", "viewer": "viewer"}),
 )
 
-from app.models.bootstrap import load_all_models
 from app.schemas.global_variable import GlobalVariableCreate, GlobalVariableUpdate, ScopeType
 
 

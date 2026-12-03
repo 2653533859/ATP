@@ -229,7 +229,17 @@ class BrowserContextPool:
         launch_options: dict[str, Any] = {"headless": headless}
         if browser_name == "chromium":
             launch_options["args"] = ["--no-sandbox"]
-        browser = await browser_launcher.launch(**launch_options)
+        try:
+            browser = await browser_launcher.launch(**launch_options)
+        except Exception:
+            try:
+                if hasattr(pw, "stop"):
+                    res = pw.stop()
+                    if hasattr(res, "__await__"):
+                        await res
+            except Exception:
+                pass
+            raise
         return pw, browser
 
     async def _launch_standalone(

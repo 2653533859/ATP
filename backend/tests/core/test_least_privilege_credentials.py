@@ -56,6 +56,7 @@ def test_redis_url_supports_acl_username_and_encodes_credentials():
         _env_file=None,
         REDIS_HOST="redis.example.test",
         REDIS_PORT=6379,
+        REDIS_USERNAME="",
         REDIS_PASSWORD="legacy:@/secret",
     )
     acl = Settings(

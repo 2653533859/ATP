@@ -10,7 +10,6 @@ from fastapi import HTTPException
 from app.api.v1 import requirements
 from app.models.bootstrap import load_all_models
 from app.models.case import CaseStatus, CaseType, TestCase
-from app.models.project import Module, Project
 from app.models.requirement import RequirementCaseLink, TestRequirement
 from app.schemas.requirement import RequirementCaseLinkCreate, RequirementCreate, RequirementUpdate
 

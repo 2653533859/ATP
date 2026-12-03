@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -13,7 +12,6 @@ from app.api.v1.cloud_sync import router as cloud_sync_router
 from app.core.local_schema import ensure_local_schema
 from app.models.base import Base
 from app.models.bootstrap import load_all_models
-from app.models.cloud_sync import CloudRunSummaryModel
 from app.schemas.cloud_sync import CloudRunSummary, CloudStepSummary
 from app.services.cloud_sync_client import sync_pending_outbox
 from app.services.sync_outbox import list_outbox_items, record_run_in_outbox

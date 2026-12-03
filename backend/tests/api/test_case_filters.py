@@ -42,6 +42,9 @@ class _FakeResult:
     def all(self):
         return self.items
 
+    def scalar_one(self):
+        return len(self.items)
+
 
 class _FakeDB:
     def __init__(self, items):

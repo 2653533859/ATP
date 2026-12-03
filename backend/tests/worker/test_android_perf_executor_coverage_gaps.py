@@ -228,7 +228,9 @@ def test_safe_publish_swallows_publish_failure(monkeypatch):
         calls.append((run_id, payload, run_type))
         raise RuntimeError("redis down")
 
-    monkeypatch.setattr(android_perf_executor, "publish_run_event", broken_publish)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", broken_publish)
 
     asyncio.run(android_perf_executor._safe_publish(7, {"type": "log"}))
 

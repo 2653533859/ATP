@@ -72,6 +72,7 @@ async def test_api_connect_remote_device_success(monkeypatch):
         id=99,
         serial="192.168.3.150:5555",
         status=DeviceStatus.online,
+        connection_mode="adb",
         model="Remote-Phone",
         brand="Google",
         os_version="13",
@@ -133,6 +134,7 @@ async def test_api_disconnect_remote_device(monkeypatch):
         id=99,
         serial="192.168.3.150:5555",
         status=DeviceStatus.online,
+        connection_mode="adb",
         created_at=now,
         updated_at=now,
     )
@@ -234,7 +236,14 @@ async def test_api_connect_holds_the_scan_lock_until_commit(monkeypatch):
 
     monkeypatch.setattr(devices, "async_connect_remote_device", AsyncMock(return_value=(True, "connected")))
     now = datetime.now(timezone.utc)
-    device = Device(id=99, serial="192.168.3.150:5555", status=DeviceStatus.online, created_at=now, updated_at=now)
+    device = Device(
+        id=99,
+        serial="192.168.3.150:5555",
+        status=DeviceStatus.online,
+        connection_mode="adb",
+        created_at=now,
+        updated_at=now,
+    )
 
     async def call(events):
         body = RemoteDeviceConnectIn(host="192.168.3.150", port=5555)

@@ -2079,16 +2079,20 @@ async function loadBaselineComparison(record: PerformanceRunItem) {
   const test = tests.value.find((item) => item.id === record.performance_test_id)
   if (!test?.baseline_run_id || test.baseline_run_id === record.id) return
   try {
-    baselineComparison.value = await performanceApi.getBaselineComparison(record.id)
+    const comparison = await performanceApi.getBaselineComparison(record.id)
+    if (selectedRun.value?.id !== record.id) return
+    baselineComparison.value = comparison
   } catch {
-    baselineComparison.value = null
+    if (selectedRun.value?.id === record.id) baselineComparison.value = null
   }
 }
 
 async function loadResourceMetrics(record: PerformanceRunItem) {
   metricSamples.value = []
   try {
-    metricSamples.value = await performanceApi.getMetrics(record.id)
+    const samples = await performanceApi.getMetrics(record.id)
+    if (selectedRun.value?.id !== record.id) return
+    metricSamples.value = samples
     const sources = [...new Set(metricSamples.value.map((sample) => sample.source).filter(Boolean))]
     if (!sources.includes(metricSource.value)) metricSource.value = sources[0] || 'performance-worker'
     const available = resourceMetricOptions.value[0]?.value
@@ -2096,6 +2100,7 @@ async function loadResourceMetrics(record: PerformanceRunItem) {
       resourceMetric.value = available
     }
   } catch {
+    if (selectedRun.value?.id !== record.id) return
     message.error(t('performance.msg.load_resource_metrics_failed'))
   }
 }

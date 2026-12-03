@@ -291,7 +291,9 @@ def test_safe_publish_swallows_errors(monkeypatch):
     async def broken(run_id, payload):
         raise RuntimeError("redis down")
 
-    monkeypatch.setattr(executor, "publish_run_event", broken)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", broken)
     asyncio.run(executor._safe_publish(1, {"type": "x"}))  # 不抛异常即通过
 
 
@@ -503,7 +505,9 @@ def run_env(monkeypatch):
     async def fake_screenshot(serial, run_id, idx):
         return f"https://minio/screenshots/runs/{run_id}/step_{idx}.png"
 
-    monkeypatch.setattr(executor, "publish_run_event", fake_publish)
+    from app.worker.executors import events as executor_events
+
+    monkeypatch.setattr(executor_events, "publish_run_event", fake_publish)
     monkeypatch.setattr(executor, "_execute_step_sync", fake_step)
     monkeypatch.setattr(executor, "_take_screenshot", fake_screenshot)
 

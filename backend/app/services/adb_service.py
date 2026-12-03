@@ -24,9 +24,11 @@ _ADB_SHELL_META_CHARS = frozenset("\\'\"$&;|<>()`~*?[]{}!^#")
 
 
 def sanitize_adb_input_text(text: str) -> str:
-    """对 adb shell input text 参数进行安全转义与空格转换，防范 Shell 命令注入。
+    """对 adb shell input text 参数进行安全转义与空白转换，防范 Shell 命令注入。
 
-    设备投屏接口、scrcpy 文本降级通道和 Android 低代码执行器共用这一份转义规则。
+    空格与制表符统一转换为 ``%s``：adb 的 input text 没有可靠的 tab 语义，
+    直接透传制表符会被设备端 shell 当作分隔符。设备投屏接口、scrcpy 文本
+    降级通道和 Android 低代码执行器共用这一份转义规则。
     """
     cleaned = "".join(ch for ch in text if ch.isprintable() or ch == "\t")
     escaped: list[str] = []

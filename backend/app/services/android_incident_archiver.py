@@ -18,7 +18,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import minio_client
 from app.core.minio_client import upload_bytes, upload_file

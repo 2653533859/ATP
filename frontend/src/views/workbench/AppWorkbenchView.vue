@@ -39,13 +39,13 @@
 
       <div class="toolbar-right">
         <div class="inline-telemetry-strip" aria-label="Android workspace summary">
-          <span class="telemetry-pill">设备 <b>{{ onlineDeviceCount }}/{{ devices.length }}</b></span>
-          <span class="telemetry-pill">用例 <b>{{ androidCases.length }}</b><small> ({{ readyAndroidCaseCount }} 就绪)</small></span>
+          <span class="telemetry-pill">{{ t('app_workbench.device_label_short') }} <b>{{ onlineDeviceCount }}/{{ devices.length }}</b></span>
+          <span class="telemetry-pill">{{ t('app_workbench.case_label_short') }} <b>{{ androidCases.length }}</b><small> ({{ t('app_workbench.ready_count', { count: readyAndroidCaseCount }) }})</small></span>
           <span class="telemetry-pill">APK <b>{{ apks.length }}</b></span>
-          <span class="telemetry-pill" :class="{ 'is-active': activeRunCount > 0 }">执行中 <b>{{ activeRunCount }}</b></span>
+          <span class="telemetry-pill" :class="{ 'is-active': activeRunCount > 0 }">{{ t('app_workbench.running') }} <b>{{ activeRunCount }}</b></span>
         </div>
         <a-button size="small" class="toolbar-btn" data-test="toggle-device-pool" @click="toggleDevicePool">
-          <MobileOutlined /> {{ devicePoolVisible ? '收起设备池' : '展开设备池' }}
+          <MobileOutlined /> {{ devicePoolVisible ? t('app_workbench.collapse_device_pool') : t('app_workbench.expand_device_pool') }}
         </a-button>
         <a-button size="small" :loading="loading" class="toolbar-btn" @click="refreshAll">
           <ReloadOutlined /> {{ t('common.refresh') }}
@@ -257,7 +257,7 @@
               <span v-if="specialTasks.length" class="tab-badge">{{ specialTasks.length }}</span>
             </button>
             <button type="button" class="tab-btn" :class="{ active: activeTab === 'agent' }" @click="switchMainTab('agent')">
-              <RobotOutlined /> AI 探索
+              <RobotOutlined /> {{ t('app_workbench.ai_explore') }}
             </button>
             <button type="button" class="tab-btn" :class="{ active: activeTab === 'activity' }" @click="switchMainTab('activity')">
               <HistoryOutlined /> {{ t('app_workbench.activity_title') }}
@@ -648,44 +648,44 @@
                 </a-radio-group>
               </div>
               <div class="quick-step-title">
-                {{ workerScriptPlatform === 'windows' ? '方式 1：一键下载启动脚本（推荐，双击即跑）' : '方式 1：一键下载 macOS / Linux 启动脚本' }}
+                {{ workerScriptPlatform === 'windows' ? t('app_workbench.worker_quick_title_windows') : t('app_workbench.worker_quick_title_unix') }}
               </div>
               <p v-if="workerScriptPlatform === 'windows'" class="quick-step-desc">
-                直接下载批处理文件，放置于本地 ATP 项目根目录后<strong>直接双击运行</strong>即可自动拉起 Worker：
+                {{ t('app_workbench.worker_quick_desc_windows') }}
               </p>
               <p v-else class="quick-step-desc">
-                下载启动脚本放置于本地 ATP 项目根目录后，在终端运行 <code>bash start-worker.command</code>（或在 macOS 执行 <code>chmod +x start-worker.command</code> 后双击运行）：
+                {{ t('app_workbench.worker_quick_desc_unix') }}
               </p>
               <div class="quick-action-row">
                 <a-button v-if="workerScriptPlatform === 'windows'" type="primary" data-test="download-start-worker-bat" @click="downloadStartWorkerBat">
-                  <DownloadOutlined /> 下载 start-worker.bat (Windows)
+                  <DownloadOutlined /> {{ t('app_workbench.download_worker_bat') }}
                 </a-button>
                 <a-button v-else type="primary" data-test="download-start-worker-command" @click="downloadStartWorkerCommand">
-                  <DownloadOutlined /> 下载 start-worker.command (macOS / Linux)
+                  <DownloadOutlined /> {{ t('app_workbench.download_worker_command') }}
                 </a-button>
                 <a-button @click="refreshWorkers">
-                  <ReloadOutlined /> 刷新心跳状态
+                  <ReloadOutlined /> {{ t('app_workbench.refresh_worker_heartbeat') }}
                 </a-button>
               </div>
 
               <div class="quick-step-title" style="margin-top: 18px;">
-                {{ workerScriptPlatform === 'windows' ? '方式 2：复制 PowerShell 启动命令' : '方式 2：复制终端启动命令' }}
+                {{ workerScriptPlatform === 'windows' ? t('app_workbench.worker_cmd_title_windows') : t('app_workbench.worker_cmd_title_unix') }}
               </div>
               <p class="quick-step-desc">
-                {{ workerScriptPlatform === 'windows' ? '如果您习惯使用命令行，可在项目根目录下的 PowerShell 中直接粘贴运行：' : '可在项目根目录下的 macOS Terminal / Linux Shell 中直接粘贴运行：' }}
+                {{ workerScriptPlatform === 'windows' ? t('app_workbench.worker_cmd_desc_windows') : t('app_workbench.worker_cmd_desc_unix') }}
               </p>
               <div class="code-box">
                 <code>{{ workerStartCommand }}</code>
                 <a-button size="small" type="link" @click="copyWorkerCommand(workerStartCommand)">
-                  <CopyOutlined /> 复制
+                  <CopyOutlined /> {{ t('app_workbench.copy') }}
                 </a-button>
               </div>
 
               <div class="worker-ops-row">
-                <span>管理与诊断命令：</span>
-                <a-button size="small" type="dashed" @click="copyWorkerCommand(workerStatusCommand)">复制状态查询</a-button>
-                <a-button size="small" type="dashed" @click="copyWorkerCommand(workerDoctorCommand)">复制网络诊断</a-button>
-                <a-button size="small" type="dashed" danger @click="copyWorkerCommand(workerDownCommand)">复制停止命令</a-button>
+                <span>{{ t('app_workbench.worker_ops') }}</span>
+                <a-button size="small" type="dashed" @click="copyWorkerCommand(workerStatusCommand)">{{ t('app_workbench.copy_status') }}</a-button>
+                <a-button size="small" type="dashed" @click="copyWorkerCommand(workerDoctorCommand)">{{ t('app_workbench.copy_doctor') }}</a-button>
+                <a-button size="small" type="dashed" danger @click="copyWorkerCommand(workerDownCommand)">{{ t('app_workbench.copy_stop') }}</a-button>
               </div>
             </div>
           </a-tab-pane>

@@ -14,7 +14,6 @@ from atp_device_engine import (
     InMemorySink,
     LocalWalHttpSink,
     LocalWalOutboxSink,
-    RoundResult,
     RunSummary,
     build_perfetto_trace_config,
     capture_perfetto_trace,

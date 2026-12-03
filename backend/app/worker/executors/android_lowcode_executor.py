@@ -32,7 +32,6 @@ import logging
 import math
 import re
 import shlex
-import shutil
 import subprocess
 import tempfile
 from defusedxml import ElementTree as ET
@@ -53,7 +52,6 @@ from app.services.strict_image_matcher import (
 from app.services.visual_assertion import parse_image_template_bytes
 from app.services.adb_service import adb_subprocess_kwargs
 from app.services.gif_recorder import generate_and_upload_run_gif
-from app.core.redis_client import publish_run_event
 from app.models.apk import Apk
 from app.models.case import RunStatus, StepResult, TestCase, TestRun
 from app.models.device import Device
@@ -74,10 +72,11 @@ from app.services.device_leases import (
     heartbeat_device_lease,
     release_device_lease,
 )
-from app.services.device_resolution import DeviceResolutionError, extract_device_id, resolve_device_async
+from app.services.device_resolution import DeviceResolutionError, resolve_device_async
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.mobile_special.preflight import AndroidPreflightError, run_android_preflight
 from app.services.direct_server_sink import DirectServerSink, ExecutionSink, RunSummary, StepEvent
+from app.worker.executors.events import safe_publish_run_event as _safe_publish
 from app.services.step_outcome import (
     SKIP_REASON_LEASE_LOST,
     SKIP_REASON_UPSTREAM_ABORTED,
@@ -226,13 +225,6 @@ def _replace_vars_in_params(params: dict, context: dict[str, str]) -> dict:
         else:
             result[k] = v
     return result
-
-
-async def _safe_publish(run_id: int, payload: dict) -> None:
-    try:
-        await publish_run_event(run_id, payload)
-    except Exception:
-        pass
 
 
 def _adb_screenshot(serial: str) -> bytes | None:
@@ -1485,15 +1477,18 @@ async def _run_android_lowcode_steps(
                     all_passed = False
             executed_steps += 1
 
-            # 每步截图
-            screenshot_res = await _take_screenshot(device_serial, run.id, idx)
-            if isinstance(screenshot_res, tuple):
-                screenshot_url, screenshot_bytes = screenshot_res
+            # 每步截图；失租/取消后设备可能已属于其他 run，禁止再截屏上传。
+            if lease_lost_message is None and status != RunStatus.cancelled:
+                screenshot_res = await _take_screenshot(device_serial, run.id, idx)
+                if isinstance(screenshot_res, tuple):
+                    screenshot_url, screenshot_bytes = screenshot_res
+                else:
+                    screenshot_url, screenshot_bytes = screenshot_res, None
+                if screenshot_bytes:
+                    status_tag = f" [{status.value}]"
+                    gif_frames.append((screenshot_bytes, f"步骤 {idx + 1}: {step_name}{status_tag}"))
             else:
-                screenshot_url, screenshot_bytes = screenshot_res, None
-            if screenshot_bytes:
-                status_tag = f" [{status.value}]"
-                gif_frames.append((screenshot_bytes, f"步骤 {idx + 1}: {step_name}{status_tag}"))
+                screenshot_url, screenshot_bytes = None, None
 
             duration_ms = int((time.monotonic() - step_start) * 1000)
             persisted_request_data = redact_execution_evidence(
@@ -1781,17 +1776,25 @@ async def _run_android_device_matrix(
             child_specs=child_specs,
         )
     else:
+        semaphore = asyncio.Semaphore(max(1, int(settings.MATRIX_MAX_CONCURRENCY)))
+
+        async def _bounded(coro):
+            async with semaphore:
+                return await coro
+
         matrix_results = await asyncio.gather(
             *(
-                _run_android_device_matrix_variant(
-                    child_id=child_id,
-                    case_id=case.id,
-                    module_id=getattr(case, "module_id", None),
-                    base_config=config,
-                    extra_vars=extra_vars,
-                    index=index,
-                    variant=variant,
-                    owner_id=parent_run.triggered_by,
+                _bounded(
+                    _run_android_device_matrix_variant(
+                        child_id=child_id,
+                        case_id=case.id,
+                        module_id=getattr(case, "module_id", None),
+                        base_config=config,
+                        extra_vars=extra_vars,
+                        index=index,
+                        variant=variant,
+                        owner_id=parent_run.triggered_by,
+                    )
                 )
                 for child_id, index, variant in child_specs
             )

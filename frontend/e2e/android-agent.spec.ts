@@ -377,6 +377,7 @@ test.describe('Android Agent 工作台闭环', () => {
 
     await loginAsAdmin(page)
     await page.goto('/mobile-special/workbench')
+    await page.getByRole('button', { name: /AI 探索|AI exploration/i }).click()
 
     const panel = page.getByTestId('android-agent-panel')
     await expect(panel).toBeVisible({ timeout: 10_000 })

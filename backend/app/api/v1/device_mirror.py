@@ -27,7 +27,7 @@ from app.core.database import get_db
 from app.core.config import settings
 from app.models.device import Device, DeviceStatus
 from app.models.user import User
-from app.api.deps import get_current_user, require_engineer
+from app.api.deps import assert_project_access, get_current_user, require_engineer
 from app.services.adb_service import adb_subprocess_kwargs, sanitize_adb_input_text
 from app.services.device_leases import get_active_device_lease
 from app.services.device_packages import latest_snapshot, list_snapshots, save_snapshot, serialize_snapshot
@@ -1233,7 +1233,6 @@ async def device_execute_step(
     started = time.monotonic()
     params = dict(body.params or {})
     if body.project_id is not None:
-        from app.api.deps import assert_project_access
         from app.models.user_project import ProjectRole
 
         if isinstance(_, User):

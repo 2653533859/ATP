@@ -39,6 +39,7 @@ tms = importlib.import_module("app.worker.tasks_mobile_special")
 sys.modules["app.models.bootstrap"] = _REAL_BOOTSTRAP
 _REAL_BOOTSTRAP.load_all_models()
 
+from app.core.config import settings  # noqa: E402
 from app.models.mobile_special import RunStatus, TaskType, TriggerType  # noqa: E402
 
 
@@ -107,6 +108,12 @@ class _FakeDB:
 
 def _install_session(monkeypatch, db):
     monkeypatch.setattr(sys.modules["app.core.database"], "AsyncSessionLocal", lambda: db, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _force_local_mobile_special_mode(monkeypatch):
+    """仓库 .env 默认开启多节点；本文件按本地设备/租约/调度分支断言。"""
+    monkeypatch.setattr(settings, "ANDROID_MULTI_NODE_ENABLED", False)
 
 
 def _events(monkeypatch):
