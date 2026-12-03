@@ -21,6 +21,16 @@
           <a-tag v-if="isLocalUsbDevice" color="green" class="header-status-tag">
             {{ t('device.mirror_modal.local_usb_stream') }}
           </a-tag>
+          <span class="header-stream-chip">
+            <span
+              class="status-dot"
+              :class="isScrcpyLive ? 'dot-live' : mirrorSrc ? 'dot-fallback' : mirrorError ? 'dot-error' : 'dot-connecting'"
+            >●</span>
+            <template v-if="isScrcpyLive">{{ currentFps }} FPS</template>
+            <template v-else-if="mirrorSrc">JPEG</template>
+            <template v-else-if="mirrorError">{{ t('device.mirror_modal.stream_failed') }}</template>
+            <template v-else>{{ t('device.mirror_modal.stream_connecting') }}</template>
+          </span>
         </div>
         <div class="header-lease-info">
           <a-button
@@ -56,6 +66,15 @@
           >
             {{ t('device.mirror_modal.acquire_control') }}
           </a-button>
+          <a-button
+            size="small"
+            class="panel-toggle-btn"
+            @click="rightPanelOpen = !rightPanelOpen"
+          >
+            <MenuFoldOutlined v-if="rightPanelOpen" />
+            <MenuUnfoldOutlined v-else />
+            {{ rightPanelOpen ? t('device.mirror_modal.panel_collapse') : t('device.mirror_modal.panel_expand') }}
+          </a-button>
         </div>
       </div>
     </template>
@@ -80,267 +99,649 @@
           </a-space>
         </template>
       </a-alert>
-      <!-- 手机外框与屏幕容器 -->
-      <div
-        class="mirror-phone-frame"
-        :class="{
-          'phone-frame-ready': isScrcpyLive || Boolean(mirrorSrc),
-          'phone-frame-landscape': isLandscapeMirror,
-        }"
-      >
-        <div v-if="!isLandscapeMirror" class="phone-earpiece-notch"></div>
-        <div
-          ref="screenWrapperRef"
-          class="mirror-screen-wrapper"
-          :class="{
-            'wrapper-landscape': isLandscapeMirror,
-            'wrapper-empty': !isScrcpyLive && !mirrorSrc,
-          }"
-          @mousemove="onMirrorMouseMove"
-          @mouseleave="hoveredNode = null"
-        >
-          <canvas
-            ref="scrcpyCanvasRef"
-            v-show="isScrcpyLive"
-            class="mirror-canvas"
-            :style="mirrorScreenStyle"
-            draggable="false"
-            @mousedown="onCanvasMouseDown"
-          ></canvas>
-          <img
-            v-if="!isScrcpyLive && mirrorSrc"
-            ref="screenImgRef"
-            :src="mirrorSrc"
-            :alt="t('device.screen_alt')"
-            class="mirror-img"
-            :style="mirrorScreenStyle"
-            draggable="false"
-            @load="onImgLoaded"
-            @mousedown="onScreenMouseDown"
-            @mouseup="onScreenMouseUp"
-            @error="onMirrorError"
-          />
-          <div v-if="hoverOverlayStyle" class="mirror-hover-box" :style="hoverOverlayStyle"></div>
-          <span
-            v-if="ripple.visible"
-            class="touch-ripple"
-            :style="{ left: `${ripple.x}px`, top: `${ripple.y}px` }"
-          ></span>
-        </div>
-        <div v-if="hoveredNode && hoverInspectEnabled" class="mirror-hover-tooltip">
-          <span v-if="hoveredNode.text"><b>Text:</b> {{ hoveredNode.text }}</span>
-          <span v-if="hoveredNode.resourceId"><b>ID:</b> {{ hoveredNode.resourceId }}</span>
-          <span v-if="hoveredNode.contentDesc"><b>Desc:</b> {{ hoveredNode.contentDesc }}</span>
-          <span v-if="hoveredNode.className"><b>Class:</b> {{ hoveredNode.className }}</span>
-        </div>
-        <div v-if="!isScrcpyLive && !mirrorSrc" class="mirror-placeholder">
-          <span v-if="mirrorError" role="alert">{{ mirrorError }}</span>
-          <a-spin v-else :tip="t('device.connecting')" />
-        </div>
-      </div>
 
-      <!-- 快捷导航栏 (Back, Home, Recents, Power, Vol+, Vol-) -->
-      <div class="mirror-nav-bar">
-        <div class="nav-btn-group">
-          <a-tooltip :title="hasControlLease ? t('device.mirror_modal.key_back') : t('device.mirror_modal.need_control')">
-            <button class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(4)">
-              <LeftOutlined />
-            </button>
-          </a-tooltip>
-          <a-tooltip :title="hasControlLease ? t('device.mirror_modal.key_home') : t('device.mirror_modal.need_control')">
-            <button class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(3)">
-              <HomeOutlined />
-            </button>
-          </a-tooltip>
-          <a-tooltip :title="hasControlLease ? t('device.mirror_modal.key_recents') : t('device.mirror_modal.need_control')">
-            <button class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(187)">
-              <AppstoreOutlined />
-            </button>
-          </a-tooltip>
-        </div>
-        <div class="nav-separator"></div>
-        <div class="nav-btn-group">
-          <a-tooltip :title="hasControlLease ? t('device.mirror_modal.key_power') : t('device.mirror_modal.need_control')">
-            <button class="nav-key-btn nav-power-btn" :disabled="!hasControlLease" @click="sendKeyEvent(26)">
-              <PoweroffOutlined />
-            </button>
-          </a-tooltip>
-          <a-tooltip :title="hasControlLease ? t('device.mirror_modal.key_volume_down') : t('device.mirror_modal.need_control')">
-            <button class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(25)">
-              <MinusOutlined />
-            </button>
-          </a-tooltip>
-          <a-tooltip :title="hasControlLease ? t('device.mirror_modal.key_volume_up') : t('device.mirror_modal.need_control')">
-            <button class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(24)">
-              <PlusOutlined />
-            </button>
-          </a-tooltip>
-        </div>
-      </div>
+      <div class="mirror-console-body" :class="{ 'with-copilot': rightPanelOpen }">
+        <!-- 左侧：真机舞台 + 贴边侧键栏 + 底部快速输入 -->
+        <section class="mirror-stage-pane">
+          <div class="mirror-stage-canvas-area">
+            <div class="mirror-stage-row">
+              <div class="mirror-phone-col">
+                <div
+                  class="mirror-phone-frame"
+                  :class="{
+                    'phone-frame-ready': isScrcpyLive || Boolean(mirrorSrc),
+                    'phone-frame-landscape': isLandscapeMirror,
+                  }"
+                >
+                  <div v-if="!isLandscapeMirror" class="phone-earpiece-notch"></div>
+                  <div
+                    ref="screenWrapperRef"
+                    class="mirror-screen-wrapper"
+                    :class="{
+                      'wrapper-landscape': isLandscapeMirror,
+                      'wrapper-empty': !isScrcpyLive && !mirrorSrc,
+                    }"
+                    @mousemove="onMirrorMouseMove"
+                    @mouseleave="hoveredNode = null"
+                  >
+                    <canvas
+                      ref="scrcpyCanvasRef"
+                      v-show="isScrcpyLive"
+                      class="mirror-canvas"
+                      :style="mirrorScreenStyle"
+                      draggable="false"
+                      @mousedown="onCanvasMouseDown"
+                    ></canvas>
+                    <img
+                      v-if="!isScrcpyLive && mirrorSrc"
+                      ref="screenImgRef"
+                      :src="mirrorSrc"
+                      :alt="t('device.screen_alt')"
+                      class="mirror-img"
+                      :style="mirrorScreenStyle"
+                      draggable="false"
+                      @load="onImgLoaded"
+                      @mousedown="onScreenMouseDown"
+                      @mouseup="onScreenMouseUp"
+                      @error="onMirrorError"
+                    />
+                    <div v-if="hoverOverlayStyle" class="mirror-hover-box" :style="hoverOverlayStyle"></div>
+                    <div v-if="lockedOverlayStyle" class="mirror-locked-box" :style="lockedOverlayStyle"></div>
+                    <span
+                      v-if="ripple.visible"
+                      class="touch-ripple"
+                      :style="{ left: `${ripple.x}px`, top: `${ripple.y}px` }"
+                    ></span>
+                  </div>
+                  <div v-if="!isScrcpyLive && !mirrorSrc" class="mirror-placeholder">
+                    <span v-if="mirrorError" role="alert">{{ mirrorError }}</span>
+                    <a-spin v-else :tip="t('device.connecting')" />
+                  </div>
+                </div>
 
-      <div v-if="canModify && recordable" class="mirror-record-bar">
-        <a-button v-if="!recording" size="small" @click="startRecording">{{ t('device.mirror_modal.start_recording') }}</a-button>
-        <template v-else>
-          <span>{{ t('device.mirror_modal.recorded_count', { count: recordedSteps.length }) }}</span>
-          <a-button
-            size="small"
-            class="pick-assert-btn"
-            :type="pickAssertMode ? 'primary' : 'default'"
-            :ghost="pickAssertMode"
-            :disabled="isInteracting || finishingRecording"
-            @click="pickAssertMode = !pickAssertMode"
-          >
-            {{ pickAssertMode ? t('device.mirror_modal.exit_pick_assert') : t('device.mirror_modal.pick_assert') }}
-          </a-button>
-          <a-button
-            size="small"
-            class="crop-image-btn"
-            :disabled="!props.projectId || isInteracting || finishingRecording || !hasControlLease"
-            @click="openCropModal()"
-          >
-            {{ t('device.mirror_modal.crop_image_capture') }}
-          </a-button>
-          <a-button
-            size="small"
-            type="primary"
-            :loading="finishingRecording"
-            :disabled="!recordedSteps.length"
-            @click="finishRecording"
-          >
-            {{ t('device.mirror_modal.edit_recorded_case') }}
-          </a-button>
-          <a-button size="small" :disabled="finishingRecording" @click="discardRecording">{{ t('device.mirror_modal.discard_recording') }}</a-button>
-        </template>
-        <label class="mirror-auto-assert-toggle">
-          <a-switch v-model:checked="hoverInspectEnabled" size="small" :loading="hierarchyLoading" @change="handleHoverToggle" />
-          <span>{{ t('device.mirror_modal.hover_inspect') }}</span>
-        </label>
-        <a-tooltip :title="t('device.mirror_modal.auto_assert_tooltip')">
-          <label class="mirror-auto-assert-toggle">
-            <a-switch v-model:checked="autoAssert" size="small" :disabled="finishingRecording" />
-            <span>{{ t('device.mirror_modal.auto_assert') }}</span>
-          </label>
-        </a-tooltip>
-      </div>
+                <!-- 底部导航三键（Back / Home / Recents） -->
+                <div class="mirror-nav-bar">
+                  <a-tooltip :title="hasControlLease ? t('device.mirror_modal.key_back') : t('device.mirror_modal.need_control')">
+                    <button type="button" class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(4)">
+                      <LeftOutlined />
+                    </button>
+                  </a-tooltip>
+                  <a-tooltip :title="hasControlLease ? t('device.mirror_modal.key_home') : t('device.mirror_modal.need_control')">
+                    <button type="button" class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(3)">
+                      <HomeOutlined />
+                    </button>
+                  </a-tooltip>
+                  <a-tooltip :title="hasControlLease ? t('device.mirror_modal.key_recents') : t('device.mirror_modal.need_control')">
+                    <button type="button" class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(187)">
+                      <AppstoreOutlined />
+                    </button>
+                  </a-tooltip>
+                </div>
+              </div>
 
-      <a-alert
-        v-if="recording && pendingQuickImagePrompt"
-        type="info"
-        show-icon
-        closable
-        class="mirror-quick-image-alert"
-        :message="t('device.mirror_modal.quick_image_banner')"
-        @close="pendingQuickImagePrompt = null"
-      >
-        <template #action>
-          <a-button size="small" type="primary" @click="openCropModal(pendingQuickImagePrompt)">
-            {{ t('device.mirror_modal.quick_image_confirm') }}
-          </a-button>
-        </template>
-      </a-alert>
+              <!-- 贴边物理键 & 高频真机工具竖条 -->
+              <div class="mirror-side-rail">
+                <a-tooltip placement="right" :title="hasControlLease ? t('device.mirror_modal.key_power') : t('device.mirror_modal.need_control')">
+                  <button type="button" class="nav-key-btn nav-power-btn" :disabled="!hasControlLease" @click="sendKeyEvent(26)">
+                    <PoweroffOutlined />
+                  </button>
+                </a-tooltip>
+                <a-tooltip placement="right" :title="hasControlLease ? t('device.mirror_modal.key_volume_down') : t('device.mirror_modal.need_control')">
+                  <button type="button" class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(25)">
+                    <MinusOutlined />
+                  </button>
+                </a-tooltip>
+                <a-tooltip placement="right" :title="hasControlLease ? t('device.mirror_modal.key_volume_up') : t('device.mirror_modal.need_control')">
+                  <button type="button" class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(24)">
+                    <PlusOutlined />
+                  </button>
+                </a-tooltip>
+                <div class="rail-divider"></div>
+                <a-tooltip placement="right" :title="t('device.mirror_modal.download_screenshot')">
+                  <button
+                    type="button"
+                    class="side-tool-btn"
+                    :disabled="!props.device || (!isScrcpyLive && !mirrorSrc)"
+                    @click="downloadCurrentScreenshot"
+                  >
+                    <CameraOutlined />
+                  </button>
+                </a-tooltip>
+                <a-tooltip placement="right" :title="isLandscapeMirror ? t('device.mirror_modal.rotate_portrait') : t('device.mirror_modal.rotate_landscape')">
+                  <button
+                    type="button"
+                    class="side-tool-btn"
+                    :disabled="!hasControlLease || !props.device"
+                    @click="rotateDeviceScreen"
+                  >
+                    <SyncOutlined />
+                  </button>
+                </a-tooltip>
+                <a-tooltip placement="right" :title="t('device.mirror_modal.reconnect_stream')">
+                  <button
+                    type="button"
+                    class="side-tool-btn"
+                    :disabled="!props.device"
+                    @click="handleReconnectStream"
+                  >
+                    <ReloadOutlined />
+                  </button>
+                </a-tooltip>
+              </div>
+            </div>
 
-      <!-- 快捷文本输入行 -->
-      <div class="mirror-text-bar">
-        <a-input
-          v-model:value="quickInputText"
-          :type="quickInputSensitive ? 'password' : 'text'"
-          :placeholder="quickInputPlaceholder"
-          :disabled="!hasControlLease"
-          size="small"
-          allow-clear
-          @pressEnter="sendQuickText"
-        >
-          <template #prefix>
-            <EditOutlined style="color: var(--c-text-tertiary)" />
-          </template>
-          <template #suffix>
-            <a-button
-              type="link"
+            <div v-if="activeInspectorNode && hoverInspectEnabled" class="mirror-hover-tooltip">
+              <span v-if="activeInspectorNode.text"><b>Text:</b> {{ activeInspectorNode.text }}</span>
+              <span v-if="activeInspectorNode.resourceId"><b>ID:</b> {{ activeInspectorNode.resourceId }}</span>
+              <span v-if="activeInspectorNode.contentDesc"><b>Desc:</b> {{ activeInspectorNode.contentDesc }}</span>
+              <span v-if="activeInspectorNode.className"><b>Class:</b> {{ activeInspectorNode.className }}</span>
+            </div>
+          </div>
+
+          <!-- 快捷文本输入条 -->
+          <div class="mirror-text-bar">
+            <a-input
+              v-model:value="quickInputText"
+              :type="quickInputSensitive ? 'password' : 'text'"
+              :placeholder="quickInputPlaceholder"
+              :disabled="!hasControlLease"
               size="small"
-              :disabled="!hasControlLease || !quickInputText.trim()"
-              style="padding: 0"
-              @click="sendQuickText"
+              allow-clear
+              @pressEnter="sendQuickText"
             >
-              <SendOutlined />
-            </a-button>
-          </template>
-        </a-input>
-        <a-checkbox
-          v-model:checked="quickInputSensitive"
-          class="mirror-sensitive-toggle"
-          :disabled="!hasControlLease"
-        >
-          {{ t('device.mirror_modal.sensitive_input') }}
-        </a-checkbox>
-      </div>
+              <template #prefix>
+                <EditOutlined style="color: var(--c-text-tertiary)" />
+              </template>
+              <template #suffix>
+                <a-button
+                  type="link"
+                  size="small"
+                  :disabled="!hasControlLease || !quickInputText.trim()"
+                  style="padding: 0"
+                  @click="sendQuickText"
+                >
+                  <SendOutlined />
+                </a-button>
+              </template>
+            </a-input>
+            <a-checkbox
+              v-model:checked="quickInputSensitive"
+              class="mirror-sensitive-toggle"
+              :disabled="!hasControlLease"
+            >
+              {{ t('device.mirror_modal.sensitive_input') }}
+            </a-checkbox>
+            <a-tooltip :title="t('device.mirror_modal.key_backspace')">
+              <a-button size="small" :disabled="!hasControlLease" @click="sendKeyEvent(67)">⌫</a-button>
+            </a-tooltip>
+            <a-tooltip :title="t('device.mirror_modal.key_enter')">
+              <a-button size="small" :disabled="!hasControlLease" @click="sendKeyEvent(66)">↵</a-button>
+            </a-tooltip>
+          </div>
 
-      <!-- 底部状态栏 -->
-      <div class="mirror-footer">
-        <div class="mirror-footer-left">
-          <a-space size="small">
-            <a-button
-              size="small"
-              :type="isScrcpyLive ? 'default' : 'primary'"
-              :ghost="!isScrcpyLive"
-              :disabled="!props.device"
-              @click="handleReconnectStream"
+          <!-- 舞台底部状态与画面控制条 -->
+          <div class="mirror-footer">
+            <div class="mirror-footer-left">
+              <a-space size="small" wrap>
+                <a-button
+                  size="small"
+                  :type="isScrcpyLive ? 'default' : 'primary'"
+                  :ghost="!isScrcpyLive"
+                  :disabled="!props.device"
+                  @click="handleReconnectStream"
+                >
+                  <ReloadOutlined /> {{ t('device.mirror_modal.reconnect_stream') }}
+                </a-button>
+                <a-button
+                  v-if="!isScrcpyLive"
+                  size="small"
+                  :disabled="!props.device"
+                  @click="retryScreenshot"
+                >
+                  {{ t('device.refresh_screenshot') }}
+                </a-button>
+                <a-radio-group v-model:value="mirrorScaleMode" size="small" button-style="solid">
+                  <a-radio-button value="auto">{{ t('device.mirror_modal.scale_auto') }}</a-radio-button>
+                  <a-radio-button value="large">{{ t('device.mirror_modal.scale_large') }}</a-radio-button>
+                  <a-radio-button value="max">{{ t('device.mirror_modal.scale_max') }}</a-radio-button>
+                </a-radio-group>
+                <a-button
+                  size="small"
+                  class="transport-metrics-btn"
+                  :disabled="!props.device"
+                  @click="openDiagnosticsPanel"
+                >
+                  {{ t('device.mirror_modal.transport_metrics_btn') }}
+                </a-button>
+              </a-space>
+            </div>
+            <div class="mirror-footer-right">
+              <a-space size="small">
+                <span class="res-info" v-if="realResolution.w">
+                  {{ realResolution.w }}×{{ realResolution.h }}
+                </span>
+                <span class="stream-status-pill">
+                  <template v-if="isScrcpyLive">
+                    <span class="status-dot dot-live">●</span> {{ t('device.mirror_modal.stream_live', { fps: currentFps }) }}
+                  </template>
+                  <template v-else-if="mirrorSrc">
+                    <span class="status-dot dot-fallback">●</span> {{ t('device.mirror_modal.stream_fallback') }}
+                    <span v-if="streamFallbackReason" class="fallback-reason">· {{ streamFallbackReason }}</span>
+                  </template>
+                  <template v-else-if="mirrorError">
+                    <span class="status-dot dot-error">●</span> {{ t('device.mirror_modal.stream_failed') }}
+                  </template>
+                  <template v-else>
+                    <span class="status-dot dot-connecting">●</span> {{ t('device.mirror_modal.stream_connecting') }}
+                  </template>
+                </span>
+              </a-space>
+            </div>
+          </div>
+        </section>
+
+        <!-- 右侧：可折叠 4-Tab 专业控制台 -->
+        <aside v-if="rightPanelOpen" class="mirror-copilot-pane">
+          <div class="copilot-tabs" role="tablist">
+            <button
+              v-if="canModify && recordable"
+              type="button"
+              role="tab"
+              :aria-selected="rightTab === 'record'"
+              class="copilot-tab-btn"
+              :class="{ active: rightTab === 'record' }"
+              data-testid="mirror-tab-record"
+              @click="switchRightTab('record')"
             >
-              <ReloadOutlined /> {{ t('device.mirror_modal.reconnect_stream') }}
-            </a-button>
-            <a-button
-              v-if="!isScrcpyLive"
-              size="small"
-              :disabled="!props.device"
-              @click="retryScreenshot"
+              {{ t('device.mirror_modal.tab_record') }}
+              <span v-if="recordedSteps.length" class="copilot-tab-badge">{{ recordedSteps.length }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="rightTab === 'inspector'"
+              class="copilot-tab-btn"
+              :class="{ active: rightTab === 'inspector' }"
+              data-testid="mirror-tab-inspector"
+              @click="switchRightTab('inspector')"
             >
-              {{ t('device.refresh_screenshot') }}
-            </a-button>
-            <a-radio-group v-model:value="mirrorScaleMode" size="small" button-style="solid">
-              <a-radio-button value="auto">{{ t('device.mirror_modal.scale_auto') }}</a-radio-button>
-              <a-radio-button value="large">{{ t('device.mirror_modal.scale_large') }}</a-radio-button>
-              <a-radio-button value="max">{{ t('device.mirror_modal.scale_max') }}</a-radio-button>
-            </a-radio-group>
-            <a-button
-              size="small"
-              class="transport-metrics-btn"
-              :disabled="!props.device"
-              @click="transportMetricsOpen = true"
+              {{ t('device.mirror_modal.tab_inspector') }}
+              <span v-if="hierarchyNodes.length" class="copilot-tab-badge">{{ hierarchyNodes.length }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="rightTab === 'apps'"
+              class="copilot-tab-btn"
+              :class="{ active: rightTab === 'apps' }"
+              data-testid="mirror-tab-apps"
+              @click="switchRightTab('apps')"
             >
-              {{ t('device.mirror_modal.transport_metrics_btn') }}
-            </a-button>
-          </a-space>
-        </div>
-        <div class="mirror-footer-right">
-          <a-space size="small">
-            <span class="res-info" v-if="realResolution.w">
-              {{ realResolution.w }}×{{ realResolution.h }}
-            </span>
-            <span class="stream-status-pill">
-              <template v-if="isScrcpyLive">
-                <span class="status-dot dot-live">●</span> {{ t('device.mirror_modal.stream_live', { fps: currentFps }) }}
-              </template>
-              <template v-else-if="mirrorSrc">
-                <span class="status-dot dot-fallback">●</span> {{ t('device.mirror_modal.stream_fallback') }}
-                <span v-if="streamFallbackReason" class="fallback-reason">· {{ streamFallbackReason }}</span>
-              </template>
-              <template v-else-if="mirrorError">
-                <span class="status-dot dot-error">●</span> {{ t('device.mirror_modal.stream_failed') }}
-              </template>
-              <template v-else>
-                <span class="status-dot dot-connecting">●</span> {{ t('device.mirror_modal.stream_connecting') }}
-              </template>
-            </span>
-          </a-space>
-        </div>
+              {{ t('device.mirror_modal.tab_apps') }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="rightTab === 'diagnostics'"
+              class="copilot-tab-btn"
+              :class="{ active: rightTab === 'diagnostics' }"
+              data-testid="mirror-tab-diagnostics"
+              @click="switchRightTab('diagnostics')"
+            >
+              {{ t('device.mirror_modal.tab_diagnostics') }}
+            </button>
+          </div>
+
+          <div class="copilot-panel-body">
+            <!-- Tab 1: 实时录制步骤流 -->
+            <div v-if="rightTab === 'record' && canModify && recordable" class="copilot-section">
+              <div class="mirror-record-bar">
+                <a-button v-if="!recording" type="primary" size="small" @click="startRecording">
+                  {{ t('device.mirror_modal.start_recording') }}
+                </a-button>
+                <template v-else>
+                  <span class="record-count-pill">
+                    <span class="record-live-dot">●</span>
+                    {{ t('device.mirror_modal.recorded_count', { count: recordedSteps.length }) }}
+                  </span>
+                  <a-button
+                    size="small"
+                    type="primary"
+                    :loading="finishingRecording"
+                    :disabled="!recordedSteps.length"
+                    @click="finishRecording"
+                  >
+                    {{ t('device.mirror_modal.edit_recorded_case') }}
+                  </a-button>
+                  <a-button size="small" danger :disabled="finishingRecording" @click="discardRecording">
+                    {{ t('device.mirror_modal.discard_recording') }}
+                  </a-button>
+                </template>
+              </div>
+
+              <div v-if="recording" class="record-tools-row">
+                <a-button
+                  size="small"
+                  class="pick-assert-btn"
+                  :type="pickAssertMode ? 'primary' : 'default'"
+                  :ghost="pickAssertMode"
+                  :disabled="isInteracting || finishingRecording"
+                  @click="pickAssertMode = !pickAssertMode"
+                >
+                  {{ pickAssertMode ? t('device.mirror_modal.exit_pick_assert') : t('device.mirror_modal.pick_assert') }}
+                </a-button>
+                <a-button
+                  size="small"
+                  class="crop-image-btn"
+                  :disabled="!props.projectId || isInteracting || finishingRecording || !hasControlLease"
+                  @click="openCropModal()"
+                >
+                  {{ t('device.mirror_modal.crop_image_capture') }}
+                </a-button>
+                <a-button size="small" :disabled="finishingRecording" @click="insertWaitStep">
+                  {{ t('device.mirror_modal.insert_wait') }}
+                </a-button>
+              </div>
+
+              <div class="record-toggles-row">
+                <label class="mirror-auto-assert-toggle">
+                  <a-switch v-model:checked="hoverInspectEnabled" size="small" :loading="hierarchyLoading" @change="handleHoverToggle" />
+                  <span>{{ t('device.mirror_modal.hover_inspect') }}</span>
+                </label>
+                <a-tooltip :title="t('device.mirror_modal.auto_assert_tooltip')">
+                  <label class="mirror-auto-assert-toggle">
+                    <a-switch v-model:checked="autoAssert" size="small" :disabled="finishingRecording" />
+                    <span>{{ t('device.mirror_modal.auto_assert') }}</span>
+                  </label>
+                </a-tooltip>
+              </div>
+
+              <a-alert
+                v-if="recording && pendingQuickImagePrompt"
+                type="info"
+                show-icon
+                closable
+                class="mirror-quick-image-alert"
+                :message="t('device.mirror_modal.quick_image_banner')"
+                @close="pendingQuickImagePrompt = null"
+              >
+                <template #action>
+                  <a-button size="small" type="primary" @click="openCropModal(pendingQuickImagePrompt)">
+                    {{ t('device.mirror_modal.quick_image_confirm') }}
+                  </a-button>
+                </template>
+              </a-alert>
+
+              <div v-if="recordedSteps.length" class="recorded-steps-list">
+                <div
+                  v-for="(step, idx) in recordedSteps"
+                  :key="`${idx}-${step.action}-${step.name}`"
+                  class="recorded-step-card"
+                >
+                  <div class="step-card-main">
+                    <span class="step-index-badge">{{ idx + 1 }}</span>
+                    <span class="step-action-badge">{{ step.action }}</span>
+                    <div class="step-card-text">
+                      <strong class="step-title">{{ step.name }}</strong>
+                      <small class="step-meta">{{ formatStepSummary(step) }}</small>
+                    </div>
+                  </div>
+                  <div class="step-card-actions">
+                    <a-tooltip :title="t('device.mirror_modal.move_up')">
+                      <button
+                        type="button"
+                        class="step-op-btn"
+                        :disabled="idx === 0 || finishingRecording"
+                        @click="moveRecordedStep(idx, -1)"
+                      >
+                        ↑
+                      </button>
+                    </a-tooltip>
+                    <a-tooltip :title="t('device.mirror_modal.move_down')">
+                      <button
+                        type="button"
+                        class="step-op-btn"
+                        :disabled="idx === recordedSteps.length - 1 || finishingRecording"
+                        @click="moveRecordedStep(idx, 1)"
+                      >
+                        ↓
+                      </button>
+                    </a-tooltip>
+                    <a-tooltip :title="t('device.mirror_modal.remove_step')">
+                      <button
+                        type="button"
+                        class="step-op-btn danger"
+                        :disabled="finishingRecording"
+                        data-testid="remove-recorded-step"
+                        @click="removeRecordedStep(idx)"
+                      >
+                        <DeleteOutlined />
+                      </button>
+                    </a-tooltip>
+                  </div>
+                </div>
+              </div>
+              <div v-else class="copilot-empty-box">
+                <p>{{ t('device.mirror_modal.recording_empty_hint') }}</p>
+              </div>
+            </div>
+
+            <!-- Tab 2: UI 元素检查器 -->
+            <div v-else-if="rightTab === 'inspector'" class="copilot-section">
+              <div class="inspector-toolbar">
+                <label class="mirror-auto-assert-toggle">
+                  <a-switch v-model:checked="hoverInspectEnabled" size="small" :loading="hierarchyLoading" @change="handleHoverToggle" />
+                  <span>{{ t('device.mirror_modal.hover_inspect') }}</span>
+                </label>
+                <a-space size="small">
+                  <span v-if="hierarchyNodes.length" class="inspector-count-pill">
+                    {{ t('device.mirror_modal.inspector_nodes_count', { count: hierarchyNodes.length }) }}
+                  </span>
+                  <a-button size="small" :loading="hierarchyLoading" :disabled="!props.device" @click="refreshHierarchyNodes">
+                    <ReloadOutlined />
+                  </a-button>
+                </a-space>
+              </div>
+
+              <a-input
+                v-model:value="inspectorQuery"
+                size="small"
+                allow-clear
+                :placeholder="t('device.mirror_modal.inspector_search_placeholder')"
+              />
+
+              <div v-if="activeInspectorNode" class="inspector-detail-card">
+                <div class="inspector-detail-head">
+                  <strong>{{ lockedNode ? t('device.mirror_modal.inspector_locked') : t('device.mirror_modal.hover_inspect') }}</strong>
+                  <a-button v-if="lockedNode" size="small" type="link" @click="lockedNode = null">
+                    {{ t('device.mirror_modal.inspector_unlock') }}
+                  </a-button>
+                </div>
+                <div class="inspector-attr-grid">
+                  <div v-if="activeInspectorNode.text" class="attr-row">
+                    <span class="attr-key">text</span>
+                    <span class="attr-val">{{ activeInspectorNode.text }}</span>
+                    <button type="button" class="attr-copy-btn" @click="copyAttrText('text', activeInspectorNode.text)">
+                      <CopyOutlined />
+                    </button>
+                  </div>
+                  <div v-if="activeInspectorNode.resourceId" class="attr-row">
+                    <span class="attr-key">resource-id</span>
+                    <span class="attr-val">{{ activeInspectorNode.resourceId }}</span>
+                    <button type="button" class="attr-copy-btn" @click="copyAttrText('resource-id', activeInspectorNode.resourceId)">
+                      <CopyOutlined />
+                    </button>
+                  </div>
+                  <div v-if="activeInspectorNode.contentDesc" class="attr-row">
+                    <span class="attr-key">content-desc</span>
+                    <span class="attr-val">{{ activeInspectorNode.contentDesc }}</span>
+                    <button type="button" class="attr-copy-btn" @click="copyAttrText('content-desc', activeInspectorNode.contentDesc)">
+                      <CopyOutlined />
+                    </button>
+                  </div>
+                  <div v-if="activeInspectorNode.className" class="attr-row">
+                    <span class="attr-key">class</span>
+                    <span class="attr-val">{{ activeInspectorNode.className }}</span>
+                    <button type="button" class="attr-copy-btn" @click="copyAttrText('class', activeInspectorNode.className)">
+                      <CopyOutlined />
+                    </button>
+                  </div>
+                  <div v-if="activeInspectorNode.bounds" class="attr-row">
+                    <span class="attr-key">bounds</span>
+                    <span class="attr-val">{{ formatBounds(activeInspectorNode.bounds) }}</span>
+                  </div>
+                </div>
+                <div class="inspector-action-row">
+                  <a-button size="small" type="primary" :disabled="!hasControlLease" @click="tapInspectorNode(activeInspectorNode)">
+                    {{ t('device.mirror_modal.inspector_tap_element') }}
+                  </a-button>
+                  <a-button
+                    v-if="recording && activeInspectorNode.text"
+                    size="small"
+                    @click="addInspectorAssertion(activeInspectorNode, 'text')"
+                  >
+                    {{ t('device.mirror_modal.inspector_assert_text') }}
+                  </a-button>
+                  <a-button
+                    v-if="recording && (activeInspectorNode.resourceId || activeInspectorNode.contentDesc)"
+                    size="small"
+                    @click="addInspectorAssertion(activeInspectorNode, 'element')"
+                  >
+                    {{ t('device.mirror_modal.inspector_assert_element') }}
+                  </a-button>
+                  <a-button
+                    v-if="props.projectId && activeInspectorNode.bounds"
+                    size="small"
+                    :disabled="!hasControlLease"
+                    @click="cropInspectorNode(activeInspectorNode)"
+                  >
+                    {{ t('device.mirror_modal.crop_image_capture') }}
+                  </a-button>
+                </div>
+              </div>
+
+              <div v-if="filteredHierarchyNodes.length" class="inspector-node-list">
+                <button
+                  v-for="(node, idx) in filteredHierarchyNodes"
+                  :key="`${idx}-${node.resourceId || ''}-${node.text || ''}`"
+                  type="button"
+                  class="inspector-node-row"
+                  :class="{ active: lockedNode === node }"
+                  data-testid="inspector-node-item"
+                  @click="selectInspectorNode(node)"
+                >
+                  <span class="node-title">{{ node.text || node.contentDesc || node.resourceId || node.className || 'View' }}</span>
+                  <span class="node-sub">{{ node.resourceId || node.className || '' }}</span>
+                </button>
+              </div>
+              <div v-else class="copilot-empty-box">
+                <p>{{ t('device.mirror_modal.inspector_empty') }}</p>
+              </div>
+            </div>
+
+            <!-- Tab 3: 应用管理与包名速查 -->
+            <div v-else-if="rightTab === 'apps'" class="copilot-section">
+              <div v-if="devicePackages?.current_package" class="apps-foreground-card">
+                <span class="fg-label">{{ t('device.mirror_modal.apps_current') }}</span>
+                <div class="fg-value">{{ devicePackages.current_package }}</div>
+                <div v-if="devicePackages.current_activity" class="fg-sub">{{ devicePackages.current_activity }}</div>
+              </div>
+
+              <div class="apps-toolbar">
+                <a-input
+                  v-model:value="packageQuery"
+                  size="small"
+                  allow-clear
+                  :placeholder="t('device.mirror_modal.apps_search_placeholder')"
+                />
+                <a-button size="small" :loading="packagesRefreshing || packagesLoading" :disabled="!props.device" @click="refreshDevicePackages">
+                  <ReloadOutlined /> {{ t('device.mirror_modal.apps_refresh') }}
+                </a-button>
+              </div>
+
+              <a-spin :spinning="packagesLoading">
+                <div v-if="filteredPackages.length" class="apps-package-list">
+                  <div v-for="pkg in filteredPackages" :key="pkg" class="apps-package-row">
+                    <span class="pkg-name" :title="pkg">{{ pkg }}</span>
+                    <div class="pkg-actions">
+                      <a-button
+                        size="small"
+                        type="link"
+                        :disabled="!hasControlLease || !props.device"
+                        data-testid="pkg-launch-btn"
+                        @click="runPackageAction('start_app', pkg)"
+                      >
+                        {{ t('device.mirror_modal.apps_launch') }}
+                      </a-button>
+                      <a-button
+                        size="small"
+                        type="link"
+                        danger
+                        :disabled="!hasControlLease || !props.device"
+                        @click="runPackageAction('stop_app', pkg)"
+                      >
+                        {{ t('device.mirror_modal.apps_stop') }}
+                      </a-button>
+                      <button type="button" class="attr-copy-btn" @click="copyAttrText(pkg, pkg)">
+                        <CopyOutlined />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div v-else class="copilot-empty-box">
+                  <p>{{ t('device.mirror_modal.apps_empty') }}</p>
+                </div>
+              </a-spin>
+            </div>
+
+            <!-- Tab 4: 内嵌链路传输诊断 -->
+            <div v-else-if="rightTab === 'diagnostics'" class="copilot-section">
+              <div class="diagnostics-toolbar">
+                <span class="diagnostics-serial">{{ props.device?.serial || diagnosticsMetrics?.serial || '-' }}</span>
+                <a-space size="small">
+                  <a-button size="small" :loading="diagnosticsLoading" :disabled="!props.device" @click="loadTransportMetrics">
+                    {{ t('device.mirror_modal.transport_metrics_refresh') }}
+                  </a-button>
+                  <a-button
+                    size="small"
+                    danger
+                    :loading="diagnosticsResetting"
+                    :disabled="!props.device || props.canModify === false"
+                    @click="resetDiagnostics"
+                  >
+                    {{ t('device.mirror_modal.transport_metrics_reset') }}
+                  </a-button>
+                </a-space>
+              </div>
+              <a-spin :spinning="diagnosticsLoading">
+                <a-table
+                  v-if="diagnosticsRows.length"
+                  :columns="diagnosticsColumns"
+                  :data-source="diagnosticsRows"
+                  row-key="operation"
+                  size="small"
+                  :pagination="false"
+                >
+                  <template #bodyCell="{ column, record }">
+                    <template v-if="column.key === 'bytes'">
+                      {{ formatBytes(record.bytes) }}
+                    </template>
+                    <template v-else-if="column.key === 'p50_ms'">
+                      {{ record.p50_ms != null ? `${record.p50_ms} ms` : '-' }}
+                    </template>
+                    <template v-else-if="column.key === 'p95_ms'">
+                      {{ record.p95_ms != null ? `${record.p95_ms} ms` : '-' }}
+                    </template>
+                  </template>
+                </a-table>
+                <a-empty v-else :description="t('device.mirror_modal.transport_metrics_empty')" />
+              </a-spin>
+            </div>
+          </div>
+        </aside>
       </div>
     </div>
 
-    <DeviceTransportMetricsModal
-      v-model:open="transportMetricsOpen"
-      :device-id="props.device?.id ?? null"
-      :serial="props.device?.serial ?? null"
-      :can-modify="props.canModify"
-    />
     <AndroidImageCropModal
       v-model:open="cropModalOpen"
       :device-id="props.device?.id ?? null"
@@ -358,19 +759,31 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import {
   AppstoreOutlined,
+  CameraOutlined,
   CheckCircleOutlined,
+  CopyOutlined,
+  DeleteOutlined,
   EditOutlined,
   HomeOutlined,
   LeftOutlined,
   LockOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   MinusOutlined,
   MobileOutlined,
   PlusOutlined,
   PoweroffOutlined,
   ReloadOutlined,
   SendOutlined,
+  SyncOutlined,
 } from '@ant-design/icons-vue'
-import { deviceApi, type AndroidUiHierarchyNode, type DeviceItem } from '@/api'
+import {
+  deviceApi,
+  type AndroidUiHierarchyNode,
+  type DeviceItem,
+  type DevicePackagesResult,
+  type DeviceTransportMetricsOut,
+} from '@/api'
 import { useClientApp } from '@/composables/useClientApp'
 import { isWebCodecsSupported, useWebCodecsDecoder } from '@/composables/useWebCodecsDecoder'
 import { getRuntimeMode } from '@/runtimeMode'
@@ -385,7 +798,6 @@ import {
   findHoveredHierarchyNode,
   type UiNodeBounds,
 } from '@/utils/androidCanvasHelpers'
-import DeviceTransportMetricsModal from '@/components/common/DeviceTransportMetricsModal.vue'
 import AndroidImageCropModal from '@/components/common/AndroidImageCropModal.vue'
 import { extractApiError } from '@/utils/apiError'
 
@@ -648,10 +1060,24 @@ const mirrorSrc = ref<string | null>(null)
 const mirrorError = ref('')
 const streamFallbackReason = ref('')
 const transportMetricsOpen = ref(false)
+type MirrorRightTab = 'record' | 'inspector' | 'apps' | 'diagnostics'
+const rightPanelOpen = ref(true)
+const rightTab = ref<MirrorRightTab>(props.canModify && props.recordable ? 'record' : 'inspector')
 const hoverInspectEnabled = ref(false)
 const hierarchyLoading = ref(false)
 const hierarchyNodes = ref<AndroidUiHierarchyNode[]>([])
 const hoveredNode = ref<AndroidUiHierarchyNode | null>(null)
+const lockedNode = ref<AndroidUiHierarchyNode | null>(null)
+const inspectorQuery = ref('')
+const devicePackages = ref<DevicePackagesResult | null>(null)
+const packagesLoading = ref(false)
+const packagesRefreshing = ref(false)
+const packageQuery = ref('')
+const diagnosticsLoading = ref(false)
+const diagnosticsResetting = ref(false)
+const diagnosticsMetrics = ref<DeviceTransportMetricsOut | null>(null)
+let packagesReqSeq = 0
+let diagnosticsReqSeq = 0
 const cropModalOpen = ref(false)
 const cropModalContext = ref<{
   point?: { x: number; y: number } | null
@@ -704,6 +1130,12 @@ const isLandscapeMirror = computed(
 )
 
 const mirrorModalWidth = computed(() => {
+  if (rightPanelOpen.value) {
+    if (isLandscapeMirror.value) {
+      return mirrorScaleMode.value === 'max' ? 'min(97vw, 1480px)' : 'min(95vw, 1320px)'
+    }
+    return mirrorScaleMode.value === 'max' ? 'min(96vw, 1260px)' : 'min(94vw, 1120px)'
+  }
   if (isLandscapeMirror.value) {
     if (mirrorScaleMode.value === 'max') return 'min(96vw, 1440px)'
     if (mirrorScaleMode.value === 'large') return 'min(92vw, 1160px)'
@@ -713,6 +1145,92 @@ const mirrorModalWidth = computed(() => {
   if (mirrorScaleMode.value === 'large') return 'min(90vw, 620px)'
   return 'min(88vw, 500px)'
 })
+
+const activeInspectorNode = computed(() => lockedNode.value || hoveredNode.value)
+
+const filteredHierarchyNodes = computed(() => {
+  const q = inspectorQuery.value.trim().toLowerCase()
+  const list = q
+    ? hierarchyNodes.value.filter((node) =>
+        [node.text, node.resourceId, node.contentDesc, node.className]
+          .filter(Boolean)
+          .some((field) => String(field).toLowerCase().includes(q)),
+      )
+    : hierarchyNodes.value
+  return list.slice(0, 80)
+})
+
+const filteredPackages = computed(() => {
+  const pkgs = devicePackages.value?.packages || []
+  const q = packageQuery.value.trim().toLowerCase()
+  const filtered = q ? pkgs.filter((pkg) => pkg.toLowerCase().includes(q)) : pkgs
+  return filtered.slice(0, 150)
+})
+
+const diagnosticsColumns = computed(() => [
+  { title: t('device.mirror_modal.transport_col_operation'), dataIndex: 'operation', key: 'operation' },
+  { title: t('device.mirror_modal.transport_col_count'), dataIndex: 'count', key: 'count', width: 64 },
+  { title: t('device.mirror_modal.transport_col_failures'), dataIndex: 'failures', key: 'failures', width: 64 },
+  { title: 'P50', dataIndex: 'p50_ms', key: 'p50_ms', width: 72 },
+  { title: 'P95', dataIndex: 'p95_ms', key: 'p95_ms', width: 72 },
+  { title: t('device.mirror_modal.transport_col_bytes'), dataIndex: 'bytes', key: 'bytes', width: 82 },
+])
+
+const diagnosticsRows = computed(() => {
+  const ops = diagnosticsMetrics.value?.operations || {}
+  return Object.entries(ops).map(([operation, stat]) => ({
+    operation,
+    ...stat,
+  }))
+})
+
+function defaultRightTab(): MirrorRightTab {
+  return props.canModify && props.recordable ? 'record' : 'inspector'
+}
+
+function switchRightTab(tab: MirrorRightTab) {
+  rightTab.value = tab
+  transportMetricsOpen.value = tab === 'diagnostics'
+  if (tab === 'apps' && !devicePackages.value) {
+    void loadDevicePackages()
+  } else if (tab === 'diagnostics') {
+    void loadTransportMetrics()
+  }
+}
+
+function openDiagnosticsPanel() {
+  rightPanelOpen.value = true
+  switchRightTab('diagnostics')
+}
+
+function formatBytes(value: number) {
+  if (!value) return '0 B'
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+  return `${(value / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function formatBounds(bounds: UiNodeBounds) {
+  return `[${bounds.left}, ${bounds.top}][${bounds.right}, ${bounds.bottom}]`
+}
+
+function boundsCenter(bounds: UiNodeBounds) {
+  return {
+    x: Math.round((bounds.left + bounds.right) / 2),
+    y: Math.round((bounds.top + bounds.bottom) / 2),
+  }
+}
+
+function formatStepSummary(step: AndroidRecordedStepDraft) {
+  const p = step.params || {}
+  if (p.package) return String(p.package)
+  if (p.resourceId) return String(p.resourceId)
+  if (p.text) return String(p.text)
+  if (p.key) return `KEY ${String(p.key)}`
+  if (p.seconds != null) return `${p.seconds}s`
+  if (p.x != null && p.y != null) return `(${p.x}, ${p.y})`
+  return ''
+}
 
 const mirrorScreenStyle = computed(() => {
   const maxVh =
@@ -858,9 +1376,9 @@ function onMirrorMouseMove(e: MouseEvent) {
   hoveredNode.value = findHoveredHierarchyNode(hierarchyNodes.value, pt.x, pt.y)
 }
 
-const hoverOverlayStyle = computed(() => {
+function _computeNodeOverlayStyle(node: AndroidUiHierarchyNode | null) {
   void hoverLayoutTick.value
-  if (!hoverInspectEnabled.value || !hoveredNode.value?.bounds) return null
+  if (!node?.bounds) return null
   const surface = activeMirrorSurface()
   const wrapper = screenWrapperRef.value
   if (!surface || !wrapper) return null
@@ -877,14 +1395,263 @@ const hoverOverlayStyle = computed(() => {
     1920
   const sx = sRect.width / devW
   const sy = sRect.height / devH
-  const b = hoveredNode.value.bounds
+  const b = node.bounds
   return {
     left: `${sRect.left - wRect.left + b.left * sx}px`,
     top: `${sRect.top - wRect.top + b.top * sy}px`,
     width: `${Math.max(2, (b.right - b.left) * sx)}px`,
     height: `${Math.max(2, (b.bottom - b.top) * sy)}px`,
   }
+}
+
+const hoverOverlayStyle = computed(() => {
+  if (!hoverInspectEnabled.value || hoveredNode.value === lockedNode.value) return null
+  return _computeNodeOverlayStyle(hoveredNode.value)
 })
+
+const lockedOverlayStyle = computed(() => {
+  if (!hoverInspectEnabled.value) return null
+  return _computeNodeOverlayStyle(lockedNode.value)
+})
+
+function selectInspectorNode(node: AndroidUiHierarchyNode) {
+  lockedNode.value = lockedNode.value === node ? null : node
+  if (!hoverInspectEnabled.value) {
+    hoverInspectEnabled.value = true
+  }
+}
+
+async function copyAttrText(label: string, value: string) {
+  try {
+    await navigator.clipboard?.writeText(value)
+    message.success(t('device.mirror_modal.copied_attr', { label }))
+  } catch {
+    message.warning(t('common.failed'))
+  }
+}
+
+async function tapInspectorNode(node: AndroidUiHierarchyNode) {
+  if (!props.device || !node.bounds) return
+  if (!hasControlLease.value) {
+    message.warning(t('device.mirror_modal.readonly_warning'))
+    return
+  }
+  const center = boundsCenter(node.bounds)
+  try {
+    await deviceApi.tap(props.device.id, center, effectiveLeaseToken.value)
+    appendRecordedStep('click', '镜像点击', buildAndroidRecordedClickParams(center, {
+      text: node.text,
+      resourceId: node.resourceId,
+      contentDesc: node.contentDesc,
+      className: node.className,
+    }))
+    if (!isScrcpyLive.value) {
+      scheduleActionRefresh(200)
+    }
+    if (hoverInspectEnabled.value) {
+      scheduleHierarchyRefresh(350)
+    }
+  } catch (err: unknown) {
+    message.warning(t('device.mirror_modal.action_failed', { reason: extractApiError(err, t('device.mirror_modal.check_device')) }))
+  }
+}
+
+function addInspectorAssertion(node: AndroidUiHierarchyNode, kind: 'text' | 'element') {
+  if (!recording.value) return
+  const step = buildAndroidBestAssertionStepFromTarget(
+    kind === 'text'
+      ? { text: node.text }
+      : { resourceId: node.resourceId, contentDesc: node.contentDesc },
+  )
+  if (!step) {
+    message.warning(t('device.mirror_modal.assert_target_missing'))
+    return
+  }
+  appendRecordedStep(step.action, step.name, step.params)
+  message.success(t('device.mirror_modal.assert_added', { name: step.name }))
+}
+
+function cropInspectorNode(node: AndroidUiHierarchyNode) {
+  if (!node.bounds) return
+  openCropModal({
+    point: boundsCenter(node.bounds),
+    bounds: node.bounds,
+    targetStepIndex: null,
+    snapshotDataUrl: captureCurrentMirrorDataUrl(),
+  })
+}
+
+function moveRecordedStep(index: number, delta: -1 | 1) {
+  const next = index + delta
+  if (index < 0 || index >= recordedSteps.value.length || next < 0 || next >= recordedSteps.value.length) return
+  const items = [...recordedSteps.value]
+  const [moved] = items.splice(index, 1)
+  items.splice(next, 0, moved)
+  recordedSteps.value = items
+}
+
+function removeRecordedStep(index: number) {
+  if (index < 0 || index >= recordedSteps.value.length) return
+  recordedSteps.value = recordedSteps.value.filter((_, idx) => idx !== index)
+}
+
+function insertWaitStep() {
+  if (!recording.value) return
+  appendRecordedStep('wait', t('device.mirror_modal.step_wait_name'), { seconds: 2 })
+}
+
+async function loadDevicePackages() {
+  if (!props.device || typeof deviceApi.packages !== 'function') return
+  const devId = props.device.id
+  const seq = ++packagesReqSeq
+  packagesLoading.value = true
+  try {
+    const res = await deviceApi.packages(devId)
+    if (seq === packagesReqSeq && props.open && props.device?.id === devId) {
+      devicePackages.value = res
+    }
+  } catch (err: unknown) {
+    if (seq === packagesReqSeq) {
+      message.warning(extractApiError(err, t('device.mirror_modal.check_device')))
+    }
+  } finally {
+    if (seq === packagesReqSeq) {
+      packagesLoading.value = false
+    }
+  }
+}
+
+async function refreshDevicePackages() {
+  if (!props.device || packagesRefreshing.value) return
+  const devId = props.device.id
+  packagesRefreshing.value = true
+  try {
+    if (typeof deviceApi.refreshPackages === 'function') {
+      await deviceApi.refreshPackages(devId)
+    }
+    await loadDevicePackages()
+  } catch (err: unknown) {
+    message.warning(extractApiError(err, t('device.mirror_modal.check_device')))
+  } finally {
+    packagesRefreshing.value = false
+  }
+}
+
+async function runPackageAction(action: 'start_app' | 'stop_app', pkg: string) {
+  if (!props.device || !pkg) return
+  if (!hasControlLease.value) {
+    message.warning(t('device.mirror_modal.readonly_warning'))
+    return
+  }
+  try {
+    await deviceApi.executeStep(
+      props.device.id,
+      { action, params: { package: pkg }, project_id: props.projectId ?? undefined },
+      effectiveLeaseToken.value,
+    )
+    if (recording.value) {
+      appendRecordedStep(action, action === 'start_app' ? `启动 ${pkg}` : `停止 ${pkg}`, { package: pkg })
+    }
+    message.success(
+      action === 'start_app'
+        ? t('device.mirror_modal.apps_launched', { pkg })
+        : t('device.mirror_modal.apps_stopped', { pkg }),
+    )
+    if (!isScrcpyLive.value) {
+      scheduleActionRefresh(300)
+    }
+  } catch (err: unknown) {
+    message.warning(extractApiError(err, t('device.mirror_modal.action_failed', { reason: '' })))
+  }
+}
+
+async function loadTransportMetrics() {
+  if (!props.device || typeof deviceApi.transportMetrics !== 'function') return
+  const devId = props.device.id
+  const seq = ++diagnosticsReqSeq
+  diagnosticsLoading.value = true
+  try {
+    const res = await deviceApi.transportMetrics(devId)
+    if (seq === diagnosticsReqSeq && props.open && props.device?.id === devId) {
+      diagnosticsMetrics.value = res
+    }
+  } catch (err: unknown) {
+    if (seq === diagnosticsReqSeq) {
+      diagnosticsMetrics.value = null
+      message.warning(extractApiError(err, t('device.mirror_modal.transport_metrics_load_failed')))
+    }
+  } finally {
+    if (seq === diagnosticsReqSeq) {
+      diagnosticsLoading.value = false
+    }
+  }
+}
+
+async function resetDiagnostics() {
+  if (!props.device || diagnosticsResetting.value || props.canModify === false || typeof deviceApi.resetTransportMetrics !== 'function') {
+    return
+  }
+  diagnosticsResetting.value = true
+  try {
+    await deviceApi.resetTransportMetrics(props.device.id)
+    await loadTransportMetrics()
+  } catch (err: unknown) {
+    message.warning(extractApiError(err, t('device.mirror_modal.transport_metrics_reset_failed')))
+  } finally {
+    diagnosticsResetting.value = false
+  }
+}
+
+function downloadCurrentScreenshot() {
+  if (!props.device) return
+  const triggerDownload = (href: string, revokeAfter = false) => {
+    const a = document.createElement('a')
+    a.href = href
+    a.download = `${props.device?.serial || 'device'}-${Date.now()}.png`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    if (revokeAfter) {
+      setTimeout(() => URL.revokeObjectURL(href), 1000)
+    }
+    message.success(t('device.mirror_modal.screenshot_saved'))
+  }
+  try {
+    if (isScrcpyLive.value && scrcpyCanvasRef.value && scrcpyCanvasRef.value.width > 0) {
+      triggerDownload(scrcpyCanvasRef.value.toDataURL('image/png'))
+      return
+    }
+  } catch {
+    // ignore tainted canvas fallback
+  }
+  if (mirrorSrc.value) {
+    triggerDownload(mirrorSrc.value)
+  }
+}
+
+async function rotateDeviceScreen() {
+  if (!props.device) return
+  if (!hasControlLease.value) {
+    message.warning(t('device.mirror_modal.readonly_warning'))
+    return
+  }
+  const orientation = isLandscapeMirror.value ? 'portrait' : 'landscape'
+  try {
+    await deviceApi.executeStep(
+      props.device.id,
+      { action: 'rotate', params: { orientation }, project_id: props.projectId ?? undefined },
+      effectiveLeaseToken.value,
+    )
+    if (recording.value) {
+      appendRecordedStep('rotate', orientation === 'landscape' ? t('device.mirror_modal.rotate_landscape') : t('device.mirror_modal.rotate_portrait'), { orientation })
+    }
+    if (!isScrcpyLive.value) {
+      scheduleActionRefresh(300)
+    }
+  } catch (err: unknown) {
+    message.warning(extractApiError(err, t('device.mirror_modal.action_failed', { reason: '' })))
+  }
+}
 
 function openCropModal(
   prompt?: {
@@ -1230,6 +1997,11 @@ function sendWsTouch(action: 0 | 1 | 2, coords: { x: number; y: number; w: numbe
 
 function onCanvasMouseDown(e: MouseEvent) {
   if (e.button !== 0 || !props.device) return
+  if (!recording.value && hoverInspectEnabled.value && !hasControlLease.value) {
+    const physical = toPhysicalDeviceCoords(getCanvasCoords(e))
+    lockedNode.value = findHoveredHierarchyNode(hierarchyNodes.value, physical.x, physical.y)
+    return
+  }
   if (!(recording.value && pickAssertMode.value) && !hasControlLease.value) {
     message.warning(t('device.mirror_modal.readonly_warning'))
     return
@@ -1283,6 +2055,9 @@ async function onWindowMouseUp(e: MouseEvent) {
         .catch(() => null)
     : null
   const sent = sendWsTouch(1, coords)
+  if (!recording.value && hoverInspectEnabled.value && physicalStart && start && Math.hypot(coords.x - start.x, coords.y - start.y) < 12) {
+    lockedNode.value = findHoveredHierarchyNode(hierarchyNodes.value, physicalStart.x, physicalStart.y)
+  }
   if (!recording.value || !start || !physicalStart || !start.sent || !sent) return
   if (Math.hypot(coords.x - start.x, coords.y - start.y) < 12) {
     const res = preTapRes
@@ -1392,6 +2167,14 @@ async function onScreenMouseUp(e: MouseEvent) {
       message.warning(t('device.mirror_modal.pick_assert_no_swipe'))
     }
     return
+  }
+
+  if (!recording.value && hoverInspectEnabled.value && distance < 10) {
+    lockedNode.value = findHoveredHierarchyNode(hierarchyNodes.value, realStartX, realStartY)
+    if (!hasControlLease.value) {
+      showRipple(e.clientX, e.clientY)
+      return
+    }
   }
 
   isInteracting.value = true
@@ -1560,7 +2343,17 @@ function resetInspectAndCropState() {
   hierarchyLoading.value = false
   hierarchyNodes.value = []
   hoveredNode.value = null
+  lockedNode.value = null
+  inspectorQuery.value = ''
+  devicePackages.value = null
+  packageQuery.value = ''
+  packagesLoading.value = false
+  packagesRefreshing.value = false
+  diagnosticsMetrics.value = null
+  diagnosticsLoading.value = false
+  diagnosticsResetting.value = false
   transportMetricsOpen.value = false
+  rightTab.value = defaultRightTab()
   cropModalOpen.value = false
   cropModalContext.value = null
   pendingQuickImagePrompt.value = null
@@ -1733,17 +2526,21 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   width: 100%;
   padding-right: 32px;
+  flex-wrap: wrap;
 }
 .header-device-info {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 .device-icon {
   font-size: 16px;
-  color: #1677ff;
+  color: var(--c-primary);
 }
 .device-title-text {
   font-size: 15px;
@@ -1753,48 +2550,99 @@ onBeforeUnmount(() => {
 .header-status-tag {
   margin: 0;
   font-size: 11px;
-  border-radius: 10px;
-  padding: 0 6px;
+  border-radius: 999px;
+  padding: 0 8px;
   line-height: 18px;
+}
+.header-stream-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  font-size: 11px;
+  color: var(--c-text-secondary);
 }
 .header-lease-info {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 .header-lease-tag {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   font-size: 12px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   padding: 1px 8px;
+  margin: 0;
 }
 .mirror-workspace {
   display: flex;
   flex-direction: column;
-  align-items: center;
   gap: 12px;
+}
+.mirror-console-body {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  align-items: stretch;
+}
+.mirror-console-body.with-copilot {
+  grid-template-columns: minmax(340px, 1.05fr) minmax(350px, 0.95fr);
+}
+.mirror-stage-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.mirror-stage-canvas-area {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 14px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+}
+.mirror-stage-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  max-width: 100%;
+}
+.mirror-phone-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 .mirror-phone-frame {
   position: relative;
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  background: #121319;
-  border-radius: 28px;
+  background: #111318;
+  border-radius: 26px;
   padding: 8px 8px 6px;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.28), 0 0 0 2px rgba(255, 255, 255, 0.08);
-  margin: 0 auto;
+  box-shadow: var(--shadow-lg), 0 0 0 1px rgba(255, 255, 255, 0.08);
   user-select: none;
   max-width: 100%;
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 }
 .phone-earpiece-notch {
-  width: 48px;
+  width: 44px;
   height: 4px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.18);
   margin: 2px auto 6px;
   flex-shrink: 0;
 }
@@ -1805,14 +2653,14 @@ onBeforeUnmount(() => {
   align-items: center;
   cursor: crosshair;
   line-height: 0;
-  border-radius: 18px;
+  border-radius: 16px;
   overflow: hidden;
   background: #000;
 }
 .mirror-screen-wrapper.wrapper-empty {
   width: min(300px, 60vw);
   aspect-ratio: 9 / 16;
-  max-height: 44vh;
+  max-height: 46vh;
 }
 .mirror-screen-wrapper.wrapper-empty.wrapper-landscape {
   width: min(420px, 72vw);
@@ -1823,15 +2671,13 @@ onBeforeUnmount(() => {
   width: 100%;
   text-align: left;
 }
-.mirror-img {
+.mirror-img,
+.mirror-canvas {
   max-width: 100%;
   object-fit: contain;
   display: block;
 }
 .mirror-canvas {
-  max-width: 100%;
-  object-fit: contain;
-  display: block;
   cursor: crosshair;
 }
 .touch-ripple {
@@ -1839,7 +2685,7 @@ onBeforeUnmount(() => {
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  background: rgba(22, 119, 255, 0.45);
+  background: rgba(37, 99, 235, 0.4);
   border: 2px solid #fff;
   transform: translate(-50%, -50%) scale(1);
   pointer-events: none;
@@ -1850,80 +2696,72 @@ onBeforeUnmount(() => {
   100% { transform: translate(-50%, -50%) scale(1.6); opacity: 0; }
 }
 .mirror-nav-bar {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  width: auto;
-  padding: 3px 12px;
-  background: var(--c-bg-elevated, #f5f5f7);
-  border-radius: 20px;
-  border: 1px solid var(--c-border, #e8e8e8);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+  padding: 3px 14px;
+  background: var(--c-bg-elevated);
+  border-radius: 999px;
+  border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-xs);
 }
-.nav-btn-group {
+.mirror-side-rail {
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 4px;
+  padding: 8px 5px;
+  border-radius: var(--radius-lg);
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-xs);
+  flex-shrink: 0;
 }
-.nav-separator {
-  width: 1px;
-  height: 14px;
-  background: var(--c-border, #d9d9d9);
-  margin: 0 4px;
+.rail-divider {
+  width: 18px;
+  height: 1px;
+  background: var(--c-border);
+  margin: 4px 0;
 }
-.nav-key-btn {
+.nav-key-btn,
+.side-tool-btn {
   background: transparent;
   border: none;
   cursor: pointer;
   font-size: 14px;
-  color: var(--c-text, #262626);
-  width: 34px;
-  height: 28px;
-  border-radius: 6px;
-  display: flex;
+  color: var(--c-text-secondary);
+  width: 32px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   transition: all 0.15s ease;
 }
-.nav-key-btn:not(:disabled):hover {
-  background: var(--c-bg-hover, rgba(0, 0, 0, 0.08));
-  color: #1677ff;
-  transform: translateY(-1px);
+.nav-key-btn:not(:disabled):hover,
+.side-tool-btn:not(:disabled):hover {
+  background: var(--c-primary-soft);
+  color: var(--c-primary);
 }
-.nav-key-btn:not(:disabled):active {
+.nav-key-btn:not(:disabled):active,
+.side-tool-btn:not(:disabled):active {
   transform: scale(0.92);
 }
-.nav-key-btn:disabled {
-  opacity: 0.4;
+.nav-key-btn:disabled,
+.side-tool-btn:disabled {
+  opacity: 0.38;
   cursor: not-allowed;
 }
 .nav-power-btn:not(:disabled):hover {
-  color: #ff4d4f;
-  background: rgba(255, 77, 79, 0.1);
-}
-.mirror-record-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  width: 100%;
-  justify-content: center;
-}
-.mirror-auto-assert-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--c-text-secondary, #595959);
-  cursor: pointer;
+  color: var(--c-error);
+  background: var(--c-error-soft);
 }
 .mirror-text-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
-  max-width: 520px;
 }
 .mirror-sensitive-toggle {
   white-space: nowrap;
@@ -1936,7 +2774,7 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: center;
   align-items: center;
-  color: var(--c-text-tertiary, #8c8c8c);
+  color: var(--c-text-tertiary);
   padding: 24px;
   text-align: center;
 }
@@ -1946,63 +2784,446 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
-  margin-top: 4px;
-  padding-top: 6px;
-  border-top: 1px solid var(--c-border-subtle, rgba(0, 0, 0, 0.06));
-}
-.mirror-footer-left {
-  display: flex;
-  align-items: center;
   gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--c-border);
 }
+.mirror-footer-left,
 .mirror-footer-right {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
 }
 .res-info {
   font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   padding: 1px 6px;
-  background: var(--c-bg-elevated, #f0f0f0);
-  border-radius: 4px;
-  color: var(--c-text-tertiary, #8c8c8c);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-xs);
+  color: var(--c-text-secondary);
 }
 .stream-status-pill {
   font-size: 12px;
-  color: var(--c-text-secondary, #595959);
+  color: var(--c-text-secondary);
   display: inline-flex;
   align-items: center;
   gap: 4px;
   white-space: nowrap;
 }
-.dot-live { color: #52c41a; font-size: 9px; }
-.dot-fallback { color: #faad14; font-size: 9px; }
-.fallback-reason { color: var(--c-text-tertiary, #8c8c8c); font-size: 11px; }
-.dot-error { color: #ff4d4f; font-size: 9px; }
-.dot-connecting { color: #1677ff; font-size: 9px; }
+.dot-live { color: var(--c-success); font-size: 9px; }
+.dot-fallback { color: var(--c-warning); font-size: 9px; }
+.fallback-reason { color: var(--c-text-tertiary); font-size: 11px; }
+.dot-error { color: var(--c-error); font-size: 9px; }
+.dot-connecting { color: var(--c-primary); font-size: 9px; }
 .mirror-hover-box {
   position: absolute;
-  border: 2px solid #1677ff;
-  background: rgba(22, 119, 255, 0.14);
+  border: 2px solid var(--c-primary);
+  background: rgba(37, 99, 235, 0.14);
   pointer-events: none;
   z-index: 6;
 }
+.mirror-locked-box {
+  position: absolute;
+  border: 2px solid var(--c-success);
+  background: rgba(5, 150, 105, 0.14);
+  pointer-events: none;
+  z-index: 7;
+}
 .mirror-hover-tooltip {
-  max-width: 520px;
+  width: 100%;
   padding: 6px 10px;
-  border-radius: 6px;
-  background: var(--c-bg-elevated, #ffffff);
-  border: 1px solid var(--c-border, #e5e7eb);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
   font-size: 12px;
-  color: var(--c-text, #1f2937);
+  color: var(--c-text);
   display: flex;
   flex-wrap: wrap;
+  gap: 8px;
+}
+.mirror-copilot-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: 76vh;
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.copilot-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 10px;
+  background: var(--c-bg-subtle);
+  border-bottom: 1px solid var(--c-border);
+  flex-wrap: wrap;
+}
+.copilot-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--c-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.copilot-tab-btn:hover {
+  color: var(--c-text);
+  background: var(--c-bg-elevated);
+}
+.copilot-tab-btn.active {
+  color: var(--c-primary);
+  background: var(--c-bg-elevated);
+  border-color: var(--c-border);
+  box-shadow: var(--shadow-xs);
+}
+.copilot-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--c-primary-soft);
+  color: var(--c-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.copilot-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+}
+.copilot-section {
+  display: flex;
+  flex-direction: column;
   gap: 10px;
+}
+.mirror-record-bar,
+.record-tools-row,
+.record-toggles-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.record-count-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--c-error-soft);
+  color: var(--c-error);
+  font-size: 12px;
+  font-weight: 600;
+}
+.record-live-dot {
+  font-size: 9px;
+}
+.mirror-auto-assert-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--c-text-secondary);
+  cursor: pointer;
 }
 .mirror-quick-image-alert {
   width: 100%;
-  max-width: 520px;
+}
+.recorded-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.recorded-step-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+}
+.step-card-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.step-index-badge {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--c-primary-soft);
+  color: var(--c-primary);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.step-action-badge {
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  color: var(--c-text-secondary);
+  flex-shrink: 0;
+}
+.step-card-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.step-title {
+  font-size: 12px;
+  color: var(--c-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.step-meta {
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.step-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.step-op-btn {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--c-text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+}
+.step-op-btn:not(:disabled):hover {
+  background: var(--c-bg-elevated);
+  color: var(--c-primary);
+}
+.step-op-btn.danger:not(:disabled):hover {
+  color: var(--c-error);
+  background: var(--c-error-soft);
+}
+.step-op-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.copilot-empty-box {
+  padding: 24px 16px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--c-border-strong);
+  color: var(--c-text-tertiary);
+  font-size: 12px;
+  text-align: center;
+}
+.copilot-empty-box p {
+  margin: 0;
+  line-height: 1.6;
+}
+.inspector-toolbar,
+.apps-toolbar,
+.diagnostics-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.inspector-count-pill {
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+}
+.inspector-detail-card {
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.inspector-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--c-text);
+}
+.inspector-attr-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.attr-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.attr-key {
+  width: 84px;
+  flex-shrink: 0;
+  color: var(--c-text-tertiary);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+}
+.attr-val {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--c-text);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+}
+.attr-copy-btn {
+  border: none;
+  background: transparent;
+  color: var(--c-text-tertiary);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+}
+.attr-copy-btn:hover {
+  color: var(--c-primary);
+  background: var(--c-primary-soft);
+}
+.inspector-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.inspector-node-list,
+.apps-package-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.inspector-node-row {
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.inspector-node-row:hover {
+  border-color: var(--c-primary);
+}
+.inspector-node-row.active {
+  border-color: var(--c-success);
+  background: var(--c-success-soft);
+}
+.node-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node-sub {
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.apps-foreground-card {
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--c-primary-soft);
+  border: 1px solid var(--c-border);
+}
+.fg-label {
+  font-size: 11px;
+  color: var(--c-primary);
+  font-weight: 600;
+}
+.fg-value {
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  color: var(--c-text);
+  word-break: break-all;
+}
+.fg-sub {
+  font-size: 11px;
+  color: var(--c-text-secondary);
+  word-break: break-all;
+}
+.apps-package-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
+}
+.pkg-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  color: var(--c-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pkg-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.diagnostics-serial {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  color: var(--c-text-secondary);
+}
+@media (max-width: 880px) {
+  .mirror-console-body.with-copilot {
+    grid-template-columns: 1fr;
+  }
+  .mirror-copilot-pane {
+    max-height: 44vh;
+  }
 }
 </style>

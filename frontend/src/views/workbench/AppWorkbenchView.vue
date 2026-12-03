@@ -1082,12 +1082,7 @@ async function refreshWorkers() {
 }
 
 async function syncDesktopDevices() {
-  try {
-    await syncLocalDevicesNow()
-    await scanDevices()
-  } catch (err: unknown) {
-    message.error(errorMessage(err, t('app_workbench.scan_failed')))
-  }
+  await scanDevices()
 }
 
 async function quickConnectWifiDevice() {
@@ -1438,6 +1433,9 @@ async function handleProjectChange(value: unknown) {
 }
 
 async function refreshAll() {
+  if (isDesktopClient.value) {
+    await syncLocalDevicesNow().catch(() => null)
+  }
   await loadProjects()
 }
 
@@ -1453,9 +1451,34 @@ async function scanDevices() {
   if (!canManageDevices.value) return
   scanning.value = true
   try {
+    if (isDesktopClient.value) {
+      await syncLocalDevicesNow()
+      if (selectedProjectId.value) {
+        await loadWorkers(selectedProjectId.value, projectDataSequence)
+      }
+      if (workers.value.length === 0) {
+        if (selectedProjectId.value) {
+          await loadDevices(selectedProjectId.value, projectDataSequence)
+        } else {
+          devices.value = await deviceApi.list()
+        }
+        message.success(t('app_workbench.scan_success', { count: devices.value.length }))
+        return
+      }
+    }
     const result = await deviceApi.scan()
     devices.value = result.devices
-    if (result.status === 'failed') throw new Error(result.error || t('app_workbench.scan_failed'))
+    if (result.status === 'failed') {
+      if (
+        typeof result.error === 'string'
+        && result.error.includes('no_online_android_worker')
+        && devices.value.some((d) => d.status === 'online' && Boolean(d.client_id))
+      ) {
+        message.success(t('app_workbench.scan_success', { count: devices.value.length }))
+        return
+      }
+      throw new Error(result.error || t('app_workbench.scan_failed'))
+    }
     if (result.status === 'queued' || result.status === 'running') {
       if (!result.scan_id) throw new Error(t('app_workbench.scan_pending'))
       message.info(t('app_workbench.scan_queued'))

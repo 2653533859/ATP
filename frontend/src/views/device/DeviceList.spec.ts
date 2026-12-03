@@ -475,4 +475,50 @@ describe('DeviceList RBAC, table filter, and remote worker selection', () => {
     expect(deviceDeleteGroup).toHaveBeenCalledWith(12)
     wrapper.unmount()
   })
+
+  it('syncs desktop client devices on scan without failing when no remote Celery worker is online', async () => {
+    const { resetClientInfoState, setClientInfoState } = await import('@/composables/useClientApp')
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        is_client: true,
+        mode: 'client',
+        client_id: 'desktop-win-2',
+        local_serials: ['b01ac8cb'],
+      }),
+    })
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    try {
+      setClientInfoState({
+        is_client: true,
+        mode: 'client',
+        client_id: 'desktop-win-2',
+        local_serials: ['b01ac8cb'],
+      })
+      deviceWorkers.mockResolvedValue([])
+      deviceList.mockResolvedValue([
+        { id: 10, serial: 'b01ac8cb', name: 'OPPO R11', brand: 'OPPO', model: 'R11', os_version: '8.1', status: 'online', client_id: 'desktop-win-2' },
+      ])
+
+      const wrapper = mountDeviceList()
+      await flushPromises()
+      deviceScan.mockClear()
+
+      await wrapper.findAll('button')[0].trigger('click')
+      await flushPromises()
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/client/sync-now',
+        expect.objectContaining({ method: 'POST' }),
+      )
+      expect(deviceScan).not.toHaveBeenCalled()
+      expect(messageError).not.toHaveBeenCalled()
+      wrapper.unmount()
+    } finally {
+      resetClientInfoState()
+      globalThis.fetch = originalFetch
+    }
+  })
 })

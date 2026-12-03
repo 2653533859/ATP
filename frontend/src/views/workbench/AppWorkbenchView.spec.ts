@@ -15,6 +15,7 @@ const {
   deviceAcquireLease,
   deviceReleaseLease,
   deviceList,
+  deviceScan,
   deviceWorkers,
   mobileListRuns,
   mobileListTasks,
@@ -34,6 +35,7 @@ const {
   deviceAcquireLease: vi.fn(),
   deviceReleaseLease: vi.fn(),
   deviceList: vi.fn(),
+  deviceScan: vi.fn(),
   deviceWorkers: vi.fn(),
   mobileListRuns: vi.fn(),
   mobileListTasks: vi.fn(),
@@ -109,6 +111,7 @@ vi.mock('@/api', () => ({
     acquireLease: deviceAcquireLease,
     releaseLease: deviceReleaseLease,
     list: deviceList,
+    scan: deviceScan,
     workers: deviceWorkers,
     screenshot: vi.fn(),
   },
@@ -802,5 +805,54 @@ describe('AppWorkbenchView device status polling', () => {
     expect(wrapper.find('.worker-status-pill').text()).toContain('内置 ADB 就绪 · 0 台')
     resetClientInfoState()
     wrapper.unmount()
+  })
+
+  it('syncs desktop client ADB without hitting worker scan when no remote Celery worker is online', async () => {
+    const { resetClientInfoState, setClientInfoState } = await import('@/composables/useClientApp')
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        is_client: true,
+        mode: 'client',
+        client_id: 'desktop-win-1',
+        local_serials: ['b01ac8cb'],
+      }),
+    })
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    try {
+      setClientInfoState({
+        is_client: true,
+        mode: 'client',
+        client_id: 'desktop-win-1',
+        local_serials: ['b01ac8cb'],
+      })
+      deviceWorkers.mockResolvedValue([])
+      deviceList.mockResolvedValue([
+        { id: 10, serial: 'b01ac8cb', name: 'OPPO R11', status: 'online', client_id: 'desktop-win-1', connection_mode: 'client_owned' },
+      ])
+
+      const wrapper = mountWorkbench()
+      await flushPromises()
+      deviceScan.mockClear()
+
+      const vm = wrapper.vm as unknown as {
+        scanDevices: () => Promise<void>
+        devices: Array<{ serial: string }>
+      }
+      await vm.scanDevices()
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/client/sync-now',
+        expect.objectContaining({ method: 'POST' }),
+      )
+      expect(deviceScan).not.toHaveBeenCalled()
+      expect(vm.devices[0]?.serial).toBe('b01ac8cb')
+      wrapper.unmount()
+    } finally {
+      resetClientInfoState()
+      globalThis.fetch = originalFetch
+    }
   })
 })

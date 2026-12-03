@@ -24,6 +24,9 @@ const {
   transportMetricsMock,
   resetTransportMetricsMock,
   cropVisualTemplateMock,
+  packagesMock,
+  refreshPackagesMock,
+  executeStepMock,
 } = vi.hoisted(() => ({
   screenshotMock: vi.fn(),
   keyeventMock: vi.fn(),
@@ -40,6 +43,9 @@ const {
   transportMetricsMock: vi.fn(),
   resetTransportMetricsMock: vi.fn(),
   cropVisualTemplateMock: vi.fn(),
+  packagesMock: vi.fn(),
+  refreshPackagesMock: vi.fn(),
+  executeStepMock: vi.fn(),
 }))
 
 vi.mock('ant-design-vue', () => ({
@@ -59,6 +65,9 @@ vi.mock('@/api', () => ({
     transportMetrics: transportMetricsMock,
     resetTransportMetrics: resetTransportMetricsMock,
     cropVisualTemplate: cropVisualTemplateMock,
+    packages: packagesMock,
+    refreshPackages: refreshPackagesMock,
+    executeStep: executeStepMock,
     reconnectStream: vi.fn(),
     acquireLease: acquireLeaseMock,
     heartbeatLease: heartbeatLeaseMock,
@@ -210,6 +219,9 @@ describe('DeviceMirrorModal', () => {
     acquireLeaseMock.mockResolvedValue({ lease_token: 'auto-test-lease', ttl_seconds: 600 })
     heartbeatLeaseMock.mockResolvedValue({ lease_token: 'auto-test-lease' })
     releaseLeaseMock.mockResolvedValue(true)
+    packagesMock.mockResolvedValue({ device_id: 1, serial: 'DEV-1', current_package: null, current_activity: null, packages: [], read_at: null, stale: false })
+    refreshPackagesMock.mockResolvedValue({ status: 'queued', device_id: 1, serial: 'DEV-1' })
+    executeStepMock.mockResolvedValue({ success: true })
   })
 
   afterEach(() => {
@@ -1099,5 +1111,89 @@ describe('DeviceMirrorModal', () => {
       vi.useRealTimers()
       globalThis.WebSocket = OriginalWebSocket
     }
+  })
+
+  it('supports editing recorded steps (insert wait, reorder, delete), locking inspector nodes, and launching apps', async () => {
+    uiHierarchyMock.mockResolvedValue({
+      nodes: [
+        {
+          bounds: { left: 40, top: 80, right: 240, bottom: 160 },
+          text: '立即登录',
+          resourceId: 'com.demo:id/login_btn',
+          className: 'android.widget.Button',
+        },
+      ],
+    })
+    packagesMock.mockResolvedValue({
+      device_id: 1,
+      serial: 'DEV-1',
+      current_package: 'com.demo.app',
+      current_activity: '.MainActivity',
+      packages: ['com.demo.app', 'com.android.settings'],
+      read_at: null,
+      stale: false,
+    })
+
+    const device = { id: 1, serial: 'DEV-1', brand: 'Google', model: 'Pixel', resolution: '1080x1920', status: 'online' }
+    const wrapper = mountModal({ open: true, device, recordable: true, leaseToken: 'lease-edit' })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      autoAssert: boolean
+      rightPanelOpen: boolean
+      rightTab: string
+      lockedNode: { text?: string; resourceId?: string } | null
+      startRecording: () => void
+      insertWaitStep: () => void
+      moveRecordedStep: (index: number, delta: -1 | 1) => void
+      removeRecordedStep: (index: number) => void
+      finishRecording: () => Promise<void>
+      handleHoverToggle: (checked: boolean) => void
+      recordedSteps: Array<{ action: string; name: string; params: Record<string, unknown> }>
+    }
+
+    expect(vm.rightPanelOpen).toBe(true)
+    expect(vm.rightTab).toBe('record')
+    vm.autoAssert = false
+    vm.startRecording()
+    vm.insertWaitStep()
+    expect(vm.recordedSteps).toHaveLength(1)
+
+    // Switch to Apps tab and launch com.demo.app while recording
+    await wrapper.find('[data-testid="mirror-tab-apps"]').trigger('click')
+    await flushPromises()
+    expect(packagesMock).toHaveBeenCalledWith(1)
+    await wrapper.find('[data-testid="pkg-launch-btn"]').trigger('click')
+    await flushPromises()
+    expect(executeStepMock).toHaveBeenCalledWith(
+      1,
+      { action: 'start_app', params: { package: 'com.demo.app' }, project_id: undefined },
+      'lease-edit',
+    )
+    expect(vm.recordedSteps.map((s) => s.action)).toEqual(['wait', 'start_app'])
+
+    // Switch back to Record tab, reorder and delete wait step
+    await wrapper.find('[data-testid="mirror-tab-record"]').trigger('click')
+    vm.moveRecordedStep(1, -1)
+    expect(vm.recordedSteps.map((s) => s.action)).toEqual(['start_app', 'wait'])
+    vm.removeRecordedStep(1)
+    expect(vm.recordedSteps.map((s) => s.action)).toEqual(['start_app'])
+
+    // Switch to Inspector tab, load hierarchy, and click to lock node
+    await wrapper.find('[data-testid="mirror-tab-inspector"]').trigger('click')
+    vm.handleHoverToggle(true)
+    await flushPromises()
+    await wrapper.find('[data-testid="inspector-node-item"]').trigger('click')
+    expect(vm.lockedNode?.resourceId).toBe('com.demo:id/login_btn')
+
+    // Collapse right panel narrows modal width
+    await wrapper.find('.panel-toggle-btn').trigger('click')
+    expect(vm.rightPanelOpen).toBe(false)
+
+    await vm.finishRecording()
+    expect(wrapper.emitted('recorded')?.[0]?.[0]).toEqual([
+      { action: 'start_app', name: '启动 com.demo.app', params: { package: 'com.demo.app' } },
+    ])
+    wrapper.unmount()
   })
 })

@@ -571,7 +571,7 @@ const takeoverForm = ref({ ttl_seconds: 900, reason: '' })
 let pageUnmounted = false
 
 const { t } = useI18n()
-const { isLocalDevice } = useClientApp()
+const { isClientMode: isDesktopClient, isLocalDevice, syncLocalDevicesNow } = useClientApp()
 let autoOpenedStandaloneMirror = false
 const devices = ref<DeviceItem[]>([])
 const workers = ref<AndroidWorkerItem[]>([])
@@ -1046,9 +1046,35 @@ async function handleScan() {
   ++deviceLoadSequence
   scanning.value = true
   try {
+    if (isDesktopClient.value && !selectedWorkerId.value) {
+      await syncLocalDevicesNow()
+      try {
+        workers.value = await deviceApi.workers()
+      } catch {
+        // 节点状态读取失败时按无远端节点处理，优先完成本机设备刷新。
+      }
+      if (workers.value.length === 0) {
+        await loadDevices()
+        const onlineCount = devices.value.filter((d) => d.status !== 'offline').length
+        message.success(t('device.msg.scan_success', { count: onlineCount }))
+        markSynced()
+        return
+      }
+    }
     const result = await deviceApi.scan(selectedWorkerId.value || undefined)
     devices.value = result.devices
     if (result.status === 'failed') {
+      if (
+        typeof result.error === 'string'
+        && result.error.includes('no_online_android_worker')
+        && devices.value.some((d) => d.status !== 'offline' && Boolean(d.client_id))
+      ) {
+        await loadDevices()
+        const onlineCount = devices.value.filter((d) => d.status !== 'offline').length
+        message.success(t('device.msg.scan_success', { count: onlineCount }))
+        markSynced()
+        return
+      }
       throw new Error(result.error || t('device.msg.scan_failed'))
     }
     if (result.status === 'queued' || result.status === 'running') {
