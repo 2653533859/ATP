@@ -4784,6 +4784,7 @@ export default {
       },
       msg: {
         name_required: 'Please enter case name',
+        module_required: 'Please select a module',
         script_uploaded: 'Script uploaded',
         upload_failed: 'Upload failed',
         script_saved: 'Script saved',
@@ -6648,6 +6649,8 @@ export default {
     restore_to_case: 'Restore as Case',
     restore_draft: 'Import This Recording',
     dismiss_banner: 'Dismiss',
+    discard_draft: 'Discard Draft',
+    discarded: 'Recording draft discarded',
     filter_all: 'All',
     filter_draft: 'Unsaved Drafts',
     filter_saved: 'Saved Cases',

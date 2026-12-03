@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
   clearLocalRecordingDraft,
+  loadLastWebCaseModuleId,
   loadLocalRecordingDraft,
   safeArtifactUrl,
   sanitizeStepsForLocalDraft,
+  saveLastWebCaseModuleId,
   saveLocalRecordingDraft,
 } from './recordingDraft'
 
@@ -110,5 +112,37 @@ describe('recordingDraft', () => {
     expect(safeArtifactUrl('data:text/html,<script>alert(1)</script>')).toBeNull()
     expect(safeArtifactUrl('//evil.example/payload')).toBeNull()
     expect(safeArtifactUrl('   ')).toBeNull()
+  })
+
+  it('persists moduleId, expires stale ISO drafts after 7 days, and remembers last web module', () => {
+    const expiredAt = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString()
+    saveLocalRecordingDraft(
+      {
+        kind: 'web',
+        projectId: 15,
+        moduleId: 88,
+        updatedAt: expiredAt,
+        steps: [{ action: 'goto', name: '过期草稿', params: { url: 'https://demo.example.com' } }],
+      },
+      7,
+    )
+    expect(loadLocalRecordingDraft(15, 'web', 7)).toBeNull()
+
+    const fresh = saveLocalRecordingDraft(
+      {
+        kind: 'web',
+        projectId: 15,
+        moduleId: 88,
+        updatedAt: 'local-draft',
+        steps: [{ action: 'goto', name: '有效草稿', params: { url: 'https://demo.example.com' } }],
+      },
+      7,
+    )
+    expect(fresh?.moduleId).toBe(88)
+    expect(loadLocalRecordingDraft(15, 'web', 7)?.moduleId).toBe(88)
+
+    saveLastWebCaseModuleId(15, 42, 7)
+    expect(loadLastWebCaseModuleId(15, 7)).toBe(42)
+    expect(loadLastWebCaseModuleId(15, 8)).toBeNull()
   })
 })

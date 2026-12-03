@@ -5,9 +5,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import WebCaseDrawer from './WebCaseDrawer.vue'
 import CaseDatasetBinding from '@/components/common/CaseDatasetBinding.vue'
-import type { CaseSummaryItem } from '@/api'
+import type { CaseSummaryItem, ModuleTreeItem } from '@/api'
 import { useAuthStore } from '@/stores/auth'
-import { loadLocalRecordingDraft, saveLocalRecordingDraft } from '@/utils/recordingDraft'
+import {
+  loadLastWebCaseModuleId,
+  loadLocalRecordingDraft,
+  saveLastWebCaseModuleId,
+  saveLocalRecordingDraft,
+} from '@/utils/recordingDraft'
 
 const {
   caseCreate,
@@ -17,6 +22,7 @@ const {
   pageObjectList,
   storageStateList,
   datasetList,
+  projectGetModules,
   recordingRecordCreate,
   recordingRecordUpdate,
   scriptGet,
@@ -34,6 +40,7 @@ const {
   pageObjectList: vi.fn(),
   storageStateList: vi.fn(),
   datasetList: vi.fn(),
+  projectGetModules: vi.fn(),
   recordingRecordCreate: vi.fn(),
   recordingRecordUpdate: vi.fn(),
   scriptGet: vi.fn(),
@@ -58,6 +65,7 @@ vi.mock('ant-design-vue', () => ({
 vi.mock('@/api', () => ({
   caseApi: { create: caseCreate, get: caseGet, update: caseUpdate },
   datasetApi: { list: datasetList, listVersions: versionList },
+  projectApi: { getModules: projectGetModules },
   recordingRecordApi: { create: recordingRecordCreate, update: recordingRecordUpdate },
   scriptApi: {
     get: scriptGet,
@@ -204,6 +212,7 @@ function mountDrawer(editCase: { id: number } | null = null, draft: Record<strin
         ASwitch: passthrough('ASwitch'),
         ATag: passthrough('ATag'),
         ATextarea: passthrough('ATextarea'),
+        ATreeSelect: passthrough('ATreeSelect'),
         ATooltip: passthrough('ATooltip'),
         AUpload: passthrough('AUpload'),
         ASpin: passthrough('ASpin'),
@@ -221,6 +230,7 @@ beforeEach(() => {
   assetList.mockResolvedValue([])
   pageObjectList.mockResolvedValue([])
   datasetList.mockResolvedValue([])
+  projectGetModules.mockResolvedValue([])
   versionList.mockResolvedValue([
     { version: 3, row_count: 3 },
     { version: 2, row_count: 2 },
@@ -740,6 +750,35 @@ describe('WebCaseDrawer low-code flow', () => {
     const vm = wrapper.vm as unknown as { storageStateOptions: Array<{ value: string; label: string }> }
     expect(storageStateList).toHaveBeenCalledWith(11)
     expect(vm.storageStateOptions[0].value).toBe('admin_state')
+    wrapper.unmount()
+  })
+
+  it('defaults module from remembered choice when moduleId is null, allows switching module, and remembers saved module', async () => {
+    saveLastWebCaseModuleId(11, 22, draftUserId)
+    const modules: ModuleTreeItem[] = [
+      { id: 10, name: '模块A', project_id: 11, sort_order: 1, created_at: '', children: [] },
+      { id: 22, name: '模块B', project_id: 11, sort_order: 2, created_at: '', children: [] },
+    ]
+    const wrapper = mountDrawer(null, {
+      moduleId: null,
+      modules,
+      initialName: '录制的新用例',
+      initialSteps: [{ action: 'goto', name: '访问首页', params: { url: 'https://example.test' } }],
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      form: { moduleId: number | null; name: string }
+      handleSave: () => Promise<void>
+    }
+    expect(vm.form.moduleId).toBe(22)
+
+    vm.form.moduleId = 10
+    await vm.handleSave()
+    await flushPromises()
+
+    expect(caseCreate).toHaveBeenCalledWith(expect.objectContaining({ module_id: 10 }))
+    expect(loadLastWebCaseModuleId(11, draftUserId)).toBe(10)
     wrapper.unmount()
   })
 })

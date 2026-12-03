@@ -16,6 +16,7 @@ const {
   moduleList,
   pageObjectList,
   projectList,
+  recordingRecordDelete,
   recordingRecordList,
   routerPush,
   routerReplace,
@@ -31,6 +32,7 @@ const {
   moduleList: vi.fn(),
   pageObjectList: vi.fn(),
   projectList: vi.fn(),
+  recordingRecordDelete: vi.fn(),
   recordingRecordList: vi.fn(),
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
@@ -66,7 +68,7 @@ vi.mock('@/api', () => ({
   caseApi: { get: caseGet, list: caseList, run: caseRun },
   environmentApi: { list: environmentList },
   projectApi: { getModules: moduleList, list: projectList },
-  recordingRecordApi: { list: recordingRecordList },
+  recordingRecordApi: { delete: recordingRecordDelete, list: recordingRecordList },
   runApi: { list: runList },
   webAssetsApi: { listElements: elementList, listPageObjects: pageObjectList },
   webRecordingApi: { workers: workerStatus },
@@ -602,6 +604,93 @@ describe('UiWorkbenchView', () => {
     })
 
     resetClientInfoState()
+    wrapper.unmount()
+  })
+
+  it('opens WebCaseDrawer directly after recording even when no module is selected and supports discarding draft', async () => {
+    recordingRecordList.mockResolvedValue([
+      {
+        id: 88,
+        project_id: 1,
+        kind: 'web',
+        source: 'workbench',
+        session_id: 'sess-88',
+        title: '待处理录制草稿',
+        status: 'draft',
+        target_url: 'https://example.test/home',
+        browser: 'chromium',
+        case_id: null,
+        steps: [{ action: 'goto', name: '打开首页', params: { url: 'https://example.test/home' } }],
+        steps_count: 1,
+        assertion_count: 0,
+        asset_ids: [],
+        artifacts: {},
+        summary: {},
+        created_at: '',
+        updated_at: '',
+      },
+    ])
+    recordingRecordDelete.mockResolvedValue({})
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      selectedModuleId: number | null
+      caseDrawerOpen: boolean
+      caseDrawerModuleId: number | null
+      recoverableDraftBanner: { id: number | null; moduleId: number | null } | null
+      openCreateCase: () => void
+      handleRecorded: (steps: WebRecordingStep[], assetIds: number[], recordingRecordId?: number | null, browser?: string) => void
+      handleRecorderClose: () => void
+      handleCaseDrawerClose: () => void
+      discardRecoverableDraft: () => Promise<void>
+    }
+
+    // Creating a new case directly from "All Cases" resolves a valid default module without mutating the filter
+    vm.selectedModuleId = null
+    vm.openCreateCase()
+    expect(vm.caseDrawerOpen).toBe(true)
+    expect(vm.caseDrawerModuleId).toBe(7)
+    expect(vm.selectedModuleId).toBeNull()
+    vm.handleCaseDrawerClose()
+    expect(vm.caseDrawerOpen).toBe(false)
+
+    vm.handleRecorded(
+      [{ action: 'goto', name: '访问首页', params: { url: 'https://example.test' } }],
+      [],
+      88,
+      'chromium',
+    )
+    vm.handleRecorderClose()
+
+    expect(vm.caseDrawerOpen).toBe(true)
+    expect(vm.caseDrawerModuleId).toBe(7)
+    expect(vm.selectedModuleId).toBeNull()
+
+    // Closing the drawer after saving a new moduleId in localStorage must refresh the banner's moduleId
+    saveLocalRecordingDraft({
+      kind: 'web',
+      projectId: 1,
+      moduleId: 7,
+      recordId: 88,
+      steps: [{ action: 'goto', name: '访问首页', params: { url: 'https://example.test' } }],
+    })
+    vm.handleCaseDrawerClose()
+    expect(vm.recoverableDraftBanner?.moduleId).toBe(7)
+
+    // Failed backend delete must abort discard and preserve local draft
+    recordingRecordDelete.mockRejectedValueOnce(new Error('network down'))
+    await vm.discardRecoverableDraft()
+    expect(recordingRecordDelete).toHaveBeenCalledWith(88)
+    expect(vm.recoverableDraftBanner?.id).toBe(88)
+    expect(loadLocalRecordingDraft(1, 'web')).not.toBeNull()
+
+    // Successful delete removes both server draft and local draft
+    recordingRecordDelete.mockResolvedValueOnce({})
+    await vm.discardRecoverableDraft()
+    expect(vm.recoverableDraftBanner).toBeNull()
+    expect(loadLocalRecordingDraft(1, 'web')).toBeNull()
     wrapper.unmount()
   })
 })

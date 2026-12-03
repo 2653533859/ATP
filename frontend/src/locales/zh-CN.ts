@@ -4789,6 +4789,7 @@ export default {
       },
       msg: {
         name_required: '请输入用例名称',
+        module_required: '请选择所属模块',
         script_uploaded: '脚本上传成功',
         upload_failed: '上传失败',
         script_saved: '脚本已保存',
@@ -6653,6 +6654,8 @@ export default {
     restore_to_case: '恢复为新建用例',
     restore_draft: '导入此草稿',
     dismiss_banner: '暂不提示',
+    discard_draft: '丢弃草稿',
+    discarded: '录制草稿已丢弃',
     filter_all: '全部',
     filter_draft: '未保存草稿',
     filter_saved: '已保存用例',

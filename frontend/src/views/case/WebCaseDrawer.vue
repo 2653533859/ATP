@@ -31,6 +31,21 @@
           </a-form-item>
         </a-col>
       </a-row>
+      <a-form-item
+        v-if="!isEdit && (moduleTreeSelectData.length > 0 || !props.moduleId)"
+        :label="t('case.detail.module')"
+        name="moduleId"
+        :rules="[{ required: true, message: t('case.drawer.msg.module_required') }]"
+      >
+        <a-tree-select
+          v-model:value="form.moduleId"
+          :tree-data="moduleTreeSelectData"
+          tree-default-expand-all
+          allow-clear
+          :placeholder="t('case.drawer.module_placeholder')"
+          data-testid="web-case-module-select"
+        />
+      </a-form-item>
       <a-form-item :label="t('common.description')">
         <a-textarea v-model:value="form.description" :rows="2" :placeholder="t('case.drawer.optional')" />
       </a-form-item>
@@ -345,12 +360,14 @@ import { useI18n } from 'vue-i18n'
 import WebAssertionSuggestModal from '@/components/common/WebAssertionSuggestModal.vue'
 import {
   caseApi,
+  projectApi,
   recordingRecordApi,
   scriptApi,
   webAssetsApi,
   type CaseLevel,
   type CasePriority,
   type CaseSummaryItem,
+  type ModuleTreeItem,
   type WebAssertionSuggestionItem,
   type RecordingRecordItem,
   type WebElementAssetItem,
@@ -365,7 +382,13 @@ import RecordingHistoryDrawer from '@/components/common/RecordingHistoryDrawer.v
 import WebRecorderModal from '@/components/common/WebRecorderModal.vue'
 import GeneratedScriptModal from '@/components/common/GeneratedScriptModal.vue'
 import { generateWebPythonScript } from '@/utils/pythonScriptGenerator'
-import { clearLocalRecordingDraft, loadLocalRecordingDraft, saveLocalRecordingDraft } from '@/utils/recordingDraft'
+import {
+  clearLocalRecordingDraft,
+  loadLastWebCaseModuleId,
+  loadLocalRecordingDraft,
+  saveLastWebCaseModuleId,
+  saveLocalRecordingDraft,
+} from '@/utils/recordingDraft'
 import { useAuthStore } from '@/stores/auth'
 import CaseDatasetBinding from '@/components/common/CaseDatasetBinding.vue'
 import { buildCaseDatasetConfig, createCaseDatasetBinding, type CaseDatasetBinding as CaseDatasetBindingState } from '@/types/caseDataset'
@@ -398,6 +421,7 @@ const props = defineProps<{
   open: boolean
   moduleId: number | null
   projectId: number | null
+  modules?: ModuleTreeItem[]
   editCase?: CaseSummaryItem | null
   initialName?: string
   initialDescription?: string
@@ -427,11 +451,74 @@ const editMode = ref<'lowcode' | 'script'>('lowcode')
 
 const form = reactive({
   name: '',
+  moduleId: null as number | null,
   description: '',
   tags: [] as string[],
   priority: 'P2' as CasePriority,
   case_level: 'regression' as CaseLevel,
 })
+const drawerModules = ref<ModuleTreeItem[]>([])
+
+type ModuleTreeSelectNode = {
+  value: number
+  title: string
+  children?: ModuleTreeSelectNode[]
+}
+
+function flattenModuleIds(tree: ModuleTreeItem[]): number[] {
+  const ids: number[] = []
+  for (const node of tree) {
+    if (typeof node.id === 'number' && node.id > 0) ids.push(node.id)
+    if (node.children?.length) ids.push(...flattenModuleIds(node.children))
+  }
+  return ids
+}
+
+function toTreeSelectData(tree: ModuleTreeItem[]): ModuleTreeSelectNode[] {
+  return tree.map((node) => ({
+    value: node.id,
+    title: node.name,
+    ...(node.children?.length ? { children: toTreeSelectData(node.children) } : {}),
+  }))
+}
+
+const moduleTreeSelectData = computed(() => toTreeSelectData(drawerModules.value))
+
+function resolveInitialModuleId(tree: ModuleTreeItem[]): number | null {
+  const validIds = new Set(flattenModuleIds(tree))
+  if (props.moduleId && (validIds.size === 0 || validIds.has(props.moduleId))) {
+    return props.moduleId
+  }
+  const remembered = loadLastWebCaseModuleId(props.projectId, draftUserId)
+  if (remembered && (validIds.size === 0 || validIds.has(remembered))) {
+    return remembered
+  }
+  return flattenModuleIds(tree)[0] ?? props.moduleId ?? null
+}
+
+async function loadDrawerModules(projectId: number | null, seq: number) {
+  if (props.modules?.length) {
+    drawerModules.value = props.modules
+    if (!isEdit.value) {
+      form.moduleId = resolveInitialModuleId(props.modules)
+    }
+    return
+  }
+  if (!projectId || typeof projectApi?.getModules !== 'function') return
+  try {
+    const list = await projectApi.getModules(projectId)
+    if (seq !== initSeq.value || !props.open) return
+    drawerModules.value = Array.isArray(list) ? list : []
+    if (!isEdit.value) {
+      const validIds = flattenModuleIds(drawerModules.value)
+      if (!form.moduleId || (validIds.length > 0 && !validIds.includes(form.moduleId))) {
+        form.moduleId = resolveInitialModuleId(drawerModules.value)
+      }
+    }
+  } catch {
+    // 保留当前模块状态，允许使用外部传入的 props.moduleId 兜底。
+  }
+}
 const datasetBinding = ref<CaseDatasetBindingState>(createCaseDatasetBinding())
 
 const cfg = reactive({
@@ -514,7 +601,9 @@ function resetDrawerState() {
   originalConfig.value = {}
   localCaseId.value = null
   form.name = ''
+  form.moduleId = props.moduleId ?? null
   form.description = ''
+  drawerModules.value = props.modules ? [...props.modules] : []
   form.tags = []
   form.priority = 'P2'
   form.case_level = 'regression'
@@ -638,6 +727,9 @@ watch(() => props.open, async (open) => {
   draftUserId = pinia ? useAuthStore(pinia).user?.id ?? null : null
 
   if (props.projectId) void loadScriptAssets(props.projectId, seq)
+  if (!props.editCase) {
+    void loadDrawerModules(props.projectId, seq)
+  }
   applyInitialDraft()
 
   if (props.editCase) {
@@ -655,6 +747,7 @@ watch(() => props.open, async (open) => {
 
       localCaseId.value = detail.id
       form.name = detail.name
+      form.moduleId = detail.module_id ?? props.moduleId ?? null
       form.description = detail.description ?? ''
       form.tags = detail.tags ?? []
       form.priority = detail.priority ?? 'P2'
@@ -936,6 +1029,7 @@ function persistLocalWebDraft() {
   const draft = saveLocalRecordingDraft({
     kind: 'web',
     projectId: props.projectId,
+    moduleId: form.moduleId ?? props.moduleId,
     recordId: activeRecordingRecordId.value,
     title: form.name.trim() || undefined,
     targetUrl: inferFirstTargetUrl(),
@@ -1217,6 +1311,11 @@ async function handleSave() {
       emit('saved', savedCaseId, false, consumption)
       emit('close')
     } else {
+      const targetModuleId = form.moduleId ?? props.moduleId
+      if (!targetModuleId) {
+        message.warning(t('case.drawer.msg.module_required'))
+        return
+      }
       const newCase = await caseApi.create({
         name: form.name,
         description: form.description,
@@ -1224,12 +1323,13 @@ async function handleSave() {
         tags: form.tags,
         priority: form.priority,
         case_level: form.case_level,
-        module_id: props.moduleId!,
+        module_id: targetModuleId,
         dataset_id: datasetBinding.value.datasetId,
         dataset_version: datasetBinding.value.datasetVersion,
         config,
         auto_approve: autoApproveChecked.value,
       })
+      saveLastWebCaseModuleId(props.projectId, targetModuleId, draftUserId)
       localCaseId.value = newCase.id
       isEdit.value = true
       if (pendingGeneratedScript.value) {

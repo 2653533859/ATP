@@ -125,6 +125,16 @@
               <a-button size="small" @click="historyDrawerOpen = true">
                 {{ t('recording_history.open_button') }}
               </a-button>
+              <a-button
+                v-if="canModify"
+                size="small"
+                type="text"
+                danger
+                data-test="discard-draft-btn"
+                @click="discardRecoverableDraft"
+              >
+                {{ t('recording_history.discard_draft') }}
+              </a-button>
               <a-button size="small" type="text" @click="dismissDraftBanner">
                 {{ t('recording_history.dismiss_banner') }}
               </a-button>
@@ -183,7 +193,7 @@
               <h2>{{ selectedModuleId ? t('ui_workbench.selected_module', { name: selectedModuleName }) : t('ui_workbench.all_cases') }}</h2>
             </div>
             <div class="console-actions">
-              <a-button :disabled="!canModify || !selectedModuleId" @click="openCreateCase">
+              <a-button :disabled="!canModify || !Object.keys(moduleNameMap).length" @click="openCreateCase">
                 <PlusOutlined /> {{ t('ui_workbench.new_case') }}
               </a-button>
               <a-button type="primary" :disabled="!canRecord" @click="openRecorder('case')">
@@ -330,7 +340,8 @@
     />
     <WebCaseDrawer
       :open="caseDrawerOpen"
-      :module-id="selectedModuleId"
+      :module-id="caseDrawerModuleId"
+      :modules="moduleTree"
       :project-id="selectedProjectId"
       :edit-case="editingCase"
       :initial-name="initialCaseName"
@@ -440,6 +451,7 @@ import WebRecorderModal from '@/components/common/WebRecorderModal.vue'
 import WebCaseDrawer from '@/views/case/WebCaseDrawer.vue'
 import {
   clearLocalRecordingDraft,
+  loadLastWebCaseModuleId,
   loadLocalRecordingDraft,
   safeArtifactUrl,
   saveLocalRecordingDraft,
@@ -473,7 +485,10 @@ const webExecutionTargetOptions = computed(() => [
 const projects = ref<ProjectItem[]>([])
 const selectedProjectId = ref<number | null>(positiveInt(route.query.project_id))
 const selectedModuleId = ref<number | null>(positiveInt(route.query.module_id))
+const moduleTree = ref<ModuleTreeItem[]>([])
 const moduleNameMap = ref<Record<number, string>>({})
+const draftTargetModuleId = ref<number | null>(null)
+const caseDrawerModuleId = computed(() => draftTargetModuleId.value ?? selectedModuleId.value)
 const webCases = ref<CaseSummaryItem[]>([])
 const recentRuns = ref<RunDetailItem[]>([])
 const elements = ref<WebElementAssetItem[]>([])
@@ -623,6 +638,7 @@ const recoverableDraftBanner = computed(() => {
       id: serverDraft.id,
       title: serverDraft.title,
       browser: serverDraft.browser || undefined,
+      moduleId: localDraftRecord.value?.recordId === serverDraft.id ? localDraftRecord.value.moduleId ?? null : null,
       localUpdatedAt: localDraftRecord.value?.recordId === serverDraft.id ? localDraftRecord.value.updatedAt : undefined,
       steps: serverDraft.steps,
       stepsCount: serverDraft.steps_count,
@@ -639,6 +655,7 @@ const recoverableDraftBanner = computed(() => {
     return {
       id: local.recordId ?? null,
       browser: local.browser,
+      moduleId: local.moduleId ?? null,
       localUpdatedAt: local.updatedAt,
       title: local.title || local.targetUrl || t('ui_workbench.recorded_case_prefix'),
       steps: local.steps,
@@ -671,16 +688,14 @@ function hydrateRecoverableWebDraft(projectId: number) {
   localDraftRecord.value = loadLocalRecordingDraft(projectId, 'web', auth.user?.id)
 }
 
-function ensureTargetModuleForRestore(): number | null {
-  if (selectedModuleId.value) return selectedModuleId.value
-  const firstId = Object.keys(moduleNameMap.value)
+function ensureTargetModuleForRestore(preferredModuleId?: number | null): number | null {
+  if (preferredModuleId && moduleNameMap.value[preferredModuleId]) return preferredModuleId
+  if (selectedModuleId.value && moduleNameMap.value[selectedModuleId.value]) return selectedModuleId.value
+  const lastUsed = loadLastWebCaseModuleId(selectedProjectId.value, auth.user?.id)
+  if (lastUsed && moduleNameMap.value[lastUsed]) return lastUsed
+  return Object.keys(moduleNameMap.value)
     .map(Number)
     .find((id) => Number.isInteger(id) && id > 0) ?? null
-  if (firstId) {
-    selectedModuleId.value = firstId
-    return firstId
-  }
-  return null
 }
 
 function openDraftInCaseDrawer(payload: {
@@ -690,12 +705,15 @@ function openDraftInCaseDrawer(payload: {
   title?: string
   browser?: string
   localUpdatedAt?: string
+  moduleId?: number | null
 }) {
   if (!payload.steps.length) return
-  if (!ensureTargetModuleForRestore()) {
+  const targetModuleId = ensureTargetModuleForRestore(payload.moduleId)
+  if (!targetModuleId) {
     message.warning(t('ui_workbench.select_module_first'))
     return
   }
+  draftTargetModuleId.value = targetModuleId
   editingCase.value = null
   activeRecordingRecordId.value = payload.recordId
   initialCaseBrowser.value = payload.browser
@@ -721,7 +739,28 @@ function restoreRecoverableDraft() {
     title: recoverableDraftBanner.value.title,
     browser: recoverableDraftBanner.value.browser,
     localUpdatedAt: recoverableDraftBanner.value.localUpdatedAt,
+    moduleId: recoverableDraftBanner.value.moduleId,
   })
+}
+
+async function discardRecoverableDraft() {
+  const banner = recoverableDraftBanner.value
+  if (!banner) return
+  if (banner.id && typeof recordingRecordApi?.delete === 'function') {
+    try {
+      await recordingRecordApi.delete(banner.id)
+    } catch (error: unknown) {
+      message.error(errorMessage(error, t('recording_history.delete_failed')))
+      return
+    }
+    handleRecordDeleted(banner.id)
+  }
+  if (selectedProjectId.value) {
+    clearLocalRecordingDraft(selectedProjectId.value, 'web', auth.user?.id)
+  }
+  localDraftRecord.value = null
+  draftBannerDismissed.value = true
+  message.success(t('recording_history.discarded'))
 }
 
 function dismissDraftBanner() {
@@ -813,10 +852,12 @@ async function loadModules(projectId: number) {
   try {
     const tree = await projectApi.getModules(projectId)
     if (selectedProjectId.value !== projectId) return
+    moduleTree.value = tree
     moduleNameMap.value = flattenModules(tree)
     if (selectedModuleId.value && !moduleNameMap.value[selectedModuleId.value]) selectedModuleId.value = null
   } catch {
     if (selectedProjectId.value !== projectId) return
+    moduleTree.value = []
     moduleNameMap.value = {}
   }
 }
@@ -886,7 +927,9 @@ function clearProjectData() {
   projectDataSequence += 1
   cancelRun()
   caseDrawerOpen.value = false
+  draftTargetModuleId.value = null
   recorderOpen.value = false
+  moduleTree.value = []
   moduleNameMap.value = {}
   webCases.value = []
   recentRuns.value = []
@@ -997,10 +1040,12 @@ async function loadCaseDetail(caseId: number, caseSequence?: number) {
 }
 
 function openCreateCase() {
-  if (!selectedModuleId.value) {
+  const targetModuleId = ensureTargetModuleForRestore()
+  if (!targetModuleId) {
     message.warning(t('ui_workbench.select_module_first'))
     return
   }
+  draftTargetModuleId.value = targetModuleId
   editingCase.value = null
   activeRecordingRecordId.value = null
   initialCaseBrowser.value = undefined
@@ -1049,6 +1094,7 @@ function handleRecorded(steps: WebRecordingStep[], assetIds: number[], recording
     localDraftRecord.value = saveLocalRecordingDraft({
       kind: 'web',
       projectId: selectedProjectId.value,
+      moduleId: selectedModuleId.value ?? stoppedDraft?.moduleId ?? null,
       recordId: activeRecordingRecordId.value,
       targetUrl: recordingUrl.value || stoppedDraft?.targetUrl,
       browser: browser || stoppedDraft?.browser,
@@ -1067,6 +1113,7 @@ function handleRecorderStopped(recording: WebRecordingItem) {
       localDraftRecord.value = saveLocalRecordingDraft({
         kind: 'web',
         projectId: selectedProjectId.value,
+        moduleId: selectedModuleId.value,
         recordId: recording.recording_record_id ?? null,
         targetUrl: recording.start_url,
         browser: recording.browser,
@@ -1084,22 +1131,15 @@ function handleRecorderStopped(recording: WebRecordingItem) {
 function handleRecorderClose() {
   recorderOpen.value = false
   if (recorderMode.value !== 'case' || !recordedDraftSteps.value.length) return
-  if (!selectedModuleId.value) {
-    message.warning(t('ui_workbench.select_module_first'))
-    recordedDraftSteps.value = []
-    if (selectedProjectId.value) {
-      void loadRecordingRecords(selectedProjectId.value)
-    }
-    return
-  }
-  initialCaseName.value = t('ui_workbench.recorded_case_prefix')
-  initialCaseDescription.value = t('ui_workbench.recorded_case_description', { count: recordedAssetCount.value })
-  initialCaseSteps.value = recordedDraftSteps.value
-  initialCaseAssetIds.value = [...recordedAssetIds.value]
-  initialCaseBrowser.value = localDraftRecord.value?.browser
-  initialDraftUpdatedAt.value = localDraftRecord.value?.updatedAt
-  editingCase.value = null
-  caseDrawerOpen.value = true
+  openDraftInCaseDrawer({
+    recordId: activeRecordingRecordId.value,
+    steps: recordedDraftSteps.value,
+    assetIds: recordedAssetIds.value,
+    title: t('ui_workbench.recorded_case_prefix'),
+    browser: localDraftRecord.value?.browser,
+    localUpdatedAt: localDraftRecord.value?.updatedAt,
+    moduleId: localDraftRecord.value?.moduleId ?? selectedModuleId.value,
+  })
   recordedDraftSteps.value = []
 }
 
@@ -1188,7 +1228,9 @@ const canRunSelected = computed(() => Boolean(canModify.value && selectedCase.va
 
 function handleCaseDrawerClose() {
   caseDrawerOpen.value = false
+  draftTargetModuleId.value = null
   if (selectedProjectId.value) {
+    hydrateRecoverableWebDraft(selectedProjectId.value)
     void loadRecordingRecords(selectedProjectId.value)
   }
 }
@@ -1198,7 +1240,10 @@ function handleCaseSaved(
   keepOpen = false,
   consumed?: { recordingRecordId: number | null; localDraftUpdatedAt?: string },
 ) {
-  if (!keepOpen) caseDrawerOpen.value = false
+  if (!keepOpen) {
+    caseDrawerOpen.value = false
+    draftTargetModuleId.value = null
+  }
   if (consumed?.localDraftUpdatedAt && selectedProjectId.value) {
     const current = loadLocalRecordingDraft(selectedProjectId.value, 'web', auth.user?.id)
     if (current?.updatedAt === consumed.localDraftUpdatedAt && current.recordId === consumed.recordingRecordId) {

@@ -6,6 +6,7 @@ export interface LocalRecordingDraft {
   recordId?: number | null
   kind: RecordingKind
   projectId: number
+  moduleId?: number | null
   title?: string
   targetUrl?: string
   browser?: string
@@ -17,6 +18,8 @@ export interface LocalRecordingDraft {
 }
 
 const STORAGE_PREFIX = 'atp:recording-draft:'
+const LAST_MODULE_PREFIX = 'atp:last-module:'
+const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
 function resolveUserScope(userId?: number | null): string {
   if (typeof userId === 'number' && userId > 0) {
@@ -143,6 +146,7 @@ export function saveLocalRecordingDraft(
     recordId: draft.recordId ?? null,
     kind: draft.kind,
     projectId: draft.projectId,
+    moduleId: typeof draft.moduleId === 'number' && draft.moduleId > 0 ? draft.moduleId : null,
     title: draft.title?.slice(0, 255),
     targetUrl: redactUrl(draft.targetUrl),
     browser: draft.browser,
@@ -175,6 +179,12 @@ export function loadLocalRecordingDraft(
     const raw = window.localStorage.getItem(storageKey(projectId, kind, userId))
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<LocalRecordingDraft>
+    const updatedAt = typeof parsed.updatedAt === 'string' ? parsed.updatedAt : ''
+    const parsedTime = updatedAt ? Date.parse(updatedAt) : Number.NaN
+    if (Number.isFinite(parsedTime) && Date.now() - parsedTime > DRAFT_TTL_MS) {
+      clearLocalRecordingDraft(projectId, kind, userId)
+      return null
+    }
     const steps = sanitizeStepsForLocalDraft(parsed.steps)
     if (steps.length === 0) {
       clearLocalRecordingDraft(projectId, kind, userId)
@@ -184,6 +194,7 @@ export function loadLocalRecordingDraft(
       recordId: typeof parsed.recordId === 'number' ? parsed.recordId : null,
       kind,
       projectId,
+      moduleId: typeof parsed.moduleId === 'number' && parsed.moduleId > 0 ? parsed.moduleId : null,
       title: typeof parsed.title === 'string' ? parsed.title : undefined,
       targetUrl: redactUrl(parsed.targetUrl),
       browser: typeof parsed.browser === 'string' ? parsed.browser : undefined,
@@ -191,7 +202,7 @@ export function loadLocalRecordingDraft(
       deviceSerial: typeof parsed.deviceSerial === 'string' ? parsed.deviceSerial : null,
       assetIds: Array.isArray(parsed.assetIds) ? parsed.assetIds.filter((v): v is number => typeof v === 'number') : [],
       steps,
-      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+      updatedAt,
     }
   } catch {
     return null
@@ -210,5 +221,37 @@ export function clearLocalRecordingDraft(
     window.localStorage.removeItem(storageKey(projectId, kind, userId))
   } catch {
     // ignore storage errors
+  }
+}
+
+export function saveLastWebCaseModuleId(
+  projectId: number | null | undefined,
+  moduleId: number | null | undefined,
+  userId?: number | null,
+): void {
+  if (!projectId || projectId <= 0 || !moduleId || moduleId <= 0 || typeof window === 'undefined' || !window.localStorage) {
+    return
+  }
+  try {
+    window.localStorage.setItem(`${LAST_MODULE_PREFIX}${resolveUserScope(userId)}:web:${projectId}`, String(moduleId))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadLastWebCaseModuleId(
+  projectId: number | null | undefined,
+  userId?: number | null,
+): number | null {
+  if (!projectId || projectId <= 0 || typeof window === 'undefined' || !window.localStorage) {
+    return null
+  }
+  try {
+    const raw = window.localStorage.getItem(`${LAST_MODULE_PREFIX}${resolveUserScope(userId)}:web:${projectId}`)
+    if (!raw) return null
+    const id = Number(raw)
+    return Number.isInteger(id) && id > 0 ? id : null
+  } catch {
+    return null
   }
 }
