@@ -1,7 +1,7 @@
 <template>
-  <div class="mirror-stage-shell" :class="{ 'is-modal-hosted': modalHosted }">
+  <div ref="stageShellRef" class="mirror-stage-shell" :class="{ 'is-modal-hosted': modalHosted }">
     <!-- 顶部 AutoDroid 风格工具栏 -->
-    <header class="stage-toolbar">
+    <header ref="stageToolbarRef" class="stage-toolbar">
       <div class="toolbar-left">
         <MobileOutlined class="device-icon" />
         <span class="device-title-text">{{ title }}</span>
@@ -302,7 +302,7 @@
           </div>
 
           <!-- 舞台底部状态与画面控制条 -->
-          <div class="mirror-footer">
+          <div ref="stageFooterRef" class="mirror-footer">
             <div class="mirror-footer-left">
               <a-space size="small" wrap>
                 <a-button
@@ -777,7 +777,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import {
@@ -1118,10 +1118,30 @@ let mirrorTimer: ReturnType<typeof setInterval> | null = null
 let mirrorSession = 0
 let mirrorRefreshingSession: number | null = null
 
+const stageShellRef = ref<HTMLElement | null>(null)
+const stageToolbarRef = ref<HTMLElement | null>(null)
+const stageFooterRef = ref<HTMLElement | null>(null)
 const physicalResolution = ref({ w: 0, h: 0 })
 const streamResolution = ref({ w: 0, h: 0 })
 const realResolution = ref({ w: 0, h: 0 })
-const mirrorScaleMode = ref<'auto' | 'large' | 'max'>('large')
+const mirrorScaleMode = ref<'auto' | 'large' | 'max'>('auto')
+const autoFitMaxHeightPx = ref(0)
+
+function updateAutoFitHeight() {
+  if (typeof window === 'undefined' || !stageShellRef.value) return
+  const rect = stageShellRef.value.getBoundingClientRect()
+  if (rect.height <= 0 && rect.top <= 0) return
+  const viewportH = window.innerHeight || document.documentElement?.clientHeight || 0
+  if (viewportH <= 0) return
+  const toolbarH = stageToolbarRef.value?.offsetHeight || 48
+  const footerH = stageFooterRef.value?.offsetHeight || 38
+  // 工具栏 + 导航三键 + 快捷输入框 + 底栏 + 画布内外边距预留
+  const chromePx = toolbarH + footerH + 148
+  const available = props.modalHosted
+    ? viewportH - 120 - chromePx
+    : viewportH - Math.max(0, rect.top) - 20 - chromePx
+  autoFitMaxHeightPx.value = Math.max(240, Math.min(props.modalHosted ? 580 : 520, Math.floor(available)))
+}
 
 function syncEffectiveResolution(w: number, h: number) {
   if (w <= 0 || h <= 0) return
@@ -1141,14 +1161,23 @@ function syncEffectiveResolution(w: number, h: number) {
 const isLandscapeMirror = computed(() => realResolution.value.w > realResolution.value.h && realResolution.value.h > 0)
 
 const mirrorScreenStyle = computed(() => {
-  const maxVh = mirrorScaleMode.value === 'max' ? 82 : mirrorScaleMode.value === 'large' ? 74 : 64
   const w = realResolution.value.w || (isLandscapeMirror.value ? 1280 : 720)
   const h = realResolution.value.h || (isLandscapeMirror.value ? 800 : 1280)
   const ratio = (w / h).toFixed(4)
+  let maxHeightCss: string
+  if (mirrorScaleMode.value === 'max') {
+    maxHeightCss = '78vh'
+  } else if (mirrorScaleMode.value === 'large') {
+    maxHeightCss = props.modalHosted ? '70vh' : '64vh'
+  } else if (autoFitMaxHeightPx.value > 0) {
+    maxHeightCss = `${autoFitMaxHeightPx.value}px`
+  } else {
+    maxHeightCss = props.modalHosted ? 'min(58vh, 580px)' : 'min(50vh, 460px)'
+  }
   return {
-    width: `min(100%, calc(${maxVh}vh * ${ratio}))`,
+    width: `min(100%, calc(${maxHeightCss} * ${ratio}))`,
     height: 'auto',
-    maxHeight: `${maxVh}vh`,
+    maxHeight: maxHeightCss,
   }
 })
 
@@ -2439,6 +2468,9 @@ function handleClose() {
 watch(
   () => props.open,
   (val) => {
+    if (val) {
+      void nextTick(() => updateAutoFitHeight())
+    }
     if (val && props.device) {
       startMirror()
       if (!props.leaseToken && !isRemoteClientOnly.value) {
@@ -2493,13 +2525,20 @@ watch(
   { flush: 'post', immediate: true },
 )
 
+watch([realResolution, mirrorScaleMode], () => {
+  void nextTick(() => updateAutoFitHeight())
+})
+
 onMounted(() => {
   window.addEventListener('pagehide', releaseLeaseOnPageHide)
+  window.addEventListener('resize', updateAutoFitHeight)
+  void nextTick(() => updateAutoFitHeight())
 })
 
 onBeforeUnmount(() => {
   disposed = true
   window.removeEventListener('pagehide', releaseLeaseOnPageHide)
+  window.removeEventListener('resize', updateAutoFitHeight)
   wrapperResizeObserver?.disconnect()
   wrapperResizeObserver = null
   cleanupMirror()
@@ -2547,7 +2586,7 @@ defineExpose({
 .mirror-stage-shell {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 .stage-toolbar {
@@ -2646,12 +2685,12 @@ defineExpose({
   align-items: stretch;
 }
 .mirror-console-body.with-copilot {
-  grid-template-columns: minmax(340px, 1.05fr) minmax(340px, 0.95fr);
+  grid-template-columns: minmax(340px, 0.92fr) minmax(360px, 1.08fr);
 }
 .mirror-stage-pane {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 .mirror-stage-canvas-area {
@@ -2659,8 +2698,8 @@ defineExpose({
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 14px 12px;
+  gap: 6px;
+  padding: 10px 12px;
   border-radius: var(--radius-lg);
   background: var(--c-bg-subtle);
   border: 1px solid var(--c-border);
@@ -2685,8 +2724,8 @@ defineExpose({
   flex-direction: column;
   align-items: center;
   background: #111318;
-  border-radius: 26px;
-  padding: 8px 8px 6px;
+  border-radius: 20px;
+  padding: 6px 6px 5px;
   box-shadow: var(--shadow-lg), 0 0 0 1px rgba(255, 255, 255, 0.08);
   user-select: none;
   max-width: 100%;
@@ -2707,14 +2746,14 @@ defineExpose({
   align-items: center;
   cursor: crosshair;
   line-height: 0;
-  border-radius: 16px;
+  border-radius: 14px;
   overflow: hidden;
   background: #000;
 }
 .mirror-screen-wrapper.wrapper-empty {
-  width: min(300px, 60vw);
+  width: min(250px, 55vw);
   aspect-ratio: 9 / 16;
-  max-height: 46vh;
+  max-height: min(46vh, 420px);
 }
 .mirror-screen-wrapper.wrapper-empty.wrapper-landscape {
   width: min(420px, 72vw);
@@ -2902,7 +2941,7 @@ defineExpose({
   display: flex;
   flex-direction: column;
   min-width: 0;
-  max-height: 76vh;
+  max-height: calc(100vh - 230px);
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);

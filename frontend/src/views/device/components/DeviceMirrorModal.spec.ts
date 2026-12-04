@@ -4,6 +4,7 @@ import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import DeviceMirrorModal from './DeviceMirrorModal.vue'
+import DeviceMirrorStage from './DeviceMirrorStage.vue'
 import type { DeviceItem } from '@/api'
 import zhCN from '@/locales/zh-CN'
 import { isWebCodecsSupported } from '@/composables/useWebCodecsDecoder'
@@ -118,6 +119,45 @@ const alertStub = defineComponent({
 
 const passthrough = (name: string) =>
   defineComponent({ name, setup: (_props, { slots }) => () => h('div', slots.default?.()) })
+
+function mountStage(props: {
+  open: boolean
+  device: any
+  projectId?: number | null
+  recordable?: boolean
+  leaseToken?: string
+}) {
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'zh-CN',
+    messages: { 'zh-CN': zhCN },
+    missingWarn: false,
+    fallbackWarn: false,
+  })
+  return mount(DeviceMirrorStage, {
+    props,
+    global: {
+      plugins: [i18n],
+      stubs: {
+        ATooltip: passthrough('ATooltip'),
+        ASpin: passthrough('ASpin'),
+        ASwitch: passthrough('ASwitch'),
+        ARadioGroup: passthrough('ARadioGroup'),
+        ARadioButton: passthrough('ARadioButton'),
+        ATag: passthrough('ATag'),
+        ASpace: passthrough('ASpace'),
+        ATable: passthrough('ATable'),
+        AEmpty: passthrough('AEmpty'),
+        ACheckbox: passthrough('ACheckbox'),
+        AAlert: alertStub,
+        AInput: passthrough('AInput'),
+        AButton: passthrough('AButton'),
+        APopover: passthrough('APopover'),
+        AModal: modalStub,
+      },
+    },
+  })
+}
 
 function mountModal(props: {
   open: boolean
@@ -1220,6 +1260,29 @@ describe('DeviceMirrorModal', () => {
     vm.previewMode = 'static'
     await flushPromises()
     expect(await vm.refreshMirror()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('defaults inline stage to auto scale mode and caps screen height to available viewport', async () => {
+    const originalInnerHeight = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 800 })
+    const wrapper = mountStage({
+      open: true,
+      device: { id: 5719, serial: 'b01ac8cb', model: 'OPPO R11', resolution: '1080x1920', status: 'online' },
+    })
+    await flushPromises()
+
+    const shellEl = wrapper.find('.mirror-stage-shell').element as HTMLElement
+    shellEl.getBoundingClientRect = () => ({ top: 150, left: 0, right: 900, bottom: 780, width: 900, height: 630 } as DOMRect)
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+
+    const canvasStyle = wrapper.find('.mirror-canvas').attributes('style') || ''
+    // 800 - 150 - 20 - (48 + 38 + 148) = 396px
+    expect(canvasStyle).toContain('max-height: 396px')
+    expect(wrapper.emitted('layout-change')?.[0]?.[0]).toMatchObject({ scaleMode: 'auto' })
+
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: originalInnerHeight })
     wrapper.unmount()
   })
 })

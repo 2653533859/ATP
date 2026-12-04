@@ -75,7 +75,7 @@ const stageRef = ref<InstanceType<typeof DeviceMirrorStage> | null>(null)
 const stageLayout = ref<{ rightPanelOpen: boolean; isLandscape: boolean; scaleMode: 'auto' | 'large' | 'max' }>({
   rightPanelOpen: true,
   isLandscape: false,
-  scaleMode: 'large',
+  scaleMode: 'auto',
 })
 
 const visible = computed({
