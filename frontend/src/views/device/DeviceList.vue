@@ -223,8 +223,10 @@
       </div>
     </div>
 
-    <!-- 视图 1：高保真真机硬件卡片矩阵 -->
-    <DeviceMatrixPanel
+    <div class="device-content-split" :class="{ 'has-inline-stage': mirrorOpen && mirrorDevice && !isStandaloneMirrorWindow }">
+      <div class="device-main-list-col">
+        <!-- 视图 1：高保真真机硬件卡片矩阵 -->
+        <DeviceMatrixPanel
       v-show="viewMode === 'card'"
       :devices="displayDevices"
       :can-claim="isAdmin"
@@ -335,6 +337,19 @@
         </template>
       </a-table>
     </div>
+      </div>
+
+      <!-- 嵌入式真机操控工作台（仿 AutoDroid，无弹窗遮罩） -->
+      <section v-if="mirrorOpen && mirrorDevice && !isStandaloneMirrorWindow" class="inline-mirror-dock">
+        <DeviceMirrorStage
+          :open="mirrorOpen"
+          :device="mirrorDevice"
+          :can-modify="canOperateDevices"
+          show-close
+          @close="closeMirror"
+        />
+      </section>
+    </div>
 
     <!-- 编辑设备弹窗 -->
     <a-modal
@@ -387,8 +402,9 @@
       </a-form>
     </a-modal>
 
-    <!-- 屏幕镜像与远程控制工作台模态框 (统一复用 DeviceMirrorModal 组件) -->
+    <!-- Electron 独立悬浮窗口模式保留 Modal 容器 -->
     <DeviceMirrorModal
+      v-if="isStandaloneMirrorWindow"
       v-model:open="mirrorOpen"
       :device="mirrorDevice"
       :can-modify="true"
@@ -557,6 +573,10 @@ import { useAuthStore } from '@/stores/auth'
 import { extractApiError } from '@/utils/apiError'
 import DeviceMatrixPanel from './components/DeviceMatrixPanel.vue'
 import DeviceMirrorModal from './components/DeviceMirrorModal.vue'
+import DeviceMirrorStage from './components/DeviceMirrorStage.vue'
+
+const isStandaloneMirrorWindow = typeof window !== 'undefined'
+  && new URLSearchParams(window.location.search).get('standaloneMirror') === '1'
 
 const asDevice = (record: unknown) => record as DeviceItem
 
@@ -1687,5 +1707,32 @@ onUnmounted(() => {
 .agent-btn {
   padding: 0 4px;
   font-size: 12px;
+}
+.device-content-split {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.device-content-split.has-inline-stage {
+  display: grid;
+  grid-template-columns: minmax(320px, 0.72fr) minmax(560px, 1.28fr);
+  align-items: start;
+  gap: 16px;
+}
+.device-main-list-col {
+  min-width: 0;
+}
+.inline-mirror-dock {
+  min-width: 0;
+  padding: 12px;
+  border-radius: var(--radius-lg);
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-sm);
+}
+@media (max-width: 1180px) {
+  .device-content-split.has-inline-stage {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

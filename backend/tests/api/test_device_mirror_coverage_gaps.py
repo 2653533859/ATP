@@ -599,3 +599,22 @@ def test_screen_stream_clamps_fps_and_returns_mjpeg(monkeypatch, requested_fps, 
     assert response.media_type == "multipart/x-mixed-replace; boundary=frame"
     assert chunks == [b"frame"]
     assert seen == [("DEV1", expected_fps)]
+
+
+def test_client_owned_device_returns_clear_503_on_server(monkeypatch):
+    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", False)
+    client_dev = SimpleNamespace(
+        id=5719,
+        serial="b01ac8cb",
+        status=DeviceStatus.online,
+        connection_mode="client_owned",
+        client_id="desktop-c291b42e1154",
+        worker_id="client:desktop-c291b42e1154",
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(device_mirror.device_screenshot(5719, max_width=540, fmt="jpeg", db=_FakeDB(client_dev), _=None))
+
+    assert exc.value.status_code == 503
+    assert "desktop-c291b42e1154" in str(exc.value.detail)
+    assert "ATP Desktop" in str(exc.value.detail)

@@ -537,6 +537,19 @@ async def _dispatch_worker_operation(
     return result
 
 
+def _ensure_server_reachable_device(device: Any) -> None:
+    if settings.ATP_LOCAL_MODE:
+        return
+    connection_mode = getattr(device, "connection_mode", None)
+    worker_id = str(getattr(device, "worker_id", "") or "")
+    if connection_mode == "client_owned" or worker_id.startswith("client:"):
+        owner = getattr(device, "client_id", None) or worker_id or "ATP Desktop"
+        raise HTTPException(
+            status_code=503,
+            detail=f"该设备仅连接在本地桌面客户端 ({owner})，当前网页端无法直连画面；请在 ATP Desktop 桌面客户端中操控。",
+        )
+
+
 async def _dispatch_for_device(
     device: Any,
     operation: str,
@@ -545,6 +558,7 @@ async def _dispatch_for_device(
     lease_token: str | None = None,
     timeout_seconds: float = 15.0,
 ) -> dict:
+    _ensure_server_reachable_device(device)
     worker_id = getattr(device, "worker_id", None)
     sig_params = inspect.signature(_dispatch_worker_operation).parameters
     has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
@@ -615,6 +629,7 @@ async def device_screenshot(
 ):
     """获取设备当前屏幕单帧截图；`max_width`/`fmt` 用于低带宽轮询（例如 JPEG 540 宽）。"""
     device = await _get_online_device(device_id, db)
+    _ensure_server_reachable_device(device)
     started = time.monotonic()
 
     worker_id = getattr(device, "worker_id", None)
@@ -680,6 +695,7 @@ async def device_ui_target(
 ):
     """根据屏幕坐标返回 UIAutomator 中对应的可定位控件。"""
     device = await _get_online_device(device_id, db)
+    _ensure_server_reachable_device(device)
     started = time.monotonic()
     want_bounds = include_fallback_bounds is True
     if _use_android_worker():
@@ -735,6 +751,7 @@ async def device_ui_anchors(
 ):
     """提取设备当前屏幕可用于自动断言的稳定控件锚点。"""
     device = await _get_online_device(device_id, db)
+    _ensure_server_reachable_device(device)
     started = time.monotonic()
     if _use_android_worker():
         try:
@@ -767,6 +784,7 @@ async def device_ui_hierarchy(
 ):
     """提取设备当前屏可见 UI 控件树节点，用于画布悬浮高亮与交互提示。"""
     device = await _get_online_device(device_id, db)
+    _ensure_server_reachable_device(device)
     started = time.monotonic()
     if _use_android_worker():
         try:

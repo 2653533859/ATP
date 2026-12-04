@@ -1196,4 +1196,30 @@ describe('DeviceMirrorModal', () => {
     ])
     wrapper.unmount()
   })
+
+  it('detects remote client_owned devices cleanly without polling screenshot in a loop and supports static mode', async () => {
+    const clientDevice = {
+      id: 5719,
+      serial: 'b01ac8cb',
+      model: 'OPPO R11',
+      status: 'online',
+      connection_mode: 'client_owned',
+      client_id: 'desktop-c291b42e1154',
+      worker_id: 'client:desktop-c291b42e1154',
+    }
+    const wrapper = mountModal({ open: true, device: clientDevice })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      previewMode: 'live' | 'static'
+      refreshMirror: () => Promise<boolean>
+    }
+    expect(wrapper.find('.alert-stub').text()).toContain('desktop-c291b42e1154')
+    expect(screenshotMock).not.toHaveBeenCalled()
+
+    vm.previewMode = 'static'
+    await flushPromises()
+    expect(await vm.refreshMirror()).toBe(false)
+    wrapper.unmount()
+  })
 })

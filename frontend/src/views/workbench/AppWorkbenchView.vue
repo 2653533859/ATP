@@ -200,7 +200,7 @@
               <span>IP: {{ selectedDevice.ip_address || t('app_workbench.local_adb') }}</span>
             </div>
 
-            <div v-if="selectedDevice.status !== 'online'" class="offline-guidance">
+            <div v-if="selectedDevice.status === 'offline'" class="offline-guidance">
               <span class="offline-hint">⚠️ 设备已离线。请检查 USB 连线、开启调试授权，或点击重新扫描。</span>
               <div class="offline-actions-row">
                 <a-button size="small" :loading="scanning" :disabled="!canManageDevices" class="offline-scan-btn" @click="scanDevices">
@@ -225,7 +225,7 @@
               <span>{{ t('app_workbench.lease_active', { time: formatTime(lease.expires_at) }) }}</span>
             </div>
 
-            <div v-if="selectedDevice.status === 'online'" class="focus-actions">
+            <div v-if="selectedDevice.status !== 'offline'" class="focus-actions">
               <a-button
                 v-if="!lease"
                 size="small"
@@ -235,7 +235,7 @@
                 @click="acquireLease"
               >{{ t('app_workbench.reserve') }}</a-button>
               <a-button v-else size="small" danger :disabled="!canManageDevices" :loading="leaseLoading" @click="() => releaseLease()">{{ t('app_workbench.release') }}</a-button>
-              <a-button size="small" :disabled="!lease" @click="openPreview">
+              <a-button size="small" @click="openPreview">
                 <EyeOutlined /> {{ t('app_workbench.preview') }}
               </a-button>
               <a-button v-if="recordedDraftSteps.length && recordedDraftProjectId === selectedProjectId" size="small" :disabled="!canModify" @click="openRecordedDraft">
@@ -251,6 +251,9 @@
             <button type="button" class="tab-btn" :class="{ active: activeTab === 'case' }" @click="switchMainTab('case')">
               <MobileOutlined /> {{ t('app_workbench.android_case') }}
               <span v-if="androidCases.length" class="tab-badge">{{ androidCases.length }}</span>
+            </button>
+            <button type="button" class="tab-btn" :class="{ active: activeTab === 'mirror' }" data-testid="app-tab-mirror" @click="switchMainTab('mirror')">
+              <EyeOutlined /> {{ t('app_workbench.mirror_tab') }}
             </button>
             <button type="button" class="tab-btn" :class="{ active: activeTab === 'special' }" @click="switchMainTab('special')">
               <ThunderboltOutlined /> {{ t('app_workbench.special_task') }}
@@ -535,21 +538,23 @@
               </div>
             </div>
           </div>
+          <!-- Tab 6: 内嵌式真机操控台（仿 AutoDroid DeviceStage，无遮罩弹窗） -->
+          <div v-show="activeTab === 'mirror'" class="tab-pane mirror-tab-pane">
+            <DeviceMirrorStage
+              :open="Boolean(selectedProjectId && activeTab === 'mirror' && selectedDevice)"
+              :device="selectedDevice"
+              :project-id="selectedProjectId"
+              :can-modify="canModify"
+              :lease-token="lease?.lease_token"
+              recordable
+              @recorded="handleMirrorRecorded"
+              @draft-captured="handleMirrorDraftCaptured"
+            />
+          </div>
         </main>
       </section>
     </template>
 
-    <DeviceMirrorModal
-      v-model:open="previewOpen"
-      :device="selectedDevice"
-      :project-id="selectedProjectId"
-      :can-modify="canModify"
-      :lease-token="lease?.lease_token"
-      recordable
-      @close="closePreview"
-      @recorded="handleMirrorRecorded"
-      @draft-captured="handleMirrorDraftCaptured"
-    />
     <AndroidCaseDrawer
       :open="caseDrawerOpen"
       :module-id="defaultModuleId"
@@ -796,7 +801,7 @@ import { useAuthStore } from '@/stores/auth'
 import { extractApiError } from '@/utils/apiError'
 import { getRuntimeMode } from '@/runtimeMode'
 import { useClientApp } from '@/composables/useClientApp'
-import DeviceMirrorModal from '@/views/device/components/DeviceMirrorModal.vue'
+import DeviceMirrorStage from '@/views/device/components/DeviceMirrorStage.vue'
 import AndroidCaseDrawer from '@/views/case/AndroidCaseDrawer.vue'
 import AndroidAgentPanel from '@/views/workbench/AndroidAgentPanel.vue'
 import RecordingHistoryDrawer from '@/components/common/RecordingHistoryDrawer.vue'
@@ -891,10 +896,10 @@ const filteredAndroidCases = computed(() => {
 })
 const selectedSpecialTaskId = ref<number | undefined>(undefined)
 const selectedApkId = ref<number | undefined>(undefined)
-const activeTab = ref<'case' | 'special' | 'agent' | 'activity' | 'assets'>('case')
+const activeTab = ref<'case' | 'mirror' | 'special' | 'agent' | 'activity' | 'assets'>('case')
 const launchMode = ref<LaunchMode>('case')
 
-function switchMainTab(tab: 'case' | 'special' | 'agent' | 'activity' | 'assets') {
+function switchMainTab(tab: 'case' | 'mirror' | 'special' | 'agent' | 'activity' | 'assets') {
   activeTab.value = tab
   if (tab === 'case' || tab === 'special') {
     launchMode.value = tab
@@ -905,7 +910,12 @@ const scanning = ref(false)
 const runLoading = ref(false)
 const leaseLoading = ref(false)
 const lease = ref<DeviceLeaseItem | null>(null)
-const previewOpen = ref(false)
+const previewOpen = computed({
+  get: () => activeTab.value === 'mirror',
+  set: (val: boolean) => {
+    activeTab.value = val ? 'mirror' : 'case'
+  },
+})
 const caseDrawerOpen = ref(false)
 const editingCase = ref<CaseDetailItem | { id: number } | null>(null)
 const recordedDraftSteps = ref<AndroidRecordedStepDraft[]>([])
@@ -1928,15 +1938,17 @@ async function handleCaseSaved() {
 
 
 function openPreview() {
-  if (!lease.value) {
-    message.warning(t('app_workbench.reserve_before_preview'))
+  if (!selectedDevice.value) {
+    message.warning(t('app_workbench.select_device_for_mirror'))
     return
   }
-  previewOpen.value = true
+  activeTab.value = 'mirror'
 }
 
 function closePreview() {
-  previewOpen.value = false
+  if (activeTab.value === 'mirror') {
+    activeTab.value = 'case'
+  }
 }
 
 function releaseLeaseOnPageHide() {

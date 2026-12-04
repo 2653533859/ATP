@@ -85,12 +85,12 @@ vi.mock('@ant-design/icons-vue', () => ({
   ToolOutlined: true,
   WifiOutlined: true,
 }))
-vi.mock('@/views/device/components/DeviceMirrorModal.vue', () => ({
+vi.mock('@/views/device/components/DeviceMirrorStage.vue', () => ({
   default: defineComponent({
-    name: 'DeviceMirrorModal',
-    props: ['open', 'device', 'canModify', 'leaseToken'],
+    name: 'DeviceMirrorStage',
+    props: ['open', 'device', 'projectId', 'canModify', 'leaseToken', 'recordable'],
     emits: ['update:open', 'close', 'recorded', 'draft-captured'],
-    setup: () => () => h('div', { class: 'device-mirror-modal-stub' }),
+    setup: () => () => h('div', { class: 'device-mirror-stage-stub' }),
   }),
 }))
 vi.mock('@/views/case/AndroidCaseDrawer.vue', () => ({
@@ -273,7 +273,7 @@ describe('AppWorkbenchView', () => {
     }
     await vm.acquireLease()
     await flushPromises()
-    expect(wrapper.findComponent({ name: 'DeviceMirrorModal' }).props('leaseToken')).toBe('lease-token-123456789')
+    expect(wrapper.findComponent({ name: 'DeviceMirrorStage' }).props('leaseToken')).toBe('lease-token-123456789')
     await vm.handleMirrorRecorded([{ action: 'click', name: '镜像点击', params: { x: 10, y: 20 } }])
     await flushPromises()
 
@@ -466,11 +466,11 @@ describe('AppWorkbenchView', () => {
     wrapper.unmount()
   })
 
-  it('persists a draft when DeviceMirrorModal closes mid-recording without discarding', async () => {
+  it('persists a draft when DeviceMirrorStage closes mid-recording without discarding', async () => {
     const wrapper = mountWorkbench()
     await flushPromises()
 
-    const mirrorModal = wrapper.findComponent({ name: 'DeviceMirrorModal' })
+    const mirrorModal = wrapper.findComponent({ name: 'DeviceMirrorStage' })
     const capturedSteps = [
       { action: 'click', name: '点击登录', params: { x: 120, y: 360 } },
       { action: 'assert_text_exists', name: '断言登录成功', params: { text: '欢迎' } },
@@ -854,5 +854,26 @@ describe('AppWorkbenchView device status polling', () => {
       resetClientInfoState()
       globalThis.fetch = originalFetch
     }
+  })
+
+  it('switches to inline mirror tab instead of opening modal and does not treat busy device as offline', async () => {
+    deviceList.mockResolvedValueOnce([
+      { id: 10, serial: 'emulator-5554', name: 'Pixel 7', status: 'busy', worker_id: 'local', os_version: '14', resolution: '1080x2400' },
+    ])
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    expect(wrapper.find('.offline-guidance').exists()).toBe(false)
+    expect(wrapper.find('.focus-actions').exists()).toBe(true)
+
+    const vm = wrapper.vm as unknown as {
+      activeTab: string
+      openPreview: () => void
+    }
+    vm.openPreview()
+    await flushPromises()
+    expect(vm.activeTab).toBe('mirror')
+    expect(wrapper.findComponent({ name: 'DeviceMirrorStage' }).props('open')).toBe(true)
+    wrapper.unmount()
   })
 })

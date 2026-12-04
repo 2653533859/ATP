@@ -521,4 +521,22 @@ describe('DeviceList RBAC, table filter, and remote worker selection', () => {
       globalThis.fetch = originalFetch
     }
   })
+
+  it('mounts DeviceMirrorStage inline inside DeviceList instead of opening a modal overlay', async () => {
+    const wrapper = mountDeviceList()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openMirror: (device: Record<string, unknown>) => void
+      closeMirror: () => void
+    }
+    vm.openMirror({ id: 1, serial: 'emu-1', name: 'OnePlus', status: 'online' })
+    await flushPromises()
+
+    expect(wrapper.find('.inline-mirror-dock').exists()).toBe(true)
+    vm.closeMirror()
+    await flushPromises()
+    expect(wrapper.find('.inline-mirror-dock').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })
