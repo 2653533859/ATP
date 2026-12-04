@@ -328,6 +328,14 @@ def test_offline_worker_convergence_respects_grace_period_and_reconnect(monkeypa
             [
                 Device(serial="emu-1", worker_id="win-lost", status=DeviceStatus.online),
                 Device(serial="emu-1", worker_id="win-alive", status=DeviceStatus.online),
+                Device(
+                    serial="b01ac8cb",
+                    model="OPPO R11",
+                    status=DeviceStatus.busy,
+                    connection_mode="client_owned",
+                    client_id="desktop-c291b42e1154",
+                    worker_id="client:desktop-c291b42e1154",
+                ),
             ]
         )
         s.commit()
@@ -377,6 +385,7 @@ def test_offline_worker_convergence_respects_grace_period_and_reconnect(monkeypa
         statuses = {d.worker_id: d.status for d in s.scalars(select(Device)).all()}
         assert statuses["win-lost"] == DeviceStatus.offline
         assert statuses["win-alive"] == DeviceStatus.online
+        assert statuses["client:desktop-c291b42e1154"] == DeviceStatus.busy
     engine.dispose()
 
 

@@ -10,7 +10,7 @@ import logging
 import socket
 import time
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.worker.celery_app import celery_app
 from app.services.adb_service import (
@@ -93,6 +93,7 @@ def _reconcile_offline_worker_devices(online_worker_ids: set[str]) -> list[str]:
         rows = session.execute(
             select(Device.worker_id)
             .where(Device.worker_id.is_not(None))
+            .where(or_(Device.connection_mode.is_(None), Device.connection_mode != "client_owned"))
             .where(Device.status != DeviceStatus.offline)
             .distinct()
         )
@@ -108,7 +109,8 @@ def _reconcile_offline_worker_devices(online_worker_ids: set[str]) -> list[str]:
         missing_ttl = max(300, grace_seconds * 10 + 60)
 
         for wid in active_db_workers:
-            if wid == local_owner or wid.startswith(("tunnel:", "tunnel.")):
+            # Desktop client nodes (client:*) and tunnel agents have separate heartbeat lifecycles.
+            if wid == local_owner or wid.startswith(("tunnel:", "tunnel.", "client:")):
                 continue
             missing_key = f"{_registry_prefix()}:missing:{wid}"
             if wid in online_worker_ids:

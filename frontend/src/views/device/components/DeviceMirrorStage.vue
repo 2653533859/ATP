@@ -805,6 +805,7 @@ import {
   type DeviceTransportMetricsOut,
 } from '@/api'
 import { useClientApp } from '@/composables/useClientApp'
+import { publishMirrorSyncEvent } from '@/utils/mirrorSync'
 import { isWebCodecsSupported, useWebCodecsDecoder } from '@/composables/useWebCodecsDecoder'
 import { getRuntimeMode } from '@/runtimeMode'
 import {
@@ -846,6 +847,7 @@ const emit = defineEmits<{
   (e: 'recorded', steps: AndroidRecordedStepDraft[]): void
   (e: 'draft-captured', steps: AndroidRecordedStepDraft[], device: DeviceItem | null): void
   (e: 'layout-change', payload: { rightPanelOpen: boolean; isLandscape: boolean; scaleMode: 'auto' | 'large' | 'max' }): void
+  (e: 'popout', device: DeviceItem): void
 }>()
 
 const { t } = useI18n()
@@ -875,7 +877,11 @@ const remoteClientOnlyMessage = computed(() => {
 
 async function handlePopOutWindow() {
   if (!props.device) return
-  await openFloatingMirror(props.device)
+  const popped = await openFloatingMirror(props.device)
+  if (popped && !isStandaloneMirrorWindow.value) {
+    emit('popout', props.device)
+    publishMirrorSyncEvent({ type: 'popout-opened', deviceId: props.device.id, serial: props.device.serial })
+  }
 }
 
 async function toggleAlwaysOnTop() {
@@ -892,7 +898,7 @@ const title = computed(() => {
 })
 
 const deviceStatusMeta = computed(() => {
-  const status = props.device?.status
+  const status = props.device?.status === 'offline' && isLocalUsbDevice.value ? 'online' : props.device?.status
   if (status === 'online') return { label: t('device.statuses.online'), color: 'success' }
   if (status === 'busy') return { label: t('device.statuses.busy'), color: 'processing' }
   if (status === 'offline') return { label: t('device.statuses.offline'), color: 'default' }
@@ -960,7 +966,10 @@ async function acquireInteractiveLease(silent = false, takeoverOwn = false) {
     }
     internalLeaseToken.value = token
     leaseDeviceId = token ? deviceId : null
-    if (token) startLeaseHeartbeat(LEASE_TTL_SECONDS)
+    if (token) {
+      startLeaseHeartbeat(LEASE_TTL_SECONDS)
+      publishMirrorSyncEvent({ type: 'lease-acquired', deviceId, serial: props.device?.serial })
+    }
     if (!silent) message.success(t('device.mirror_modal.acquire_success'))
   } catch (err: unknown) {
     if (!isLeaseTargetCurrent(deviceId)) {
@@ -1032,6 +1041,7 @@ function stopLeaseHeartbeat() {
 async function releaseInteractiveLease() {
   const token = internalLeaseToken.value
   const deviceId = leaseDeviceId
+  const serial = props.device?.serial
   internalLeaseToken.value = null
   leaseDeviceId = null
   stopLeaseHeartbeat()
@@ -1039,11 +1049,13 @@ async function releaseInteractiveLease() {
   try {
     await deviceApi.releaseLease(deviceId, token)
   } catch {}
+  publishMirrorSyncEvent({ type: 'lease-released', deviceId, serial })
 }
 
 function releaseLeaseOnPageHide() {
   const token = internalLeaseToken.value
   const deviceId = leaseDeviceId
+  const serial = props.device?.serial
   if (deviceId === null || !token) return
   internalLeaseToken.value = null
   leaseDeviceId = null
@@ -1060,6 +1072,7 @@ function releaseLeaseOnPageHide() {
       keepalive: true,
     }).catch(() => {})
   }
+  publishMirrorSyncEvent({ type: 'lease-released', deviceId, serial })
 }
 
 const screenWrapperRef = ref<HTMLElement | null>(null)

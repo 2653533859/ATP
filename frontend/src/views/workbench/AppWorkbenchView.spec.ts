@@ -868,12 +868,58 @@ describe('AppWorkbenchView device status polling', () => {
 
     const vm = wrapper.vm as unknown as {
       activeTab: string
+      onlineDeviceCount: number
+      offlineDeviceCount: number
       openPreview: () => void
     }
+    expect(vm.onlineDeviceCount).toBe(1)
+    expect(vm.offlineDeviceCount).toBe(0)
+    expect(wrapper.find('.purge-offline-btn').exists()).toBe(false)
+
     vm.openPreview()
     await flushPromises()
     expect(vm.activeTab).toBe('mirror')
-    expect(wrapper.findComponent({ name: 'DeviceMirrorStage' }).props('open')).toBe(true)
+    const stage = wrapper.findComponent({ name: 'DeviceMirrorStage' })
+    expect(stage.props('open')).toBe(true)
+
+    stage.vm.$emit('popout')
+    await flushPromises()
+    expect(vm.activeTab).toBe('case')
     wrapper.unmount()
+  })
+
+  it('keeps local desktop USB device online in UI even if server snapshot transiently says offline', async () => {
+    const { resetClientInfoState, setClientInfoState } = await import('@/composables/useClientApp')
+    try {
+      setClientInfoState({
+        is_client: true,
+        mode: 'client',
+        client_id: 'desktop-win-3',
+        local_serials: ['b01ac8cb'],
+      })
+      deviceList.mockResolvedValueOnce([
+        {
+          id: 5719,
+          serial: 'b01ac8cb',
+          name: 'OPPO R11',
+          status: 'offline',
+          connection_mode: 'client_owned',
+          client_id: 'desktop-win-3',
+          worker_id: 'client:desktop-win-3',
+        },
+      ])
+      const wrapper = mountWorkbench()
+      await flushPromises()
+      const vm = wrapper.vm as unknown as {
+        onlineDeviceCount: number
+        offlineDeviceCount: number
+      }
+      expect(wrapper.find('.offline-guidance').exists()).toBe(false)
+      expect(vm.onlineDeviceCount).toBe(1)
+      expect(vm.offlineDeviceCount).toBe(0)
+      wrapper.unmount()
+    } finally {
+      resetClientInfoState()
+    }
   })
 })

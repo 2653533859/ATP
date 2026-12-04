@@ -360,6 +360,7 @@
           :can-modify="canOperateDevices"
           show-close
           @close="closeMirror"
+          @popout="closeMirror(false)"
         />
       </section>
     </div>
@@ -568,6 +569,7 @@ import {
 } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
+import { subscribeMirrorSyncEvent } from '@/utils/mirrorSync'
 import { deviceApi } from '@/api'
 import { useClientApp } from '@/composables/useClientApp'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
@@ -1255,16 +1257,25 @@ function closeMirror(closeStandalone = false) {
   }
 }
 
+let unsubscribeMirrorSync: (() => void) | null = null
+
 onMounted(() => {
   loadDevices()
   devicePolling.start()
   loadWorkers()
   loadGroups()
   fetchRemoteAgents()
+  if (!isStandaloneMirrorWindow) {
+    unsubscribeMirrorSync = subscribeMirrorSyncEvent(() => {
+      void refreshDevicesSilently()
+    })
+  }
 })
 
 onUnmounted(() => {
   pageUnmounted = true
+  unsubscribeMirrorSync?.()
+  unsubscribeMirrorSync = null
   devicePolling.stop()
   closeMirror()
 })

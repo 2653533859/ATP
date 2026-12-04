@@ -145,16 +145,16 @@
               :class="{
                 selected: device.id === selectedDeviceId,
                 locked: lease && lease.device_id !== device.id,
-                offline: device.status !== 'online'
+                offline: effectiveDeviceStatus(device) === 'offline'
               }"
               @click="selectDevice(device)"
             >
-              <span class="device-status-dot" :class="`status-${device.status}`" />
+              <span class="device-status-dot" :class="`status-${effectiveDeviceStatus(device)}`" />
               <div class="device-row-main">
                 <div class="device-name-row">
                   <strong class="device-title">{{ device.name || device.model || device.serial }}</strong>
-                  <span class="device-status-badge" :class="device.status">
-                    {{ deviceStatusLabel(device.status) }}
+                  <span class="device-status-badge" :class="effectiveDeviceStatus(device)">
+                    {{ deviceStatusLabel(effectiveDeviceStatus(device)) }}
                   </span>
                 </div>
                 <div class="device-meta-row">
@@ -186,13 +186,13 @@
           </div>
           <a-empty v-else :description="emptyDeviceDescription" />
 
-          <div v-if="selectedDevice" class="device-focus" :class="{ 'focus-offline': selectedDevice.status !== 'online' }">
+          <div v-if="selectedDevice" class="device-focus" :class="{ 'focus-offline': effectiveDeviceStatus(selectedDevice) === 'offline' }">
             <div class="focus-heading">
               <div class="focus-identity">
                 <span class="focus-kicker">当前选中设备</span>
                 <strong class="focus-name">{{ selectedDevice.name || selectedDevice.model || selectedDevice.serial }}</strong>
               </div>
-              <a-tag :color="selectedDevice.status === 'online' ? 'green' : 'default'">{{ deviceStatusLabel(selectedDevice.status) }}</a-tag>
+              <a-tag :color="effectiveDeviceStatus(selectedDevice) === 'online' ? 'green' : effectiveDeviceStatus(selectedDevice) === 'busy' ? 'blue' : 'default'">{{ deviceStatusLabel(effectiveDeviceStatus(selectedDevice)) }}</a-tag>
             </div>
             <div class="device-specs">
               <span>分辨率: {{ selectedDevice.resolution || '—' }}</span>
@@ -200,7 +200,7 @@
               <span>IP: {{ selectedDevice.ip_address || t('app_workbench.local_adb') }}</span>
             </div>
 
-            <div v-if="selectedDevice.status === 'offline'" class="offline-guidance">
+            <div v-if="effectiveDeviceStatus(selectedDevice) === 'offline'" class="offline-guidance">
               <span class="offline-hint">⚠️ 设备已离线。请检查 USB 连线、开启调试授权，或点击重新扫描。</span>
               <div class="offline-actions-row">
                 <a-button size="small" :loading="scanning" :disabled="!canManageDevices" class="offline-scan-btn" @click="scanDevices">
@@ -225,7 +225,7 @@
               <span>{{ t('app_workbench.lease_active', { time: formatTime(lease.expires_at) }) }}</span>
             </div>
 
-            <div v-if="selectedDevice.status !== 'offline'" class="focus-actions">
+            <div v-if="effectiveDeviceStatus(selectedDevice) !== 'offline'" class="focus-actions">
               <a-button
                 v-if="!lease"
                 size="small"
@@ -301,11 +301,11 @@
                     class="dense-search-input"
                     placeholder="搜索 Android 用例名称或编号..."
                   />
-                  <span class="target-device-chip" :class="{ 'is-offline': !selectedDevice || selectedDevice.status !== 'online' }">
+                  <span class="target-device-chip" :class="{ 'is-offline': !selectedDevice || effectiveDeviceStatus(selectedDevice) === 'offline' }">
                     目标设备:
                     <template v-if="selectedDevice">
                       <b>{{ selectedDevice.name || selectedDevice.model || selectedDevice.serial }}</b>
-                      ({{ deviceStatusLabel(selectedDevice.status) }})
+                      ({{ deviceStatusLabel(effectiveDeviceStatus(selectedDevice)) }})
                     </template>
                     <template v-else>未选中（请在左侧设备池点选）</template>
                   </span>
@@ -363,7 +363,7 @@
                           <a-button
                             type="link"
                             size="small"
-                            :disabled="!canModify || selectedDevice?.status !== 'online' || !c.is_ready_for_execution || Boolean(lease) || runLoading"
+                            :disabled="!canModify || !selectedDevice || effectiveDeviceStatus(selectedDevice) !== 'online' || !c.is_ready_for_execution || Boolean(lease) || runLoading"
                             @click="runAndroidCaseById(c.id)"
                           >
                             运行
@@ -549,6 +549,7 @@
               recordable
               @recorded="handleMirrorRecorded"
               @draft-captured="handleMirrorDraftCaptured"
+              @popout="handleMirrorPopout"
             />
           </div>
         </main>
@@ -806,11 +807,13 @@ import AndroidCaseDrawer from '@/views/case/AndroidCaseDrawer.vue'
 import AndroidAgentPanel from '@/views/workbench/AndroidAgentPanel.vue'
 import RecordingHistoryDrawer from '@/components/common/RecordingHistoryDrawer.vue'
 import type { AndroidRecordedStepDraft } from '@/utils/androidRecording'
+import { subscribeMirrorSyncEvent } from '@/utils/mirrorSync'
 
 type LaunchMode = 'case' | 'special'
 const localMode = getRuntimeMode()?.mode === 'local'
 const {
   isClientMode: isDesktopClient,
+  isLocalDevice,
   localDeviceCount,
   clientSyncing,
   syncLocalDevicesNow,
@@ -863,9 +866,16 @@ const specialRuns = ref<MobileSpecialRunItem[]>([])
 const androidRuns = ref<RunDetailItem[]>([])
 const selectedDeviceId = ref<number | null>(null)
 const deviceFilter = ref<'all' | 'online'>('all')
+function effectiveDeviceStatus(device: DeviceItem): DeviceItem['status'] {
+  if (device.status === 'offline' && isDesktopClient.value && isLocalDevice(device)) {
+    return 'online'
+  }
+  return device.status
+}
+
 const displayDevices = computed(() => {
   if (deviceFilter.value === 'online') {
-    return devices.value.filter((d) => d.status === 'online')
+    return devices.value.filter((d) => effectiveDeviceStatus(d) !== 'offline')
   }
   return devices.value
 })
@@ -945,9 +955,9 @@ const selectedDevice = computed(() => devices.value.find((device) => device.id =
 const selectedAndroidCase = computed(() => androidCases.value.find((item) => item.id === selectedCaseId.value) || null)
 const selectedSpecialTask = computed(() => specialTasks.value.find((task) => task.id === selectedSpecialTaskId.value) || null)
 const selectedApk = computed(() => apks.value.find((apk) => apk.id === selectedApkId.value) || null)
-const onlineDevices = computed(() => devices.value.filter((device) => device.status === 'online'))
+const onlineDevices = computed(() => devices.value.filter((device) => effectiveDeviceStatus(device) !== 'offline'))
 const onlineDeviceCount = computed(() => onlineDevices.value.length)
-const offlineDeviceCount = computed(() => devices.value.filter((device) => device.status !== 'online').length)
+const offlineDeviceCount = computed(() => devices.value.filter((device) => effectiveDeviceStatus(device) === 'offline').length)
 const deletingDeviceId = ref<number | null>(null)
 const purgingOffline = ref(false)
 
@@ -1144,14 +1154,16 @@ const apkOptions = computed<SelectOption<number>[]>(() => [
   { label: t('app_workbench.no_apk_override'), value: 0 },
   ...apks.value.map((apk) => ({ label: `${apk.package_name || apk.filename}${apk.version_name ? ` · v${apk.version_name}` : ''}`, value: apk.id })),
 ])
-const canRunAndroidCase = computed(() => Boolean(canModify.value && selectedDevice.value?.status === 'online' && selectedAndroidCase.value?.is_ready_for_execution && !lease.value && !runLoading.value))
+const canRunAndroidCase = computed(() => Boolean(canModify.value && selectedDevice.value && effectiveDeviceStatus(selectedDevice.value) === 'online' && selectedAndroidCase.value?.is_ready_for_execution && !lease.value && !runLoading.value))
 const canRunSpecialTask = computed(() => Boolean(canModify.value && selectedSpecialTask.value && !lease.value && !runLoading.value))
 const runAndroidCaseDisabledReason = computed(() => {
   if (canRunAndroidCase.value || runLoading.value) return ''
   if (!canModify.value) return '当前项目为只读权限，无法触发执行'
   if (lease.value) return '当前已占用设备，请先释放占用再执行'
   if (!selectedDevice.value) return '请先在左侧设备列表选择一台在线设备'
-  if (selectedDevice.value.status !== 'online') return '当前选中设备处于离线状态，无法执行'
+  const devStatus = effectiveDeviceStatus(selectedDevice.value)
+  if (devStatus === 'offline') return '当前选中设备处于离线状态，无法执行'
+  if (devStatus === 'busy') return '当前选中设备正被占用（执行中/投屏控制），请先释放后再运行'
   if (!selectedAndroidCase.value) return '请先选择要执行的 Android 用例'
   if (!selectedAndroidCase.value.is_ready_for_execution) return '当前用例尚未配置可执行步骤或脚本'
   return ''
@@ -1526,8 +1538,8 @@ async function purgeOfflineDevices() {
   try {
     const res = await deviceApi.purgeOffline()
     message.success(`已清理 ${res.deleted_count} 台离线设备`)
-    devices.value = devices.value.filter((d) => d.status === 'online')
-    if (selectedDevice.value && selectedDevice.value.status !== 'online') {
+    devices.value = devices.value.filter((d) => effectiveDeviceStatus(d) !== 'offline')
+    if (selectedDevice.value && effectiveDeviceStatus(selectedDevice.value) === 'offline') {
       selectedDeviceId.value = devices.value[0]?.id ?? null
     }
   } catch (err: unknown) {
@@ -1951,6 +1963,11 @@ function closePreview() {
   }
 }
 
+function handleMirrorPopout() {
+  closePreview()
+  void refreshDevicesSilently()
+}
+
 function releaseLeaseOnPageHide() {
   const current = lease.value
   if (!current?.lease_token || typeof fetch !== 'function') return
@@ -1969,6 +1986,8 @@ function releaseLeaseOnPageHide() {
   }).catch(() => undefined)
 }
 
+let unsubscribeMirrorSync: (() => void) | null = null
+
 onMounted(() => {
   void refreshClientInfo().then(() => {
     if (isDesktopClient.value && nodeModalTab.value === 'worker') {
@@ -1977,12 +1996,24 @@ onMounted(() => {
   })
   void loadProjects()
   devicePolling.start()
+  unsubscribeMirrorSync = subscribeMirrorSyncEvent((evt) => {
+    if (evt.type === 'lease-acquired' && lease.value && lease.value.device_id === evt.deviceId) {
+      lease.value = null
+      stopLeaseHeartbeat()
+    }
+    if (evt.type === 'popout-opened' && activeTab.value === 'mirror') {
+      closePreview()
+    }
+    void refreshDevicesSilently()
+  })
   if (typeof window !== 'undefined') {
     window.addEventListener('pagehide', releaseLeaseOnPageHide)
   }
 })
 onUnmounted(() => {
   workbenchUnmounted = true
+  unsubscribeMirrorSync?.()
+  unsubscribeMirrorSync = null
   if (typeof window !== 'undefined') {
     window.removeEventListener('pagehide', releaseLeaseOnPageHide)
   }
