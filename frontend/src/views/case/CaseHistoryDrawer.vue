@@ -385,23 +385,28 @@ async function handleDeleteSnapshot(snapshotId: number) {
 }
 .version-tag {
   font-weight: 600;
-  color: #1677ff;
+  font-family: var(--font-mono);
+  color: var(--c-primary);
 }
 .snapshot-user {
-  color: #666;
+  color: var(--c-text-secondary);
   font-size: 13px;
 }
 .snapshot-time {
-  color: #999;
+  color: var(--c-text-tertiary);
+  font-family: var(--font-mono);
   font-size: 12px;
 }
 .snapshot-actions {
   margin-top: 8px;
 }
 .config-json {
-  font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
-  background: #f5f5f5;
+  background: var(--c-bg-subtle);
+  color: var(--c-text);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
   padding: 8px;
   border-radius: 4px;
   max-height: 300px;

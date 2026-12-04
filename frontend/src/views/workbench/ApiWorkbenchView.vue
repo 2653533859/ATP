@@ -123,15 +123,15 @@
               <template #overlay>
                 <a-menu @click="handlePlusMenuClick">
                   <a-menu-item key="debug">
-                    <SendOutlined style="margin-right: 8px; color: var(--c-primary, #1677ff)" />
+                    <SendOutlined style="margin-right: 8px; color: var(--c-primary)" />
                     <span>{{ t('api_workbench.menu_new_debug') }}</span>
                   </a-menu-item>
                   <a-menu-item key="case" :disabled="!canModify">
-                    <FileAddOutlined style="margin-right: 8px; color: #52c41a" />
+                    <FileAddOutlined style="margin-right: 8px; color: var(--c-success)" />
                     <span>{{ t('api_workbench.menu_new_case') }}</span>
                   </a-menu-item>
                   <a-menu-item key="scenario" :disabled="!canModify">
-                    <ThunderboltOutlined style="margin-right: 8px; color: #fa8c16" />
+                    <ThunderboltOutlined style="margin-right: 8px; color: var(--c-warning)" />
                     <span>{{ t('api_workbench.menu_new_scenario') }}</span>
                   </a-menu-item>
                 </a-menu>
@@ -1941,7 +1941,7 @@ onMounted(() => {
 .readonly-alert { margin-top: 16px; }
 .project-empty { min-height: 320px; padding: 100px 0; }
 
-.workspace-frame { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: calc(100vh - 134px); min-height: 580px; overflow: hidden; border: 1px solid var(--c-border); border-radius: var(--radius-lg); background: var(--c-bg-elevated); box-shadow: none; }
+.workspace-frame { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: calc(100dvh - 134px); min-height: 520px; overflow: hidden; border: 1px solid var(--c-border); border-radius: var(--radius-lg); background: var(--c-bg-elevated); box-shadow: none; }
 .workspace-frame.is-sidebar-hidden { grid-template-columns: minmax(0, 1fr); }
 .workbench-top-mode-switch { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-bg-subtle); }
 .top-mode-btn { border: 0; background: transparent; color: var(--c-text-secondary); padding: 3px 10px; font-size: 12px; font-weight: 500; border-radius: var(--radius-xs); cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; white-space: nowrap; }
@@ -2016,7 +2016,7 @@ onMounted(() => {
 @media (max-width: 700px) {
   .api-toolbar { height: auto; min-height: 48px; flex-wrap: wrap; padding: 10px 12px; }
   .workspace-frame { display: block; }
-  .collections-pane { border-right: 0; border-bottom: 1px solid #e4eaf0; }
+  .collections-pane { border-right: 0; border-bottom: 1px solid var(--c-border); }
   .request-list { max-height: 220px; }
 }
 
@@ -2045,9 +2045,9 @@ onMounted(() => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   padding: 3px;
-  background: var(--c-bg-muted, #f1f5f9);
-  border: 1px solid var(--c-border, #e2e8f0);
-  border-radius: 8px;
+  background: var(--c-bg-muted);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
   gap: 4px;
 }
 
@@ -2059,24 +2059,24 @@ onMounted(() => {
   height: 32px;
   padding: 0 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--c-text-secondary, #64748b);
+  color: var(--c-text-secondary);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: color 0.15s var(--ease-spring), background-color 0.15s var(--ease-spring);
   white-space: nowrap;
 }
 
 .mode-pill-item:hover {
-  color: var(--c-text, #1e293b);
+  color: var(--c-text);
 }
 
 .mode-pill-item.is-active {
-  background: var(--c-bg-elevated, #fff);
-  color: var(--c-text, #1e293b);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
+  background: var(--c-bg-elevated);
+  color: var(--c-text);
+  box-shadow: var(--shadow-xs);
 }
 
 .mode-pill-item.mode-pill-automation.is-active {
@@ -2090,17 +2090,17 @@ onMounted(() => {
 }
 
 .mode-pill-item.is-active .mode-pill-icon {
-  color: var(--c-primary, #1677ff);
+  color: var(--c-primary);
 }
 
 .automation-badge-indicator {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--c-primary, #1677ff);
-  background: var(--c-primary-soft, #e6f4ff);
-  padding: 2px 6px;
-  border-radius: 4px;
-  border: 1px solid var(--c-primary-soft, #bae0ff);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-primary);
+  background: var(--c-primary-soft);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--c-border);
 }
 
 .batch-checkbox {
@@ -2116,7 +2116,7 @@ onMounted(() => {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  background: var(--c-bg-subtle, #f8fafc);
+  background: var(--c-bg-subtle);
   border-top: 1px solid var(--c-border);
 }
 
@@ -2150,8 +2150,8 @@ onMounted(() => {
   border: 1px solid var(--c-border);
 }
 .request-list-method.method-scenario {
-  color: #722ed1;
-  background: rgba(114, 46, 209, 0.1);
+  color: var(--c-info);
+  background: var(--c-info-soft);
   font-weight: 600;
 }
 

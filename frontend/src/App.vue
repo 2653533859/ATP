@@ -16,16 +16,15 @@ const themeConfig = computed(() => {
   return {
     algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
     token: {
-      colorPrimary: dark ? '#3b82f6' : '#2563eb',
+      colorPrimary: dark ? '#5b87d9' : '#2d5fbf',
       borderRadius: 6,
       controlHeight: 32,
-      fontSize: 13,
-      fontFamily:
-        "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', sans-serif",
-      colorSuccess: dark ? '#10b981' : '#059669',
-      colorWarning: dark ? '#f59e0b' : '#d97706',
-      colorError: dark ? '#ef4444' : '#dc2626',
-      colorInfo: dark ? '#38bdf8' : '#0284c7',
+      fontSize: 14,
+      fontFamily: "'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
+      colorSuccess: dark ? '#34a87e' : '#15805b',
+      colorWarning: dark ? '#d9943b' : '#b96f1c',
+      colorError: dark ? '#dc5a5a' : '#b83232',
+      colorInfo: dark ? '#4da3d4' : '#1e6f9f',
       wireframe: false,
     },
   }

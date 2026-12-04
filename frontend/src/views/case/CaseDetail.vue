@@ -714,35 +714,37 @@ onMounted(async () => {
 }
 
 .page-header-eyebrow {
-  margin-bottom: 8px;
-  color: #1677ff;
-  font-size: 13px;
+  margin-bottom: var(--space-2);
+  color: var(--c-primary);
+  font-size: 12px;
   font-weight: 600;
 }
 
 .page-header-title-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   flex-wrap: wrap;
 }
 
 .page-header-title-row h2 {
   margin: 0;
-  color: #1f1f1f;
+  color: var(--c-text);
 }
 
 .page-header-code {
-  margin: 8px 0 0;
-  color: #1f1f1f;
+  margin: var(--space-2) 0 0;
+  color: var(--c-text);
+  font-family: var(--font-mono);
   font-size: 14px;
   font-weight: 600;
 }
 
 .page-header-description {
-  margin: 8px 0 0;
-  color: #666;
-  line-height: 1.6;
+  margin: var(--space-2) 0 0;
+  color: var(--c-text-secondary);
+  line-height: 1.55;
+  max-width: 65ch;
 }
 
 .page-header-actions {
@@ -760,29 +762,29 @@ onMounted(async () => {
 }
 
 .summary-label {
-  color: #667085;
-  font-size: 13px;
+  color: var(--c-text-secondary);
+  font-size: 12px;
 }
 
 .summary-value {
-  margin-top: 10px;
-  color: #1f1f1f;
-  font-size: 16px;
+  margin-top: var(--space-2);
+  color: var(--c-text);
+  font-size: 15px;
   font-weight: 600;
   line-height: 1.5;
   word-break: break-word;
 }
 
 .summary-hint {
-  margin-top: 8px;
-  color: #8c8c8c;
+  margin-top: var(--space-2);
+  color: var(--c-text-tertiary);
   font-size: 12px;
   line-height: 1.5;
 }
 
 .detail-card :deep(.ant-card-head) {
-  min-height: 54px;
-  border-bottom: 1px solid #f0f0f0;
+  min-height: 52px;
+  border-bottom: 1px solid var(--c-border);
 }
 
 .detail-card :deep(.ant-card-head-title) {
@@ -834,28 +836,30 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--space-4);
   padding: 10px 14px;
-  background: var(--c-bg-subtle, #f8fafc);
-  border: 1px solid var(--c-border, #e2e8f0);
-  border-radius: 8px;
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
 }
 
 .step-badge-col {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex-shrink: 0;
 }
 
 .step-num-pill {
-  font-size: 11px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
-  color: #fa8c16;
-  background: #fff7e6;
+  color: var(--c-warning);
+  background: var(--c-warning-soft);
   padding: 2px 6px;
-  border-radius: 4px;
-  border: 1px solid #ffd591;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--c-border);
 }
 
 .step-info-col {

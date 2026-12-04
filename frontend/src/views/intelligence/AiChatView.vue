@@ -440,7 +440,7 @@ onBeforeUnmount(() => {
 .ai-chat-page {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 100px);
+  height: calc(100dvh - 100px);
   max-width: 1360px;
   margin: 0 auto;
   gap: 12px;
@@ -867,7 +867,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--c-border);
   border-radius: var(--radius-md);
   background: var(--c-bg-elevated);
-  font-family: 'JetBrains Mono', Consolas, Monaco, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -877,7 +877,7 @@ onBeforeUnmount(() => {
   border-radius: 4px;
   background: var(--c-primary-soft);
   color: var(--c-primary);
-  font-family: 'JetBrains Mono', Consolas, Monaco, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
 }
 

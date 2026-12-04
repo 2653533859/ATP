@@ -48,21 +48,6 @@
             {{ run.status }}
           </a-tag>
           <a-spin v-if="isRunning" size="small" />
-          <template v-if="syncStatus && syncStatus.sync_status !== 'server_mode' && syncStatus.sync_status !== 'not_queued'">
-            <a-tooltip :title="syncTooltip">
-              <a-tag :color="syncColor" style="font-size: 13px">
-                <CloudSyncOutlined /> {{ syncLabel }}
-              </a-tag>
-            </a-tooltip>
-            <a-button
-              v-if="syncStatus.sync_status === 'pending' || syncStatus.sync_status === 'failed'"
-              size="small"
-              :loading="isManualSyncing"
-              @click="handleManualSync"
-            >
-              <SyncOutlined /> {{ t('cloud_sync.sync_now', '立即同步') }}
-            </a-button>
-          </template>
         </a-space>
       </template>
     </a-page-header>
@@ -126,19 +111,8 @@
             <a-tag v-if="iterationStats.error > 0" color="orange">{{ t('run.iteration.error') }}: {{ iterationStats.error }}</a-tag>
             <a-tag>{{ t('run.iteration.total') }}: {{ iterationStats.total }}</a-tag>
           </a-descriptions-item>
-          <a-descriptions-item v-if="syncStatus && syncStatus.sync_status !== 'server_mode' && syncStatus.sync_status !== 'not_queued'" :label="t('cloud_sync.label', '云端汇总')" :span="2">
-            <a-space size="small">
-              <a-tag :color="syncColor">{{ syncLabel }}</a-tag>
-              <span v-if="syncStatus.synced_at" style="font-size: 12px; color: var(--c-text-tertiary)">
-                {{ formatTime(syncStatus.synced_at) }}
-              </span>
-              <span v-if="syncStatus.last_error" style="color: #ff4d4f; font-size: 12px">
-                {{ syncStatus.last_error }}
-              </span>
-            </a-space>
-          </a-descriptions-item>
           <a-descriptions-item v-if="run.error_message" :label="t('run.labels.error_message')" :span="2">
-            <span style="color: #ff4d4f">
+            <span style="color: var(--c-error)">
               <template v-if="run.error_message.length > 500 && !expandedErrors.has('run')">
                 {{ run.error_message.slice(0, 500) }}...
                 <a-button type="link" size="small" @click="expandedErrors.add('run')">{{ t('run.expand_all') }}</a-button>
@@ -153,7 +127,7 @@
             <a :href="bugInfo.bug_url" target="_blank">
               <LinkOutlined /> {{ bugInfo.bug_id }}
             </a>
-            <span style="margin-left: 8px; color: #666">{{ bugInfo.title }}</span>
+            <span style="margin-left: 8px; color: var(--c-text-secondary)">{{ bugInfo.title }}</span>
             <a-tag v-if="bugInfo.status" style="margin-left: 8px">{{ bugInfo.status }}</a-tag>
             <a-button size="small" type="link" :loading="bugStatusRefreshing" @click="refreshBugStatus">{{ t('run.msg.refresh_status') }}</a-button>
           </a-descriptions-item>
@@ -180,8 +154,8 @@
             <a-tag :color="triageColor(triageInfo.category)">
               {{ t(`run.triage_categories.${triageInfo.category}`) }}
             </a-tag>
-            <span v-if="triageInfo.note" style="margin-left: 8px; color: #595959">{{ triageInfo.note }}</span>
-            <span style="margin-left: 8px; font-size: 12px; color: #8c8c8c">
+            <span v-if="triageInfo.note" style="margin-left: 8px; color: var(--c-text-secondary)">{{ triageInfo.note }}</span>
+            <span style="margin-left: 8px; font-size: 12px; color: var(--c-text-tertiary)">
               ({{ triageInfo.triaged_by_name }} · {{ formatTime(triageInfo.triaged_at) }})
             </span>
             <a-button v-if="canEditProject" size="small" type="link" @click="openTriageModal" style="margin-left: 4px">
@@ -1079,10 +1053,9 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { Empty, message } from 'ant-design-vue'
-import { AuditOutlined, VideoCameraOutlined, CameraOutlined, FileTextOutlined, FilePdfOutlined, BugOutlined, LinkOutlined, BulbOutlined, LoadingOutlined, WarningOutlined, PlayCircleOutlined, CloudSyncOutlined, SyncOutlined, StopOutlined, PictureOutlined, CopyOutlined, FullscreenOutlined } from '@ant-design/icons-vue'
+import { AuditOutlined, VideoCameraOutlined, CameraOutlined, FileTextOutlined, FilePdfOutlined, BugOutlined, LinkOutlined, BulbOutlined, LoadingOutlined, WarningOutlined, PlayCircleOutlined, StopOutlined, PictureOutlined, CopyOutlined, FullscreenOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { runApi, caseApi, projectApi, bugTrackerApi, defectApi, tracingApi, aiHealingExampleApi, aiHealingPatchApi, cloudSyncApi, type BugLinkInfo, type BugTrackerItem, type CaseSummaryItem, type DefectItem, type DistributedSpanItem, type FailureDiagnosisResult, type HealingPatchPreviewResult, type RunDetailItem, type RunStepItem, type RunSyncStatus, type RunTriageCategory, type RunTriageInfo, type TraceDetailItem } from '@/api'
-import { getRuntimeMode } from '@/runtimeMode'
+import { runApi, caseApi, projectApi, bugTrackerApi, defectApi, tracingApi, aiHealingExampleApi, aiHealingPatchApi, type BugLinkInfo, type BugTrackerItem, type CaseSummaryItem, type DefectItem, type DistributedSpanItem, type FailureDiagnosisResult, type HealingPatchPreviewResult, type RunDetailItem, type RunStepItem, type RunTriageCategory, type RunTriageInfo, type TraceDetailItem } from '@/api'
 import WebCaseDrawer from '@/views/case/WebCaseDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
 import { canEditProjectByRole, type ProjectRole } from '@/utils/permissions'
@@ -1115,67 +1088,6 @@ const runId = Number(route.params.runId)
 const run = ref<RunDetailItem | null>(null)
 const steps = ref<RunStepItem[]>([])
 const internalDefects = ref<DefectItem[]>([])
-const syncStatus = ref<RunSyncStatus | null>(null)
-const isManualSyncing = ref(false)
-
-const syncColor = computed(() => {
-  switch (syncStatus.value?.sync_status) {
-    case 'synced': return 'green'
-    case 'syncing': return 'blue'
-    case 'pending': return 'orange'
-    case 'failed': return 'red'
-    default: return 'default'
-  }
-})
-
-const syncLabel = computed(() => {
-  switch (syncStatus.value?.sync_status) {
-    case 'synced': return t('cloud_sync.status.synced', '已同步至云端')
-    case 'syncing': return t('cloud_sync.status.syncing', '正在同步...')
-    case 'pending': return t('cloud_sync.status.pending', '等待同步至云端')
-    case 'failed': return t('cloud_sync.status.failed', '云端同步失败')
-    default: return ''
-  }
-})
-
-const syncTooltip = computed(() => {
-  if (syncStatus.value?.synced_at) {
-    return `${t('cloud_sync.synced_at', '同步确认时间')}: ${syncStatus.value.synced_at}`
-  }
-  if (syncStatus.value?.last_error) {
-    return `${t('cloud_sync.error', '错误')}: ${syncStatus.value.last_error}`
-  }
-  return syncStatus.value?.unique_key || ''
-})
-
-async function fetchSyncStatus() {
-  if (getRuntimeMode()?.mode !== 'local') return
-  try {
-    const res = await cloudSyncApi.getRunSyncStatus('case', runId)
-    syncStatus.value = res
-  } catch {
-    syncStatus.value = null
-  }
-}
-
-async function handleManualSync() {
-  isManualSyncing.value = true
-  try {
-    const res = await cloudSyncApi.syncNow()
-    if (res.synced > 0) {
-      message.success(t('cloud_sync.msg.sync_success', `成功同步 ${res.synced} 条运行记录至云端`))
-    } else if (res.failed > 0) {
-      message.warning(t('cloud_sync.msg.sync_partial_failed', `同步失败 ${res.failed} 条，请检查云端服务`))
-    } else {
-      message.info(t('cloud_sync.msg.sync_no_items', '当前无待同步记录'))
-    }
-    await fetchSyncStatus()
-  } catch (err: unknown) {
-    message.error(errorMessage(err, t('cloud_sync.msg.sync_failed', '触发云端同步失败')))
-  } finally {
-    isManualSyncing.value = false
-  }
-}
 
 type AndroidMatrixResult = {
   run_id?: number
@@ -2048,7 +1960,6 @@ async function refreshRunDetail() {
     run.value = data
     steps.value = data.steps ?? []
     expandedKeys.value = computeExpandedKeys(steps.value)
-    void fetchSyncStatus()
   } catch {
     // 保留 WebSocket 已推送的状态，详情刷新失败不影响当前结果展示。
   }
@@ -2132,7 +2043,6 @@ onMounted(async () => {
     expandedKeys.value = computeExpandedKeys(steps.value)
     await loadProjectRole(data)
     await loadInternalDefects()
-    void fetchSyncStatus()
   } catch (err: unknown) {
     run.value = null
     loadError.value = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
@@ -2566,102 +2476,106 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
   margin-bottom: 12px;
 }
 .steps-summary {
-  color: #8c8c8c;
+  color: var(--c-text-tertiary);
   font-size: 13px;
-  margin-left: 12px;
+  margin-left: var(--space-3);
   display: flex;
-  gap: 10px;
+  gap: var(--space-3);
 }
-.stat-passed { color: #52c41a; font-weight: 500; }
-.stat-failed { color: #ff4d4f; font-weight: 500; }
-.stat-error { color: #fa8c16; font-weight: 500; }
-.stat-skipped { color: #8c8c8c; font-weight: 500; }
+.stat-passed { color: var(--c-success); font-weight: 500; }
+.stat-failed { color: var(--c-error); font-weight: 500; }
+.stat-error { color: var(--c-warning); font-weight: 500; }
+.stat-skipped { color: var(--c-text-tertiary); font-weight: 500; }
 
 /* 步骤进度条 */
 .steps-progress {
   display: flex;
   height: 8px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   overflow: hidden;
-  margin-bottom: 16px;
+  margin-bottom: var(--space-4);
   gap: 2px;
 }
 .progress-segment {
   min-width: 4px;
   border-radius: 2px;
-  transition: opacity 0.2s;
+  transition: opacity 0.15s var(--ease-spring);
 }
 .progress-segment:hover {
   opacity: 0.75;
 }
-.segment-passed { background: #52c41a; }
-.segment-failed { background: #ff4d4f; }
-.segment-error { background: #fa8c16; }
-.segment-running { background: #1890ff; }
-.segment-pending { background: #d9d9d9; }
-.segment-skipped { background: #bfbfbf; }
+.segment-passed { background: var(--c-success); }
+.segment-failed { background: var(--c-error); }
+.segment-error { background: var(--c-warning); }
+.segment-running { background: var(--c-primary); }
+.segment-pending { background: var(--c-bg-muted); }
+.segment-skipped { background: var(--c-border-strong); }
 
 /* 失败/异常步骤高亮 */
 .step-failed :deep(.ant-collapse-header) {
-  background: #fff2f0 !important;
-  border-left: 3px solid #ff4d4f !important;
+  background: var(--c-error-soft);
+  border-left: 3px solid var(--c-error);
 }
 .step-error :deep(.ant-collapse-header) {
-  background: #fff7e6 !important;
-  border-left: 3px solid #fa8c16 !important;
+  background: var(--c-warning-soft);
+  border-left: 3px solid var(--c-warning);
 }
 
 .step-panel-header {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .step-number {
   font-weight: 600;
-  color: #8c8c8c;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text-tertiary);
   min-width: 28px;
 }
 .step-name {
   font-weight: 500;
 }
 .step-duration {
-  color: #8c8c8c;
+  color: var(--c-text-tertiary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
 }
 
 /* 截图区域 */
 .screenshot-section {
-  margin-bottom: 12px;
+  margin-bottom: var(--space-3);
 }
 .step-screenshot {
-  border-radius: 6px;
-  border: 1px solid #f0f0f0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--c-border);
   cursor: pointer;
 }
 
 /* 录像播放 */
 .video-section {
-  margin-bottom: 16px;
+  margin-bottom: var(--space-4);
 }
 .video-player {
   width: 100%;
   max-width: 800px;
-  border-radius: 8px;
-  background: #000;
+  border-radius: var(--radius-md);
+  background: var(--c-bezel);
 }
 .video-error {
   max-width: 800px;
   padding: 10px 12px;
-  color: #ad6800;
-  background: #fffbe6;
-  border: 1px solid #ffe58f;
-  border-radius: 6px;
+  color: var(--c-warning);
+  background: var(--c-warning-soft);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
 }
 
 .panel-label {
   font-weight: 600;
   margin-bottom: 6px;
-  color: #595959;
+  color: var(--c-text-secondary);
 }
 .code-block {
   background: #f5f5f5;

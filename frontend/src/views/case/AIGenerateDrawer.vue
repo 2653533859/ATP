@@ -365,12 +365,12 @@
         <div class="drawer-footer-status">
           <span
             v-if="generateDisabledReason"
-            style="color: #faad14"
+            style="color: var(--c-warning)"
             data-testid="ai-generate-disabled-reason"
           >
             {{ generateDisabledReason }}
           </span>
-          <span v-else-if="drafts.length && selectedDraftKeys.length && targetModuleId == null" style="color: #faad14">
+          <span v-else-if="drafts.length && selectedDraftKeys.length && targetModuleId == null" style="color: var(--c-warning)">
             {{ t('case.ai.save_select_module_hint') }}
           </span>
           <span v-else-if="drafts.length" class="footer-meta-text">
@@ -1299,12 +1299,12 @@ watch(
 
 .toolbar-inline-label {
   font-size: 12px;
-  color: var(--c-text-secondary, #666);
+  color: var(--c-text-secondary);
 }
 
 .generation-context-hint {
   margin-top: 6px;
-  color: var(--c-text-tertiary, #888);
+  color: var(--c-text-tertiary);
   font-size: 12px;
   line-height: 1.4;
 }
@@ -1312,7 +1312,7 @@ watch(
 .parsed-endpoints-box {
   margin-top: 12px;
   padding-top: 10px;
-  border-top: 1px dashed var(--c-border, #e5e7eb);
+  border-top: 1px dashed var(--c-border);
 }
 
 .parsed-endpoints-head {

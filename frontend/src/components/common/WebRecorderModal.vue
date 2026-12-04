@@ -1094,7 +1094,7 @@ onBeforeUnmount(() => {
 }
 
 .form-hint {
-  color: #8c8c8c;
+  color: var(--c-text-tertiary);
   font-size: 12px;
   line-height: 1.5;
   margin-top: 4px;
@@ -1146,7 +1146,7 @@ onBeforeUnmount(() => {
 
 .browser-url-bar {
   flex: 1;
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-mono);
 }
 
 .live-dot {
@@ -1154,15 +1154,15 @@ onBeforeUnmount(() => {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #52c41a;
-  box-shadow: 0 0 6px #52c41a;
+  background: var(--c-success);
+  box-shadow: none;
 }
 
 .viewport-screen-wrap {
   position: relative;
   flex: 1;
   aspect-ratio: 16 / 9;
-  background: #0f172a;
+  background: var(--c-bezel);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1173,7 +1173,7 @@ onBeforeUnmount(() => {
 }
 
 .viewport-screen-wrap:focus {
-  box-shadow: inset 0 0 0 2px #1677ff;
+  box-shadow: inset 0 0 0 2px var(--c-primary);
 }
 
 .viewport-frame-img {
@@ -1250,11 +1250,11 @@ onBeforeUnmount(() => {
 }
 
 .cloud-status-badge {
-  font-size: 11px;
-  color: #1677ff;
-  background: #e6f4ff;
-  border: 1px solid #91caff;
-  border-radius: 4px;
+  font-size: 12px;
+  color: var(--c-primary);
+  background: var(--c-primary-soft);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-xs);
   padding: 1px 6px;
 }
 
@@ -1272,9 +1272,10 @@ onBeforeUnmount(() => {
 }
 
 .recorded-step-index {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--c-text-tertiary);
-  font-family: monospace;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .recorded-step-name {
@@ -1300,9 +1301,9 @@ onBeforeUnmount(() => {
 }
 
 .cloud-status-badge.done {
-  color: #389e0d;
-  background: #f6ffed;
-  border-color: #b7eb8f;
+  color: var(--c-success);
+  background: var(--c-success-soft);
+  border-color: var(--c-border);
 }
 
 .desktop-popup-panel {

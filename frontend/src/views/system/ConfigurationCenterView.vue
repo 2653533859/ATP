@@ -271,8 +271,6 @@
 </template>
 
 <script setup lang="ts">
-import { getRuntimeMode } from '@/runtimeMode'
-const localMode = getRuntimeMode()?.mode === 'local'
 import { message } from 'ant-design-vue'
 import { SettingOutlined } from '@ant-design/icons-vue'
 import { computed, onMounted, ref, watch } from 'vue'
@@ -323,13 +321,13 @@ const governanceTargets: Array<{ path: string; labelKey: string; roles: UserRole
   { path: '/system/dashboard-alerts', labelKey: 'menu.system.dashboard_alerts', roles: ['admin'] },
 ]
 
-const governanceLinks = computed(() => governanceTargets.filter((target) => (!localMode || target.path === '/system/audit-logs') && hasAnyRole(auth.user?.role, target.roles)))
+const governanceLinks = computed(() => governanceTargets.filter((target) => hasAnyRole(auth.user?.role, target.roles)))
 
 const supportedRevisionDomains = new Set<ConfigurationSnapshotDomain>([
   'environment', 'global_variable', 'ai_llm', 'storage_policy', 'notification', 'performance_node',
 ])
 
-const sections = computed(() => (overview.value?.sections || []).filter(section => !localMode || ['environment', 'global_variable', 'ai_llm'].includes(section.key)))
+const sections = computed(() => overview.value?.sections || [])
 const availableSections = computed(() => sections.value.filter((section) => section.available))
 const selectedSection = computed<ConfigurationSectionItem | null>(() =>
   sections.value.find((section) => section.key === selectedDomainKey.value) || availableSections.value[0] || null,
@@ -602,7 +600,7 @@ onMounted(async () => {
   --amber: var(--c-warning);
   --red: var(--c-error);
   color: var(--ink);
-  min-height: calc(100vh - 80px);
+  min-height: calc(100dvh - 80px);
   padding: 16px 20px 40px;
   background: var(--c-bg-body);
 }

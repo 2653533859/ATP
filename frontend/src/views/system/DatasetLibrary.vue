@@ -994,12 +994,12 @@ onMounted(loadProjects)
 }
 
 .rows-editor {
-  font-family: Consolas, Monaco, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
 }
 
 .input-error {
-  color: #ff4d4f;
+  color: var(--c-error);
   font-size: 12px;
   margin-top: 4px;
 }

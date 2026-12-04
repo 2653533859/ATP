@@ -395,7 +395,7 @@
             style="margin-bottom: 6px"
             :message="warn"
           />
-          <div v-if="iosAutofillPreview.ios_steps.length" style="max-height: 180px; overflow-y: auto; border: 1px solid var(--c-border, #f0f0f0); border-radius: 6px; padding: 6px 10px; margin-top: 6px">
+          <div v-if="iosAutofillPreview.ios_steps.length" style="max-height: 180px; overflow-y: auto; border: 1px solid var(--c-border); border-radius: 6px; padding: 6px 10px; margin-top: 6px">
             <div v-for="(s, sIdx) in iosAutofillPreview.ios_steps" :key="`ios-${sIdx}`" style="font-size: 12px; padding: 2px 0">
               <span>#{{ sIdx + 1 }} {{ s.name }}</span>
               <a-tag size="small" style="margin-left: 6px">{{ s.action }}</a-tag>
@@ -453,7 +453,7 @@
                   </a-space>
                 </template>
                 <template #description>
-                  <div style="color: #666; font-size: 13px">
+                  <div style="color: var(--c-text-secondary); font-size: 13px">
                     {{ t('case.drawer.android.suggestion_label') }}: {{ item.suggestion }}
                   </div>
                 </template>
@@ -461,7 +461,7 @@
             </a-list-item>
           </template>
         </a-list>
-        <div v-else style="text-align: center; padding: 16px 0; color: #888">
+        <div v-else style="text-align: center; padding: 16px 0; color: var(--c-text-tertiary)">
           {{ t('case.drawer.android.no_issues') }}
         </div>
       </div>
@@ -1546,7 +1546,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .muted {
-  color: #999;
+  color: var(--c-text-tertiary);
 }
 
 .standard-step-heading {
@@ -1562,7 +1562,7 @@ onBeforeUnmount(() => {
 
 .mode-hint {
   margin-left: 12px;
-  color: #999;
+  color: var(--c-text-tertiary);
   font-size: 12px;
 }
 

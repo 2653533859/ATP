@@ -660,17 +660,15 @@ function formatDate(value?: string | null) {
 }
 
 .storage-alert-marker {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   flex: 0 0 auto;
   border-radius: 50%;
-  background: var(--c-success, #52c41a);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--c-success, #52c41a) 14%, transparent);
+  background: var(--c-success);
 }
 
 .storage-alert-status.triggered .storage-alert-marker {
-  background: var(--c-danger, #ff4d4f);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--c-danger, #ff4d4f) 14%, transparent);
+  background: var(--c-error);
 }
 
 .storage-alert-copy {

@@ -7,7 +7,6 @@
       </div>
       <div class="hero-controls toolbar-right">
         <a-select
-          v-if="!localMode"
           v-model:value="projectId"
           allow-clear
           show-search
@@ -21,8 +20,8 @@
         <a-button size="small" :loading="loading" @click="loadReport">{{ t('report_center.refresh') }}</a-button>
         <a-button size="small" :loading="exporting" @click="exportTrend">{{ t('report_center.export_trend') }}</a-button>
         <a-button size="small" @click="openAsset('/cases')">{{ t('menu.cases') }}</a-button>
-        <a-button v-if="!localMode" size="small" @click="openAsset('/suites')">{{ t('menu.suites') }}</a-button>
-        <a-button v-if="!localMode" size="small" @click="openAsset('/plans')">{{ t('menu.plans') }}</a-button>
+        <a-button size="small" @click="openAsset('/suites')">{{ t('menu.suites') }}</a-button>
+        <a-button size="small" @click="openAsset('/plans')">{{ t('menu.plans') }}</a-button>
       </div>
     </header>
 
@@ -302,9 +301,7 @@ import { useRoute, useRouter } from 'vue-router'
 import VChart from 'vue-echarts'
 import { statisticsApi, projectApi, reportApi, type ProjectItem, type ReportCompareItem, type ReportOverviewItem } from '@/api'
 import { useChartTheme } from '@/utils/chartTheme'
-import { getRuntimeMode } from '@/runtimeMode'
 
-const localMode = getRuntimeMode()?.mode === 'local'
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
@@ -814,8 +811,8 @@ onMounted(async () => {
 .health-list { margin-top: 20px; }
 .health-row { display: flex; align-items: center; justify-content: space-between; padding: 15px 0; border-bottom: 1px solid var(--report-line); color: var(--report-muted); font-size: 13px; }
 .health-row strong { color: var(--report-ink); font-size: 18px; }
-.value-good { color: #159a6b !important; }
-.value-warning { color: #c17a15 !important; }
+.value-good { color: var(--c-success); }
+.value-warning { color: var(--c-warning); }
 .health-note { display: flex; gap: 9px; margin-top: 20px; color: var(--report-muted); font-size: 12px; line-height: 1.6; }
 .health-note-mark { display: grid; width: 19px; height: 19px; flex: 0 0 19px; place-items: center; border-radius: 50%; color: var(--c-primary); background: var(--c-primary-soft); font-weight: 600; }
 .health-note p { margin: 0; }

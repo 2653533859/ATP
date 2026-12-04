@@ -87,7 +87,7 @@
               <a-select-option value="firefox">Firefox</a-select-option>
               <a-select-option value="webkit">WebKit</a-select-option>
             </a-select>
-            <div style="margin-top: 6px; color: #999; font-size: 12px">
+            <div style="margin-top: 6px; color: var(--c-text-tertiary); font-size: 12px">
               {{ t('case.drawer.web.browser_hint') }}
             </div>
           </a-form-item>
@@ -125,14 +125,14 @@
       </a-row>
       <a-form-item :label="t('case.drawer.headless')">
         <a-switch v-model:checked="cfg.headless" :checked-children="t('common.enabled')" :un-checked-children="t('common.disabled')" />
-        <span style="margin-left: 8px; color: #999; font-size: 12px">
+        <span style="margin-left: 8px; color: var(--c-text-tertiary); font-size: 12px">
           {{ t('case.drawer.web.headless_hint') }}
         </span>
       </a-form-item>
       <template v-if="editMode === 'lowcode'">
         <a-form-item :label="t('case.drawer.web.matrix_label')">
           <a-switch v-model:checked="matrixEnabled" />
-          <span style="margin-left: 8px; color: #999; font-size: 12px">{{ t('case.drawer.web.matrix_hint') }}</span>
+          <span style="margin-left: 8px; color: var(--c-text-tertiary); font-size: 12px">{{ t('case.drawer.web.matrix_hint') }}</span>
         </a-form-item>
         <a-row :gutter="16">
           <a-col :span="12">

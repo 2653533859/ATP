@@ -172,7 +172,7 @@
       </div>
     </section>
 
-    <a-row :gutter="16" style="margin-bottom: 24px">
+    <a-row :gutter="12" style="margin-bottom: 16px">
       <a-col :xs="12" :sm="12" :md="6">
         <div class="kpi-card">
           <div class="kpi-icon kpi-icon-primary"><ProfileOutlined /></div>
@@ -311,7 +311,7 @@ import { useChartTheme } from '@/utils/chartTheme'
 import { caseApi, dashboardAlertApi, projectApi, remoteToolboxApi, runApi, statisticsApi, storageApi, userSettingsApi, type DashboardAlertEventItem, type RemoteToolboxCheckItem, type RunDetailItem, type StatisticsAggregateTrendItem, type StatisticsCaseTypeDistributionItem, type StatisticsExecutorTopItem, type StatisticsTriggerTypeStatItem, type StorageAlertPayload } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { hasAnyRole } from '@/utils/permissions'
-import { getRuntimeMode, supportsFeature } from '@/runtimeMode'
+import { supportsFeature } from '@/runtimeMode'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import {
   cloneDefaultDashboardLayout,
@@ -324,7 +324,6 @@ const router = useRouter()
 const { t, locale } = useI18n()
 const { chartTheme } = useChartTheme()
 const auth = useAuthStore()
-const localMode = getRuntimeMode()?.mode === 'local'
 
 type DashboardCaseType = 'api' | 'graphql' | 'websocket' | 'grpc' | 'web' | 'android' | 'ios'
 type Aggregate = 'daily' | 'weekly'
@@ -578,15 +577,15 @@ function buildPassRateOption(data: PassRateTrendItem[] = []) {
         type: 'line' as const,
         smooth: true,
         data: data.map(item => item.rate),
-        itemStyle: { color: '#2563eb' },
-        areaStyle: { color: 'rgba(37, 99, 235, 0.08)' },
+        itemStyle: { color: '#2d5fbf' },
+        areaStyle: { color: 'rgba(45, 95, 191, 0.08)' },
       },
       {
         name: t('dashboard.charts.run_count'),
         type: 'bar' as const,
         yAxisIndex: 1,
         data: data.map(item => item.total),
-        itemStyle: { color: 'rgba(148, 163, 184, 0.45)' },
+        itemStyle: { color: 'rgba(113, 113, 122, 0.35)' },
       },
     ],
   }
@@ -603,14 +602,14 @@ function buildDurationOption(data: DurationTrendItem[] = []) {
         name: t('dashboard.charts.avg_duration'),
         type: 'bar' as const,
         data: data.map(item => item.avg_duration_ms),
-        itemStyle: { color: '#64748b' },
+        itemStyle: { color: '#71717a' },
       },
       {
         name: t('dashboard.charts.max_duration'),
         type: 'line' as const,
         smooth: true,
         data: data.map(item => item.max_duration_ms),
-        itemStyle: { color: '#d97706' },
+        itemStyle: { color: '#b96f1c' },
       },
     ],
   }
@@ -637,7 +636,7 @@ function buildFailureTopOption(data: FailureTopItem[] = []) {
           _projectId: item.project_id,
           _moduleId: item.module_id,
         })),
-        itemStyle: { color: '#dc2626' },
+        itemStyle: { color: '#b83232' },
         cursor: 'pointer',
       },
     ],
@@ -658,7 +657,7 @@ function buildExecutorTopOption(data: ExecutorTopItem[] = []) {
       {
         type: 'bar' as const,
         data: sorted.map(item => item.run_count),
-        itemStyle: { color: '#2563eb' },
+        itemStyle: { color: '#2d5fbf' },
       },
     ],
   }
@@ -730,15 +729,15 @@ function buildAggregateTrendOption(data: AggregateTrendItem[] = [], label: strin
         type: 'line' as const,
         smooth: true,
         data: data.map(item => item.rate),
-        itemStyle: { color: '#2563eb' },
-        areaStyle: { color: 'rgba(37, 99, 235, 0.08)' },
+        itemStyle: { color: '#2d5fbf' },
+        areaStyle: { color: 'rgba(45, 95, 191, 0.08)' },
       },
       {
         name: `${label} ${t('dashboard.charts.run_count_suffix')}`,
         type: 'bar' as const,
         yAxisIndex: 1,
         data: data.map(item => item.total),
-        itemStyle: { color: 'rgba(148, 163, 184, 0.45)' },
+        itemStyle: { color: 'rgba(113, 113, 122, 0.35)' },
       },
     ],
   }
@@ -1144,7 +1143,7 @@ async function loadFirstScreen(generation = loadGeneration) {
   }
 }
 
-const canSeeServices = computed(() => !localMode && hasAnyRole(auth.user?.role, ['admin', 'engineer']))
+const canSeeServices = computed(() => hasAnyRole(auth.user?.role, ['admin', 'engineer']))
 
 const degradedServiceCount = computed(() => serviceChecks.value.filter(check => check.status !== 'ok').length)
 
@@ -1450,20 +1449,20 @@ function formatAlertTime(value?: string | null) {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
   min-height: 48px;
-  padding: 8px 16px;
-  margin-bottom: 16px;
+  padding: var(--space-2) var(--space-4);
+  margin-bottom: var(--space-4);
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
-  border-radius: 8px;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
+  border-radius: var(--radius-md);
+  box-shadow: none;
 }
 .toolbar-left {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
   max-width: 100%;
 }
@@ -1473,21 +1472,21 @@ function formatAlertTime(value?: string | null) {
 }
 .toolbar-title {
   margin: 0;
-  font-size: 14px;
-  font-weight: 650;
+  font-size: 15px;
+  font-weight: 600;
   color: var(--c-text);
   white-space: nowrap;
 }
 .toolbar-divider {
   color: var(--c-text-tertiary);
-  font-size: 13px;
+  font-size: 14px;
 }
 .scope-tag {
   color: var(--c-primary);
   background: var(--c-primary-soft);
-  border: 1px solid #dbeafe;
-  padding: 1px 8px;
-  border-radius: 4px;
+  border: 1px solid var(--c-border);
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
@@ -1530,13 +1529,13 @@ function formatAlertTime(value?: string | null) {
   font-size: 16px;
 }
 .workbench-panel {
-  margin-bottom: 24px;
-  padding: 20px;
+  margin-bottom: var(--space-4);
+  padding: var(--space-4);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);
   background: var(--c-bg-elevated);
-  box-shadow: var(--shadow-sm);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  box-shadow: none;
+  transition: border-color 0.15s var(--ease-spring);
 }
 .workbench-panel:hover {
   border-color: var(--c-border-strong);
@@ -1546,8 +1545,8 @@ function formatAlertTime(value?: string | null) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
 }
 .section-title {
   font-size: 15px;
@@ -1556,7 +1555,7 @@ function formatAlertTime(value?: string | null) {
   color: var(--c-text);
 }
 .section-subtitle {
-  margin-top: 3px;
+  margin-top: var(--space-1);
   color: var(--c-text-secondary);
   font-size: 12px;
 }
@@ -1570,13 +1569,14 @@ function formatAlertTime(value?: string | null) {
   color: var(--c-error);
 }
 .workbench-verdict-time {
-  margin-left: 8px;
+  margin-left: var(--space-2);
   color: var(--c-text-tertiary);
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .service-status {
-  margin-top: 18px;
-  padding-top: 14px;
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
   border-top: 1px solid var(--c-border-subtle);
 }
 .service-status-header {
@@ -1656,22 +1656,34 @@ function formatAlertTime(value?: string | null) {
 }
 .workbench-card {
   width: 100%;
-  min-height: 88px;
+  min-height: 84px;
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 16px;
+  gap: var(--space-3);
+  padding: var(--space-4);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-md);
   background: var(--c-bg-subtle);
   color: inherit;
   cursor: pointer;
   text-align: left;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  transition:
+    border-color 0.15s var(--ease-spring),
+    background-color 0.15s var(--ease-spring),
+    box-shadow 0.15s var(--ease-spring),
+    transform 0.12s var(--ease-spring);
 }
 .workbench-card:hover {
   border-color: var(--c-primary);
   background: var(--c-bg-elevated);
+  box-shadow: var(--shadow-sm);
+}
+.workbench-card:active {
+  transform: scale(0.99);
+}
+.workbench-card:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
 }
 .workbench-card-icon {
   width: 44px;
@@ -1712,23 +1724,23 @@ function formatAlertTime(value?: string | null) {
   font-size: 24px;
   font-weight: 600;
   line-height: 1.1;
-  font-family: 'JetBrains Mono', monospace, sans-serif;
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--c-text);
 }
 .workbench-card-label {
-  margin-top: 4px;
+  margin-top: var(--space-1);
   color: var(--c-text-secondary);
   font-size: 12px;
   font-weight: 500;
 }
 .recent-runs {
-  margin-top: 20px;
+  margin-top: var(--space-4);
 }
 .recent-run-list {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--space-3);
 }
 .recent-run-item {
   min-width: 0;
@@ -1736,37 +1748,48 @@ function formatAlertTime(value?: string | null) {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
-  padding: 12px 14px;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-md);
   background: var(--c-bg-subtle);
   cursor: pointer;
   text-align: left;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  transition:
+    border-color 0.15s var(--ease-spring),
+    background-color 0.15s var(--ease-spring),
+    transform 0.12s var(--ease-spring);
 }
 .recent-run-item:hover {
   border-color: var(--c-primary);
   background: var(--c-bg-elevated);
 }
+.recent-run-item:active {
+  transform: scale(0.995);
+}
+.recent-run-item:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
 .recent-run-main {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 .recent-run-title {
   overflow: hidden;
   color: var(--c-text);
   font-weight: 600;
-  font-size: 13px;
+  font-size: 14px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .recent-run-meta {
   color: var(--c-text-tertiary);
-  font-size: 11px;
-  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 @media (max-width: 1200px) {
   .recent-run-list {

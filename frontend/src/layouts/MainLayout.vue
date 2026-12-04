@@ -1,6 +1,6 @@
 <template>
   <RouterView v-if="isStandaloneMirror" :key="projectContextKey" />
-  <a-layout v-else class="app-layout" style="min-height: 100vh">
+  <a-layout v-else class="app-layout" style="min-height: 100dvh">
     <!-- 侧边栏 -->
     <a-layout-sider
       v-model:collapsed="collapsed"
@@ -32,14 +32,14 @@
               <template #icon><DashboardOutlined /></template>
               <template #title>{{ t('menu.groups.workbench') }}</template>
               <a-menu-item key="/dashboard">{{ t('menu.workbench.home') }}</a-menu-item>
-              <a-menu-item v-if="!localMode" key="/workbench/todos">
+              <a-menu-item key="/workbench/todos">
                 <span class="menu-item-with-badge">
                   <span>{{ t('menu.workbench.todos') }}</span>
                   <a-badge v-if="workbenchTodoCount > 0" :count="workbenchTodoCount" :overflow-count="99" />
                 </span>
               </a-menu-item>
               <a-menu-item key="/projects">{{ t('menu.workbench.projects') }}</a-menu-item>
-              <a-menu-item v-if="!localMode" key="/tasks">
+              <a-menu-item key="/tasks">
                 <span class="menu-item-with-badge">
                   <span>{{ t('menu.workbench.tasks') }}</span>
                   <a-badge v-if="activeTaskCount > 0" :count="activeTaskCount" :overflow-count="99" />
@@ -63,7 +63,7 @@
               <a-menu-item v-if="supportsFeature('plans') || supportsFeature('suites')" key="/plans">{{ t('menu.assets.plans_and_suites') }}</a-menu-item>
               <a-menu-item key="/system/datasets">{{ t('menu.system.datasets') }}</a-menu-item>
               <a-menu-item v-if="supportsFeature('defects')" key="/bugs">{{ t('menu.assets.bugs') }}</a-menu-item>
-              <a-menu-item v-if="!localMode && canAccess(['admin', 'engineer'])" key="/system/bug-trackers">{{ t('menu.system.bug_trackers') }}</a-menu-item>
+              <a-menu-item v-if="canAccess(['admin', 'engineer'])" key="/system/bug-trackers">{{ t('menu.system.bug_trackers') }}</a-menu-item>
               <a-menu-item key="/reports">{{ t('menu.assets.reports') }}</a-menu-item>
             </a-sub-menu>
 
@@ -82,13 +82,13 @@
               <a-menu-item key="/system/config">{{ t('hub.settings.group_platform') }}</a-menu-item>
               <a-menu-item v-if="canAccess(['admin'])" key="/system/ai-llm-configs">{{ t('menu.system.ai_llm_configs') }}</a-menu-item>
               <a-menu-item v-if="canAccess(['admin'])" key="/system/users">{{ t('menu.system_center.governance') }}</a-menu-item>
-              <a-menu-item v-if="!localMode" key="/system/toolbox">{{ t('menu.system_center.remote_ops') }}</a-menu-item>
+              <a-menu-item key="/system/toolbox">{{ t('menu.system_center.remote_ops') }}</a-menu-item>
             </a-sub-menu>
           </a-menu>
         </div>
 
         <!-- 侧边栏底部精简 Web 录制 Worker 状态条 -->
-        <div v-if="!collapsed && !localMode" class="sider-footer">
+        <div v-if="!collapsed" class="sider-footer">
           <a-popover placement="topLeft" trigger="hover">
             <template #content>
               <div class="worker-popover-card">
@@ -132,11 +132,7 @@
           <a-breadcrumb class="header-breadcrumb">
             <a-breadcrumb-item v-for="key in breadcrumbKeys" :key="key">{{ t(key) }}</a-breadcrumb-item>
           </a-breadcrumb>
-          <span v-if="localMode" class="project-context">
-            <span class="context-dot"></span>
-            {{ globalProjectName }}
-          </span>
-          <a-dropdown v-else>
+          <a-dropdown>
             <span class="project-context cursor-pointer" :class="{ 'project-context-disabled': projectOptionsLoading }">
               <span class="context-dot"></span>
               {{ globalProjectName }}
@@ -188,7 +184,6 @@
               }}
             </a-tag>
           </a-popover>
-          <a-tag v-if="localMode" color="blue">{{ t('layout.local_mode') }}</a-tag>
           <a-tooltip :title="t('layout.theme_toggle')">
             <a-button type="text" class="icon-btn" @click="themeStore.toggle()">
               <BulbFilled v-if="isDark" />
@@ -217,7 +212,7 @@
                   <UserOutlined />
                   <span>{{ t('account.menu') }}</span>
                 </a-menu-item>
-                <a-menu-item v-if="!localMode && canAccess(['admin'])" key="users" @click="router.push('/system/users')">
+                <a-menu-item v-if="canAccess(['admin'])" key="users" @click="router.push('/system/users')">
                   <UserOutlined />
                   <span>{{ t('menu.system.users') }}</span>
                 </a-menu-item>
@@ -377,7 +372,7 @@ import { getLocale, setLocale, type SupportedLocale } from '@/locales'
 import { hasAnyRole, type UserRole } from '@/utils/permissions'
 import { projectContextRenderKey, projectSelectionLocation } from '@/utils/projectContext'
 import { projectApi, webRecordingApi, workbenchApi, type ProjectItem, type WebRecordingWorkersResponse } from '@/api'
-import { getRuntimeMode, supportsFeature } from '@/runtimeMode'
+import { supportsFeature } from '@/runtimeMode'
 import {
   getBreadcrumbKeys,
   getMenuOpenKeys,
@@ -394,7 +389,6 @@ import {
 } from './quickSearch'
 
 const router = useRouter()
-const localMode = getRuntimeMode()?.mode === 'local'
 const {
   clientInfo,
   clientSyncing,
@@ -430,8 +424,8 @@ const workbenchPolling = useVisiblePolling(
 
 const collapsed = ref(false)
 
-const selectedKeys = computed(() => [getSelectedMenuKey(route.path, localMode)])
-const openKeys = ref<string[]>(getMenuOpenKeys(route.path, localMode))
+const selectedKeys = computed(() => [getSelectedMenuKey(route.path)])
+const openKeys = ref<string[]>(getMenuOpenKeys(route.path))
 
 // 快捷搜索状态
 const quickSearchOpen = ref(false)
@@ -443,7 +437,6 @@ const recentQuickPaths = ref<string[]>(readRecentQuickSearchPaths())
 
 const quickSearchContext = computed(() => ({
   role: auth.user?.role,
-  localMode,
   supportsFeature,
 }))
 
@@ -585,7 +578,7 @@ function onMenuOpenChange(nextOpenKeys: unknown[]) {
 
 watch(() => route.path, (path) => {
   if (!collapsed.value) {
-    const activeKeys = getMenuOpenKeys(path, localMode)
+    const activeKeys = getMenuOpenKeys(path)
     if (activeKeys.length) {
       openKeys.value = activeKeys
     }
@@ -594,7 +587,7 @@ watch(() => route.path, (path) => {
 }, { immediate: true })
 
 watch(collapsed, (isCollapsed) => {
-  openKeys.value = isCollapsed ? [] : getMenuOpenKeys(route.path, localMode)
+  openKeys.value = isCollapsed ? [] : getMenuOpenKeys(route.path)
 })
 
 function queryProjectId(value: unknown) {
@@ -603,7 +596,6 @@ function queryProjectId(value: unknown) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
 }
 async function refreshWorkbenchSummary() {
-  if (localMode) return
   try {
     const summary = await workbenchApi.overview({
       project_id: queryProjectId(route.query.project_id),
@@ -619,10 +611,6 @@ async function refreshWorkbenchSummary() {
   }
 }
 async function refreshWorkerStatus() {
-  if (localMode) {
-    workerStatusLoading.value = false
-    return
-  }
   workerStatusLoading.value = true
   try {
     workerStatus.value = await webRecordingApi.workers()
@@ -646,13 +634,9 @@ onMounted(() => {
     collapsed.value = true
   }
   void refreshProjectOptions()
-  if (!localMode) {
-    void refreshWorkbenchSummary()
-    void refreshWorkerStatus()
-    workbenchPolling.start()
-  } else {
-    workerStatusLoading.value = false
-  }
+  void refreshWorkbenchSummary()
+  void refreshWorkerStatus()
+  workbenchPolling.start()
   if (isClientMode.value) {
     void refreshClientInfo()
   }
@@ -684,7 +668,6 @@ const activeProjectId = computed(() => {
 })
 const projectContextKey = computed(() => projectContextRenderKey(route))
 const globalProjectName = computed(() => {
-  if (localMode && projectOptions.value.length === 1) return projectOptions.value[0].name
   const selected = projectOptions.value.find((project) => String(project.id) === activeProjectId.value)
   return selected?.name ?? (activeProjectId.value ? `项目 #${activeProjectId.value}` : t('layout.project_unselected'))
 })
@@ -714,8 +697,6 @@ function onMenuClick({ key }: { key: string | number }) {
     targetPath = '/suites'
   } else if (targetPath === '/ai-workbench' && !supportsFeature('ai_generation') && canAccess(['admin'])) {
     targetPath = '/system/ai-healing-stats'
-  } else if (targetPath === '/system/users' && localMode) {
-    targetPath = '/system/audit-logs'
   }
   const projectId = queryProjectId(route.query.project_id ?? route.params.projectId)
   void router.push(projectId ? { path: targetPath, query: { project_id: String(projectId) } } : targetPath)
@@ -743,7 +724,7 @@ function onLocaleChange(value: unknown) {
 .app-sider {
   background: var(--c-sider-bg);
   border-right: 1px solid var(--c-sider-border);
-  height: 100vh;
+  height: 100dvh;
   position: sticky;
   top: 0;
   left: 0;
@@ -781,11 +762,11 @@ function onLocaleChange(value: unknown) {
 
 .brand {
   flex-shrink: 0;
-  height: 60px;
+  height: 56px;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 18px;
+  gap: var(--space-3);
+  padding: 0 var(--space-4);
   border-bottom: 1px solid var(--c-border-subtle);
   overflow: hidden;
 }
@@ -798,7 +779,7 @@ function onLocaleChange(value: unknown) {
   height: 30px;
   border-radius: var(--radius-sm);
   background: var(--c-primary);
-  color: #fff;
+  color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -808,7 +789,7 @@ function onLocaleChange(value: unknown) {
 .brand-text {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
 }
 .brand-name {
   font-size: 15px;
@@ -818,12 +799,13 @@ function onLocaleChange(value: unknown) {
   letter-spacing: -0.02em;
 }
 .brand-tag {
-  font-size: 9px;
-  font-weight: 600;
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: var(--c-primary-soft);
-  color: var(--c-primary);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: var(--font-mono);
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  background: var(--c-bg-subtle);
+  color: var(--c-text-secondary);
   border: 1px solid var(--c-border);
 }
 
@@ -855,7 +837,7 @@ function onLocaleChange(value: unknown) {
 .app-menu :deep(.ant-menu-submenu-title) {
   border-radius: var(--radius-sm);
   margin-block: 2px;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: background-color 0.15s var(--ease-spring), color 0.15s var(--ease-spring);
 }
 .app-menu :deep(.ant-menu-submenu > .ant-menu-submenu-title) {
   color: var(--c-text-secondary);
@@ -864,9 +846,9 @@ function onLocaleChange(value: unknown) {
 }
 .app-menu :deep(.ant-menu-item) {
   color: var(--c-text-secondary);
-  font-size: 13px;
-  height: 36px;
-  line-height: 36px;
+  font-size: 14px;
+  height: 34px;
+  line-height: 34px;
 }
 .app-menu :deep(.ant-menu-item:hover),
 .app-menu :deep(.ant-menu-submenu-title:hover) {
@@ -891,16 +873,16 @@ function onLocaleChange(value: unknown) {
   border: 1px solid var(--c-border);
   background: var(--c-bg-body);
   border-radius: var(--radius-sm);
-  padding: 7px 10px;
+  padding: 8px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--c-text-secondary);
   cursor: pointer;
   font-family: inherit;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.15s var(--ease-spring), background-color 0.15s var(--ease-spring);
 }
 .worker-compact-bar:hover {
   border-color: var(--c-border-strong);
@@ -916,7 +898,7 @@ function onLocaleChange(value: unknown) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--c-text-secondary);
 }
@@ -944,10 +926,10 @@ function onLocaleChange(value: unknown) {
   background: var(--c-info);
 }
 .worker-badge {
-  font-size: 9px;
-  font-weight: 600;
-  padding: 1px 5px;
-  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
   background: var(--c-success-soft);
   color: var(--c-success);
 }
@@ -979,9 +961,10 @@ function onLocaleChange(value: unknown) {
 .worker-meta {
   display: flex;
   justify-content: space-between;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--c-text-tertiary);
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 /* 顶栏 */
@@ -1140,7 +1123,7 @@ function onLocaleChange(value: unknown) {
 }
 .user-avatar {
   background: var(--c-primary);
-  color: #fff;
+  color: #ffffff;
   font-weight: 600;
   font-size: 12px;
 }
@@ -1148,7 +1131,7 @@ function onLocaleChange(value: unknown) {
   display: flex;
   flex-direction: column;
   text-align: left;
-  line-height: 1.1;
+  line-height: 1.25;
 }
 .user-name {
   font-size: 12px;
@@ -1156,23 +1139,29 @@ function onLocaleChange(value: unknown) {
   color: var(--c-text);
 }
 .user-role {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--c-text-tertiary);
 }
 .user-caret {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--c-text-tertiary);
 }
 
 .app-content {
   min-width: 0;
-  padding: 14px 16px;
+  padding: var(--space-4);
   background: var(--c-bg-body);
-  min-height: calc(100vh - 50px);
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: calc(100dvh - 50px);
 }
 .content-card {
   min-width: 0;
-  min-height: calc(100vh - 78px);
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
 }
 
 /* 快捷搜索模态框 */

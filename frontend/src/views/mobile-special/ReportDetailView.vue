@@ -259,8 +259,8 @@
             <a-alert type="warning" show-icon :message="perfettoNotice" />
           </div>
           <div v-if="perfettoMetrics" class="perfetto-grid">
-            <MetricKpiCard :label="t('mobile_special.reports.perfetto_effective_fps')" :value="perfettoMetrics.effective_fps ?? '-'" color="#1677ff" />
-            <MetricKpiCard :label="t('mobile_special.reports.perfetto_jank_rate')" :value="perfettoMetrics.jank_rate ?? 0" unit="%" color="#fa8c16" />
+            <MetricKpiCard :label="t('mobile_special.reports.perfetto_effective_fps')" :value="perfettoMetrics.effective_fps ?? '-'" color="var(--c-primary)" />
+            <MetricKpiCard :label="t('mobile_special.reports.perfetto_jank_rate')" :value="perfettoMetrics.jank_rate ?? 0" unit="%" color="var(--c-warning)" />
             <MetricKpiCard :label="t('mobile_special.reports.perfetto_jank_frames')" :value="perfettoMetrics.jank_frames ?? 0" />
             <MetricKpiCard :label="t('mobile_special.reports.perfetto_max_frame')" :value="perfettoMetrics.max_frame_ms ?? '-'" unit="ms" />
           </div>
@@ -616,23 +616,23 @@ const kpiCards = computed(() => {
   const fps = byType('fps')
 
   return [
-    ...(mem ? [{ label: t('mobile_special.reports.kpi.memory_avg'), value: mem.avg.toFixed(1), unit: 'MB', color: '#1890ff' }] : []),
-    ...(cpu ? [{ label: t('mobile_special.reports.kpi.cpu_avg'), value: cpu.avg.toFixed(1), unit: '%', color: '#faad14' }] : []),
-    ...(fps ? [{ label: t('mobile_special.reports.kpi.fps_avg'), value: fps.avg.toFixed(1), unit: '', color: '#52c41a' }] : []),
-    ...(fps ? [{ label: t('mobile_special.reports.kpi.jank_count'), value: Number(summary.total_jank_count ?? 0), unit: t('mobile_special.reports.units.times'), color: '#ff4d4f' }] : []),
-    ...(incidents.value.length ? [{ label: t('mobile_special.reports.incidents'), value: incidents.value.length, unit: t('mobile_special.reports.units.items'), color: '#ff4d4f' }] : []),
-    ...(run.value?.duration_ms ? [{ label: t('mobile_special.reports.kpi.total_duration'), value: (run.value.duration_ms / 1000).toFixed(1), unit: 's', color: '#722ed1' }] : []),
+    ...(mem ? [{ label: t('mobile_special.reports.kpi.memory_avg'), value: mem.avg.toFixed(1), unit: 'MB', color: 'var(--c-primary)' }] : []),
+    ...(cpu ? [{ label: t('mobile_special.reports.kpi.cpu_avg'), value: cpu.avg.toFixed(1), unit: '%', color: 'var(--c-warning)' }] : []),
+    ...(fps ? [{ label: t('mobile_special.reports.kpi.fps_avg'), value: fps.avg.toFixed(1), unit: '', color: 'var(--c-success)' }] : []),
+    ...(fps ? [{ label: t('mobile_special.reports.kpi.jank_count'), value: Number(summary.total_jank_count ?? 0), unit: t('mobile_special.reports.units.times'), color: 'var(--c-error)' }] : []),
+    ...(incidents.value.length ? [{ label: t('mobile_special.reports.incidents'), value: incidents.value.length, unit: t('mobile_special.reports.units.items'), color: 'var(--c-error)' }] : []),
+    ...(run.value?.duration_ms ? [{ label: t('mobile_special.reports.kpi.total_duration'), value: (run.value.duration_ms / 1000).toFixed(1), unit: 's', color: 'var(--c-info)' }] : []),
   ].slice(0, 6)
 })
 
 const latestMetricCards = computed(() => {
   const definitions = [
-    { type: 'cpu_pct', label: t('mobile_special.reports.metrics.cpu'), unit: '%', color: '#faad14' },
-    { type: 'mem_mb', label: t('mobile_special.reports.metrics.memory'), unit: 'MB', color: '#1890ff' },
-    { type: 'battery_pct', label: t('mobile_special.reports.metrics.battery'), unit: '%', color: '#52c41a' },
-    { type: 'temperature_c', label: t('mobile_special.reports.metrics.temperature'), unit: '°C', color: '#fa541c' },
-    { type: 'fps', label: t('mobile_special.reports.metrics.fps'), unit: '', color: '#722ed1' },
-    { type: 'jank_count', label: t('mobile_special.reports.metrics.jank'), unit: t('mobile_special.reports.units.times'), color: '#ff4d4f' },
+    { type: 'cpu_pct', label: t('mobile_special.reports.metrics.cpu'), unit: '%', color: '#b96f1c' },
+    { type: 'mem_mb', label: t('mobile_special.reports.metrics.memory'), unit: 'MB', color: '#2d5fbf' },
+    { type: 'battery_pct', label: t('mobile_special.reports.metrics.battery'), unit: '%', color: '#15805b' },
+    { type: 'temperature_c', label: t('mobile_special.reports.metrics.temperature'), unit: '°C', color: '#b83232' },
+    { type: 'fps', label: t('mobile_special.reports.metrics.fps'), unit: '', color: '#1e6f9f' },
+    { type: 'jank_count', label: t('mobile_special.reports.metrics.jank'), unit: t('mobile_special.reports.units.times'), color: '#b83232' },
   ]
   return definitions.flatMap((definition) => {
     const latest = [...effectiveSamples.value]

@@ -590,7 +590,7 @@ onBeforeUnmount(() => {
 .hermes-shell {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 88px);
+  height: calc(100dvh - 88px);
   min-height: 540px;
   background: var(--c-bg-body);
   border: 1px solid var(--c-border);
@@ -649,8 +649,8 @@ onBeforeUnmount(() => {
 }
 
 .metric-pill.warn {
-  color: #d4380d;
-  background: rgba(255, 77, 79, 0.1);
+  color: var(--c-error);
+  background: var(--c-error-soft);
 }
 
 .hermes-body {
@@ -936,7 +936,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   font-size: 13px;
-  color: #16a34a;
+  color: var(--c-success);
 }
 
 .action-status.muted {

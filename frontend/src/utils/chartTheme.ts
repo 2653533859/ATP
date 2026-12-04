@@ -12,9 +12,9 @@ use([CanvasRenderer, LineChart, BarChart, PieChart, TitleComponent, TooltipCompo
 export const ATP_CHART_LIGHT = 'atp-light'
 export const ATP_CHART_DARK = 'atp-dark'
 
-// 调色板：以单一工程蓝为主导，辅以石墨中性色阶与克制的语义色
-const LIGHT_PALETTE = ['#2563eb', '#64748b', '#059669', '#d97706', '#dc2626', '#475569', '#0284c7', '#94a3b8']
-const DARK_PALETTE = ['#3b82f6', '#94a3b8', '#10b981', '#f59e0b', '#ef4444', '#64748b', '#38bdf8', '#475569']
+// 调色板：单一 Cobalt 主导色 + 统一 Zinc 中性阶与克制低饱和语义色
+const LIGHT_PALETTE = ['#2d5fbf', '#71717a', '#15805b', '#b96f1c', '#b83232', '#52525b', '#1e6f9f', '#a1a1aa']
+const DARK_PALETTE = ['#5b87d9', '#a1a1aa', '#34a87e', '#d9943b', '#dc5a5a', '#71717a', '#4da3d4', '#52525b']
 
 interface ThemeColors {
   palette: string[]
@@ -31,7 +31,7 @@ function buildTheme(c: ThemeColors) {
   const axisCommon = {
     axisLine: { lineStyle: { color: c.axis } },
     axisTick: { lineStyle: { color: c.axis } },
-    axisLabel: { color: c.label, fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace", fontSize: 11 },
+    axisLabel: { color: c.label, fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace", fontSize: 12 },
     splitLine: { lineStyle: { color: c.split } },
   }
   return {
@@ -61,26 +61,26 @@ export function ensureChartThemes() {
     ATP_CHART_LIGHT,
     buildTheme({
       palette: LIGHT_PALETTE,
-      axis: '#e2e8f0',
-      label: '#64748b',
-      split: '#f1f5f9',
-      legend: '#64748b',
+      axis: '#e4e6eb',
+      label: '#71717a',
+      split: '#f3f4f6',
+      legend: '#52525b',
       tooltipBg: '#ffffff',
-      tooltipBorder: '#e2e8f0',
-      tooltipText: '#0f172a',
+      tooltipBorder: '#e4e6eb',
+      tooltipText: '#18181b',
     }),
   )
   registerTheme(
     ATP_CHART_DARK,
     buildTheme({
       palette: DARK_PALETTE,
-      axis: '#334155',
-      label: '#94a3b8',
-      split: '#1e293b',
-      legend: '#94a3b8',
-      tooltipBg: '#1e293b',
-      tooltipBorder: '#334155',
-      tooltipText: '#f1f5f9',
+      axis: '#383d4a',
+      label: '#a1a1aa',
+      split: '#1c1f26',
+      legend: '#a1a1aa',
+      tooltipBg: '#16181d',
+      tooltipBorder: '#262932',
+      tooltipText: '#f4f4f5',
     }),
   )
   registered = true

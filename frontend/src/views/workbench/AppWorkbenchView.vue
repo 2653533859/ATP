@@ -29,7 +29,6 @@
             >
               <span class="live-dot" :class="{ muted: !hasLocalEngine && !workers.length }" />
               <span v-if="isDesktopClient">内置 ADB 就绪 · {{ localDeviceCount }} 台</span>
-              <span v-else-if="localMode">{{ t('app_workbench.local_execution') }}</span>
               <span v-else>{{ workers.length ? t('app_workbench.worker_online', { count: workers.length }) : t('app_workbench.worker_offline') }}</span>
               <span class="pill-action-hint">接入 ↗</span>
             </button>
@@ -84,7 +83,7 @@
               <a-menu-item v-if="selectedProjectId" key="compat">
                 <AppstoreOutlined /> {{ t('compat_page_sets.nav_btn') }}
               </a-menu-item>
-              <a-menu-item v-if="!localMode" key="ios">
+              <a-menu-item key="ios">
                 <MobileOutlined /> {{ t('app_workbench.ios_preview') }}
               </a-menu-item>
             </a-menu>
@@ -201,7 +200,7 @@
             </div>
 
             <div v-if="effectiveDeviceStatus(selectedDevice) === 'offline'" class="offline-guidance">
-              <span class="offline-hint">⚠️ 设备已离线。请检查 USB 连线、开启调试授权，或点击重新扫描。</span>
+              <span class="offline-hint"><ExclamationCircleOutlined /> 设备已离线。请检查 USB 连线、开启调试授权，或点击重新扫描。</span>
               <div class="offline-actions-row">
                 <a-button size="small" :loading="scanning" :disabled="!canManageDevices" class="offline-scan-btn" @click="scanDevices">
                   <ReloadOutlined /> 重新扫描
@@ -591,9 +590,9 @@
     >
       <div class="node-modal-content">
         <a-tabs v-model:activeKey="nodeModalTab">
-          <!-- Tab 0: 桌面端内置引擎（仅 Electron 客户端显示） -->
-          <a-tab-pane v-if="isDesktopClient" key="desktop" tab="桌面端内置引擎">
-            <div class="mode-summary-banner">
+          <!-- Tab 0: 桌面端客户端模式 -->
+          <a-tab-pane key="desktop" tab="ATP-Desktop 客户端模式">
+            <div v-if="isDesktopClient" class="mode-summary-banner">
               <div class="mode-icon-wrap">
                 <DesktopOutlined class="mode-icon" />
               </div>
@@ -605,94 +604,22 @@
                 {{ localDeviceCount > 0 ? `${localDeviceCount} 台本机设备在线` : '内置 ADB 就绪' }}
               </a-tag>
             </div>
+            <div v-else class="mode-summary-banner">
+              <div class="mode-icon-wrap">
+                <DesktopOutlined class="mode-icon" />
+              </div>
+              <div class="mode-info">
+                <strong>使用 ATP-Desktop 桌面客户端接入本地 USB 真机</strong>
+                <p>旧版外置命令行 Worker 已下线。请在连接 USB 手机的 Windows / macOS 电脑上运行 <code>ATP-Desktop</code> 客户端登录当前平台，设备会自动认领并支持本地 60FPS 投屏与执行。</p>
+              </div>
+            </div>
             <div class="quick-action-row">
-              <a-button type="primary" :loading="clientSyncing" @click="syncDesktopDevices">
+              <a-button v-if="isDesktopClient" type="primary" :loading="clientSyncing" @click="syncDesktopDevices">
                 <ReloadOutlined /> 立即同步本机设备
               </a-button>
               <a-button @click="refreshWorkers">
                 <ReloadOutlined /> 刷新远程节点
               </a-button>
-            </div>
-          </a-tab-pane>
-
-          <!-- Tab 1: Windows 本地 Worker 快速接入 -->
-          <a-tab-pane v-if="!localMode && !isDesktopClient" key="worker" tab="Windows Worker 本地接入">
-            <div class="mode-summary-banner">
-              <div class="mode-icon-wrap">
-                <DesktopOutlined class="mode-icon" />
-              </div>
-              <div class="mode-info">
-                <strong>Windows 本地真机节点模式</strong>
-                <p>将测试手机插在您当前的 Windows 办公电脑上，通过运行本地 Worker 将手机接入云端平台调度。</p>
-              </div>
-              <a-tag :color="workers.length ? 'green' : 'orange'">
-                {{ workers.length ? `${workers.length} 个节点在线` : '等待心跳中' }}
-              </a-tag>
-            </div>
-
-            <!-- 在线 Worker 列表 -->
-            <div v-if="workers.length" class="worker-online-card">
-              <div class="worker-online-title">已就绪的执行节点：</div>
-              <div v-for="w in workers" :key="w.worker_id" class="worker-node-item">
-                <div class="worker-node-header">
-                  <strong>{{ w.worker_id }}</strong>
-                  <span class="node-host">{{ w.hostname || 'Windows' }} (PID: {{ w.pid || '—' }})</span>
-                </div>
-                <div class="worker-node-meta">
-                  <span>队列: {{ (w.queues || []).join(', ') || 'android' }}</span>
-                  <span>心跳时间: {{ formatTime(new Date(w.updated_at * 1000).toISOString()) }}</span>
-                </div>
-              </div>
-            </div>
-
-            <!-- 极简启动方式 -->
-            <div class="quick-launch-section">
-              <div class="quick-action-row" style="margin-bottom: 12px">
-                <a-radio-group v-model:value="workerScriptPlatform" size="small" data-test="worker-platform-switch">
-                  <a-radio-button value="windows">Windows</a-radio-button>
-                  <a-radio-button value="unix">macOS / Linux</a-radio-button>
-                </a-radio-group>
-              </div>
-              <div class="quick-step-title">
-                {{ workerScriptPlatform === 'windows' ? t('app_workbench.worker_quick_title_windows') : t('app_workbench.worker_quick_title_unix') }}
-              </div>
-              <p v-if="workerScriptPlatform === 'windows'" class="quick-step-desc">
-                {{ t('app_workbench.worker_quick_desc_windows') }}
-              </p>
-              <p v-else class="quick-step-desc">
-                {{ t('app_workbench.worker_quick_desc_unix') }}
-              </p>
-              <div class="quick-action-row">
-                <a-button v-if="workerScriptPlatform === 'windows'" type="primary" data-test="download-start-worker-bat" @click="downloadStartWorkerBat">
-                  <DownloadOutlined /> {{ t('app_workbench.download_worker_bat') }}
-                </a-button>
-                <a-button v-else type="primary" data-test="download-start-worker-command" @click="downloadStartWorkerCommand">
-                  <DownloadOutlined /> {{ t('app_workbench.download_worker_command') }}
-                </a-button>
-                <a-button @click="refreshWorkers">
-                  <ReloadOutlined /> {{ t('app_workbench.refresh_worker_heartbeat') }}
-                </a-button>
-              </div>
-
-              <div class="quick-step-title" style="margin-top: 18px;">
-                {{ workerScriptPlatform === 'windows' ? t('app_workbench.worker_cmd_title_windows') : t('app_workbench.worker_cmd_title_unix') }}
-              </div>
-              <p class="quick-step-desc">
-                {{ workerScriptPlatform === 'windows' ? t('app_workbench.worker_cmd_desc_windows') : t('app_workbench.worker_cmd_desc_unix') }}
-              </p>
-              <div class="code-box">
-                <code>{{ workerStartCommand }}</code>
-                <a-button size="small" type="link" @click="copyWorkerCommand(workerStartCommand)">
-                  <CopyOutlined /> {{ t('app_workbench.copy') }}
-                </a-button>
-              </div>
-
-              <div class="worker-ops-row">
-                <span>{{ t('app_workbench.worker_ops') }}</span>
-                <a-button size="small" type="dashed" @click="copyWorkerCommand(workerStatusCommand)">{{ t('app_workbench.copy_status') }}</a-button>
-                <a-button size="small" type="dashed" @click="copyWorkerCommand(workerDoctorCommand)">{{ t('app_workbench.copy_doctor') }}</a-button>
-                <a-button size="small" type="dashed" danger @click="copyWorkerCommand(workerDownCommand)">{{ t('app_workbench.copy_stop') }}</a-button>
-              </div>
             </div>
           </a-tab-pane>
 
@@ -713,7 +640,7 @@
               <p class="quick-step-desc">确保手机与云端服务器网络互通并开启了网络调试，在此输入手机 IP 地址即可建立直连：</p>
               <div class="wifi-input-row">
                 <a-select
-                  v-if="!localMode && workers.length"
+                  v-if="workers.length"
                   v-model:value="wifiWorkerId"
                   placeholder="选择执行节点"
                   allow-clear
@@ -746,12 +673,11 @@ import { message } from 'ant-design-vue'
 import {
   AndroidOutlined,
   AppstoreOutlined,
-  CopyOutlined,
   DeleteOutlined,
   DesktopOutlined,
   DownOutlined,
-  DownloadOutlined,
   EditOutlined,
+  ExclamationCircleOutlined,
   EyeOutlined,
   HistoryOutlined,
   MobileOutlined,
@@ -800,7 +726,6 @@ import {
 } from '@/utils/recordingDraft'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiError } from '@/utils/apiError'
-import { getRuntimeMode } from '@/runtimeMode'
 import { useClientApp } from '@/composables/useClientApp'
 import DeviceMirrorStage from '@/views/device/components/DeviceMirrorStage.vue'
 import AndroidCaseDrawer from '@/views/case/AndroidCaseDrawer.vue'
@@ -810,7 +735,6 @@ import type { AndroidRecordedStepDraft } from '@/utils/androidRecording'
 import { subscribeMirrorSyncEvent } from '@/utils/mirrorSync'
 
 type LaunchMode = 'case' | 'special'
-const localMode = getRuntimeMode()?.mode === 'local'
 const {
   isClientMode: isDesktopClient,
   isLocalDevice,
@@ -819,12 +743,12 @@ const {
   syncLocalDevicesNow,
   refreshClientInfo,
 } = useClientApp()
-const hasLocalEngine = computed(() => localMode || isDesktopClient.value)
+const hasLocalEngine = computed(() => isDesktopClient.value)
 const emptyDeviceDescription = computed(() => {
   if (isDesktopClient.value) {
     return '暂无本机 ADB 设备，请通过 USB 连接手机并开启调试授权，或点击右上角扫描 / 接入 WiFi 设备'
   }
-  return t(localMode ? 'app_workbench.no_devices_local' : 'app_workbench.no_devices')
+  return t('app_workbench.no_devices')
 })
 
 const recordingRecords = ref<RecordingRecordItem[]>([])
@@ -962,32 +886,7 @@ const deletingDeviceId = ref<number | null>(null)
 const purgingOffline = ref(false)
 
 const nodeModalOpen = ref(false)
-const nodeModalTab = ref<'desktop' | 'worker' | 'direct'>(isDesktopClient.value ? 'desktop' : (localMode ? 'direct' : 'worker'))
-const workerScriptPlatform = ref<'windows' | 'unix'>(
-  typeof navigator !== 'undefined' && /mac|linux/i.test(`${navigator.platform || ''} ${navigator.userAgent || ''}`) && !/windows/i.test(navigator.userAgent || '')
-    ? 'unix'
-    : 'windows',
-)
-const workerStartCommand = computed(() =>
-  workerScriptPlatform.value === 'windows'
-    ? 'powershell -ExecutionPolicy Bypass -File .\\scripts\\windows-android-worker.ps1 -Action up'
-    : 'bash ./scripts/unix-android-worker.sh up',
-)
-const workerStatusCommand = computed(() =>
-  workerScriptPlatform.value === 'windows'
-    ? '.\\scripts\\windows-android-worker.ps1 -Action status'
-    : 'bash ./scripts/unix-android-worker.sh status',
-)
-const workerDoctorCommand = computed(() =>
-  workerScriptPlatform.value === 'windows'
-    ? '.\\scripts\\windows-android-worker.ps1 -Action doctor'
-    : 'bash ./scripts/unix-android-worker.sh doctor',
-)
-const workerDownCommand = computed(() =>
-  workerScriptPlatform.value === 'windows'
-    ? '.\\scripts\\windows-android-worker.ps1 -Action down'
-    : 'bash ./scripts/unix-android-worker.sh down',
-)
+const nodeModalTab = ref<'desktop' | 'direct'>('desktop')
 const wifiHostInput = ref('')
 const wifiWorkerId = ref<string | undefined>(undefined)
 const wifiPortInput = ref(5555)
@@ -998,105 +897,13 @@ function isWifiDevice(device: DeviceItem): boolean {
   return Boolean(device.ip_address || (device.serial && device.serial.includes(':')))
 }
 
-function buildStartWorkerBatContent(): string {
-  const lines = [
-    '@echo off',
-    'setlocal',
-    'title ATP - Windows Android Worker Launcher',
-    'echo ========================================================',
-    'echo   ATP Windows Android Worker Launcher',
-    'echo ========================================================',
-    'echo.',
-    'cd /d "%~dp0"',
-    'if not exist "scripts\\windows-android-worker.ps1" (',
-    '  if exist "..\\scripts\\windows-android-worker.ps1" (',
-    '    cd ..',
-    '  )',
-    ')',
-    'if not exist "scripts\\windows-android-worker.ps1" (',
-    '  echo [ERROR] scripts\\windows-android-worker.ps1 not found.',
-    '  echo Please place start-worker.bat in the ATP project root directory and try again.',
-    '  pause',
-    '  exit /b 1',
-    ')',
-    'echo [OK] Found scripts\\windows-android-worker.ps1, starting Worker...',
-    'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\\windows-android-worker.ps1" -Action up',
-    'set "EXIT_CODE=%ERRORLEVEL%"',
-    'if %EXIT_CODE% NEQ 0 (',
-    '  echo.',
-    '  echo [ERROR] Worker failed to start ^(exit code %EXIT_CODE%^).',
-    '  pause',
-    '  exit /b %EXIT_CODE%',
-    ')',
-    'echo.',
-    'echo Worker start command finished. Refresh the ATP web workbench to check online node status.',
-    'echo To stop Worker later, run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\\windows-android-worker.ps1 -Action down',
-    'pause',
-    '',
-  ]
-  return lines.join('\r\n')
-}
-
-function buildStartWorkerCommandContent(): string {
-  const lines = [
-    '#!/usr/bin/env bash',
-    'set -euo pipefail',
-    'SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"',
-    'cd "$SCRIPT_DIR"',
-    'if [[ ! -f "scripts/unix-android-worker.sh" && -f "../scripts/unix-android-worker.sh" ]]; then',
-    '  cd ..',
-    'fi',
-    'if [[ ! -f "scripts/unix-android-worker.sh" ]]; then',
-    '  echo "[ERROR] scripts/unix-android-worker.sh not found."',
-    '  echo "Please place start-worker.command in the ATP project root directory and try again."',
-    '  exit 1',
-    'fi',
-    'chmod +x scripts/unix-android-worker.sh 2>/dev/null || true',
-    'bash "./scripts/unix-android-worker.sh" up',
-    'echo',
-    'echo "Worker start command finished. Refresh the ATP web workbench to check online node status."',
-    'echo "To stop Worker later, run: bash ./scripts/unix-android-worker.sh down"',
-    '',
-  ]
-  return lines.join('\n')
-}
-
-function triggerTextDownload(filename: string, content: string, mimeType: string) {
-  const blob = new Blob([content], { type: mimeType })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-}
-
-function downloadStartWorkerBat() {
-  triggerTextDownload('start-worker.bat', buildStartWorkerBatContent(), 'application/x-bat;charset=ascii')
-  message.success('已下载 start-worker.bat，请放置在 ATP 项目根目录下双击运行')
-}
-
-function downloadStartWorkerCommand() {
-  triggerTextDownload('start-worker.command', buildStartWorkerCommandContent(), 'application/x-sh;charset=utf-8')
-  message.success('已下载 start-worker.command，请放置在 ATP 项目根目录下运行 bash start-worker.command（或 chmod +x 后双击）')
-}
-
-async function copyWorkerCommand(cmd: string) {
-  try {
-    await navigator.clipboard.writeText(cmd)
-    message.success('命令已复制到剪贴板')
-  } catch {
-    message.info(cmd)
-  }
-}
-
 async function refreshWorkers() {
   if (selectedProjectId.value) {
     await loadWorkers(selectedProjectId.value, projectSequence)
     if (workers.value.length) {
-      message.success(`检测到 ${workers.value.length} 个 Worker 在线`)
+      message.success(`检测到 ${workers.value.length} 个节点在线`)
     } else {
-      message.info('当前暂无在线 Worker，请确认本地脚本已启动')
+      message.info('当前暂无在线远程节点')
     }
   }
 }
@@ -1117,7 +924,7 @@ async function quickConnectWifiDevice() {
     const res = await deviceApi.connect({
       host: wifiHostInput.value.trim(),
       port: Number(wifiPortInput.value) || 5555,
-      ...(!localMode && wid ? { worker_id: wid } : {}),
+      ...(wid ? { worker_id: wid } : {}),
     })
     if (res.success) {
       message.success(`WiFi 设备 ${res.serial} 连接成功！已接入云端设备池`)
@@ -1355,10 +1162,6 @@ async function refreshDevicesSilently() {
 const devicePolling = useVisiblePolling(refreshDevicesSilently, DEVICE_POLL_INTERVAL_MS)
 
 async function loadWorkers(projectId: number, sequence: number) {
-  if (localMode) {
-    if (isCurrentProjectData(sequence, projectId)) workers.value = []
-    return
-  }
   try {
     const result = await deviceApi.workers()
     if (isCurrentProjectData(sequence, projectId)) workers.value = result
@@ -1980,7 +1783,7 @@ function releaseLeaseOnPageHide() {
     headers: {
       'Content-Type': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
-      'X-ATP-Client-Mode': localMode ? 'local' : 'server',
+      'X-ATP-Client-Mode': isDesktopClient.value ? 'client' : 'server',
     },
     body: JSON.stringify({ lease_token: current.lease_token }),
   }).catch(() => undefined)
@@ -1989,11 +1792,7 @@ function releaseLeaseOnPageHide() {
 let unsubscribeMirrorSync: (() => void) | null = null
 
 onMounted(() => {
-  void refreshClientInfo().then(() => {
-    if (isDesktopClient.value && nodeModalTab.value === 'worker') {
-      nodeModalTab.value = 'desktop'
-    }
-  })
+  void refreshClientInfo()
   void loadProjects()
   devicePolling.start()
   unsubscribeMirrorSync = subscribeMirrorSyncEvent((evt) => {
@@ -2313,7 +2112,7 @@ onUnmounted(() => {
 .app-workbench {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 88px);
+  height: calc(100dvh - 88px);
   min-height: 540px;
   --app-ink: var(--c-text);
   --app-muted: var(--c-text-secondary);
@@ -2430,14 +2229,13 @@ onUnmounted(() => {
   border-radius: 50%;
 }
 .device-status-dot.status-online {
-  background: #10b981 !important;
-  box-shadow: 0 0 6px rgba(16, 185, 129, 0.4);
+  background: var(--c-success);
 }
 .device-status-dot.status-offline {
-  background: #94a3b8 !important;
+  background: var(--c-text-tertiary);
 }
 .device-status-dot.status-busy {
-  background: #f59e0b !important;
+  background: var(--c-warning);
 }
 
 .readonly-alert { margin-top: 16px; }
@@ -2655,17 +2453,17 @@ onUnmounted(() => {
 }
 
 .device-status-badge {
-  font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 4px;
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
 }
 .device-status-badge.online {
-  color: #10b981;
-  background: rgba(16, 185, 129, 0.1);
+  color: var(--c-success);
+  background: var(--c-success-soft);
 }
 .device-status-badge.offline {
-  color: #94a3b8;
-  background: rgba(148, 163, 184, 0.12);
+  color: var(--c-text-tertiary);
+  background: var(--c-bg-muted);
 }
 
 .device-meta-row {
@@ -3100,9 +2898,9 @@ onUnmounted(() => {
 .mode-icon-wrap {
   width: 38px;
   height: 38px;
-  border-radius: 8px;
-  background: rgba(99, 102, 241, 0.1);
-  color: #6366f1;
+  border-radius: var(--radius-md);
+  background: var(--c-primary-soft);
+  color: var(--c-primary);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3110,8 +2908,8 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 .mode-icon-wrap.wifi {
-  background: rgba(16, 185, 129, 0.1);
-  color: #10b981;
+  background: var(--c-success-soft);
+  color: var(--c-success);
 }
 .mode-info {
   flex: 1;
@@ -3157,18 +2955,18 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   padding: 8px 12px;
-  background: #1e293b;
-  color: #f1f5f9;
-  border-radius: 6px;
-  font-family: Consolas, Monaco, monospace;
-  font-size: 11px;
+  background: var(--c-bezel);
+  color: #f4f4f5;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 12px;
   margin-bottom: 12px;
 }
 .code-box code {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #38bdf8;
+  color: var(--c-info);
 }
 
 .worker-ops-row {
@@ -3200,21 +2998,21 @@ onUnmounted(() => {
 
 .worker-online-card {
   padding: 10px 14px;
-  background: rgba(16, 185, 129, 0.05);
-  border: 1px solid rgba(16, 185, 129, 0.2);
-  border-radius: 8px;
+  background: var(--c-success-soft);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
   margin-bottom: 16px;
 }
 .worker-online-title {
   font-size: 12px;
   font-weight: 600;
-  color: #10b981;
+  color: var(--c-success);
   margin-bottom: 6px;
 }
 .worker-node-item {
-  font-size: 11px;
+  font-size: 12px;
   padding: 4px 0;
-  border-bottom: 1px dashed rgba(16, 185, 129, 0.15);
+  border-bottom: 1px dashed var(--c-border);
 }
 .worker-node-item:last-child {
   border-bottom: none;

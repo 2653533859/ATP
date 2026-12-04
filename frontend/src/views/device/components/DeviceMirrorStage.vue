@@ -2735,7 +2735,7 @@ defineExpose({
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  background: #111318;
+  background: var(--c-bezel);
   border-radius: 18px;
   padding: 5px 5px 4px;
   box-shadow: var(--shadow-lg), 0 0 0 1px rgba(255, 255, 255, 0.08);
@@ -2760,7 +2760,7 @@ defineExpose({
   line-height: 0;
   border-radius: 14px;
   overflow: hidden;
-  background: #000;
+  background: var(--c-bezel);
 }
 .mirror-screen-wrapper.wrapper-empty {
   width: min(250px, 55vw);
@@ -2892,7 +2892,7 @@ defineExpose({
 }
 .res-info {
   font-size: 11px;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
   padding: 1px 6px;
   background: var(--c-bg-subtle);
   border: 1px solid var(--c-border);
@@ -3075,7 +3075,7 @@ defineExpose({
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
   font-size: 11px;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
   color: var(--c-text-secondary);
   flex-shrink: 0;
 }
@@ -3178,7 +3178,7 @@ defineExpose({
   width: 84px;
   flex-shrink: 0;
   color: var(--c-text-tertiary);
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
 }
 .attr-val {
@@ -3188,7 +3188,7 @@ defineExpose({
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--c-text);
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
 }
 .attr-copy-btn {
@@ -3244,7 +3244,7 @@ defineExpose({
 .node-sub {
   font-size: 11px;
   color: var(--c-text-tertiary);
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3258,7 +3258,7 @@ defineExpose({
 .fg-label { font-size: 11px; color: var(--c-primary); font-weight: 600; }
 .fg-value {
   font-size: 12px;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
   color: var(--c-text);
   word-break: break-all;
 }
@@ -3281,7 +3281,7 @@ defineExpose({
   flex: 1;
   min-width: 0;
   font-size: 12px;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
   color: var(--c-text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3294,7 +3294,7 @@ defineExpose({
   flex-shrink: 0;
 }
 .diagnostics-serial {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   color: var(--c-text-secondary);
 }

@@ -66,6 +66,7 @@ vi.mock('@ant-design/icons-vue', () => ({
   DesktopOutlined: true,
   DownOutlined: true,
   DownloadOutlined: true,
+  ExclamationCircleOutlined: true,
   EyeOutlined: true,
   EditOutlined: true,
   HomeOutlined: true,
@@ -143,6 +144,7 @@ const globalStubs = {
   RecordingHistoryDrawer: passthrough('RecordingHistoryDrawer'),
   AndroidOutlined: true,
   AppstoreOutlined: true,
+  ExclamationCircleOutlined: true,
   EyeOutlined: true,
   HistoryOutlined: true,
   MobileOutlined: true,
@@ -683,70 +685,6 @@ describe('AppWorkbenchView device status polling', () => {
 
     const drawer = wrapper.findComponent({ name: 'AndroidCaseDrawer' })
     expect(drawer.props('recordingRecordId')).toBeNull()
-    wrapper.unmount()
-  })
-
-  it('generates start-worker.bat and start-worker.command with OS-appropriate line endings', async () => {
-    const wrapper = mountWorkbench()
-    await flushPromises()
-    const vm = wrapper.vm as unknown as {
-      workerScriptPlatform: 'windows' | 'unix'
-      workerStartCommand: string
-      buildStartWorkerBatContent: () => string
-      buildStartWorkerCommandContent: () => string
-      downloadStartWorkerBat: () => void
-      downloadStartWorkerCommand: () => void
-    }
-
-    const batContent = vm.buildStartWorkerBatContent()
-    expect(/^[\x00-\x7F]+$/.test(batContent)).toBe(true)
-    expect(batContent).toContain('\r\n')
-    expect(batContent.replace(/\r\n/g, '')).not.toContain('\n')
-    expect(batContent).toContain('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\\windows-android-worker.ps1" -Action up')
-
-    const cmdContent = vm.buildStartWorkerCommandContent()
-    expect(cmdContent.startsWith('#!/usr/bin/env bash\n')).toBe(true)
-    expect(cmdContent).not.toContain('\r')
-    expect(cmdContent).toContain('bash "./scripts/unix-android-worker.sh" up')
-
-    vm.workerScriptPlatform = 'unix'
-    await flushPromises()
-    expect(vm.workerStartCommand).toBe('bash ./scripts/unix-android-worker.sh up')
-
-    const capturedDownloads: Array<{ filename: string; content: string }> = []
-    const createUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
-      void (obj as Blob).text().then((text) => {
-        if (capturedDownloads.length > 0 && !capturedDownloads[capturedDownloads.length - 1].content) {
-          capturedDownloads[capturedDownloads.length - 1].content = text
-        }
-      })
-      return 'blob:start-worker'
-    })
-    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
-    const anchor = {
-      href: '',
-      download: '',
-      click: vi.fn(() => {
-        capturedDownloads.push({ filename: anchor.download, content: '' })
-      }),
-    }
-    const createElement = vi.spyOn(document, 'createElement').mockReturnValue(anchor as unknown as HTMLElement)
-
-    try {
-      vm.downloadStartWorkerBat()
-      await flushPromises()
-      vm.downloadStartWorkerCommand()
-      await flushPromises()
-      expect(anchor.click).toHaveBeenCalledTimes(2)
-      expect(capturedDownloads).toEqual([
-        { filename: 'start-worker.bat', content: batContent },
-        { filename: 'start-worker.command', content: cmdContent },
-      ])
-    } finally {
-      createElement.mockRestore()
-      createUrl.mockRestore()
-      revokeUrl.mockRestore()
-    }
     wrapper.unmount()
   })
 

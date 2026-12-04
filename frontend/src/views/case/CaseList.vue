@@ -437,7 +437,7 @@
             </template>
             <template #emptyText>
               <div v-if="activeCategoryTab === 'web'" class="category-empty-guide">
-                <GlobalOutlined class="empty-guide-icon" style="color: #722ed1" />
+                <GlobalOutlined class="empty-guide-icon" style="color: var(--c-info)" />
                 <h4>当前暂无 Web UI 自动化用例</h4>
                 <p>使用 Playwright 浏览器录制或低代码编排 Web 自动化端到端测试用例。</p>
                 <a-button type="primary" size="small" :disabled="!canModifyCases" @click="openCreate('web')">
@@ -445,7 +445,7 @@
                 </a-button>
               </div>
               <div v-else-if="activeCategoryTab === 'mobile'" class="category-empty-guide">
-                <MobileOutlined class="empty-guide-icon" style="color: #389e0d" />
+                <MobileOutlined class="empty-guide-icon" style="color: var(--c-success)" />
                 <h4>当前暂无 APP 移动端自动化用例</h4>
                 <p>连接真机设备或使用低代码录制器创建 Android / iOS 移动端测试。</p>
                 <a-button type="primary" size="small" :disabled="!canModifyCases" @click="openCreate('android')">
@@ -453,7 +453,7 @@
                 </a-button>
               </div>
               <div v-else-if="activeCategoryTab === 'api'" class="category-empty-guide">
-                <ApiOutlined class="empty-guide-icon" style="color: #1677ff" />
+                <ApiOutlined class="empty-guide-icon" style="color: var(--c-primary)" />
                 <h4>当前暂无接口自动化用例</h4>
                 <p>支持 HTTP、GraphQL、WebSocket 与 gRPC 多接口流转与自动化测试。</p>
                 <a-button type="primary" size="small" :disabled="!canModifyCases" @click="openCreate('api')">
@@ -1861,14 +1861,14 @@ onMounted(async () => {
   justify-content: space-between;
 }
 .tile-label {
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--c-text-secondary);
 }
 .tile-value {
   font-size: 20px;
   font-weight: 600;
-  font-family: 'JetBrains Mono', var(--font-sans);
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--c-text);
   line-height: 1.15;
@@ -1910,7 +1910,8 @@ onMounted(async () => {
 }
 .metric-pill b {
   color: var(--c-text);
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .metric-pill.is-warn {
   color: var(--c-warning);
@@ -2163,9 +2164,9 @@ onMounted(async () => {
   flex-wrap: wrap;
   margin-top: 10px;
   padding: 8px 12px;
-  background: var(--c-bg-subtle, #f8fafc);
-  border: 1px dashed var(--c-border, #e2e8f0);
-  border-radius: 6px;
+  background: var(--c-bg-subtle);
+  border: 1px dashed var(--c-border);
+  border-radius: var(--radius-sm);
 }
 
 .adv-filter-btn {
@@ -2180,7 +2181,7 @@ onMounted(async () => {
   justify-content: space-between;
   padding: 8px 14px;
   border-bottom: 1px solid var(--c-border);
-  background: var(--c-bg-subtle, #f8fafc);
+  background: var(--c-bg-subtle);
   flex-wrap: wrap;
   gap: 10px;
 }
@@ -2188,9 +2189,9 @@ onMounted(async () => {
 .category-tabs-pill {
   display: inline-flex;
   align-items: center;
-  background: var(--c-bg-muted, #f1f5f9);
-  border: 1px solid var(--c-border, #e2e8f0);
-  border-radius: 8px;
+  background: var(--c-bg-muted);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
   padding: 3px;
   gap: 3px;
 }
@@ -2202,29 +2203,29 @@ onMounted(async () => {
   padding: 0 12px;
   height: 28px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--c-text-secondary, #64748b);
-  font-size: 12.5px;
+  color: var(--c-text-secondary);
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.18s ease;
+  transition: color 0.15s var(--ease-spring), background-color 0.15s var(--ease-spring);
   white-space: nowrap;
 }
 
 .category-pill-btn:hover {
-  color: var(--c-text, #1e293b);
+  color: var(--c-text);
 }
 
 .category-pill-btn.is-active {
-  background: var(--c-bg-elevated, #fff);
-  color: var(--c-text, #1e293b);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
+  background: var(--c-bg-elevated);
+  color: var(--c-text);
+  box-shadow: var(--shadow-xs);
 }
 
-.category-pill-btn.pill-api.is-active { color: #1677ff; }
-.category-pill-btn.pill-web.is-active { color: #722ed1; }
-.category-pill-btn.pill-mobile.is-active { color: #389e0d; }
+.category-pill-btn.pill-api.is-active { color: var(--c-primary); }
+.category-pill-btn.pill-web.is-active { color: var(--c-info); }
+.category-pill-btn.pill-mobile.is-active { color: var(--c-success); }
 
 .pill-icon {
   font-size: 13px;
@@ -2235,18 +2236,20 @@ onMounted(async () => {
   align-items: center;
   justify-content: center;
   min-width: 18px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 8px;
-  font-size: 10.5px;
-  font-weight: 600;
-  background: var(--c-border, #e2e8f0);
-  color: var(--c-text-tertiary, #94a3b8);
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  background: var(--c-border);
+  color: var(--c-text-tertiary);
 }
 
 .category-pill-btn.is-active .pill-count {
-  background: var(--c-primary-soft, #e6f4ff);
-  color: var(--c-primary, #1677ff);
+  background: var(--c-primary-soft);
+  color: var(--c-primary);
 }
 
 .category-bar-right {
@@ -2257,7 +2260,7 @@ onMounted(async () => {
 
 .sub-tool-btn {
   font-size: 12px;
-  color: var(--c-text-secondary, #64748b);
+  color: var(--c-text-secondary);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2266,7 +2269,7 @@ onMounted(async () => {
 }
 
 .sub-tool-btn:hover {
-  color: var(--c-primary, #1677ff);
+  color: var(--c-primary);
 }
 
 .case-name-cell {
@@ -2299,29 +2302,29 @@ onMounted(async () => {
 }
 
 .badge-api, .badge-graphql, .badge-websocket, .badge-grpc {
-  background: #e6f4ff;
-  color: #0958d9;
-  border-color: #91caff;
+  background: var(--c-primary-soft);
+  color: var(--c-primary);
+  border-color: var(--c-border);
 }
 
 .badge-web {
-  background: #f9f0ff;
-  color: #722ed1;
-  border-color: #d3adf7;
+  background: var(--c-info-soft);
+  color: var(--c-info);
+  border-color: var(--c-border);
 }
 
 .badge-android, .badge-ios {
-  background: #f6ffed;
-  color: #389e0d;
-  border-color: #b7eb8f;
+  background: var(--c-success-soft);
+  color: var(--c-success);
+  border-color: var(--c-border);
 }
 
 .case-link-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
-  color: var(--c-text, #1e293b);
+  color: var(--c-text);
   cursor: pointer;
-  transition: color 0.15s ease;
+  transition: color 0.15s var(--ease-spring);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2331,18 +2334,19 @@ onMounted(async () => {
 }
 
 .case-link-title:hover {
-  color: var(--c-primary, #1677ff);
+  color: var(--c-primary);
   text-decoration: underline;
 }
 
 .case-code-badge {
-  font-size: 11px;
-  font-family: monospace;
-  color: var(--c-text-tertiary, #94a3b8);
-  background: var(--c-bg-subtle, #f1f5f9);
-  padding: 1px 5px;
-  border-radius: 3px;
-  border: 1px solid var(--c-border, #e2e8f0);
+  font-size: 12px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text-tertiary);
+  background: var(--c-bg-subtle);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--c-border);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -2366,25 +2370,25 @@ onMounted(async () => {
   white-space: nowrap;
 }
 
-.method-GET { background: #e6f4ff; color: #0958d9; }
-.method-POST { background: #f6ffed; color: #389e0d; }
-.method-PUT { background: #fff7e6; color: #d46b08; }
-.method-DELETE { background: #fff1f0; color: #cf1322; }
+.method-GET { background: var(--c-primary-soft); color: var(--c-primary); }
+.method-POST { background: var(--c-success-soft); color: var(--c-success); }
+.method-PUT { background: var(--c-warning-soft); color: var(--c-warning); }
+.method-DELETE { background: var(--c-error-soft); color: var(--c-error); }
 
 .path-text {
-  font-size: 11px;
-  font-family: monospace;
-  color: var(--c-text-secondary, #64748b);
-  background: var(--c-bg-subtle, #f8fafc);
-  padding: 1px 5px;
-  border-radius: 3px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  color: var(--c-text-secondary);
+  background: var(--c-bg-subtle);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
   flex-shrink: 0;
   white-space: nowrap;
 }
 
 .summary-text {
-  font-size: 11.5px;
-  color: var(--c-text-tertiary, #94a3b8);
+  font-size: 12px;
+  color: var(--c-text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2396,12 +2400,12 @@ onMounted(async () => {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  font-size: 10px;
-  font-weight: 600;
-  color: #1677ff;
-  background: #e6f4ff;
-  padding: 1px 5px;
-  border-radius: 3px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-primary);
+  background: var(--c-primary-soft);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
   flex-shrink: 0;
   white-space: nowrap;
 }
