@@ -1,5 +1,18 @@
 <template>
-  <div class="page-shell device-page">
+  <div v-if="isStandaloneMirrorWindow" class="standalone-mirror-host">
+    <DeviceMirrorStage
+      v-if="mirrorDevice"
+      :open="mirrorOpen"
+      :device="mirrorDevice"
+      :can-modify="canOperateDevices"
+      show-close
+      @close="closeMirror(true)"
+    />
+    <div v-else class="standalone-mirror-loading">
+      <a-spin :tip="t('device.connecting')" />
+    </div>
+  </div>
+  <div v-else class="page-shell device-page">
     <!-- 顶部场景化上下文与二级导航条 (对齐参考图：首页 / APP 自动化 / 设备管理 + 二级功能Tab) -->
     <!-- 页面标题与全局操作栏 -->
     <header class="page-header-row page-header">
@@ -402,15 +415,6 @@
       </a-form>
     </a-modal>
 
-    <!-- Electron 独立悬浮窗口模式保留 Modal 容器 -->
-    <DeviceMirrorModal
-      v-if="isStandaloneMirrorWindow"
-      v-model:open="mirrorOpen"
-      :device="mirrorDevice"
-      :can-modify="true"
-      @close="closeMirror"
-    />
-
     <!-- 认领历史设备弹窗 -->
     <a-modal
       v-model:open="claimOpen"
@@ -572,7 +576,6 @@ import { probeLocalAndroidWorker, type LocalAndroidWorkerIdentity } from '@/util
 import { useAuthStore } from '@/stores/auth'
 import { extractApiError } from '@/utils/apiError'
 import DeviceMatrixPanel from './components/DeviceMatrixPanel.vue'
-import DeviceMirrorModal from './components/DeviceMirrorModal.vue'
 import DeviceMirrorStage from './components/DeviceMirrorStage.vue'
 
 const isStandaloneMirrorWindow = typeof window !== 'undefined'
@@ -1244,9 +1247,12 @@ function openMirror(device: DeviceItem) {
   mirrorOpen.value = true
 }
 
-function closeMirror() {
+function closeMirror(closeStandalone = false) {
   mirrorOpen.value = false
   mirrorDevice.value = null
+  if (closeStandalone && isStandaloneMirrorWindow && typeof window !== 'undefined' && typeof window.close === 'function') {
+    window.close()
+  }
 }
 
 onMounted(() => {
@@ -1729,6 +1735,20 @@ onUnmounted(() => {
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
   box-shadow: var(--shadow-sm);
+}
+.standalone-mirror-host {
+  min-height: 100vh;
+  padding: 8px;
+  background: var(--c-bg);
+  display: flex;
+  flex-direction: column;
+}
+.standalone-mirror-loading {
+  flex: 1;
+  min-height: 60vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 @media (max-width: 1180px) {
   .device-content-split.has-inline-stage {

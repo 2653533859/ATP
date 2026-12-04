@@ -1,5 +1,6 @@
 <template>
-  <a-layout class="app-layout" style="min-height: 100vh">
+  <RouterView v-if="isStandaloneMirror" :key="projectContextKey" />
+  <a-layout v-else class="app-layout" style="min-height: 100vh">
     <!-- 侧边栏 -->
     <a-layout-sider
       v-model:collapsed="collapsed"
@@ -406,6 +407,11 @@ const {
 } = useClientApp()
 const route = useRoute()
 const auth = useAuthStore()
+const isStandaloneMirror = computed(
+  () =>
+    route.query.standaloneMirror === '1' ||
+    (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('standaloneMirror') === '1'),
+)
 const themeStore = useThemeStore()
 const { t } = useI18n()
 const prototypeDataEnabled = import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true'
@@ -628,9 +634,14 @@ async function refreshWorkerStatus() {
 }
 
 watch(() => route.query.project_id, () => {
+  if (isStandaloneMirror.value) return
   void refreshWorkbenchSummary()
 })
 onMounted(() => {
+  if (isStandaloneMirror.value) {
+    workerStatusLoading.value = false
+    return
+  }
   if (window.matchMedia('(max-width: 768px)').matches) {
     collapsed.value = true
   }

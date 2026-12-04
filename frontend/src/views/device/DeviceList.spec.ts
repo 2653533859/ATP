@@ -539,4 +539,37 @@ describe('DeviceList RBAC, table filter, and remote worker selection', () => {
     expect(wrapper.find('.inline-mirror-dock').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('renders pure standalone mirror host without device page or outer modal when standaloneMirror=1', async () => {
+    const originalUrl = window.location.href
+    window.history.replaceState({}, '', '/devices?standaloneMirror=1&mirrorDeviceId=5719&serial=b01ac8cb')
+    deviceList.mockResolvedValue([
+      { id: 5719, serial: 'b01ac8cb', name: 'OPPO R11', model: 'OPPO R11', status: 'online' },
+    ])
+    try {
+      vi.resetModules()
+      const { default: StandaloneDeviceList } = await import('./DeviceList.vue')
+      const wrapper = mount(StandaloneDeviceList, {
+        global: {
+          stubs: {
+            ASpin: passthrough('ASpin'),
+            AModal: passthrough('AModal'),
+            DeviceMirrorStage: defineComponent({
+              name: 'DeviceMirrorStage',
+              props: ['open', 'device'],
+              setup: (p) => () => h('div', { 'data-test': 'standalone-stage' }, String(p.device?.serial || '')),
+            }),
+          },
+        },
+      })
+      await flushPromises()
+      expect(wrapper.find('.standalone-mirror-host').exists()).toBe(true)
+      expect(wrapper.find('.device-page').exists()).toBe(false)
+      expect(wrapper.find('[data-test="standalone-stage"]').text()).toBe('b01ac8cb')
+      wrapper.unmount()
+    } finally {
+      window.history.replaceState({}, '', originalUrl)
+      vi.resetModules()
+    }
+  })
 })

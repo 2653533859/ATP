@@ -1073,7 +1073,7 @@ const mirrorError = ref('')
 const streamFallbackReason = ref('')
 const transportMetricsOpen = ref(false)
 type MirrorRightTab = 'record' | 'inspector' | 'apps' | 'diagnostics'
-const rightPanelOpen = ref(true)
+const rightPanelOpen = ref(!isStandaloneMirrorWindow.value)
 const rightTab = ref<MirrorRightTab>(props.canModify && props.recordable ? 'record' : 'inspector')
 const previewMode = ref<'live' | 'static'>('live')
 const hoverInspectEnabled = ref(false)
@@ -1133,14 +1133,16 @@ function updateAutoFitHeight() {
   if (rect.height <= 0 && rect.top <= 0) return
   const viewportH = window.innerHeight || document.documentElement?.clientHeight || 0
   if (viewportH <= 0) return
-  const toolbarH = stageToolbarRef.value?.offsetHeight || 48
-  const footerH = stageFooterRef.value?.offsetHeight || 38
-  // 工具栏 + 导航三键 + 快捷输入框 + 底栏 + 画布内外边距预留
-  const chromePx = toolbarH + footerH + 148
-  const available = props.modalHosted
-    ? viewportH - 120 - chromePx
-    : viewportH - Math.max(0, rect.top) - 20 - chromePx
-  autoFitMaxHeightPx.value = Math.max(240, Math.min(props.modalHosted ? 580 : 520, Math.floor(available)))
+  const toolbarH = stageToolbarRef.value?.offsetHeight || 44
+  const footerH = stageFooterRef.value?.offsetHeight || 34
+  // 工具栏 + 导航三键 + 快捷输入框 + 底栏 + 画布紧凑内外边距
+  const chromePx = toolbarH + footerH + 112
+  const available = props.modalHosted || isStandaloneMirrorWindow.value
+    ? viewportH - 36 - chromePx
+    : viewportH - Math.max(0, rect.top) - 12 - chromePx
+  const minHeight = isStandaloneMirrorWindow.value ? 360 : 440
+  const maxHeight = props.modalHosted || isStandaloneMirrorWindow.value ? 640 : 580
+  autoFitMaxHeightPx.value = Math.max(minHeight, Math.min(maxHeight, Math.floor(available)))
 }
 
 function syncEffectiveResolution(w: number, h: number) {
@@ -1172,7 +1174,7 @@ const mirrorScreenStyle = computed(() => {
   } else if (autoFitMaxHeightPx.value > 0) {
     maxHeightCss = `${autoFitMaxHeightPx.value}px`
   } else {
-    maxHeightCss = props.modalHosted ? 'min(58vh, 580px)' : 'min(50vh, 460px)'
+    maxHeightCss = props.modalHosted ? 'min(64vh, 600px)' : 'min(58vh, 520px)'
   }
   return {
     width: `min(100%, calc(${maxHeightCss} * ${ratio}))`,
@@ -2474,7 +2476,7 @@ watch(
     if (val && props.device) {
       startMirror()
       if (!props.leaseToken && !isRemoteClientOnly.value) {
-        void acquireInteractiveLease(true)
+        void acquireInteractiveLease(true, isStandaloneMirrorWindow.value)
       }
     } else {
       if (recording.value && recordedSteps.value.length > 0) {
@@ -2502,7 +2504,7 @@ watch(
     if (props.open && newId && props.device) {
       startMirror()
       if (!props.leaseToken && !isRemoteClientOnly.value) {
-        void acquireInteractiveLease(true)
+        void acquireInteractiveLease(true, isStandaloneMirrorWindow.value)
       }
     }
   },
@@ -2699,7 +2701,7 @@ defineExpose({
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border-radius: var(--radius-lg);
   background: var(--c-bg-subtle);
   border: 1px solid var(--c-border);
@@ -2724,8 +2726,8 @@ defineExpose({
   flex-direction: column;
   align-items: center;
   background: #111318;
-  border-radius: 20px;
-  padding: 6px 6px 5px;
+  border-radius: 18px;
+  padding: 5px 5px 4px;
   box-shadow: var(--shadow-lg), 0 0 0 1px rgba(255, 255, 255, 0.08);
   user-select: none;
   max-width: 100%;

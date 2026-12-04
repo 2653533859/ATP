@@ -124,10 +124,11 @@ async function openFloatingMirrorWindow(target: MirrorWindowTarget): Promise<voi
     return
   }
   const mirrorWin = new BrowserWindow({
-    width: 440,
-    height: 860,
+    width: 460,
+    height: 840,
     minWidth: 360,
     minHeight: 620,
+    autoHideMenuBar: true,
     title: target.title || `ATP 投屏 · ${target.serial}`,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -137,6 +138,7 @@ async function openFloatingMirrorWindow(target: MirrorWindowTarget): Promise<voi
       additionalArguments: [`--atp-local-token=${runner.localToken}`],
     },
   })
+  mirrorWin.setMenuBarVisibility(false)
   attachSafeNavigationGuards(mirrorWin, baseUrl)
   mirrorWindows.set(key, mirrorWin)
   mirrorWin.on('closed', () => {

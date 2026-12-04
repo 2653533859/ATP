@@ -1265,7 +1265,6 @@ describe('DeviceMirrorModal', () => {
 
   it('defaults inline stage to auto scale mode and caps screen height to available viewport', async () => {
     const originalInnerHeight = window.innerHeight
-    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 800 })
     const wrapper = mountStage({
       open: true,
       device: { id: 5719, serial: 'b01ac8cb', model: 'OPPO R11', resolution: '1080x1920', status: 'online' },
@@ -1274,12 +1273,18 @@ describe('DeviceMirrorModal', () => {
 
     const shellEl = wrapper.find('.mirror-stage-shell').element as HTMLElement
     shellEl.getBoundingClientRect = () => ({ top: 150, left: 0, right: 900, bottom: 780, width: 900, height: 630 } as DOMRect)
+
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 })
     window.dispatchEvent(new Event('resize'))
     await flushPromises()
+    // 900 - 150 - 12 - (44 + 34 + 112) = 548px
+    expect(wrapper.find('.mirror-canvas').attributes('style') || '').toContain('max-height: 548px')
 
-    const canvasStyle = wrapper.find('.mirror-canvas').attributes('style') || ''
-    // 800 - 150 - 20 - (48 + 38 + 148) = 396px
-    expect(canvasStyle).toContain('max-height: 396px')
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 760 })
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    // Keeps at least 440px comfortable floor instead of shrinking below 400px
+    expect(wrapper.find('.mirror-canvas').attributes('style') || '').toContain('max-height: 440px')
     expect(wrapper.emitted('layout-change')?.[0]?.[0]).toMatchObject({ scaleMode: 'auto' })
 
     Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: originalInnerHeight })
