@@ -25,7 +25,7 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
-import { getRuntimeMode, supportsFeature } from '@/runtimeMode'
+import { supportsFeature } from '@/runtimeMode'
 import { projectIdFromQuery } from '@/utils/projectContext'
 import {
   TABBED_HUBS,
@@ -38,7 +38,6 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const { t } = useI18n()
-const localMode = computed(() => getRuntimeMode()?.mode === 'local')
 
 const hubId = computed<HubId | undefined>(() => {
   for (let i = route.matched.length - 1; i >= 0; i -= 1) {
@@ -56,7 +55,6 @@ const visibleTabs = computed(() => {
   if (!hubId.value) return []
   return getVisibleHubTabs(hubId.value, {
     role: auth.user?.role,
-    localMode: localMode.value,
     supportsFeature,
   })
 })

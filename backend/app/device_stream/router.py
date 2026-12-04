@@ -78,9 +78,7 @@ class TouchEvent(BaseModel):
 
 
 def _require_scrcpy_allowed() -> None:
-    if settings.ANDROID_MULTI_NODE_ENABLED or (
-        not settings.ATP_LOCAL_MODE and settings.ADB_SCAN_MODE.strip().lower() == "worker"
-    ):
+    if settings.ANDROID_MULTI_NODE_ENABLED or settings.ADB_SCAN_MODE.strip().lower() == "worker":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="multi_node_feature_disabled: 节点 Worker 模式下暂不支持 Scrcpy 直连流，请使用截图轮询",
@@ -272,8 +270,6 @@ async def stop_rolling_recorder(
 
 
 def _use_remote_worker_stream() -> bool:
-    if settings.ATP_LOCAL_MODE:
-        return False
     return bool(settings.ANDROID_MULTI_NODE_ENABLED or settings.ADB_SCAN_MODE.strip().lower() == "worker")
 
 
@@ -336,8 +332,6 @@ async def _verify_ws_control_permission(
 ) -> None:
     if user.role not in (UserRole.admin, UserRole.engineer):
         raise PermissionError("当前账号角色无权向设备发送实时控制指令")
-    if settings.ATP_LOCAL_MODE:
-        return
 
     token = str(cmd.get("lease_token") or fallback_token or "").strip()
     if not token:
@@ -652,9 +646,7 @@ async def scrcpy_device_video_stream(
 @ws_router.websocket("/ws/scrcpy/{serial}")
 async def scrcpy_video_stream(websocket: WebSocket, serial: str):
     """全双工 WebSocket：下行推送 60FPS H.264 视频流，上行毫秒级接收触控与按键。"""
-    if settings.ANDROID_MULTI_NODE_ENABLED or (
-        not settings.ATP_LOCAL_MODE and settings.ADB_SCAN_MODE.strip().lower() == "worker"
-    ):
+    if settings.ANDROID_MULTI_NODE_ENABLED or settings.ADB_SCAN_MODE.strip().lower() == "worker":
         await websocket.close(code=4009, reason="multi_node_feature_disabled")
         return
     user = await _get_ws_user(websocket)
@@ -668,13 +660,12 @@ async def scrcpy_video_stream(websocket: WebSocket, serial: str):
     serial_device_id: int | None = None
     lease_cache: dict[str, Any] = {}
     fallback_token = websocket.query_params.get("lease_token") if hasattr(websocket, "query_params") else None
-    if not settings.ATP_LOCAL_MODE:
-        try:
-            async with AsyncSessionLocal() as db:
-                dev_row = (await db.execute(select(Device).where(Device.serial == serial))).scalar_one_or_none()
-                serial_device_id = getattr(dev_row, "id", None)
-        except Exception:
-            serial_device_id = None
+    try:
+        async with AsyncSessionLocal() as db:
+            dev_row = (await db.execute(select(Device).where(Device.serial == serial))).scalar_one_or_none()
+            serial_device_id = getattr(dev_row, "id", None)
+    except Exception:
+        serial_device_id = None
 
     await websocket.accept()
     logger.info("Scrcpy 视频流客户端已连接: %s (user=%s)", serial, user.username)
@@ -703,7 +694,7 @@ async def scrcpy_video_stream(websocket: WebSocket, serial: str):
                     cmd_type = cmd.get("type")
                     if cmd_type not in {"touch", "key", "text"}:
                         continue
-                    if not settings.ATP_LOCAL_MODE and serial_device_id is None:
+                    if serial_device_id is None:
                         raise PermissionError("设备未在平台注册或缺少有效租约，无法发送实时控制指令")
                     await _verify_ws_control_permission(
                         user=user,

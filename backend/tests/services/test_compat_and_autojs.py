@@ -221,7 +221,7 @@ def test_compat_key_validation_missing_baseline_and_storage_media_access(monkeyp
             assert checked_projects and checked_projects[0][0] == proj.id
 
             # Missing baseline screenshot must mark candidate ERROR (never PASS)
-            monkeypatch.setattr(compat_page_sets.settings, "ATP_LOCAL_MODE", True)
+            monkeypatch.setattr(compat_page_sets.settings, "ANDROID_MULTI_NODE_ENABLED", False)
             monkeypatch.setattr(compat_page_sets, "_use_android_worker", lambda: False, raising=False)
 
             async def fake_shot(device):
@@ -437,7 +437,6 @@ def test_compat_letterbox_diff_validation_isolation_and_autojs_inline_assets(mon
             db.add(run)
             await db.commit()
 
-            monkeypatch.setattr(compat_page_sets.settings, "ATP_LOCAL_MODE", False)
             monkeypatch.setattr(compat_page_sets.settings, "ANDROID_MULTI_NODE_ENABLED", False)
             monkeypatch.setattr(compat_page_sets, "_use_android_worker", lambda: False, raising=False)
             monkeypatch.setattr(compat_page_sets, "upload_bytes", lambda *_a, **_kw: None)

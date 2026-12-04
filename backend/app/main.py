@@ -1,21 +1,17 @@
-import asyncio
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 from fastapi import FastAPI, Request
-from fastapi import HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.v1.router import router
 from app.api.v1.ws import ws_router
 from app.api.v1.mock_server import router as mock_router
-from app.api.v1.device_agents import ws_router as device_agents_ws_router
 from app.device_stream.router import ws_router as scrcpy_ws_router
 from app.device_stream.manager import scrcpy_manager
 from app.core.config import settings
@@ -35,21 +31,6 @@ from app.models.user import User, UserRole
 logger = logging.getLogger(__name__)
 
 
-async def _sync_local_outbox_loop(stop_event: asyncio.Event) -> None:
-    """Retry local result delivery while the desktop backend is online."""
-    from app.services.cloud_sync_client import sync_pending_outbox
-
-    while not stop_event.is_set():
-        try:
-            await asyncio.to_thread(sync_pending_outbox, batch_size=10)
-        except Exception:
-            logger.warning("Local result sync sweep failed", exc_info=True)
-        try:
-            await asyncio.wait_for(stop_event.wait(), timeout=20)
-        except TimeoutError:
-            pass
-
-
 load_all_models()
 
 
@@ -60,8 +41,6 @@ async def _init_admin():
             "FIRST_ADMIN_PASSWORD is still the default value under APP_ENV=production; rotate it before exposing the service"
         )
     async with AsyncSessionLocal() as db:
-        if settings.ATP_LOCAL_MODE and await db.scalar(select(func.count(User.id))):
-            return
         admin_lookup = select(User).where(
             (User.username == settings.FIRST_ADMIN_USERNAME) | (User.email == settings.FIRST_ADMIN_EMAIL)
         )
@@ -114,21 +93,7 @@ async def _recover_orphaned_agent_sessions() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
-    sync_stop_event = asyncio.Event()
-    sync_task: asyncio.Task[None] | None = None
-    node_stop_event = asyncio.Event()
-    node_task: asyncio.Task[None] | None = None
-    device_monitor_stop_event = asyncio.Event()
-    device_monitor_task: asyncio.Task[None] | None = None
-    if settings.ATP_LOCAL_MODE:
-        from app.core.database import sync_engine
-        from app.core.local_schema import ensure_local_schema
-        from app.core.local_run_ids import install_local_run_id_allocator
-
-        ensure_local_schema(sync_engine)
-        install_local_run_id_allocator()
-    else:
-        verify_alembic_head_or_warn()
+    verify_alembic_head_or_warn()
     init_tracer(settings.OTEL_SERVICE_NAME)
 
     # 默认只通过 Alembic 管理表结构；仅在显式允许时才执行兜底建表。
@@ -150,82 +115,20 @@ async def lifespan(app: FastAPI):
             await AgentCoordinator().pause_disabled_sessions(db)
             await db.commit()
     await _recover_orphaned_agent_sessions()
-    if settings.ATP_LOCAL_MODE:
-        from app.core.local_workspace import ensure_local_workspace
-        from app.services.local_jobs import start_local_runner
-
-        await ensure_local_workspace()
-        start_local_runner()
-        # 本地模式没有 Celery Beat：由后台巡检定期扫描 ADB、刷新设备状态并回收过期租约。
-        from app.services.local_device_monitor import local_device_monitor_enabled, run_local_device_monitor
-
-        if local_device_monitor_enabled():
-            device_monitor_task = asyncio.create_task(run_local_device_monitor(device_monitor_stop_event))
-        if settings.CLOUD_SYNC_ENABLED and settings.CLOUD_SYNC_URL and settings.CLOUD_SYNC_API_KEY:
-            sync_task = asyncio.create_task(_sync_local_outbox_loop(sync_stop_event))
-            from app.services.remote_node_agent import run_local_node_agent
-
-            node_task = asyncio.create_task(run_local_node_agent(app, node_stop_event))
     from app.services.execution_dispatch import start_dispatcher, stop_dispatcher
 
     start_dispatcher()
-    if settings.LEGACY_DEVICE_AGENT_ENABLED:
-        try:
-            from app.device_agents.adb_keeper import adb_keeper
-            from app.device_agents.tunnel_hub import tunnel_hub
-
-            tunnel_hub.set_keeper(adb_keeper)
-            tunnel_hub.startup_reset()
-            adb_keeper.configure(tunnel_hub.desired_ports)
-            adb_keeper.start_in_loop()
-        except Exception:
-            logger.warning("Device agent tunnel hub startup failed", exc_info=True)
     try:
         yield
     finally:
-        if device_monitor_task is not None:
-            device_monitor_stop_event.set()
-            device_monitor_task.cancel()
-            await asyncio.gather(device_monitor_task, return_exceptions=True)
-        if node_task is not None:
-            node_stop_event.set()
-            node_task.cancel()
-            await asyncio.gather(node_task, return_exceptions=True)
-        if sync_task is not None:
-            sync_stop_event.set()
-            sync_task.cancel()
-            await asyncio.gather(sync_task, return_exceptions=True)
         # 先停止投递，再停止执行队列；异常关闭也走相同清理路径。
         stop_dispatcher()
-        if settings.ATP_LOCAL_MODE:
-            from app.services.local_jobs import stop_local_runner
-
-            stop_local_runner()
         from app.api.v1.android_agent import shutdown_active_agent_tasks
 
         await shutdown_active_agent_tasks()
         from app.api.v1.web_recordings import close_all_recordings
 
         await close_all_recordings()
-        if settings.ATP_LOCAL_MODE:
-            # 本地模式下 Web 执行跑在 atp-local-jobs 线程的 worker loop 上，
-            # 需回到同一 loop 关闭池化浏览器，避免退出后残留浏览器进程。
-            try:
-                from app.services.browser_pool import close_all_browsers
-                from app.worker.async_runner import run_async
-
-                await asyncio.get_running_loop().run_in_executor(None, run_async, close_all_browsers())
-            except Exception:
-                logger.warning("Browser pool shutdown failed", exc_info=True)
-        if settings.LEGACY_DEVICE_AGENT_ENABLED:
-            try:
-                from app.device_agents.adb_keeper import adb_keeper
-                from app.device_agents.tunnel_hub import tunnel_hub
-
-                await tunnel_hub.shutdown()
-                adb_keeper.stop()
-            except Exception:
-                logger.warning("Device agent tunnel hub shutdown failed", exc_info=True)
         try:
             scrcpy_manager.cleanup_all()
         except Exception:
@@ -246,36 +149,18 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(CSRFMiddleware)
 app.add_middleware(TraceMiddleware)
 
-_LOCAL_UNSUPPORTED_WRITE_PREFIXES = (
-    "/api/v1/plans/webhook",
-    "/api/v1/device-mirror",
-    "/api/v1/ios",
-    "/api/v1/performance/nodes",
-    "/api/v1/performance/resources",
-    "/api/v1/ai-cases",
-)
-
 
 @app.middleware("http")
-async def reject_unsupported_local_writes(request: Request, call_next):
+async def verify_client_mode_header(request: Request, call_next):
     client_mode = request.headers.get("x-atp-client-mode", "").strip().lower()
     if client_mode and not request.url.path.startswith(("/api/v1/runtime", "/health", "/metrics")):
-        expected_mode = "local" if settings.ATP_LOCAL_MODE else "server"
-        allowed_modes = {"local"} if settings.ATP_LOCAL_MODE else {"server", "client"}
-        if client_mode not in allowed_modes:
+        if client_mode not in {"server", "client"}:
             return JSONResponse(
                 status_code=409,
                 content={
-                    "detail": f"客户端模式 ({client_mode}) 与当前后端运行模式 ({expected_mode}) 不一致，请打开正确的访问入口。"
+                    "detail": f"客户端模式 ({client_mode}) 与当前后端运行模式 (server) 不一致，请打开正确的访问入口。"
                 },
             )
-
-    if (
-        settings.ATP_LOCAL_MODE
-        and request.method not in {"GET", "HEAD", "OPTIONS"}
-        and request.url.path.startswith(_LOCAL_UNSUPPORTED_WRITE_PREFIXES)
-    ):
-        return JSONResponse(status_code=409, content={"detail": "此功能尚未纳入 Windows 本地模式首版"})
     return await call_next(request)
 
 
@@ -295,7 +180,6 @@ enable_metrics_for(app)
 
 app.include_router(router)
 app.include_router(ws_router)  # WebSocket 路由，路径以 /ws/ 开头
-app.include_router(device_agents_ws_router)
 app.include_router(mock_router)  # Mock 服务，路径以 /mock/ 开头
 app.include_router(scrcpy_ws_router)  # Scrcpy WebSocket 视频流
 
@@ -308,22 +192,3 @@ if settings.OTEL_EXPORTER_OTLP_ENDPOINT:
 @app.get("/health")
 async def health():
     return {"status": "ok"}
-
-
-if settings.ATP_LOCAL_MODE:
-    from app.core.package_paths import installation_root
-
-    _local_frontend_dist = installation_root() / "frontend" / "dist"
-
-    @app.get("/{path:path}", include_in_schema=False)
-    async def local_frontend(path: str) -> FileResponse:
-        if not _local_frontend_dist.is_dir() or path.startswith(("api/", "ws/", "mock/")):
-            raise HTTPException(status_code=404)
-        asset = (_local_frontend_dist / path).resolve()
-        if not asset.is_relative_to(_local_frontend_dist.resolve()):
-            raise HTTPException(status_code=404)
-        if asset.is_file():
-            return FileResponse(asset)
-        if "." in Path(path).name:
-            raise HTTPException(status_code=404)
-        return FileResponse(_local_frontend_dist / "index.html")

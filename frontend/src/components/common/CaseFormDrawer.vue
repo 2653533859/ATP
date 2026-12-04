@@ -23,7 +23,7 @@
               <a-select-option value="graphql">{{ t('case_form.case_types.graphql') }}</a-select-option>
               <a-select-option value="websocket">{{ t('case_form.case_types.websocket') }}</a-select-option>
               <a-select-option value="grpc">{{ t('case_form.case_types.grpc') }}</a-select-option>
-              <a-select-option v-if="!localMode" value="ios">{{ t('case_form.case_types.ios') }}</a-select-option>
+              <a-select-option value="ios">{{ t('case_form.case_types.ios') }}</a-select-option>
             </a-select>
           </a-form-item>
         </a-col>
@@ -1272,7 +1272,6 @@
 
 
 <script setup lang="ts">
-import { getRuntimeMode } from '@/runtimeMode'
 import { computed, onBeforeUnmount, ref, reactive, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
@@ -1319,7 +1318,6 @@ import SmartJsonEditor from '@/components/common/SmartJsonEditor.vue'
 import TemplatePickerPopover from '@/components/common/TemplatePickerPopover.vue'
 import { toBodyTemplatePickerItems, toRequestTemplatePickerItems } from '@/utils/templatePickerItems'
 
-const localMode = getRuntimeMode()?.mode === 'local'
 const { t } = useI18n()
 const hookActionPlaceholder = JSON.stringify([{ action: 'set_variable', variable: 'request_id', value: 'demo' }])
 const apiConfigTab = ref('request')
@@ -2685,10 +2683,6 @@ async function handleSave() {
   }
   if (!form.name.trim()) {
     message.warning(t('case_form.basic.name_required') || '请先填写用例名称')
-    return
-  }
-  if (localMode && form.case_type === 'ios') {
-    message.warning(t('case_form.case_types.ios') + ' 在本地单机模式下不受支持')
     return
   }
   if (form.case_type === 'api') {

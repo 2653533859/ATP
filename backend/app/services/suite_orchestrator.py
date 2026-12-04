@@ -15,8 +15,6 @@ def normalize_suite_config(config: dict | None) -> dict:
     execution_mode = raw.get("execution_mode")
     if execution_mode not in {"sequential", "parallel"}:
         execution_mode = "sequential"
-    if settings.ATP_LOCAL_MODE:
-        execution_mode = "sequential"
 
     max_workers = raw.get("max_workers", 5)
     try:
@@ -74,12 +72,6 @@ async def create_case_run(db, suite_run, case_id: int):
     await record_child(db, kind="suite", parent=suite_run, child=case_run)
     await db.commit()
     await db.refresh(case_run)
-    if settings.ATP_LOCAL_MODE:
-        suite_run.case_run_ids = [
-            *(suite_run.case_run_ids or []),
-            {"case_id": case_id, "run_id": case_run.id, "status": "pending"},
-        ]
-        await db.commit()
     return case_run
 
 
@@ -155,7 +147,7 @@ async def execute_case_run(
         queue_override: str | None = None
         worker_meta: dict = {}
         dispatch_vars = dict(extra_vars or {})
-        if getattr(case, "case_type", None) in {CaseType.android, CaseType.ios} and not settings.ATP_LOCAL_MODE:
+        if getattr(case, "case_type", None) in {CaseType.android, CaseType.ios}:
             try:
                 queue_override, worker_meta = await resolve_android_case_dispatch_target(
                     db,
@@ -395,7 +387,7 @@ async def execute_suite_cases(
         from app.services.device_resolution import DeviceResolutionError, extract_device_id, resolve_device_async
 
         normalized_matrix: list[dict] = []
-        require_claimed = bool(settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE)
+        require_claimed = bool(settings.ANDROID_MULTI_NODE_ENABLED)
         for dev_entry in device_matrix:
             if isinstance(dev_entry, int) and not isinstance(dev_entry, bool):
                 normalized_matrix.append({"device_id": dev_entry})
@@ -447,8 +439,6 @@ async def execute_suite_cases(
     remote_case_ids = {
         case_id for case_id, queue in case_queue_by_id.items() if queue != "default" and queue != execution_queue
     }
-    if settings.ATP_LOCAL_MODE:
-        remote_case_ids = set()
 
     async def execute_case_on_db(case_db, item: dict) -> dict:
         case_id = item.get("case_id")
@@ -493,10 +483,6 @@ async def execute_suite_cases(
             counts["skipped"] += 1
         elif status_str == "cancelled":
             counts["error"] += 1
-        if settings.ATP_LOCAL_MODE:
-            suite_run.case_run_ids = list(case_run_results)
-            suite_run.result_summary = {**counts, **suite_config, "total": total_cases}
-            await db.commit()
         return suite_run_should_stop(
             counts,
             total_cases,

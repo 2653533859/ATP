@@ -33,7 +33,7 @@ def test_layout_hides_non_operable_role_entries():
     assert 'key="/system/environments"' in layout
     assert 'key="/system/config"' in layout
     assert 'v-if="canAccess([\'admin\'])" key="/system/ai-llm-configs"' in layout
-    assert "v-if=\"!localMode && canAccess(['admin', 'engineer'])\" key=\"/system/bug-trackers\"" in layout
+    assert "v-if=\"canAccess(['admin', 'engineer'])\" key=\"/system/bug-trackers\"" in layout
     assert 'v-if="canAccess([\'admin\'])" key="/system/users"' in layout
     assert 'key="/system/dashboard-alerts"' not in layout
 
@@ -44,11 +44,7 @@ def test_layout_hides_non_operable_role_entries():
         in normalized_hub_config
     )
     assert (
-        "path: '/system/dashboard-alerts', labelKey: 'menu.system.dashboard_alerts', roles: ['admin']"
-        in normalized_hub_config
-    )
-    assert (
-        "path: '/system/remote-nodes', labelKey: 'menu.system_center.remote_nodes', roles: ['admin']"
+        "path: '/system/dashboard-alerts', labelKey: 'menu.system.dashboard_alerts', roles: ['admin'], serverOnly: true"
         in normalized_hub_config
     )
 

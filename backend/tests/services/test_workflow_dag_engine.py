@@ -163,10 +163,7 @@ async def test_execute_workflow_dag_mixed_nodes():
 
 
 @pytest.mark.asyncio
-async def test_execute_workflow_dag_jsonpath_extraction_and_ssrf_block(monkeypatch):
-    from app.services import workflow_dag_engine
-
-    monkeypatch.setattr(workflow_dag_engine.settings, "ATP_LOCAL_MODE", False)
+async def test_execute_workflow_dag_jsonpath_extraction_and_ssrf_block():
     mock_resp = AsyncMock()
     mock_resp.status_code = 200
     mock_resp.json = lambda: {"data": {"token": "jp-secret"}}

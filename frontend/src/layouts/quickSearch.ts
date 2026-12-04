@@ -43,14 +43,6 @@ export const QUICK_SEARCH_ITEMS: readonly QuickSearchItem[] = [
     keywords: ['task', 'run', 'execution', '任务', '任务中心', '执行记录'],
     serverOnly: true,
   },
-  {
-    path: '/cloud-sync',
-    titleKey: 'menu.workbench.cloud_sync',
-    groupKey: 'menu.groups.test_assets_new',
-    parentKey: 'menu.assets.reports',
-    keywords: ['cloud', 'sync', '云端', '云端结果', '同步汇总'],
-    localOrAdmin: true,
-  },
 
   // 测试能力
   {
@@ -326,15 +318,6 @@ export const QUICK_SEARCH_ITEMS: readonly QuickSearchItem[] = [
     parentKey: 'menu.system_center.remote_ops',
     keywords: ['toolbox', 'health', 'diagnostic', '工具箱', '远程工具箱', '依赖检查'],
     roles: ['admin', 'engineer'],
-    serverOnly: true,
-  },
-  {
-    path: '/system/remote-nodes',
-    titleKey: 'menu.system_center.remote_nodes',
-    groupKey: 'menu.groups.system_center',
-    parentKey: 'menu.system_center.remote_ops',
-    keywords: ['node', 'remote', 'grant', '节点', '远程节点', '授权'],
-    roles: ['admin'],
     serverOnly: true,
   },
 ]

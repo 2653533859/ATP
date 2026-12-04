@@ -315,15 +315,7 @@ def test_screenshot_worker_mode_invalid_base64_returns_none(monkeypatch):
     assert asyncio.run(device_mirror._screenshot("DEV1")) is None
 
 
-def test_require_control_lease_skips_in_local_mode(monkeypatch):
-    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", True)
-
-    asyncio.run(device_mirror._require_control_lease(_FakeDB(_online_device()), 1, None))
-
-
-def test_require_control_lease_missing_lease_raises_409(monkeypatch):
-    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", False)
-
+def test_require_control_lease_missing_lease_raises_409():
     with pytest.raises(HTTPException) as exc:
         asyncio.run(device_mirror._require_control_lease(_FakeDB(_online_device(), lease=None), 1, "stale-token"))
 
@@ -371,7 +363,6 @@ def test_keyevent_worker_mode_dispatches_keycode(monkeypatch):
         return {"ok": True}
 
     monkeypatch.setattr(device_mirror.settings, "ADB_SCAN_MODE", "worker")
-    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", False)
     monkeypatch.setattr(device_mirror, "_dispatch_worker_operation", fake_dispatch)
 
     result = asyncio.run(
@@ -396,7 +387,6 @@ def test_keyevent_adb_path_success(monkeypatch):
         return True
 
     monkeypatch.setattr(device_mirror.settings, "ADB_SCAN_MODE", "local")
-    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", False)
     monkeypatch.setattr(device_mirror, "_adb_input", fake_input)
 
     result = asyncio.run(
@@ -414,7 +404,6 @@ def test_keyevent_adb_path_success(monkeypatch):
 
 
 def test_keyevent_adb_failure_raises_503(monkeypatch):
-    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", False)
     monkeypatch.setattr(device_mirror, "_adb_input", lambda *_a: False)
 
     with pytest.raises(HTTPException) as exc:
@@ -440,7 +429,6 @@ def test_text_worker_mode_encodes_spaces(monkeypatch):
         return {"ok": True}
 
     monkeypatch.setattr(device_mirror.settings, "ADB_SCAN_MODE", "worker")
-    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", False)
     monkeypatch.setattr(device_mirror, "_dispatch_worker_operation", fake_dispatch)
 
     result = asyncio.run(
@@ -465,7 +453,6 @@ def test_text_adb_path_success(monkeypatch):
         return True
 
     monkeypatch.setattr(device_mirror.settings, "ADB_SCAN_MODE", "local")
-    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", False)
     monkeypatch.setattr(device_mirror, "_adb_input", fake_input)
 
     result = asyncio.run(
@@ -490,7 +477,6 @@ def test_text_adb_path_escapes_shell_metacharacters(monkeypatch):
         return True
 
     monkeypatch.setattr(device_mirror.settings, "ADB_SCAN_MODE", "local")
-    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", False)
     monkeypatch.setattr(device_mirror, "_adb_input", fake_input)
 
     asyncio.run(
@@ -519,7 +505,6 @@ def test_keyevent_accepts_numeric_and_named_keycodes(keycode):
 
 
 def test_text_adb_failure_raises_503(monkeypatch):
-    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", False)
     monkeypatch.setattr(device_mirror, "_adb_input", lambda *_a: False)
 
     with pytest.raises(HTTPException) as exc:
@@ -601,8 +586,7 @@ def test_screen_stream_clamps_fps_and_returns_mjpeg(monkeypatch, requested_fps, 
     assert seen == [("DEV1", expected_fps)]
 
 
-def test_client_owned_device_returns_clear_503_on_server(monkeypatch):
-    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", False)
+def test_client_owned_device_returns_clear_503_on_server():
     client_dev = SimpleNamespace(
         id=5719,
         serial="b01ac8cb",

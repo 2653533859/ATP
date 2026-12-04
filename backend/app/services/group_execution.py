@@ -11,7 +11,6 @@ from app.models.execution_run_lease import ExecutionRunLease
 from app.models.group_run_child import GroupRunChild
 from app.models.plan import PlanRun, TestPlan
 from app.models.suite import SuiteRun, TestSuite
-from app.core.config import settings
 from app.schemas.group_execution import GroupChildState, GroupExecutionState
 from app.schemas.execution_dispatch import ExecutionDispatchOut
 from app.services.execution_dispatch import get_suite_dispatch
@@ -225,22 +224,6 @@ async def execution_state(
             reconcile = dispatch.status not in {"pending", "publishing", "submitted"}
     if status == "error" and lease is not None and lease.status == "expired":
         reason, reconcile = "worker_unverified", True
-    if settings.ATP_LOCAL_MODE and status == "error":
-        job_status = (
-            await db.execute(
-                text(
-                    "SELECT status FROM local_jobs WHERE task_name=:task AND run_id=:id AND run_identity=:identity "
-                    "ORDER BY id DESC LIMIT 1"
-                ),
-                {
-                    "task": "run_test_suite" if kind == "suite" else "run_test_plan",
-                    "id": run.id,
-                    "identity": run.identity_token,
-                },
-            )
-        ).scalar_one_or_none()
-        if job_status in {"interrupted", "failed"}:
-            reason, reconcile = "execution_interrupted", True
     if run.cancel_requested_at is not None:
         reason = "cancelled" if status not in {"pending", "running"} else "cancelling"
     if status not in {"pending", "running"} and any(

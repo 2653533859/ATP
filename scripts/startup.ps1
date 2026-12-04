@@ -27,12 +27,6 @@ $ProfileDefinitions = @{
     Example = (Join-Path $ProfileRoot 'remote-infra.env.example')
     Script = (Join-Path $RepoRoot 'scripts\windows-local.ps1')
   }
-  'android-agent' = @{
-    Label = 'Windows Android Agent (local ADB, remote ATP services)'
-    Config = (Join-Path $ProfileRoot 'android-agent.env')
-    Example = (Join-Path $ProfileRoot 'android-agent.env.example')
-    Script = (Join-Path $RepoRoot 'scripts\windows-android-worker.ps1')
-  }
   'performance-agent' = @{
     Label = 'Windows performance Agent (local performance Worker, remote ATP services)'
     Config = (Join-Path $ProfileRoot 'performance-agent.env')
@@ -52,7 +46,7 @@ function Select-Profile {
   Write-Host 'Select startup profile:'
   $index = 1
   $choices = @{}
-  foreach ($key in @('local-all', 'remote-infra', 'android-agent', 'performance-agent')) {
+  foreach ($key in @('local-all', 'remote-infra', 'performance-agent')) {
     $choices[[string]$index] = $key
     Write-Host "  [$index] $($ProfileDefinitions[$key].Label)"
     $index++
@@ -143,17 +137,9 @@ try {
   }
 
   if (-not [string]::IsNullOrWhiteSpace($profileConfig)) {
-    if ($selected -eq 'android-agent' -and -not [string]::IsNullOrWhiteSpace($BackendEnvFile)) {
-      & $definition.Script -Action $Action -EnvFile $profileConfig -BackendEnvFile $BackendEnvFile
-    } else {
-      & $definition.Script -Action $Action -EnvFile $profileConfig
-    }
+    & $definition.Script -Action $Action -EnvFile $profileConfig
   } else {
-    if ($selected -eq 'android-agent' -and -not [string]::IsNullOrWhiteSpace($BackendEnvFile)) {
-      & $definition.Script -Action $Action -BackendEnvFile $BackendEnvFile
-    } else {
-      & $definition.Script -Action $Action
-    }
+    & $definition.Script -Action $Action
   }
   if ($null -ne $LASTEXITCODE) {
     $exitCode = [int]$LASTEXITCODE

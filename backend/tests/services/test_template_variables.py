@@ -117,7 +117,6 @@ def test_random_int_bounds_and_non_str_safety():
 
 
 def test_preview_renders_dynamic_auth_when_effective_vars_empty(monkeypatch):
-    monkeypatch.setattr(pv.settings, "ATP_LOCAL_MODE", True)
     monkeypatch.setattr(pv, "validate_public_http_url", lambda v: v)
 
     async def fake_assert(*_args, **_kwargs):

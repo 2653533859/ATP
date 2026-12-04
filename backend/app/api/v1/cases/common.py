@@ -267,7 +267,6 @@ async def _next_snapshot_version(db: AsyncSession, case_id: int) -> int:
 
 async def _enforce_snapshot_retention(db: AsyncSession, case_id: int, max_count: int | None = None) -> int:
     """删除超过保留数的最旧快照，返回被删除的数量。max_count <= 0 表示不限制。"""
-    from app.core.config import settings
 
     cap = max_count if max_count is not None else settings.CASE_SNAPSHOT_MAX_PER_CASE
     if cap <= 0:
@@ -351,8 +350,6 @@ def _reset_review_after_edit(case: TestCase) -> None:
 
 
 def _assert_can_trigger_run(case: TestCase) -> None:
-    if settings.ATP_LOCAL_MODE and case.case_type == CaseType.ios:
-        raise HTTPException(status_code=409, detail="Windows 本地模式不支持 iOS 执行")
     if case.status != CaseStatus.active:
         raise HTTPException(status_code=409, detail="仅 active 状态用例可执行")
     if case.review_status != "approved":

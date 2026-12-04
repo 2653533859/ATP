@@ -1,5 +1,4 @@
 from fastapi import APIRouter
-from app.api.v1 import local_groups
 from app.api.v1 import (
     auth,
     projects,
@@ -52,15 +51,11 @@ from app.api.v1 import (
     hermes,
     remote_toolbox,
     configuration_center,
-    local_files,
     runtime,
     ai_chat,
-    device_agents,
     api_scenarios,
     mcp,
     security,
-    cloud_sync,
-    remote_nodes,
     android_agent,
     compat_page_sets,
     desktop_clients,
@@ -68,16 +63,12 @@ from app.api.v1 import (
 from app.device_stream.router import rest_router as device_stream_router
 
 router = APIRouter(prefix="/api/v1")
-router.include_router(cloud_sync.router)
-router.include_router(remote_nodes.router)
-router.include_router(local_groups.router)
 router.include_router(auth.router)
 router.include_router(projects.router)
 router.include_router(cases.router)
 router.include_router(environments.router)
 router.include_router(scripts.router)
 router.include_router(devices.router)
-router.include_router(device_agents.router, prefix="/device-agents", tags=["远程设备接入点"])
 router.include_router(apks.router)
 router.include_router(device_mirror.router)
 router.include_router(suites.router)
@@ -116,7 +107,6 @@ router.include_router(api_contract_assets.router)
 router.include_router(ios.router)
 router.include_router(users.router)
 router.include_router(health.router)
-router.include_router(local_files.router)
 router.include_router(runtime.router)
 router.include_router(workbench.router)
 router.include_router(defects.router)

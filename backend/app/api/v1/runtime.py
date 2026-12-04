@@ -1,4 +1,4 @@
-"""Public, non-sensitive runtime identity for mode-aware Windows clients."""
+"""Public, non-sensitive runtime identity for ATP server and desktop clients."""
 
 from fastapi import APIRouter
 from pydantic import BaseModel
@@ -7,7 +7,7 @@ from app.core.config import settings
 
 router = APIRouter(prefix="/runtime", tags=["运行模式"])
 
-LOCAL_FEATURES = [
+SERVER_FEATURES = [
     "api",
     "web",
     "android",
@@ -24,31 +24,27 @@ LOCAL_FEATURES = [
     "ai_generation",
     "hermes",
     "performance",
+    "ios",
+    "schedules",
+    "nodes",
 ]
 
 
 @router.get("/capabilities")
 def get_runtime_capabilities() -> dict:
-    features = list(LOCAL_FEATURES) if settings.ATP_LOCAL_MODE else [*LOCAL_FEATURES, "ios", "schedules", "nodes"]
+    features = list(SERVER_FEATURES)
     android_agent_enabled = bool(getattr(settings, "ANDROID_AGENT_ENABLED", True))
     if android_agent_enabled:
         features.append("android_agent")
     return {
-        "mode": "local" if settings.ATP_LOCAL_MODE else "server",
+        "mode": "server",
         "features": features,
-        "group_execution": "sequential" if settings.ATP_LOCAL_MODE else "configurable",
-        "group_cancellation": "after_current_child" if settings.ATP_LOCAL_MODE else "server",
-        "schedule": not settings.ATP_LOCAL_MODE,
-        "remote_nodes": not settings.ATP_LOCAL_MODE,
+        "group_execution": "configurable",
+        "group_cancellation": "server",
+        "schedule": True,
         "android_agent": android_agent_enabled,
-        "adb_scan_mode": (
-            "local"
-            if settings.ATP_LOCAL_MODE
-            else str(getattr(settings, "ADB_SCAN_MODE", "local") or "local").strip().lower()
-        ),
-        "android_multi_node_enabled": (
-            False if settings.ATP_LOCAL_MODE else bool(getattr(settings, "ANDROID_MULTI_NODE_ENABLED", False))
-        ),
+        "adb_scan_mode": str(getattr(settings, "ADB_SCAN_MODE", "local") or "local").strip().lower(),
+        "android_multi_node_enabled": bool(getattr(settings, "ANDROID_MULTI_NODE_ENABLED", False)),
     }
 
 
@@ -63,15 +59,6 @@ class RuntimeIdentity(BaseModel):
 
 @router.get("", response_model=RuntimeIdentity)
 def get_runtime_identity() -> RuntimeIdentity:
-    if settings.ATP_LOCAL_MODE:
-        return RuntimeIdentity(
-            mode="local",
-            database="sqlite",
-            storage="filesystem",
-            execution="local",
-            adb_scan_mode="local",
-            android_multi_node_enabled=False,
-        )
     return RuntimeIdentity(
         mode="server",
         database="postgresql",

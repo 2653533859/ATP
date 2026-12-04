@@ -17,7 +17,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.config import settings
 from app.core.encryption import decrypt_env_vars
 from app.core.tracing import get_trace_id
 from app.models.environment import Environment, EnvVariable
@@ -95,8 +94,6 @@ async def create_plan(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if settings.ATP_LOCAL_MODE and body.schedule_type != ScheduleType.manual:
-        raise HTTPException(status_code=409, detail="本地模式仅支持手动计划")
     await assert_project_access(db, current_user, body.project_id, ProjectRole.editor)
     project = await db.get(Project, body.project_id)
     if not project:
@@ -171,12 +168,6 @@ async def update_plan(
     await assert_project_access(db, user, plan.project_id, ProjectRole.editor)
 
     update_data = body.model_dump(exclude_none=True)
-    if (
-        settings.ATP_LOCAL_MODE
-        and "schedule_type" in update_data
-        and update_data["schedule_type"] != ScheduleType.manual
-    ):
-        raise HTTPException(status_code=409, detail="本地模式仅支持手动计划")
     if "suite_ids" in update_data:
         update_data["suite_ids"] = await _validate_plan_suite_ids(db, plan.project_id, update_data["suite_ids"])
     if "env_id" in update_data:

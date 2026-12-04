@@ -1221,7 +1221,7 @@ async def start_agent_draft_replay(
         if session_device is not None:
             device_serial = session_device.serial
 
-    if resolved_device_id is not None and settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE:
+    if resolved_device_id is not None and settings.ANDROID_MULTI_NODE_ENABLED:
         try:
             checked_dev = await resolve_device_async(
                 db,

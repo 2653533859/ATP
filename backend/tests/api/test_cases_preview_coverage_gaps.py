@@ -25,10 +25,10 @@ USER = SimpleNamespace(id=5)
 
 @pytest.fixture(autouse=True)
 def _no_dns(monkeypatch):
-    """默认关闭本地模式并把公网 URL 校验替换为恒等透传，杜绝真实 DNS/网络。"""
+    """把公网 URL 校验替换为语法/私网校验（免 DNS 解析），杜绝真实网络。"""
+    from app.core.url_security import validate_http_url_syntax
 
-    monkeypatch.setattr(pv.settings, "ATP_LOCAL_MODE", False)
-    monkeypatch.setattr(pv, "validate_public_http_url", lambda value: value)
+    monkeypatch.setattr(pv, "validate_public_http_url", validate_http_url_syntax)
 
 
 class _FakeDB:
@@ -165,20 +165,17 @@ def test_validate_preview_url_public_mode_delegates(monkeypatch):
     assert recorded == ["https://normalized.example/api"]
 
 
-def test_validate_preview_url_local_mode_strips_whitespace(monkeypatch):
-    monkeypatch.setattr(pv.settings, "ATP_LOCAL_MODE", True)
+def test_validate_preview_url_strips_whitespace():
     assert pv._validate_preview_url("  https://example.com/a?b=1  ") == "https://example.com/a?b=1"
 
 
 @pytest.mark.parametrize("value", ["ftp://example.com/file", "https:///missing-host", "https://", "just-text"])
-def test_validate_preview_url_local_mode_rejects_bad_scheme_or_host(monkeypatch, value):
-    monkeypatch.setattr(pv.settings, "ATP_LOCAL_MODE", True)
+def test_validate_preview_url_rejects_bad_scheme_or_host(value):
     with pytest.raises(ValueError, match="http 或 https"):
         pv._validate_preview_url(value)
 
 
-def test_validate_preview_url_local_mode_rejects_credentials(monkeypatch):
-    monkeypatch.setattr(pv.settings, "ATP_LOCAL_MODE", True)
+def test_validate_preview_url_rejects_credentials():
     with pytest.raises(ValueError, match="用户名或密码"):
         pv._validate_preview_url("https://user:pass@example.com/x")
 
@@ -261,7 +258,6 @@ def test_preview_field_limit_violation_422(monkeypatch):
 
 
 def test_preview_invalid_url_422(monkeypatch):
-    monkeypatch.setattr(pv.settings, "ATP_LOCAL_MODE", True)
     _patch_access(monkeypatch)
     _install_client(monkeypatch, response=_FakeResponse())
     body = _preview_body(url="ftp://example.com/file")
@@ -394,7 +390,6 @@ def test_preview_apikey_header_injection(monkeypatch, auth, expected):
 
 
 def test_preview_oauth2_client_credentials(monkeypatch):
-    monkeypatch.setattr(pv.settings, "ATP_LOCAL_MODE", True)
     _patch_access(monkeypatch)
     build_calls = _patch_build_kwargs(monkeypatch)
     token_calls = []
@@ -587,7 +582,6 @@ def test_preview_injects_global_project_and_env_variables_and_decodes_secrets(mo
 
 def test_preview_preserves_inline_url_query_params_when_params_empty(monkeypatch):
     _patch_access(monkeypatch)
-    monkeypatch.setattr(pv.settings, "ATP_LOCAL_MODE", True)
     client_cls = _install_client(monkeypatch, response=_FakeResponse(chunks=[b"ok"]))
 
     out = _call(_preview_body(url="https://echo.example/get?page=1&sort=asc", params={}), _project_db())
@@ -600,7 +594,6 @@ def test_preview_preserves_inline_url_query_params_when_params_empty(monkeypatch
 
 def test_preview_merges_url_query_params_with_explicit_params(monkeypatch):
     _patch_access(monkeypatch)
-    monkeypatch.setattr(pv.settings, "ATP_LOCAL_MODE", True)
     client_cls = _install_client(monkeypatch, response=_FakeResponse(chunks=[b"ok"]))
 
     out = _call(

@@ -56,7 +56,7 @@
               {{ t('project.ai_model_label', { model: llmConfigLabel(p.ai_llm_config_id) }) }}
             </p>
             <div class="project-card-actions" @click.stop>
-              <a-button v-if="!localMode && canManage(p)" type="link" @click.stop="openMembers(p)">{{ t('project.members') }}</a-button>
+              <a-button v-if="canManage(p)" type="link" @click.stop="openMembers(p)">{{ t('project.members') }}</a-button>
               <a-button
                 v-if="canManage(p)"
                 type="link"
@@ -219,7 +219,6 @@
 
 <script setup lang="ts">
 import { ref, onMounted, reactive, computed } from 'vue'
-import { getRuntimeMode } from '@/runtimeMode'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
@@ -240,7 +239,6 @@ import { canEditProjectAssets, canManageProject } from '@/utils/permissions'
 const router = useRouter()
 const { t } = useI18n()
 const auth = useAuthStore()
-const localMode = getRuntimeMode()?.mode === 'local'
 const canCreateProjects = computed(() => canEditProjectAssets(auth.user?.role))
 const canManage = (project: ProjectItem) => canManageProject(auth.user?.role, project.current_user_role)
 

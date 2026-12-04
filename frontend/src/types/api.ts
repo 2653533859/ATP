@@ -764,41 +764,6 @@ export interface WebRecordingWorkersResponse {
   available_count: number
 }
 
-export interface RemoteAgentItem {
-  id: number
-  name: string
-  status: 'ONLINE' | 'OFFLINE'
-  agent_version?: string
-  os_info?: string
-  last_seen_at?: string
-  created_at?: string
-  device_count: number
-  online_device_count: number
-  devices: Array<{
-    usb_serial: string
-    tunnel_port: number
-    serial: string
-    model?: string
-    brand?: string
-    os_version?: string
-    online: boolean
-    error?: string
-    last_seen_at?: string
-  }>
-  link_quality?: {
-    rtt_ms?: number
-    rtt_avg_ms?: number
-    up_bps: number
-    down_bps: number
-    bandwidth_probe?: {
-      bps: number
-      bytes: number
-      elapsed_ms: number
-      at: string
-    }
-  }
-}
-
 export interface CaseRunStartResponse {
   id: number
 }

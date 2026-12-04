@@ -2,7 +2,6 @@ import logging
 import time
 from typing import Any
 from sqlalchemy import func, select
-from app.core.config import settings
 from app.core.redis_client import get_json_cache_many, set_json_cache_many, delete_json_cache
 from app.models.case import RunStatus, TestRun
 
@@ -59,10 +58,7 @@ async def get_flaky_stats_for_cases(
             if cached_mem and (now - cached_mem[1]) < FLAKY_CACHE_TTL_SECONDS:
                 result_map[cid] = dict(cached_mem[0])
                 continue
-            if settings.ATP_LOCAL_MODE:
-                missing_ids.append(cid)
-            else:
-                redis_candidates.append(cid)
+            redis_candidates.append(cid)
 
         # 2. 一次 MGET 取回所有 Redis 缓存，避免逐条往返
         if redis_candidates:
@@ -89,8 +85,7 @@ async def get_flaky_stats_for_cases(
             result_map[cid] = stats
             if use_cache:
                 _MEMORY_CACHE[cid] = (stats, now)
-                if not settings.ATP_LOCAL_MODE:
-                    pending_writes[_cache_key(cid)] = stats
+                pending_writes[_cache_key(cid)] = stats
         if pending_writes:
             try:
                 await set_json_cache_many(pending_writes, ttl_seconds=FLAKY_CACHE_TTL_SECONDS)
@@ -171,11 +166,10 @@ async def attach_flaky_stats(db: Any, cases: Any) -> None:
 async def invalidate_case_flaky_cache(case_id: int) -> None:
     """使指定用例的 Flaky 缓存失效。"""
     _MEMORY_CACHE.pop(case_id, None)
-    if not settings.ATP_LOCAL_MODE:
-        try:
-            await delete_json_cache(_cache_key(case_id))
-        except Exception:
-            pass
+    try:
+        await delete_json_cache(_cache_key(case_id))
+    except Exception:
+        pass
 
 
 def clear_memory_cache() -> None:

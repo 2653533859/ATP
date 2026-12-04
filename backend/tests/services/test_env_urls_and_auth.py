@@ -85,7 +85,7 @@ def test_load_environment_variables_injects_base_urls_without_overriding_explici
 
 def test_resolve_environment_auth_context_caches_and_clears(monkeypatch):
     monkeypatch.setattr(url_resolver, "__name__", url_resolver.__name__)
-    monkeypatch.setattr("app.services.env_auth.settings.ATP_LOCAL_MODE", True)
+    monkeypatch.setattr("app.services.env_auth.validate_public_http_url", lambda u: u)
 
     calls = {"count": 0}
 

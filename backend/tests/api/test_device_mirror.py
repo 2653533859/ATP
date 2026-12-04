@@ -872,7 +872,6 @@ def test_ui_hierarchy_and_transport_metrics_and_execute_step(monkeypatch):
 def test_execute_step_lease_timeout_and_worker_ui_target_bounds(monkeypatch):
     from app.schemas.device import DeviceExecuteStepIn
 
-    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", False)
     db_no_lease = _FakeDB(_online_device("DEV-L1"), lease_token=None)
 
     with pytest.raises(HTTPException) as exc_lease:
@@ -963,7 +962,7 @@ def test_mirror_params_bound_local_timeout_worker_id_compat_and_rolling_router(m
         _t.sleep(0.4)
         return {"success": True}
 
-    monkeypatch.setattr(device_mirror.settings, "ATP_LOCAL_MODE", True)
+    monkeypatch.setattr(device_mirror.settings, "ADB_SCAN_MODE", "local")
     monkeypatch.setattr(android_lowcode_executor, "_execute_step_sync", slow_sync)
 
     orig_wait_for = device_mirror.asyncio.wait_for
@@ -1002,7 +1001,6 @@ def test_mirror_params_bound_local_timeout_worker_id_compat_and_rolling_router(m
     assert seen_dispatch[-1] == ("rolling_capture", "DEV-12", {"device_id": 12})
 
     # 4. rolling_start rejects offline device & capture uses 35s timeout + expected_worker_id under worker mode
-    monkeypatch.setattr(stream_router.settings, "ATP_LOCAL_MODE", False)
     monkeypatch.setattr(stream_router.settings, "ANDROID_MULTI_NODE_ENABLED", False)
     monkeypatch.setattr(stream_router.settings, "ADB_SCAN_MODE", "worker")
     offline_dev = types.SimpleNamespace(id=9, serial="DEV-OFF", status=DeviceStatus.offline, worker_id="w-off")

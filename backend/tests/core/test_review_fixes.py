@@ -1,4 +1,4 @@
-"""Regression tests for code-review fixes across core, API, and tunnel hub."""
+"""Regression tests for code-review fixes across core and API."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 from app.api.v1 import security
 from app.api.v1.cases import crud as cases_crud
 from app.core import rate_limit
-from app.device_agents.tunnel_hub import TunnelHub
 from app.worker import async_runner
 
 
@@ -122,58 +121,3 @@ def test_mask_pii_rejects_multibyte_payload_over_1mb_utf8():
         assert exc.status_code == 413
     else:
         raise AssertionError("expected 413 for >1MB UTF-8 payload")
-
-
-def test_tunnel_hub_teardown_prunes_unlocked_registration_lock():
-    async def _run() -> None:
-        hub = TunnelHub()
-        lock_idle = hub._registration_lock("agent-idle")
-        lock_busy = hub._registration_lock("agent-busy")
-
-        class _DummyWS:
-            async def close(self) -> None:
-                return None
-
-        session_idle = SimpleNamespace(
-            closed=False,
-            name="agent-idle",
-            agent_id=1,
-            devices={},
-            conns={},
-            _probe_futures={},
-            websocket=_DummyWS(),
-        )
-
-        async def _noop_shutdown() -> None:
-            return None
-
-        session_idle.shutdown_sender = _noop_shutdown
-        hub._sessions["agent-idle"] = session_idle  # type: ignore[assignment]
-        hub._persist_agent_offline = lambda _agent_id: None  # type: ignore[method-assign]
-        hub._notify_keeper = lambda: None  # type: ignore[method-assign]
-
-        assert "agent-idle" in hub._registration_locks
-        assert lock_idle is not None
-        await hub._teardown_session(session_idle, reason="test")  # type: ignore[arg-type]
-        assert "agent-idle" not in hub._registration_locks
-
-        # Busy lock must be preserved until unlocked
-        session_busy = SimpleNamespace(
-            closed=False,
-            name="agent-busy",
-            agent_id=2,
-            devices={},
-            conns={},
-            _probe_futures={},
-            websocket=_DummyWS(),
-        )
-        session_busy.shutdown_sender = _noop_shutdown
-        hub._sessions["agent-busy"] = session_busy  # type: ignore[assignment]
-        await lock_busy.acquire()
-        try:
-            await hub._teardown_session(session_busy, reason="test-busy")  # type: ignore[arg-type]
-            assert hub._registration_locks.get("agent-busy") is lock_busy
-        finally:
-            lock_busy.release()
-
-    asyncio.run(_run())

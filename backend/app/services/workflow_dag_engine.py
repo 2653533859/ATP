@@ -16,9 +16,8 @@ from typing import Any
 import httpx
 from jsonpath_ng import parse as jp_parse
 
-from app.core.config import settings
 from app.core.tracing import inject_w3c_trace_headers
-from app.core.url_security import validate_http_url_syntax, validate_public_http_url
+from app.core.url_security import validate_public_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -104,10 +103,7 @@ def validate_and_toposort_workflow(nodes: list[dict[str, Any]]) -> list[dict[str
 
 async def _execute_http_node(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     raw_url = str(render_context_template(config.get("url") or "", context))
-    if settings.ATP_LOCAL_MODE:
-        url = validate_http_url_syntax(raw_url)
-    else:
-        url = await asyncio.to_thread(validate_public_http_url, raw_url)
+    url = await asyncio.to_thread(validate_public_http_url, raw_url)
     method = str(config.get("method") or "GET").upper()
     headers = render_context_template(config.get("headers") or {}, context)
     if not isinstance(headers, dict):

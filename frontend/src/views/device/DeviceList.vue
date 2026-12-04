@@ -97,47 +97,6 @@
       </div>
     </div>
 
-    <!-- 远程工位接入点条 (对齐 AutoDroid) -->
-    <div v-if="remoteAgents.length > 0" class="agent-strip">
-      <div class="agent-strip-header" @click="agentsExpanded = !agentsExpanded">
-        <span class="agent-strip-title">
-          <LinkOutlined style="color: var(--c-primary)" /> {{ t('device.agent_strip_title') }} · {{ remoteAgents.length }}
-        </span>
-        <span class="agent-strip-toggle">{{ agentsExpanded ? t('device.agent_strip_collapse') : t('device.agent_strip_expand') }}</span>
-      </div>
-      <div v-if="agentsExpanded" class="agent-chips-wrap">
-        <div
-          v-for="agent in remoteAgents"
-          :key="agent.id"
-          class="agent-card-chip"
-          :class="{ offline: agent.status !== 'ONLINE' }"
-        >
-          <span class="agent-dot" :class="{ online: agent.status === 'ONLINE' }"></span>
-          <span class="agent-name">{{ agent.name }}</span>
-          <span class="agent-badge">{{ agent.status === 'ONLINE' ? `${agent.online_device_count} 台在线` : '离线' }}</span>
-          <span v-if="agent.link_quality?.rtt_ms != null" class="agent-rtt">
-            RTT {{ Math.round(agent.link_quality.rtt_ms) }}ms
-          </span>
-          <a-button
-            v-if="agent.status === 'ONLINE'"
-            type="link"
-            size="small"
-            class="agent-btn"
-            :loading="agentProbeLoadingId === agent.id"
-            @click="handleProbeAgent(agent)"
-          >
-            测带宽
-          </a-button>
-          <a-popconfirm
-            v-if="agent.status !== 'ONLINE'"
-            title="确定删除此离线接入点并释放端口吗？"
-            @confirm="handleDeleteAgent(agent)"
-          >
-            <a-button type="link" size="small" danger class="agent-btn">删除</a-button>
-          </a-popconfirm>
-        </div>
-      </div>
-    </div>
     <!-- 状态胶囊统计过滤器 (参考图：全部 5 | 空闲 1 | 在线 0 | 已锁定 0 | 离线 4) -->
     <div class="status-pill-row">
       <div class="status-pills">
@@ -573,7 +532,7 @@ import { subscribeMirrorSyncEvent } from '@/utils/mirrorSync'
 import { deviceApi } from '@/api'
 import { useClientApp } from '@/composables/useClientApp'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
-import type { AndroidWorkerItem, DeviceGroupItem, DeviceItem, DeviceStatus, RemoteAgentItem } from '@/api'
+import type { AndroidWorkerItem, DeviceGroupItem, DeviceItem, DeviceStatus } from '@/api'
 import { probeLocalAndroidWorker, type LocalAndroidWorkerIdentity } from '@/utils/localAndroidWorker'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiError } from '@/utils/apiError'
@@ -647,55 +606,12 @@ const remoteConnectTab = ref('direct')
 const remoteConnecting = ref(false)
 const remoteForm = ref<{ host: string; port: number; worker_id?: string }>({ host: '', port: 5555, worker_id: undefined })
 
-const remoteAgents = ref<RemoteAgentItem[]>([])
-const agentProbeLoadingId = ref<number | null>(null)
-const agentsExpanded = ref(true)
 const currentOrigin = computed(() => {
   if (typeof window !== 'undefined' && window.location) {
     return window.location.origin.replace(':5174', ':8001').replace(':5173', ':8000')
   }
   return 'http://127.0.0.1:8001'
 })
-
-async function fetchRemoteAgents() {
-  try {
-    const res = await deviceApi.getAgents()
-    remoteAgents.value = res.items || []
-  } catch (err) {
-    // 静默忽略
-  }
-}
-
-async function handleProbeAgent(agent: RemoteAgentItem) {
-  agentProbeLoadingId.value = agent.id
-  try {
-    const data = await deviceApi.probeAgentLink(agent.id)
-    message.success(`${agent.name} 实测吞吐 ${formatBps(data.bps)}（${Math.round(data.bytes / 1024)}KB / ${data.elapsed_ms}ms）`)
-    await fetchRemoteAgents()
-  } catch (err: any) {
-    message.error(`带宽探测失败: ${err?.response?.data?.detail || err?.message || err}`)
-  } finally {
-    agentProbeLoadingId.value = null
-  }
-}
-
-async function handleDeleteAgent(agent: RemoteAgentItem) {
-  try {
-    await deviceApi.deleteAgent(agent.id)
-    message.success(`已删除接入点 ${agent.name}`)
-    await fetchRemoteAgents()
-    await loadDevices()
-  } catch (err: any) {
-    message.error(`删除失败: ${err?.response?.data?.detail || err?.message || err}`)
-  }
-}
-
-function formatBps(bps?: number) {
-  const value = Number(bps) || 0
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} Mbps`
-  if (value >= 1_000) return `${Math.round(value / 1_000)} Kbps`
-  return `${value} bps`
-}
 
 function openRemoteConnectModal() {
   remoteForm.value = {
@@ -1264,7 +1180,6 @@ onMounted(() => {
   devicePolling.start()
   loadWorkers()
   loadGroups()
-  fetchRemoteAgents()
   if (!isStandaloneMirrorWindow) {
     unsubscribeMirrorSync = subscribeMirrorSyncEvent(() => {
       void refreshDevicesSilently()

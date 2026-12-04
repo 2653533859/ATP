@@ -16,11 +16,10 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from cryptography.fernet import InvalidToken
-from sqlalchemy import select, text, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.core.encryption import decrypt, encrypt
 from app.models.execution_dispatch import ExecutionDispatch
 from app.models.suite import SuiteRun, SuiteRunStatus, TestSuite
@@ -33,7 +32,7 @@ _CLAIM_TIMEOUT = timedelta(minutes=5)
 
 
 def _mode() -> str:
-    return "local" if settings.ATP_LOCAL_MODE else "server"
+    return "server"
 
 
 def _session() -> Session:
@@ -140,38 +139,6 @@ def _outcome(db: Session, intent_id: str, token: str, status: str, error_code: s
     )
 
 
-def _insert_local_job(db: Session, intent: ExecutionDispatch) -> None:
-    # Read the raw SQLite timestamp so local_jobs' existing identity comparison
-    # and uniqueness constraint keep the exact stored representation.
-    created_at = db.execute(
-        text("SELECT created_at FROM suite_runs WHERE id=:id AND identity_token=:identity"),
-        {"id": intent.run_id, "identity": intent.run_identity},
-    ).scalar_one_or_none()
-    if created_at is None:
-        raise _DispatchRejected("RESOURCE_CHANGED")
-    existing = db.execute(
-        text("SELECT id FROM local_jobs WHERE task_name=:task AND run_id=:run " "AND run_created_at=:created"),
-        {"task": intent.task_name, "run": intent.run_id, "created": created_at},
-    ).first()
-    if existing is not None:
-        # Do not assume an older queue row belongs to the same resource.
-        raise _DispatchRejected("LOCAL_JOB_CONFLICT")
-    db.execute(
-        text(
-            "INSERT INTO local_jobs(task_name, run_id, run_created_at, args_json, dispatch_id, run_identity) "
-            "VALUES (:task, :run, :created, :payload, :dispatch, :identity)"
-        ),
-        {
-            "task": intent.task_name,
-            "run": intent.run_id,
-            "created": created_at,
-            "payload": intent.args_ciphertext,
-            "dispatch": intent.id,
-            "identity": intent.run_identity,
-        },
-    )
-
-
 def process_next_dispatch() -> bool:
     """Claim one pending intent; at most one publisher wins the compare-and-set."""
     publication: _Publication | None = None
@@ -206,14 +173,9 @@ def process_next_dispatch() -> bool:
             return False
         try:
             args = _prepare(db, intent)
-            if settings.ATP_LOCAL_MODE:
-                _insert_local_job(db, intent)
-                _outcome(db, intent.id, token, "submitted")
-            else:
-                publication = _Publication(intent.id, token, intent.task_name, intent.queue, intent.run_identity, args)
+            publication = _Publication(intent.id, token, intent.task_name, intent.queue, intent.run_identity, args)
         except _DispatchRejected as exc:
             _outcome(db, intent.id, token, exc.state, exc.code)
-        # Local claim, queue insertion and submitted status all commit together.
         # Server claims commit BEFORE publication so an uncertain send is never
         # rolled back into pending and automatically published a second time.
         db.commit()

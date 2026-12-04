@@ -10,29 +10,23 @@ def test_startup_selector_exposes_profiles_and_does_not_overwrite_root_env():
 
     assert "local-all" in script
     assert "remote-infra" in script
-    assert "android-agent" in script
+    assert "performance-agent" in script
     assert "Import-ProfileEnvironment" in script
     assert "Restore-ProfileEnvironment" in script
-    assert "BackendEnvFile" in script
-    assert "-BackendEnvFile $BackendEnvFile" in script
+    assert "-EnvFile $profileConfig" in script
     assert "Copy the template first" in script
     assert "Set-Content" not in script
 
 
-def test_startup_profile_templates_cover_local_remote_and_android_modes():
+def test_startup_profile_templates_cover_local_and_remote_modes():
     profile_root = ROOT / "config" / "startup-profiles"
-    for profile in ("local-all", "remote-infra", "android-agent"):
+    for profile in ("local-all", "remote-infra"):
         content = (profile_root / f"{profile}.env.example").read_text(encoding="utf-8")
         assert "POSTGRES_HOST=" in content
         assert "REDIS_HOST=" in content
         assert "MINIO_HOST=" in content
         assert "CELERY_QUEUES=" in content
         assert "APP_SECRET_KEY=" in content
-
-    assert "ADB_SCAN_MODE=local" in (profile_root / "android-agent.env.example").read_text(encoding="utf-8")
-    assert "CELERY_QUEUES=android,mobile_special" in (profile_root / "android-agent.env.example").read_text(
-        encoding="utf-8"
-    )
 
 
 def test_android_worker_backend_deployment_profile_separates_server_and_agent_modes():

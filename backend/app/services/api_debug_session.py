@@ -19,7 +19,6 @@ from typing import Any, Literal
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.core.url_security import validate_http_url_syntax, validate_public_http_url
 from app.services.api_auth import build_digest_auth, resolve_oauth2_client_credentials_token
 from app.services.api_hooks import execute_api_hooks
@@ -493,7 +492,7 @@ async def _execute_one_debug_step(
     try:
         execute_api_hooks(step.get("pre_actions"), context)
         raw_url = render_template_string(str(step.get("url") or ""), context)
-        if enforce_ssrf and not settings.ATP_LOCAL_MODE:
+        if enforce_ssrf:
             url = await asyncio.to_thread(validate_public_http_url, raw_url)
         else:
             url = validate_http_url_syntax(raw_url)

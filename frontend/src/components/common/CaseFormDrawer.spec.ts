@@ -27,9 +27,6 @@ vi.mock('@ant-design/icons-vue', () => ({
   ApiOutlined: true,
   DownOutlined: true,
 }))
-vi.mock('@/runtimeMode', () => ({
-  getRuntimeMode: () => 'server',
-}))
 vi.mock('@/api', () => ({
   caseApi: {
     create: caseCreate,

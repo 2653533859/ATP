@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import time
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,7 +12,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_project_access, get_current_user
-from app.core.config import settings
 from app.core.database import get_db
 from app.core.url_security import validate_public_http_url
 from app.models.environment import Environment
@@ -56,15 +54,7 @@ class ApiRequestPreviewOut(BaseModel):
 
 
 def _validate_preview_url(value: str) -> str:
-    if not settings.ATP_LOCAL_MODE:
-        return validate_public_http_url(value)
-    normalized = value.strip()
-    parsed = urlsplit(normalized)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("地址必须是 http 或 https URL")
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("地址不能包含用户名或密码")
-    return normalized
+    return validate_public_http_url(value)
 
 
 def _validate_fields(body: ApiRequestPreviewIn) -> None:

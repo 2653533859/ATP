@@ -248,7 +248,7 @@ async def precheck_android_execution(
             dev_worker_id = (getattr(device, "worker_id", None) or "").strip()
             worker_mode = settings.ANDROID_MULTI_NODE_ENABLED or settings.ADB_SCAN_MODE.strip().lower() == "worker"
 
-            if settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE:
+            if settings.ANDROID_MULTI_NODE_ENABLED:
                 if not dev_worker_id:
                     items.append(
                         PrecheckItem(
@@ -330,9 +330,7 @@ async def precheck_android_execution(
                     )
 
             # 环境层 ADB 状态检查（API 层处于远程 Worker 模式时不在 Backend 容器本机调 adb）
-            should_run_local_adb = check_adb_environment and not (
-                api_layer and worker_mode and not settings.ATP_LOCAL_MODE
-            )
+            should_run_local_adb = check_adb_environment and not (api_layer and worker_mode)
             if should_run_local_adb and device.status != DeviceStatus.offline:
                 adb_ok, adb_code = await asyncio.to_thread(_check_adb_environment_state, target_serial)
                 if not adb_ok:

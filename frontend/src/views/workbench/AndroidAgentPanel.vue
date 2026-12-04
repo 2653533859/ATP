@@ -868,7 +868,7 @@ function openPublishedCase(caseId: number) {
 function checkRuntimeFeatureFlag() {
   try {
     const mode = getRuntimeMode()
-    if (mode?.mode === 'local' && Array.isArray(mode.features) && !mode.features.includes('android_agent')) {
+    if (Array.isArray(mode?.features) && !mode.features.includes('android_agent')) {
       agentDisabled.value = true
     }
     if (mode?.android_multi_node_enabled) {

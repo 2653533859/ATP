@@ -47,10 +47,7 @@ def load_all_models() -> None:
     from app.models.configuration_revision import ConfigurationRevision
     from app.models.ios import IosApp, IosDevice, IosDeviceLease
     from app.models.hermes import HermesSession
-    from app.models.device_agent import RemoteAgent, RemoteAgentDevice
     from app.models.api_key import ApiKey
-    from app.models.cloud_sync import CloudRunSummaryModel
-    from app.models.remote_node_grant import RemoteNodeGrant
     from app.models.api_schema import ApiSchemaAsset
     from app.models.api_contract_asset import ApiContractAsset
     from app.models.android_agent import (
@@ -71,11 +68,7 @@ def load_all_models() -> None:
         HermesAction,
         ExecutionDispatch,
         GroupRunChild,
-        RemoteAgent,
-        RemoteAgentDevice,
-        RemoteNodeGrant,
         ApiKey,
-        CloudRunSummaryModel,
         ApiSchemaAsset,
         ApiContractAsset,
         Project,

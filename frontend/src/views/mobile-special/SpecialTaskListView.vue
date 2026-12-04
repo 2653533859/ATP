@@ -220,13 +220,13 @@
           </a-form-item>
         </template>
 
-        <a-divider v-if="!localMode">{{ t('mobile_special.form.schedule_config') }}</a-divider>
+        <a-divider>{{ t('mobile_special.form.schedule_config') }}</a-divider>
 
-        <a-form-item v-if="!localMode" :label="t('mobile_special.form.schedule_enabled')">
+        <a-form-item :label="t('mobile_special.form.schedule_enabled')">
           <a-switch v-model:checked="form.schedule_enabled" />
         </a-form-item>
 
-        <a-form-item v-if="!localMode && form.schedule_enabled" :label="t('mobile_special.form.cron')">
+        <a-form-item v-if="form.schedule_enabled" :label="t('mobile_special.form.cron')">
           <a-input v-model:value="form.cron_expression" :placeholder="t('mobile_special.form.cron_placeholder')" />
         </a-form-item>
       </a-form>
@@ -288,7 +288,6 @@ import {
 } from '@/api'
 import { buildMobileApkOptions, findMobileApkPackage, type MobileApkOption } from '@/utils/mobileSpecialForm'
 import { loadDevicePackagesAsync } from '@/utils/devicePackages'
-import { getRuntimeMode } from '@/runtimeMode'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiError } from '@/utils/apiError'
 import { canEditProjectByRole } from '@/utils/permissions'
@@ -301,7 +300,6 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
-const localMode = getRuntimeMode()?.mode === 'local'
 
 type SelectOption<T extends string | number> = {
   label: string

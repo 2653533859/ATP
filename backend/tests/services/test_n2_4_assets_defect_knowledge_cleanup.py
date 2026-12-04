@@ -13,7 +13,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.core import local_object_store
 from app.models.bootstrap import load_all_models
 from app.models.case import CaseStatus, CaseType, TestCase, TestRun, RunStatus
 from app.models.defect import Defect, DefectRunLink
@@ -23,7 +22,6 @@ from app.models.user import User
 from app.schemas.defect import DefectCreateFromRun
 from app.schemas.requirement import RequirementCaseLinkCreate
 from app.schemas.knowledge import KnowledgeCreate
-from app.services.local_artifact_cleanup import delete_run_artifacts
 from app.worker.executors.api_executor import _render, _render_body_value
 
 load_all_models()
@@ -321,42 +319,3 @@ async def test_create_knowledge_from_troubleshooting_insight(monkeypatch):
     assert res.title == "数据库连接池超时排查经验"
     assert res.source_type == "experience"
     assert "database" in res.tags
-
-
-# ==================== 5. 本地对象存储产物精确清理 ====================
-
-
-def test_precise_local_run_artifact_cleanup(tmp_path, monkeypatch):
-    """验证 delete_run_artifacts 精确清理目标 run_id 的截图、Trace 和报告，不残留也不影响其他运行。"""
-    from app.core.config import settings
-
-    monkeypatch.setattr(settings, "ATP_LOCAL_DATA_DIR", str(tmp_path))
-
-    # 模拟 run_id 101 的产物
-    run_101_files = [
-        "screenshots/runs/101/step_0.png",
-        "screenshots/runs/101/step_1.png",
-        "traces/runs/101/trace.zip",
-        "videos/runs/101/recording.webm",
-        "reports/run-101/report.html",
-    ]
-    # 模拟 run_id 102 的产物
-    run_102_files = [
-        "screenshots/runs/102/step_0.png",
-        "traces/runs/102/trace.zip",
-        "reports/run-102/report.html",
-    ]
-
-    for rel_path in run_101_files + run_102_files:
-        local_object_store.upload_bytes(rel_path, b"sample-artifact-content")
-
-    # 执行针对 run 101 的精确清理
-    delete_run_artifacts([101])
-
-    # 验证 run 101 的文件已被彻底删除
-    for rel_path in run_101_files:
-        assert not (tmp_path / "objects" / rel_path).exists(), f"文件未被清理: {rel_path}"
-
-    # 验证 run 102 的文件完整保留
-    for rel_path in run_102_files:
-        assert (tmp_path / "objects" / rel_path).exists(), f"其他运行的文件被误删: {rel_path}"

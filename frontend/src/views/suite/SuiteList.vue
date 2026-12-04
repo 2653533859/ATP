@@ -541,8 +541,6 @@
 </template>
 
 <script setup lang="ts">
-import { getRuntimeMode } from '@/runtimeMode'
-const localMode = getRuntimeMode()?.mode === 'local'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { FolderOpenOutlined, HolderOutlined, PlusOutlined } from '@ant-design/icons-vue'
@@ -769,7 +767,7 @@ const caseReadyFilterOptions = computed<Array<{ label: string; value: CaseReadyF
 
 const executionModeOptions = computed<Array<{ label: string; value: SuiteExecutionMode }>>(() => [
   { label: t('suite.execution_modes.sequential'), value: 'sequential' },
-  ...(localMode ? [] : [{ label: t('suite.execution_modes.parallel'), value: 'parallel' as const }]),
+  { label: t('suite.execution_modes.parallel'), value: 'parallel' },
 ])
 
 const failStrategyOptions = computed<Array<{ label: string; value: SuiteFailStrategy }>>(() => [

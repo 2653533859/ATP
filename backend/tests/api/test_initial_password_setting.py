@@ -28,7 +28,6 @@ async def test_default_password_is_encrypted_persistent_and_admin_only(tmp_path,
         audit_details.append(kwargs)
 
     monkeypatch.setattr(users.settings, "DEFAULT_USER_INITIAL_PASSWORD", "old-default")
-    monkeypatch.setattr(users, "require_server_workspace", lambda _action: None)
     monkeypatch.setattr(users, "write_audit_log", audit)
     app = FastAPI()
     app.include_router(users.router)
@@ -67,28 +66,6 @@ async def _sqlite_sessions(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_initial_password_endpoints_require_server_workspace(tmp_path, monkeypatch):
-    """本地模式不提供多用户能力，读取与写入默认初始密码都应统一返回 409。"""
-    engine, sessions = await _sqlite_sessions(tmp_path)
-
-    async def get_db():
-        async with sessions() as session:
-            yield session
-
-    monkeypatch.setattr(users.settings, "ATP_LOCAL_MODE", True)
-    app = FastAPI()
-    app.include_router(users.router)
-    app.dependency_overrides[users.get_db] = get_db
-    app.dependency_overrides[users.require_admin] = lambda: SimpleNamespace(id=1, username="admin")
-
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        assert (await client.get("/users/initial-password")).status_code == 409
-        assert (await client.put("/users/initial-password", json={"password": "new-default"})).status_code == 409
-
-    await engine.dispose()
-
-
-@pytest.mark.asyncio
 async def test_initial_password_falls_back_when_ciphertext_is_unreadable(tmp_path, monkeypatch):
     """密钥轮换后历史密文解不开时，读取接口回退到内置默认值而不是 500。"""
     engine, sessions = await _sqlite_sessions(tmp_path)
@@ -101,7 +78,6 @@ async def test_initial_password_falls_back_when_ciphertext_is_unreadable(tmp_pat
             yield session
 
     monkeypatch.setattr(users.settings, "DEFAULT_USER_INITIAL_PASSWORD", "builtin-default")
-    monkeypatch.setattr(users, "require_server_workspace", lambda _action: None)
     app = FastAPI()
     app.include_router(users.router)
     app.dependency_overrides[users.get_db] = get_db

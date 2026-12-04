@@ -8,7 +8,6 @@ endpoints, so their project-role and executor checks remain authoritative.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any, cast
@@ -18,7 +17,6 @@ from sqlalchemy import and_, delete as sql_delete, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_project_access, get_current_user
-from app.core.config import settings
 from app.core.database import get_db
 from app.models.case import RunStatus, TestCase, TestRun
 from app.models.device import Device, DeviceStatus
@@ -70,7 +68,6 @@ from app.services.execution_commands import (
     normalize_execution_command_id,
 )
 from app.services.audit import write_audit_log
-from app.services.local_artifact_cleanup import case_run_ids, delete_run_artifacts
 from app.services.project_scope import scope_to_visible_projects
 from app.services.workbench_diagnosis import generate_workbench_failure_diagnosis
 
@@ -1673,7 +1670,6 @@ async def _delete_failed_run_todo(
     if _enum_value(run.status) in _ACTIVE_STATUSES:
         raise HTTPException(status_code=409, detail="运行中或排队中的任务不能直接删除，请先停止执行")
 
-    local_run_ids: list[int] = []
     cascaded_todo_ids: list[str] = []
     archived_run_ids: list[int] = [run_id]
     if task_type == "case":
@@ -1683,8 +1679,6 @@ async def _delete_failed_run_todo(
         child_ids = [int(row[0]) for row in child_rows]
         archived_run_ids.extend(child_ids)
         cascaded_todo_ids.extend(f"failed-run:case:{cid}" for cid in child_ids)
-        if settings.ATP_LOCAL_MODE:
-            local_run_ids = [run.id, *child_ids]
     elif task_type == "performance":
         shard_rows = (
             await db.execute(
@@ -1724,8 +1718,6 @@ async def _delete_failed_run_todo(
     await db.commit()
     if cascade_deleted_todos is not None and cascaded_todo_ids:
         cascade_deleted_todos.update(cascaded_todo_ids)
-    if local_run_ids:
-        await asyncio.to_thread(delete_run_artifacts, local_run_ids)
     if invalidate_cache and task_type == "case":
         from app.api.v1.statistics import invalidate_stats_cache
 
@@ -1762,7 +1754,7 @@ async def _delete_review_todo(
         raise HTTPException(status_code=409, detail="该用例存在运行中或排队中的任务，无法删除")
 
     case_name = case.name
-    run_ids = await case_run_ids(db, [case_id])
+    run_ids = [int(r) for r in (await db.execute(select(TestRun.id).where(TestRun.case_id == case_id))).scalars().all()]
     cascaded_todo_ids = [f"failed-run:case:{rid}" for rid in run_ids]
     await db.delete(case)
     await db.execute(
@@ -1788,8 +1780,6 @@ async def _delete_review_todo(
     await db.commit()
     if cascade_deleted_todos is not None and cascaded_todo_ids:
         cascade_deleted_todos.update(cascaded_todo_ids)
-    if settings.ATP_LOCAL_MODE and run_ids:
-        await asyncio.to_thread(delete_run_artifacts, run_ids)
     if invalidate_cache:
         from app.api.v1.statistics import invalidate_stats_cache
 

@@ -109,8 +109,8 @@ def _reconcile_offline_worker_devices(online_worker_ids: set[str]) -> list[str]:
         missing_ttl = max(300, grace_seconds * 10 + 60)
 
         for wid in active_db_workers:
-            # Desktop client nodes (client:*) and tunnel agents have separate heartbeat lifecycles.
-            if wid == local_owner or wid.startswith(("tunnel:", "tunnel.", "client:")):
+            # Desktop client nodes (client:*) have a separate heartbeat lifecycle.
+            if wid == local_owner or wid.startswith("client:"):
                 continue
             missing_key = f"{_registry_prefix()}:missing:{wid}"
             if wid in online_worker_ids:
@@ -514,7 +514,6 @@ def run_android_device_operation(operation: str, serial: str, params: dict | Non
                     "extract_by_ocr",
                 }
                 and settings.ANDROID_MULTI_NODE_ENABLED
-                and not settings.ATP_LOCAL_MODE
                 and params.get("device_id") is not None
             ):
                 ok_lease, lease_err = _verify_worker_write_lease_sync(
@@ -538,7 +537,7 @@ def run_android_device_operation(operation: str, serial: str, params: dict | Non
         from app.api.v1.device_mirror import _adb_input
         from app.core.config import settings
 
-        if settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE and params.get("device_id") is not None:
+        if settings.ANDROID_MULTI_NODE_ENABLED and params.get("device_id") is not None:
             ok_lease, lease_err = _verify_worker_write_lease_sync(
                 device_id=int(params["device_id"]),
                 expected_worker_id=str(expected_worker_id) if expected_worker_id else None,

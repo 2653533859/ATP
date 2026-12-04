@@ -20,7 +20,6 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from app.core.config import settings
 from app.models.api_key import ApiKey
 from app.models.case import TestCase, TestRun
 from app.models.defect import Defect
@@ -79,8 +78,7 @@ async def create_disaster_recovery_snapshot(
 
     # 3. Artifact summary payload
     art_payload = json.dumps(
-        artifact_summary
-        or {"total_artifacts": 0, "storage_backend": "filesystem" if settings.ATP_LOCAL_MODE else "minio"},
+        artifact_summary or {"total_artifacts": 0, "storage_backend": "minio"},
         ensure_ascii=False,
         indent=2,
     ).encode("utf-8")
@@ -90,9 +88,9 @@ async def create_disaster_recovery_snapshot(
     manifest = {
         "snapshot_id": snapshot_id,
         "platform_version": PLATFORM_VERSION,
-        "mode": "local" if settings.ATP_LOCAL_MODE else "server",
+        "mode": "server",
         "created_at": now.isoformat(),
-        "database_type": "sqlite" if settings.ATP_LOCAL_MODE else "postgresql",
+        "database_type": "postgresql",
         "table_counts": table_counts,
         "files": {
             "database.sql": {"size": len(db_payload), "sha256": db_checksum},

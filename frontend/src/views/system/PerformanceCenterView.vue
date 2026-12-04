@@ -27,7 +27,7 @@
       </a-space>
     </div>
 
-    <PerformanceNodePanel v-if="!localMode"
+    <PerformanceNodePanel
       :nodes="nodes"
       :loading="nodesLoading"
       @refresh="loadNodes"
@@ -70,7 +70,7 @@
                 <template #icon><EditOutlined /></template>
               </a-button>
             </a-tooltip>
-            <a-tooltip v-if="!localMode" :title="t('performance.schedule')">
+            <a-tooltip :title="t('performance.schedule')">
               <a-button size="small" @click="openSchedule(asPerfTest(record))">
                 <template #icon><ClockCircleOutlined /></template>
               </a-button>
@@ -950,8 +950,6 @@
 </template>
 
 <script setup lang="ts">
-import { getRuntimeMode } from '@/runtimeMode'
-const localMode = getRuntimeMode()?.mode === 'local'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useRouter } from 'vue-router'
@@ -1503,10 +1501,6 @@ async function loadDatasets() {
 }
 
 async function loadNodes() {
-  if (localMode) {
-    nodes.value = []
-    return
-  }
   nodesLoading.value = true
   try {
     nodes.value = await performanceApi.listNodes()

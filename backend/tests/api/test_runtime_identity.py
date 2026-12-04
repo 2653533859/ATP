@@ -5,20 +5,24 @@ from types import SimpleNamespace
 from app.api.v1 import runtime
 
 
-def test_runtime_identity_reports_both_profiles(monkeypatch):
-    monkeypatch.setattr(runtime, "settings", SimpleNamespace(ATP_LOCAL_MODE=True))
+def test_runtime_identity_reports_server_profile(monkeypatch):
+    monkeypatch.setattr(
+        runtime,
+        "settings",
+        SimpleNamespace(ADB_SCAN_MODE="local", ANDROID_MULTI_NODE_ENABLED=False),
+    )
     assert runtime.get_runtime_identity().model_dump() == {
-        "mode": "local",
-        "database": "sqlite",
-        "storage": "filesystem",
-        "execution": "local",
+        "mode": "server",
+        "database": "postgresql",
+        "storage": "minio",
+        "execution": "celery",
         "adb_scan_mode": "local",
         "android_multi_node_enabled": False,
     }
     monkeypatch.setattr(
         runtime,
         "settings",
-        SimpleNamespace(ATP_LOCAL_MODE=False, ADB_SCAN_MODE="worker", ANDROID_MULTI_NODE_ENABLED=True),
+        SimpleNamespace(ADB_SCAN_MODE="worker", ANDROID_MULTI_NODE_ENABLED=True),
     )
     assert runtime.get_runtime_identity().model_dump() == {
         "mode": "server",
@@ -34,7 +38,7 @@ def test_runtime_capabilities_exposes_android_agent_flag(monkeypatch):
     monkeypatch.setattr(
         runtime,
         "settings",
-        SimpleNamespace(ATP_LOCAL_MODE=False, ANDROID_AGENT_ENABLED=True),
+        SimpleNamespace(ANDROID_AGENT_ENABLED=True),
     )
     caps_enabled = runtime.get_runtime_capabilities()
     assert caps_enabled["android_agent"] is True
@@ -43,7 +47,7 @@ def test_runtime_capabilities_exposes_android_agent_flag(monkeypatch):
     monkeypatch.setattr(
         runtime,
         "settings",
-        SimpleNamespace(ATP_LOCAL_MODE=True, ANDROID_AGENT_ENABLED=False),
+        SimpleNamespace(ANDROID_AGENT_ENABLED=False),
     )
     caps_disabled = runtime.get_runtime_capabilities()
     assert caps_disabled["android_agent"] is False

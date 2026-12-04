@@ -538,8 +538,6 @@ async def _dispatch_worker_operation(
 
 
 def _ensure_server_reachable_device(device: Any) -> None:
-    if settings.ATP_LOCAL_MODE:
-        return
     connection_mode = getattr(device, "connection_mode", None)
     worker_id = str(getattr(device, "worker_id", "") or "")
     if connection_mode == "client_owned" or worker_id.startswith("client:"):
@@ -610,8 +608,6 @@ async def _get_online_device(device_id: int, db: AsyncSession) -> Device:
 
 async def _require_control_lease(db: AsyncSession, device_id: int, lease_token: str | None) -> None:
     """设备写操作必须使用当前租约，避免绕过工作台直接控制真机。"""
-    if settings.ATP_LOCAL_MODE:
-        return
     if not lease_token:
         raise HTTPException(status_code=409, detail="设备控制需要先获取有效租约")
     lease = await get_active_device_lease(db, device_id, lease_token)
@@ -943,7 +939,7 @@ async def device_package_history(
 async def _require_multi_node_device_worker(device: Device) -> str | None:
     """Validate claimed worker_id and live registration upfront before background/streaming work."""
     worker_id = (getattr(device, "worker_id", None) or "").strip()
-    if not settings.ANDROID_MULTI_NODE_ENABLED or settings.ATP_LOCAL_MODE:
+    if not settings.ANDROID_MULTI_NODE_ENABLED:
         return worker_id or None
     if not worker_id:
         raise HTTPException(status_code=409, detail="device_unclaimed: 设备尚未认领归属节点，请先在设备管理中认领")

@@ -1,7 +1,4 @@
-"""Cooperative group stop checks shared by local and server workers.
-
-The active child finishes before a group stops. Queued groups stop immediately.
-"""
+"""Cooperative group stop checks for suite and plan execution."""
 
 from sqlalchemy import text
 

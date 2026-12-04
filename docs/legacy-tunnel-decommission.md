@@ -5,19 +5,15 @@
 1. **机房直连模式**：服务端容器直连或局域网固定池化设备（`connection_mode="direct"` / 默认池）。
 2. **ATP-Desktop 客户端模式**：测试机通过本地 USB 连接 Windows / macOS 上的 `ATP-Desktop` 桌面客户端（`connection_mode="client_owned"` / iOS `appium_server_url="client://<client_id>/wda/<udid>"`），所有投屏与 ADB/WDA 执行均在本地完成，仅通过纯 HTTPS 与 Linux 中心控制面通信。
 
-## 已默认下线项
+## 已彻底移除的历史兼容分支（2026-12-04）
 
-- **`WS /ws/device-agent` 反向隧道与 `device_agent.py` 下载**：
-  - [config.py](../backend/app/core/config.py) 新增开关 `LEGACY_DEVICE_AGENT_ENABLED`（默认 `False`）。
-  - 服务端生命周期不再启动旧 `tunnel_hub` / `adb_keeper` 端口守护线程。
-  - 访问 `GET /api/v1/device-agents/agent-script` 默认返回 `410 Gone`，连接 `WS /ws/device-agent` 立即返回 `deprecated_tunnel` 并以关闭码 `4410` 断开。
-- **前端设备中心接入引导**：
-  - [DeviceList.vue](../frontend/src/views/device/DeviceList.vue) 的远程接入引导已切换为 **ATP-Desktop 客户端接入（Windows `.exe`/`.msi` & macOS `.dmg`）**，不再引导用户下载或运行 `device_agent.py`。
+以下过渡期兼容模块、启动脚本、前端视图及单测已从代码库彻底移除（历史 Alembic 迁移文件按单向演进规范保留不动）：
 
-## 待团队全员迁移安装包后彻底移除的兼容分支
-
-为确保现有过渡期自动化门禁与平滑迁移，以下历史分支当前保持“默认关闭但兼容性保留”状态，建议在所有工位完成 `ATP-Desktop` 安装包替换后按清单移除：
-
-1. `scripts/windows-android-worker.ps1`、`scripts/unix-android-worker.sh` 及 `scripts/device_agent.py`（及其配套文本契约测试）。
-2. `ATP_LOCAL_MODE` 本地 SQLite 独立运行分支（[config.py](../backend/app/core/config.py)、[database.py](../backend/app/core/database.py)、[main.py](../backend/app/main.py) 中 `local_jobs`/`local_scope` 相关逻辑）。
-3. `cloud_sync` 单向摘要同步与历史 `remote_nodes` 旧入口。
+1. **`WS /ws/device-agent` 反向隧道与旧桌面端启动/打包脚本**：
+   - 移除 `backend/app/device_agents/`、`backend/app/api/v1/device_agents.py`、`backend/app/models/device_agent.py`、`scripts/device_agent.py` 及 `LEGACY_DEVICE_AGENT_ENABLED` 开关。
+   - 移除工位外置 Worker 启动脚本（`scripts/windows-android-worker.ps1`、`scripts/unix-android-worker.sh`、`scripts/macos-ios-worker.sh`、`start-worker.bat`）及旧 Tauri / PyWebView / PyInstaller 本地单机打包壳（`frontend/src-tauri/`、`scripts/windows-standalone.ps1`、`scripts/windows-desktop.py`、`backend/frozen_entry.py` 等）。
+2. **`ATP_LOCAL_MODE` / `VITE_ATP_LOCAL_MODE` 本地 SQLite 单机双模分支**：
+   - 移除 `local_schema`、`local_jobs`、`local_scope`、`local_object_store`、`local_run_ids`、`local_workspace`、`local_artifact_cleanup`、`local_device_monitor`、`local_files`、`local_groups` 模块及前后端 `ATP_LOCAL_MODE` / `localMode` 分支。
+   - `/api/v1/runtime` 统一返回 `mode="server"`，服务端 `verify_client_mode_header` 仅放行 `server` / `client` 请求头。
+3. **`cloud_sync` 单向摘要同步与 `remote_nodes` 旧反向代理授权**：
+   - 移除 `cloud_sync` / `remote_nodes` 后端路由、ORM 模型、同步服务及前端 `CloudSyncDashboard`、`RemoteNodesView` 页面。

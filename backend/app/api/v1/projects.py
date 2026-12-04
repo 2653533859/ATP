@@ -7,7 +7,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -18,9 +18,7 @@ from app.api.deps import (
     require_project_access,
     require_project_writable_access,
 )
-from app.api.local_scope import require_server_workspace
 from app.api.v1.statistics import invalidate_stats_cache
-from app.core.config import settings
 from app.core.database import get_db
 from app.models.audit import AuditLog
 from app.models.ai_llm_config import AILLMConfig
@@ -114,23 +112,6 @@ async def _project_code_exists(db: AsyncSession, project_code: str | None) -> bo
         return False
     result = await db.execute(select(Project.id).where(Project.project_code == project_code))
     return result.scalar_one_or_none() is not None
-
-
-async def _protect_last_local_project(db: AsyncSession, project: Project) -> None:
-    if not settings.ATP_LOCAL_MODE:
-        return
-    # SQLite serializes writers. Take its write lock before counting so two
-    # concurrent requests cannot each remove one of the final active projects.
-    await db.execute(update(Project).where(Project.id == project.id).values(status=Project.status))
-    remaining = await db.scalar(select(func.count(Project.id)).where(Project.id != project.id))
-    if not remaining:
-        raise HTTPException(status_code=409, detail="本地模式至少需要保留一个项目")
-    if project.status == "active":
-        active_remaining = await db.scalar(
-            select(func.count(Project.id)).where(Project.id != project.id, Project.status == "active")
-        )
-        if not active_remaining:
-            raise HTTPException(status_code=409, detail="本地模式至少需要保留一个活动项目")
 
 
 async def _preview_project_import(db: AsyncSession, body: ProjectImportIn) -> ProjectImportPreviewOut:
@@ -509,7 +490,6 @@ async def delete_project(
     project = await db.get(Project, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    await _protect_last_local_project(db, project)
     await db.delete(project)
     await db.commit()
     try:
@@ -528,7 +508,6 @@ async def archive_project(
     project = await db.get(Project, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    await _protect_last_local_project(db, project)
     project.status = "archived"
     await _audit_project_action(db, "project_archived", project_id, current_user)
     await db.commit()
@@ -682,7 +661,6 @@ async def add_project_member(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_project_writable_access(ProjectRole.owner)),
 ):
-    require_server_workspace("添加项目成员")
     user = await db.get(User, body.user_id)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
@@ -726,7 +704,6 @@ async def update_project_member(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_project_writable_access(ProjectRole.owner)),
 ):
-    require_server_workspace("修改项目成员")
     stmt = select(UserProject).where(UserProject.user_id == user_id, UserProject.project_id == project_id)
     result = await db.execute(stmt)
     up = result.scalar_one_or_none()
@@ -774,7 +751,6 @@ async def remove_project_member(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_project_writable_access(ProjectRole.owner)),
 ):
-    require_server_workspace("移除项目成员")
     stmt = select(UserProject).where(UserProject.user_id == user_id, UserProject.project_id == project_id)
     result = await db.execute(stmt)
     up = result.scalar_one_or_none()

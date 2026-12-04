@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import time
-from app.core.config import settings
 from app.services.local_group_control import is_group_cancelled
 from app.services.suite_orchestrator import (
     execute_suite_inline,
@@ -20,8 +19,6 @@ def normalize_plan_config(config: dict | None) -> dict:
     raw = config if isinstance(config, dict) else {}
     execution_mode = raw.get("execution_mode")
     if execution_mode not in {"sequential", "parallel"}:
-        execution_mode = "sequential"
-    if settings.ATP_LOCAL_MODE:
         execution_mode = "sequential"
 
     max_workers = raw.get("max_workers", 3)
@@ -126,15 +123,6 @@ async def execute_plan_suite(
         await record_child(db, kind="plan", parent=parent, child=suite_run)
         await db.commit()
         await db.refresh(suite_run)
-
-        if settings.ATP_LOCAL_MODE and plan_meta.get("plan_run_id"):
-            parent = await db.get(PlanRun, plan_meta["plan_run_id"])
-            if parent is not None:
-                parent.suite_run_ids = [
-                    *(parent.suite_run_ids or []),
-                    {"suite_id": suite_id, "suite_run_id": suite_run.id, "status": "pending"},
-                ]
-                await db.commit()
 
         try:
             await execute_suite_inline_fn(
@@ -252,10 +240,6 @@ async def execute_plan_suites(
                 is_cancelled_fn=is_cancelled_fn,
             )
             should_stop = _accumulate(result)
-            if settings.ATP_LOCAL_MODE:
-                plan_run.suite_run_ids = list(suite_run_results)
-                plan_run.result_summary = {**counts, **plan_config}
-                await db.commit()
             if should_stop:
                 break
 

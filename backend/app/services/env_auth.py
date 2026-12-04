@@ -9,12 +9,10 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.core.encryption import decrypt, encrypt
 from app.core.url_security import validate_public_http_url
 from app.models.case import TestCase
@@ -125,15 +123,7 @@ def _render_obj(value: Any, variables: dict[str, Any]) -> Any:
 
 
 def _validate_target_url(url: str) -> str:
-    if not settings.ATP_LOCAL_MODE:
-        return validate_public_http_url(url)
-    normalized = url.strip()
-    parsed = urlsplit(normalized)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("登录地址必须是 http 或 https URL")
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("登录地址不能包含内嵌用户名或密码")
-    return normalized
+    return validate_public_http_url(url)
 
 
 def _parse_cached_payload(env: Environment) -> dict[str, Any] | None:

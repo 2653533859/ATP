@@ -998,7 +998,7 @@ async def _run_android_lowcode_with_lease(
             await _mark_run_error(db, run, f"{reject_reason}: 执行节点身份或实例代次不匹配，拒绝执行旧任务")
             return
 
-    require_claimed = bool(settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE)
+    require_claimed = bool(settings.ANDROID_MULTI_NODE_ENABLED)
     try:
         device = await resolve_device_async(
             db,
@@ -1767,7 +1767,7 @@ async def _run_android_device_matrix(
 
     from app.core.config import settings
 
-    if settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE:
+    if settings.ANDROID_MULTI_NODE_ENABLED:
         matrix_results = await _dispatch_multi_node_matrix_children(
             db,
             parent_run=parent_run,

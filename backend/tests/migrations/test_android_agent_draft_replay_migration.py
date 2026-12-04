@@ -7,8 +7,6 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect, text
 
-from app.core.local_schema import CURRENT_LOCAL_SCHEMA_VERSION, LOCAL_MIGRATIONS
-
 
 def _load_migration(tmp_path):
     path = (
@@ -66,19 +64,3 @@ def test_android_agent_draft_replay_migration_roundtrip(tmp_path, monkeypatch):
         assert "android_agent_replays" not in tables_after
         assert connection.execute(text("SELECT count(*) FROM existing_data")).scalar_one() == 1
     engine.dispose()
-
-
-def test_local_schema_version_21_creates_draft_and_replay_tables(tmp_path):
-    engine = create_engine(f"sqlite:///{(tmp_path / 'local.sqlite').as_posix()}")
-    with engine.begin() as connection:
-        connection.execute(text("CREATE TABLE android_agent_sessions (id INTEGER PRIMARY KEY)"))
-        LOCAL_MIGRATIONS[21](connection)
-        LOCAL_MIGRATIONS[21](connection)  # 幂等
-        inspector = inspect(connection)
-        assert {"android_agent_drafts", "android_agent_replays"} <= set(inspector.get_table_names())
-        draft_columns = {column["name"] for column in inspector.get_columns("android_agent_drafts")}
-        assert {"content_hash", "blocking_issues", "published_case_id"} <= draft_columns
-        replay_columns = {column["name"] for column in inspector.get_columns("android_agent_replays")}
-        assert {"idempotency_key", "draft_version", "run_id"} <= replay_columns
-    engine.dispose()
-    assert CURRENT_LOCAL_SCHEMA_VERSION >= 21

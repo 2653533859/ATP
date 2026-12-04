@@ -20,7 +20,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_project_access, get_current_user
 from app.core.database import get_db
-from app.core.config import settings
 from app.models.case import CaseStatus, RunStatus, TestCase
 from app.models.dataset import TestDataset, TestDatasetVersion
 from app.models.project import Module
@@ -29,7 +28,6 @@ from app.models.user_project import ProjectRole
 from app.schemas.case import AutofillIosIn, TestCaseCreate, TestCaseDetailOut, TestCaseOut, TestCaseUpdate
 from app.services.case_review import build_review_audit_detail
 from app.services.project_scope import scope_to_visible_projects
-from app.services.local_artifact_cleanup import case_run_ids, delete_run_artifacts
 
 router = APIRouter(tags=["用例管理"])
 
@@ -600,7 +598,6 @@ async def delete_case(
     if module:
         await assert_project_access(db, current_user, module.project_id, ProjectRole.editor)
     case_name = case.name
-    local_run_ids = await case_run_ids(db, [case_id]) if settings.ATP_LOCAL_MODE else []
     await db.delete(case)
     await _cases.write_audit_log(
         db,
@@ -612,6 +609,4 @@ async def delete_case(
         detail=f"删除用例: {case_name}",
     )
     await db.commit()
-    if local_run_ids:
-        await asyncio.to_thread(delete_run_artifacts, local_run_ids)
     await _cases.invalidate_stats_cache()

@@ -8,7 +8,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, require_admin
-from app.api.local_scope import require_server_workspace
 from app.core.database import get_db
 from app.core.config import settings
 from app.core.encryption import decrypt, encrypt
@@ -156,7 +155,6 @@ async def get_initial_password(
     response: Response, db: AsyncSession = Depends(get_db), _: User = Depends(require_admin)
 ):
     """仅管理员可读取新增用户默认密码。"""
-    require_server_workspace("读取新增用户默认密码")
     response.headers["Cache-Control"] = "no-store"
     setting = await db.get(SystemSetting, _INITIAL_PASSWORD_KEY)
     if setting is None:
@@ -177,7 +175,6 @@ async def update_initial_password(
     current_user: User = Depends(require_admin),
 ):
     """加密保存全局初始密码；现有用户密码不受影响。"""
-    require_server_workspace("修改用户默认初始密码")
     setting = await db.get(SystemSetting, _INITIAL_PASSWORD_KEY)
     if setting is None:
         setting = SystemSetting(key=_INITIAL_PASSWORD_KEY, value_encrypted=encrypt(body.password))
@@ -207,7 +204,6 @@ async def create_user(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    require_server_workspace("添加用户")
     username = body.username.strip()
     email = str(body.email)
     await _assert_unique(db, username, email)
@@ -245,7 +241,6 @@ async def update_user(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    require_server_workspace("管理其他用户")
     user = await db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
@@ -297,7 +292,6 @@ async def delete_user(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    require_server_workspace("删除用户")
     if user_id == current_user.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能删除当前登录账号")
     user = await db.get(User, user_id)

@@ -313,11 +313,6 @@ def test_ws_run_events_streams_until_completed(monkeypatch):
     pubsub = _FakePubSub([step_msg, done_msg])
     redis = _FakeRedis(pubsub)
     monkeypatch.setattr(ws_mod, "get_async_redis", lambda: redis)
-
-    async def fast_sleep(_s):
-        return None
-
-    monkeypatch.setattr(ws_mod.asyncio, "sleep", fast_sleep)
     socket = _FakeWebSocket()
 
     asyncio.run(ws_mod.ws_run_events(socket, 10))
@@ -344,7 +339,6 @@ def test_ws_run_events_uses_mobile_channel_when_requested(monkeypatch):
     pubsub = _FakePubSub([done_msg])
     redis = _FakeRedis(pubsub)
     monkeypatch.setattr(ws_mod, "get_async_redis", lambda: redis)
-    monkeypatch.setattr(ws_mod.asyncio, "sleep", _async_return(None))
     socket = _FakeWebSocket()
     socket.query_params["run_type"] = "mobile"
 

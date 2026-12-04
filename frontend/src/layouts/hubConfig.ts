@@ -4,7 +4,6 @@ export interface VisibilityRule {
   roles?: readonly UserRole[]
   feature?: string
   serverOnly?: boolean
-  localOrAdmin?: boolean
 }
 
 export interface HubTabItem extends VisibilityRule {
@@ -33,7 +32,6 @@ export interface HubDefinition {
 
 export interface HubVisibilityContext {
   role?: string | null
-  localMode: boolean
   supportsFeature: (feature: string) => boolean
 }
 
@@ -75,7 +73,6 @@ export const TABBED_HUBS: Record<HubId, HubDefinition> = {
     titleKey: 'menu.assets.reports',
     tabs: [
       { path: '/reports', labelKey: 'hub.reports.quality' },
-      { path: '/cloud-sync', labelKey: 'hub.reports.cloud_sync', localOrAdmin: true },
     ],
   },
   'ai-center': {
@@ -128,19 +125,11 @@ export const TABBED_HUBS: Record<HubId, HubDefinition> = {
         roles: ['admin', 'engineer'],
         serverOnly: true,
       },
-      {
-        path: '/system/remote-nodes',
-        labelKey: 'menu.system_center.remote_nodes',
-        roles: ['admin'],
-        serverOnly: true,
-      },
     ],
   },
 }
 
 export function isNavItemVisible(item: VisibilityRule, ctx: HubVisibilityContext): boolean {
-  if (item.serverOnly && ctx.localMode) return false
-  if (item.localOrAdmin && !ctx.localMode && !hasAnyRole(ctx.role, ['admin'])) return false
   if (item.feature && !ctx.supportsFeature(item.feature)) return false
   if (item.roles && !hasAnyRole(ctx.role, item.roles)) return false
   return true

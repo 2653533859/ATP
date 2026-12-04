@@ -185,12 +185,9 @@ def test_sanitize_har_rejects_missing_entries_and_tolerates_bad_shapes():
     assert out["log"]["entries"][2]["response"]["cookies"] == []
 
 
-def test_start_url_validator_local_mode_paths(monkeypatch):
-    monkeypatch.setattr(web_recordings.settings, "ATP_LOCAL_MODE", True)
-    monkeypatch.setattr(web_recordings, "validate_browser_request_url", lambda value: value + "/checked")
-
-    payload = WebRecordingStart(start_url="http://example.com", project_id=1)
-    assert payload.start_url == "http://example.com/checked"
+def test_start_url_validator_paths():
+    payload = WebRecordingStart(start_url="  http://example.com  ", project_id=1)
+    assert payload.start_url == "http://example.com"
 
     with pytest.raises(ValueError, match="http 或 https"):
         WebRecordingStart(start_url="ftp://example.com", project_id=1)
@@ -703,7 +700,6 @@ def test_recording_routes_map_transport_errors(monkeypatch):
     monkeypatch.setattr(web_recordings.settings, "WEB_RECORDER_MODE", "worker")
     monkeypatch.setattr(web_recordings, "assert_project_access", lambda *_args, **_kwargs: asyncio.sleep(0))
     monkeypatch.setattr(web_recordings, "validate_public_http_url", lambda url: url)
-    monkeypatch.setattr(web_recordings, "validate_browser_request_url", lambda url: url)
 
     class _DB:
         async def get(self, _model, _project_id):

@@ -82,7 +82,6 @@ def _bind_task_recorder(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _isolate_performance_settings(monkeypatch):
-    monkeypatch.setattr(performance.settings, "ATP_LOCAL_MODE", False)
     monkeypatch.setattr(performance.settings, "PERFORMANCE_TARGET_ALLOWLIST", "")
     monkeypatch.setattr(performance.settings, "PERFORMANCE_MAX_VUS", 50)
     monkeypatch.setattr(performance.settings, "PERFORMANCE_MAX_DURATION_SECONDS", 900)
@@ -343,14 +342,6 @@ def test_next_schedule_time_wraps_invalid_inputs():
     assert excinfo.value.status_code == 400
 
 
-def test_resolve_performance_node_local_mode_rejects_remote(monkeypatch):
-    monkeypatch.setattr(performance.settings, "ATP_LOCAL_MODE", True)
-    db = _GapDB()
-    err = _http_error(performance._resolve_performance_node(db, 17, {}), 409)
-    assert err.detail
-    assert db.locked_gets == []
-
-
 def test_resolve_performance_node_404_when_missing():
     err = _http_error(performance._resolve_performance_node(_GapDB(), 17, {}), 404)
     assert "不存在" in err.detail
@@ -523,13 +514,6 @@ def test_clear_performance_baseline_resets_reference():
     result = asyncio.run(performance.clear_performance_baseline(3, db, _User()))
     assert result.baseline_run_id is None
     assert db.commits == 1
-
-
-def test_update_performance_schedule_local_mode_rejects_enable(monkeypatch):
-    monkeypatch.setattr(performance.settings, "ATP_LOCAL_MODE", True)
-    body = PerformanceScheduleUpdate(enabled=True, cron_expression="* * * * *")
-    err = _http_error(performance.update_performance_schedule(3, body, _GapDB(), _User()), 409)
-    assert "本地" in err.detail
 
 
 def test_update_performance_schedule_404():

@@ -12,38 +12,6 @@ _BACKEND_ROOT = Path(__file__).resolve().parents[2]
 _REPOSITORY_ENV_FILE = (
     _BACKEND_ROOT.parent / ".env" if (_BACKEND_ROOT.parent / "backend").is_dir() else _BACKEND_ROOT / ".env"
 )
-_LOCAL_PROFILE_KEYS = frozenset(
-    {
-        "ATP_LOCAL_MODE",
-        "ATP_LOCAL_DATA_DIR",
-        "APP_ENV",
-        "APP_SECRET_KEY",
-        "APP_CORS_ORIGINS",
-        "APP_AUTH_COOKIE_SECURE",
-        "APP_AUTH_COOKIE_SAMESITE",
-        "APP_AUTO_CREATE_TABLES",
-        "FIRST_ADMIN_USERNAME",
-        "FIRST_ADMIN_PASSWORD",
-        "FIRST_ADMIN_EMAIL",
-        "ENCRYPTION_KEY",
-        "ADB_SCAN_ENABLED",
-        "ADB_SERVER_SOCKET",
-        "LOCAL_DEVICE_MONITOR_ENABLED",
-        "PERFORMANCE_NODE_ENABLED",
-        "PERFORMANCE_EXECUTORS",
-        "WEB_BROWSER_POOLING_ENABLED",
-        "WEB_BROWSER_POOL_MAX_CONTEXTS",
-        "CLOUD_SYNC_ENABLED",
-        "CLOUD_SYNC_URL",
-        "CLOUD_SYNC_API_KEY",
-        "REMOTE_NODE_SSH_HOST",
-        "REMOTE_NODE_SSH_PORT",
-        "REMOTE_NODE_SSH_USER",
-        "REMOTE_NODE_SSH_KEY_FILE",
-        "REMOTE_NODE_SSH_KNOWN_HOSTS",
-        "REMOTE_NODE_TUNNEL_PORT",
-    }
-)
 
 
 # 默认值与 .env.example 示例值；APP_ENV=production 时拒绝以这些值启动（P0-2）
@@ -74,17 +42,6 @@ class Settings(BaseSettings):
     APP_AUTH_COOKIE_SECURE: bool = False
     APP_AUTH_COOKIE_SAMESITE: str = "lax"
     APP_AUTO_CREATE_TABLES: bool = False
-    LEGACY_DEVICE_AGENT_ENABLED: bool = False
-    ATP_LOCAL_MODE: bool = False
-    CLOUD_SYNC_ENABLED: bool = False
-    CLOUD_SYNC_URL: str = ""
-    CLOUD_SYNC_API_KEY: str = ""
-    REMOTE_NODE_SSH_HOST: str = ""
-    REMOTE_NODE_SSH_PORT: int = 22
-    REMOTE_NODE_SSH_USER: str = ""
-    REMOTE_NODE_SSH_KEY_FILE: str = ""
-    REMOTE_NODE_SSH_KNOWN_HOSTS: str = ""
-    REMOTE_NODE_TUNNEL_PORT: int = 18000
     ATP_LOCAL_DATA_DIR: str = ".local-data"
 
     # Database
@@ -135,9 +92,6 @@ class Settings(BaseSettings):
     ADB_SCAN_INTERVAL: int = 15  # 设备扫描间隔（秒）
     ADB_SCAN_MODE: str = "local"  # local=当前进程扫描；worker=投递到 mobile_special 队列
     ADB_SERVER_SOCKET: str = ""  # 远程 ADB Server 地址（例如 "tcp:172.16.102.195:5037"），为空则连本机
-    # Windows 本地模式没有 Celery Beat：后端进程内定期扫描 ADB、刷新设备状态并回收过期租约。
-    # 与 ADB_SCAN_ENABLED 分开，因为已有本地档案里写的是 ADB_SCAN_ENABLED=false（当时本地模式不扫描）。
-    LOCAL_DEVICE_MONITOR_ENABLED: bool = True
     # Windows Android Worker 注册信息；留空时普通 Worker 不会伪装成 Android Agent
     ANDROID_MULTI_NODE_ENABLED: bool = False
     ANDROID_LOCAL_OWNER_ID: str = "local"
@@ -340,19 +294,9 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def validate_local_profile(self) -> Self:
-        if self.ATP_LOCAL_MODE and (
-            self.APP_ENV != "local"
-            or self.APP_SECRET_KEY == "dev-secret-key-change-in-production"
-            or self.FIRST_ADMIN_PASSWORD == "Admin@123456"
-        ):
-            raise ValueError("local profile requires APP_ENV=local and private app/admin secrets")
-        return self
-
-    @model_validator(mode="after")
     def validate_production_secrets(self) -> Self:
         """生产环境禁止使用默认/示例密钥启动，避免 JWT 签名与 Webhook 凭据可被猜测。"""
-        if self.ATP_LOCAL_MODE or self.APP_ENV != "production":
+        if self.APP_ENV != "production":
             return self
         if self.APP_SECRET_KEY in _PLACEHOLDER_APP_SECRET_KEYS:
             raise ValueError("APP_ENV=production requires a private APP_SECRET_KEY; default/placeholder value rejected")
@@ -368,8 +312,6 @@ class Settings(BaseSettings):
 
     @property
     def DATABASE_URL(self) -> str:
-        if self.ATP_LOCAL_MODE:
-            return f"sqlite+aiosqlite:///{self.LOCAL_DATABASE_PATH.as_posix()}"
         user = quote(self.POSTGRES_USER, safe="")
         password = quote(self.POSTGRES_PASSWORD, safe="")
         return (
@@ -378,8 +320,6 @@ class Settings(BaseSettings):
 
     @property
     def MIGRATION_DATABASE_URL(self) -> str:
-        if self.ATP_LOCAL_MODE:
-            return self.SYNC_DATABASE_URL
         user = quote(self.POSTGRES_MIGRATION_USER or self.POSTGRES_USER, safe="")
         password = quote(self.POSTGRES_MIGRATION_PASSWORD or self.POSTGRES_PASSWORD, safe="")
         return (
@@ -392,18 +332,10 @@ class Settings(BaseSettings):
         return (configured if configured.is_absolute() else _BACKEND_ROOT.parent / configured).resolve()
 
     @property
-    def LOCAL_DATABASE_PATH(self) -> Path:
-        return self.LOCAL_DATA_PATH / "atp.sqlite3"
-
-    @property
     def SYNC_DATABASE_URL(self) -> str:
-        if self.ATP_LOCAL_MODE:
-            return f"sqlite+pysqlite:///{self.LOCAL_DATABASE_PATH.as_posix()}"
         return self.DATABASE_URL.replace("+asyncpg", "+psycopg2")
 
     def redis_url(self, db: int) -> str:
-        if self.ATP_LOCAL_MODE:
-            raise RuntimeError("Redis is unavailable in Windows local mode")
         username = quote(self.REDIS_USERNAME, safe="")
         password = quote(self.REDIS_PASSWORD, safe="")
         if username:
@@ -416,11 +348,11 @@ class Settings(BaseSettings):
 
     @property
     def CELERY_BROKER_URL(self) -> str:
-        return "memory://" if self.ATP_LOCAL_MODE else self.redis_url(0)
+        return self.redis_url(0)
 
     @property
     def CELERY_RESULT_BACKEND(self) -> str:
-        return "cache+memory://" if self.ATP_LOCAL_MODE else self.redis_url(1)
+        return self.redis_url(1)
 
     @property
     def MINIO_CLIENT_ACCESS_KEY(self) -> str:
@@ -436,32 +368,15 @@ class Settings(BaseSettings):
 
     @property
     def ACCESS_COOKIE_NAME(self) -> str:
-        return "atp_local_access_token" if self.ATP_LOCAL_MODE else "atp_access_token"
+        return "atp_access_token"
 
     @property
     def REFRESH_COOKIE_NAME(self) -> str:
-        return "atp_local_refresh_token" if self.ATP_LOCAL_MODE else "atp_refresh_token"
-
-
-class _IsolatedLocalSettings(Settings):
-    @classmethod
-    def settings_customise_sources(
-        cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings
-    ):
-        return (init_settings,)
+        return "atp_refresh_token"
 
 
 @lru_cache
 def get_settings() -> Settings:
-    # The Windows launcher supplies the isolated local profile through process
-    # environment variables. Never merge the repository/server dotenv into it.
-    local_mode = os.environ.get("ATP_LOCAL_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
-    if local_mode:
-        values = {key: os.environ[key] for key in _LOCAL_PROFILE_KEYS if key in os.environ}
-        # Only explicitly allowed values enter this model. BaseSettings' env,
-        # dotenv and file-secret sources are disabled even when inherited
-        # process variables happen to use a matching prefix.
-        return _IsolatedLocalSettings.model_validate(values)
     return Settings()
 
 

@@ -131,8 +131,8 @@
         <a-form-item :label="t('plan.form.schedule_type')">
           <a-radio-group v-model:value="form.schedule_type">
             <a-radio-button value="manual">{{ t('plan.schedule_types.manual_trigger') }}</a-radio-button>
-            <a-radio-button v-if="!localMode" value="cron">{{ t('plan.schedule_types.cron_full') }}</a-radio-button>
-            <a-radio-button v-if="!localMode" value="webhook">Webhook</a-radio-button>
+            <a-radio-button value="cron">{{ t('plan.schedule_types.cron_full') }}</a-radio-button>
+            <a-radio-button value="webhook">Webhook</a-radio-button>
           </a-radio-group>
         </a-form-item>
 
@@ -426,8 +426,6 @@
 </template>
 
 <script setup lang="ts">
-import { getRuntimeMode } from '@/runtimeMode'
-const localMode = getRuntimeMode()?.mode === 'local'
 import { computed, onMounted, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { CalendarOutlined, PlusOutlined } from '@ant-design/icons-vue'
@@ -492,7 +490,7 @@ type HermesDraftScopeSummary = {
 
 const planExecutionModeOptions = computed<Array<{ label: string; value: SuiteExecutionMode }>>(() => [
   { label: t('suite.execution_modes.sequential'), value: 'sequential' },
-  ...(localMode ? [] : [{ label: t('suite.execution_modes.parallel'), value: 'parallel' as const }]),
+  { label: t('suite.execution_modes.parallel'), value: 'parallel' },
 ])
 
 const planFailStrategyOptions = computed<Array<{ label: string; value: SuiteFailStrategy }>>(() => [

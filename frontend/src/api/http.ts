@@ -2,7 +2,6 @@ import axios from 'axios'
 import type { AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios'
 import { useAuthStore } from '@/stores/auth'
 import router from '@/router'
-import { getRuntimeMode } from '@/runtimeMode'
 import { getClientInfoSnapshot } from '@/composables/useClientApp'
 import { extractApiError } from '@/utils/apiError'
 
@@ -102,10 +101,7 @@ http.interceptors.request.use((config) => {
   config.headers['X-Requested-With'] = 'XMLHttpRequest'
   const desktopBridge = typeof window !== 'undefined' ? window.__ATP_DESKTOP__ : undefined
   const clientInfo = getClientInfoSnapshot()
-  const currentMode = clientInfo?.is_client || desktopBridge?.isDesktop
-    ? 'client'
-    : (getRuntimeMode()?.mode || (import.meta.env.VITE_ATP_LOCAL_MODE === 'true' ? 'local' : 'server'))
-  config.headers['X-ATP-Client-Mode'] = currentMode
+  config.headers['X-ATP-Client-Mode'] = clientInfo?.is_client || desktopBridge?.isDesktop ? 'client' : 'server'
   if (desktopBridge?.localToken) {
     config.headers['X-Local-Token'] = desktopBridge.localToken
   }

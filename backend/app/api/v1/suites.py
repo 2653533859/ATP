@@ -20,7 +20,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
-from app.core.config import settings
 from app.core.encryption import decrypt_env_vars
 from app.core.tracing import get_trace_id
 from app.models.case import TestCase, TestRun
@@ -114,10 +113,6 @@ async def _validate_suite_case_ids(db: AsyncSession, project_id: int, case_items
 
     result = await db.execute(select(TestCase).options(selectinload(TestCase.module)).where(TestCase.id.in_(case_ids)))
     cases = result.scalars().all()
-    if settings.ATP_LOCAL_MODE and any(
-        str(getattr(case.case_type, "value", case.case_type)) == "ios" for case in cases
-    ):
-        raise HTTPException(status_code=409, detail="本地套件不支持 iOS 用例")
     case_map = {case.id: case for case in cases}
 
     missing_case_id = next((case_id for case_id in case_ids if case_id not in case_map), None)

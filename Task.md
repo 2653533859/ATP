@@ -1,5 +1,15 @@
 # ATP 项目任务跟踪
 
+## 旧分支与历史架构兼容代码清理（2026-12-04）
+
+实施依据：[旧设备接入方案与单机模式退场说明](docs/legacy-tunnel-decommission.md)、[ATP 桌面端与纯 HTTPS 控制面改造计划](docs/desktop-client-refactor-plan.md)。
+
+- [x] 2026-12-04 本地 Git 工作树/已合并分支清理与四大历史兼容分支彻底退役：
+  - **Git 工作树与分支清理**：校验工作区干净且提交均已合入 `main` 后，移除 4 个闲置 worktree 并安全删除 7 个已合并本地分支（保留 `main`、未合并的 `feat/team-ai-edition` 及归档分支 `release/v2.7-stable`）。
+  - **反向隧道与旧桌面端脚本退役**：移除 `backend/app/device_agents/`、`device_agents` 路由/模型、`scripts/device_agent.py`、工位外置 Worker 启动脚本（`windows-android-worker.ps1`、`unix-android-worker.sh`、`macos-ios-worker.sh`、`start-worker.bat`）及旧 Tauri / PyWebView / PyInstaller 本地单机壳（`frontend/src-tauri/`、`windows-standalone.ps1`、`windows-desktop.py`、`frozen_entry.py` 等）。
+  - **云同步与旧远程节点代理退役**：移除 `cloud_sync` 与 `remote_nodes` 后端路由、ORM 模型、服务及前端 `CloudSyncDashboard`、`RemoteNodesView`。
+  - **前后端本地单机双模分支退役**：移除 `ATP_LOCAL_MODE` / `VITE_ATP_LOCAL_MODE` 及 `local_schema`、`local_jobs`、`local_scope`、`local_object_store` 等单机 SQLite 模块，平台统一收敛为「机房直连/池化模式 + ATP-Desktop 客户端模式」。
+
 ## 多主机 Android Worker 并行在线改造与审查收口（2026-11-18，Phase 0–4 代码与自动化门禁闭环）
 
 实施依据：[多主机 Android Worker 并行在线改造计划](docs/multi-android-worker-plan.md)、[Phase 0 冻结契约](docs/multi-android-worker-contract.md)。

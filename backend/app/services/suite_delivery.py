@@ -13,7 +13,6 @@ from uuid import uuid4
 
 from sqlalchemy import select, update
 
-from app.core.config import settings
 from app.models.execution_dispatch import ExecutionDispatch
 from app.models.suite import SuiteRun, SuiteRunStatus, TestSuite
 from app.services.execution_dispatch import _DispatchRejected, _prepare
@@ -62,10 +61,9 @@ def accept_suite_delivery(task: Any, run_id: int, extra_vars: dict, trace_id: st
         ):
             raise SuiteDeliveryRejected("DELIVERY_IDENTITY_MISMATCH")
         intent = db.get(ExecutionDispatch, dispatch_id)
-        mode = "local" if settings.ATP_LOCAL_MODE else "server"
         if (
             intent is None
-            or intent.mode != mode
+            or intent.mode != "server"
             or intent.run_id != run_id
             or intent.run_identity != identity
             or intent.execution_token is not None

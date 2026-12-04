@@ -12,7 +12,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.core.config import settings
 from app.models.bootstrap import load_all_models
 from app.models.case import CaseStatus, CaseType, TestCase
 from app.models.plan import PlanRun, PlanRunStatus, TestPlan
@@ -27,16 +26,14 @@ from app.services.suite_orchestrator import execute_suite_cases, normalize_suite
 
 
 @pytest.mark.asyncio
-async def test_hybrid_suite_serial_execution_and_summary(monkeypatch):
-    """测试 API 与 Web 混合用例在本地单机模式下串行执行，结果正确汇总到 SuiteRun。"""
-    monkeypatch.setattr(settings, "ATP_LOCAL_MODE", True)
-
+async def test_hybrid_suite_serial_execution_and_summary():
+    """测试 API 与 Web 混合用例串行执行，结果正确汇总到 SuiteRun。"""
     now = datetime.now(timezone.utc)
     suite = TestSuite(
         id=10,
         project_id=1,
         name="API & Web 核心流程混合套件",
-        config={"execution_mode": "parallel", "fail_strategy": "continue"},  # 本地模式应自动转为 sequential
+        config={"execution_mode": "sequential", "fail_strategy": "continue"},
         case_ids=[{"case_id": 101, "sort": 1}, {"case_id": 102, "sort": 2}],
     )
     suite_run = SuiteRun(
@@ -126,10 +123,8 @@ async def test_hybrid_suite_serial_execution_and_summary(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_suite_fast_fail_strategy_stops_remaining_cases(monkeypatch):
+async def test_suite_fast_fail_strategy_stops_remaining_cases():
     """验证 fast-fail 策略下，第一个用例失败后立刻中止后续用例，后续用例标为 skipped。"""
-    monkeypatch.setattr(settings, "ATP_LOCAL_MODE", True)
-
     now = datetime.now(timezone.utc)
     suite = TestSuite(
         id=11,
@@ -249,10 +244,8 @@ async def test_plan_orchestrator_fast_fail_and_continue():
 
 
 @pytest.mark.asyncio
-async def test_cancellation_converges_immediately_without_deadlock(monkeypatch):
+async def test_cancellation_converges_immediately_without_deadlock():
     """验证收到取消信号时，内联循环立即安全退出，子项标记跳过，不阻塞也无死锁。"""
-    monkeypatch.setattr(settings, "ATP_LOCAL_MODE", True)
-
     now = datetime.now(timezone.utc)
     suite = TestSuite(
         id=12,
@@ -313,10 +306,8 @@ async def test_cancellation_converges_immediately_without_deadlock(monkeypatch):
 # ==================== 5. 服务器模式保留并发与 Worker 路由配置 ====================
 
 
-def test_server_mode_preserves_parallel_and_worker_routing(monkeypatch):
-    """验证非本地模式下（Linux 服务器模式），parallel 并发配置与路由规则得到完整保留。"""
-    monkeypatch.setattr(settings, "ATP_LOCAL_MODE", False)
-
+def test_server_mode_preserves_parallel_and_worker_routing():
+    """验证服务器模式下，parallel 并发配置与路由规则得到完整保留。"""
     suite_cfg = normalize_suite_config({"execution_mode": "parallel", "max_workers": 8})
     assert suite_cfg["execution_mode"] == "parallel"
     assert suite_cfg["max_workers"] == 8

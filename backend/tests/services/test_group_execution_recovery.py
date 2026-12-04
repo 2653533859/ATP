@@ -9,12 +9,10 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, select, text, update
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.core.config import settings
-from app.core.local_schema import _create_job_queue
 from app.models.base import Base
 from app.models.bootstrap import load_all_models
 from app.models.execution_dispatch import ExecutionDispatch
@@ -24,29 +22,26 @@ from app.models.plan import PlanRun, TestPlan
 from app.models.suite import SuiteRun, SuiteRunStatus, TestSuite
 from app.services import execution_dispatch as dispatch
 from app.services import group_execution as groups
-from app.services import local_jobs
 from app.services.execution_run_leases import reconcile_expired_execution_run_leases
 from app.services.suite_delivery import SuiteDeliveryRejected, accept_suite_delivery
 
 
 @pytest.fixture
 def store(tmp_path, monkeypatch):
+    from app.worker.celery_app import celery_app
+
     load_all_models()
     path = tmp_path / "acceptance.sqlite3"
     engine = create_engine(f"sqlite:///{path}")
     tables = [TestSuite, SuiteRun, TestPlan, PlanRun, ExecutionDispatch, ExecutionRunLease, GroupRunChild]
     Base.metadata.create_all(engine, tables=[model.__table__ for model in tables])
-    with engine.begin() as connection:
-        _create_job_queue(connection)
-        connection.exec_driver_sql("ALTER TABLE local_jobs ADD COLUMN dispatch_id TEXT")
-        connection.exec_driver_sql("ALTER TABLE local_jobs ADD COLUMN run_identity TEXT")
     sessions = sessionmaker(engine, expire_on_commit=False)
     import app.core.database as database
 
+    sent_tasks: list[tuple] = []
     monkeypatch.setattr(database, "sync_session_factory", sessions, raising=False)
     monkeypatch.setattr(dispatch, "_session", sessions)
-    monkeypatch.setattr(local_jobs, "_engine", lambda: engine)
-    monkeypatch.setattr(settings, "ATP_LOCAL_MODE", True)
+    monkeypatch.setattr(celery_app, "send_task", lambda *a, **kw: sent_tasks.append((a, kw)), raising=False)
     with sessions.begin() as db:
         suite = TestSuite(name="Isolated", project_id=1, creator_id=1)
         plan = TestPlan(name="Isolated", project_id=1, creator_id=1)
@@ -57,7 +52,9 @@ def store(tmp_path, monkeypatch):
         db.add_all([run, plan_run])
         db.flush()
         dispatch.record_suite_dispatch(db, run=run, project_id=1, extra_vars={}, queue="default")
-    yield SimpleNamespace(engine=engine, sessions=sessions, path=path, run=run, plan_run=plan_run)
+    yield SimpleNamespace(
+        engine=engine, sessions=sessions, path=path, run=run, plan_run=plan_run, sent_tasks=sent_tasks
+    )
     engine.dispose()
 
 
@@ -83,8 +80,7 @@ def test_commit_before_wakeup_survives_restart_and_enqueues_once(store):
     # No wakeup occurred after committing the intent; polling must discover it.
     assert dispatch.process_next_dispatch()
     assert not dispatch.process_next_dispatch()
-    with store.engine.connect() as db:
-        assert db.execute(text("SELECT COUNT(*) FROM local_jobs")).scalar_one() == 1
+    assert len(store.sent_tasks) == 1
     assert intent(store).status == "submitted"
     assert intent(store).attempt_count == 1
 
@@ -101,24 +97,6 @@ def test_simultaneous_duplicates_accept_one_and_only_one(store):
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert sum(pool.map(accept, range(8))) == 1
-
-
-def test_local_queue_failure_rolls_back_the_claim_and_allows_safe_scan(store, monkeypatch):
-    original = dispatch._insert_local_job
-
-    def crash(db, row):
-        original(db, row)
-        raise RuntimeError("injected exit before commit")
-
-    with monkeypatch.context() as scope:
-        scope.setattr(dispatch, "_insert_local_job", crash)
-        with pytest.raises(RuntimeError):
-            dispatch.process_next_dispatch()
-    assert intent(store).status == "pending"
-    with store.engine.connect() as db:
-        assert db.execute(text("SELECT COUNT(*) FROM local_jobs")).scalar_one() == 0
-    assert dispatch.process_next_dispatch()
-    assert intent(store).attempt_count == 1
 
 
 def test_expired_publication_remains_uncertain_without_retry(store):
@@ -244,11 +222,9 @@ def test_rollbacks_leave_neither_new_run_nor_intent(store):
         assert len(db.scalars(select(ExecutionDispatch)).all()) == 1
 
 
-@pytest.mark.parametrize("local", [True, False])
-def test_acceptance_is_permanent_even_if_worker_dies_before_start(store, monkeypatch, local):
-    monkeypatch.setattr(settings, "ATP_LOCAL_MODE", local)
+def test_acceptance_is_permanent_even_if_worker_dies_before_start(store):
     with store.sessions.begin() as db:
-        db.execute(update(ExecutionDispatch).values(status="uncertain", mode="local" if local else "server"))
+        db.execute(update(ExecutionDispatch).values(status="uncertain", mode="server"))
     task = delivery(store)
     assert accept_suite_delivery(task, store.run.id, {}, "n16-fixture") == store.run.identity_token
     with pytest.raises(SuiteDeliveryRejected, match="INTENT_NOT_ACCEPTABLE"):
@@ -281,7 +257,6 @@ def test_invalid_message_does_not_consume_valid_delivery(store, fault):
 def test_broker_timeout_is_uncertain_and_never_republished(store, monkeypatch):
     from app.worker.celery_app import celery_app
 
-    monkeypatch.setattr(settings, "ATP_LOCAL_MODE", False)
     with store.sessions.begin() as db:
         db.execute(update(ExecutionDispatch).values(mode="server"))
     calls = []

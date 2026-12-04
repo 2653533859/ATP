@@ -18,7 +18,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.api.deps import get_current_user, require_engineer
 from app.api.v1.cases import runs as cases_runs_api
 from app.api.v1.desktop_clients import router as desktop_clients_router
-from app.api.v1.device_agents import router as device_agents_router, ws_router as device_agents_ws_router
 from app.core.database import get_db
 from app.core.security import hash_password
 from app.models.base import Base
@@ -103,8 +102,6 @@ async def phase5_env(monkeypatch, tmp_path: Path):
     app = FastAPI()
     app.include_router(desktop_clients_router, prefix="/api/v1")
     app.include_router(cases_runs_api.router, prefix="/api/v1")
-    app.include_router(device_agents_router, prefix="/api/v1/device-agents")
-    app.include_router(device_agents_ws_router)
 
     async def _override_get_db():
         async with sessions() as session:
@@ -121,26 +118,17 @@ async def phase5_env(monkeypatch, tmp_path: Path):
     await engine.dispose()
 
 
-def test_legacy_ws_device_agent_and_script_retired_by_default():
+def test_legacy_ws_device_agent_and_script_removed():
+    from app.api.v1.router import router as api_v1_router
+
     app = FastAPI()
-    app.include_router(device_agents_router, prefix="/api/v1/device-agents")
-    app.include_router(device_agents_ws_router)
-    app.dependency_overrides[get_current_user] = lambda: User(id=1, username="u", role=UserRole.engineer)
+    app.include_router(api_v1_router)
 
     with TestClient(app) as client:
         script_resp = client.get("/api/v1/device-agents/agent-script")
-        assert script_resp.status_code == 410
-
+        assert script_resp.status_code == 404
         list_resp = client.get("/api/v1/device-agents/")
-        assert list_resp.status_code == 200
-        assert list_resp.json()["deprecated"] is True
-
-        with client.websocket_connect("/ws/device-agent") as ws:
-            msg = json.loads(ws.receive_text())
-            assert msg["code"] == "deprecated_tunnel"
-
-
-import json  # noqa: E402
+        assert list_resp.status_code == 404
 
 
 class _FakeWdaClient:

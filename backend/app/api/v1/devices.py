@@ -789,7 +789,7 @@ async def claim_device_worker(
         )
 
     worker_hostname = body.worker_hostname.strip() if body.worker_hostname else None
-    if settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE:
+    if settings.ANDROID_MULTI_NODE_ENABLED:
         try:
             worker_info = await get_android_worker(target_worker)
         except AndroidWorkerRegistryError as exc:
@@ -830,8 +830,6 @@ async def list_android_worker_status(
     _=Depends(require_engineer),
 ):
     """返回当前通过 Redis 心跳注册的 Windows Android Worker，或直连 ADB 状态。"""
-    if settings.ATP_LOCAL_MODE:
-        return []
     if settings.ADB_SERVER_SOCKET.strip():
         target = settings.ADB_SERVER_SOCKET.strip()
         now = time.time()

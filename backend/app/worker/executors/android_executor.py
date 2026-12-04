@@ -105,7 +105,7 @@ async def run_android_case(
             return
 
     device_id, device_serial = extract_target_device_spec(cfg, extra_vars)
-    require_claimed = bool(settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE)
+    require_claimed = bool(settings.ANDROID_MULTI_NODE_ENABLED)
     resolved_device_id: int | None = None
     if device_id is not None or (settings.ANDROID_MULTI_NODE_ENABLED and device_serial):
         try:

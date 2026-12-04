@@ -1,5 +1,5 @@
 import http from '@/api/http'
-import { getRuntimeMode } from '@/runtimeMode'
+import { getClientInfoSnapshot } from '@/composables/useClientApp'
 
 export interface AiChatToolEvent {
   tool: string
@@ -61,10 +61,15 @@ export async function streamAiChat(
   signal?: AbortSignal,
   callbacks?: AiChatStreamCallbacks,
 ): Promise<string> {
+  const desktopBridge = typeof window !== 'undefined' ? window.__ATP_DESKTOP__ : undefined
+  const isClient = Boolean(getClientInfoSnapshot()?.is_client || desktopBridge?.isDesktop)
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
-    'X-ATP-Client-Mode': getRuntimeMode()?.mode || (import.meta.env.VITE_ATP_LOCAL_MODE === 'true' ? 'local' : 'server'),
+    'X-ATP-Client-Mode': isClient ? 'client' : 'server',
+  }
+  if (desktopBridge?.localToken) {
+    headers['X-Local-Token'] = desktopBridge.localToken
   }
 
   const response = await fetch('/api/v1/ai/chat/stream', {

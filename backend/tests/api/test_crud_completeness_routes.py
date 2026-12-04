@@ -12,13 +12,6 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.core.local_object_store import (
-    delete_file as local_delete_file,
-    ensure_store,
-    list_objects as local_list_objects,
-    read_bytes,
-    upload_bytes,
-)
 from app.models.android_agent import AndroidAgentDraft, AndroidAgentReplay, AndroidAgentSession
 from app.models.audit import AuditLog
 from app.models.base import Base
@@ -42,7 +35,6 @@ from app.models.mobile_special import (
 )
 from app.models.performance import PerformanceRun, PerformanceRunStatus, PerformanceTest
 from app.models.project import Module, Project
-from app.models.remote_node_grant import RemoteNodeGrant
 from app.models.user import User, UserRole
 from app.models.user_project import ProjectRole, UserProject
 
@@ -64,7 +56,6 @@ class _AppEnv:
             hermes,
             mobile_special,
             performance,
-            remote_nodes,
             users,
             web_files,
             web_recordings,
@@ -96,7 +87,6 @@ class _AppEnv:
             ai_chat,
             api_request_files,
             web_files,
-            remote_nodes,
             dashboard_alerts,
             web_recordings,
         ):
@@ -147,13 +137,11 @@ class _AppEnv:
             ai_chat,
             api_request_files,
             web_files,
-            remote_nodes,
             dashboard_alerts,
             web_recordings,
         ):
             _walk_router_routes(router_mod.router)
 
-        monkeypatch.setattr(users, "require_server_workspace", lambda *_a, **_k: None)
         monkeypatch.setattr(android_agent.settings, "ANDROID_AGENT_ENABLED", True)
 
     async def init(self) -> tuple[User, User, User, Project, Module]:
@@ -702,25 +690,42 @@ async def test_hermes_android_agent_and_ai_chat_crud(tmp_path: Path, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_files_grants_alerts_and_web_recordings_crud(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_files_alerts_and_web_recordings_crud(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.services import project_file_assets
 
     env = _AppEnv(tmp_path, monkeypatch)
-    monkeypatch.setattr("app.core.config.settings.ATP_LOCAL_MODE", True)
-    monkeypatch.setattr("app.core.config.settings.ATP_LOCAL_DATA_DIR", str(tmp_path / "local-store"))
-    monkeypatch.setattr(project_file_assets, "ensure_bucket", ensure_store)
-    monkeypatch.setattr(project_file_assets, "list_objects", local_list_objects)
-    monkeypatch.setattr(project_file_assets, "read_bytes", read_bytes)
-    monkeypatch.setattr(project_file_assets, "upload_bytes", upload_bytes)
-    monkeypatch.setattr(project_file_assets, "delete_file", local_delete_file)
-    ensure_store()
+    mem_store: dict[str, bytes] = {}
+
+    def _mem_list(prefix: str = ""):
+        now = datetime.now(timezone.utc)
+        return [
+            SimpleNamespace(object_name=k, size=len(v), last_modified=now)
+            for k, v in sorted(mem_store.items())
+            if k.startswith(prefix)
+        ]
+
+    def _mem_read(key: str) -> bytes:
+        if key not in mem_store:
+            raise FileNotFoundError(key)
+        return mem_store[key]
+
+    def _mem_upload(key: str, data: bytes, content_type: str = "application/octet-stream") -> str:
+        del content_type
+        mem_store[key] = bytes(data)
+        return key
+
+    monkeypatch.setattr(project_file_assets, "ensure_bucket", lambda: None)
+    monkeypatch.setattr(project_file_assets, "list_objects", _mem_list)
+    monkeypatch.setattr(project_file_assets, "read_bytes", _mem_read)
+    monkeypatch.setattr(project_file_assets, "upload_bytes", _mem_upload)
+    monkeypatch.setattr(project_file_assets, "delete_file", lambda key: mem_store.pop(key, None))
 
     try:
-        _admin, _eng, viewer, project, _module = await env.init()
+        _admin, _eng, _viewer, project, _module = await env.init()
         api_obj = f"api-files/projects/{project.id}/{'a' * 32}_payload.json"
         web_obj = f"web-files/projects/{project.id}/{'b' * 32}_sample.csv"
-        upload_bytes(api_obj, b'{"hello":1}', "application/json")
-        upload_bytes(web_obj, b"a,b\n1,2\n", "text/csv")
+        _mem_upload(api_obj, b'{"hello":1}', "application/json")
+        _mem_upload(web_obj, b"a,b\n1,2\n", "text/csv")
 
         async with env.sessions() as db:
             rule = DashboardAlertRule(
@@ -737,33 +742,9 @@ async def test_files_grants_alerts_and_web_recordings_crud(tmp_path: Path, monke
                 triggered_at=datetime.now(timezone.utc),
                 actual_value=0.5,
             )
-            viewer_grant = RemoteNodeGrant(node_client_id="pc-1", user_id=viewer.id, access_level="read_only")
-            inactive_user = User(
-                username="disabled_u",
-                email="disabled@t.local",
-                hashed_password="x",
-                role=UserRole.engineer,
-                is_active=False,
-            )
-            db.add(inactive_user)
-            await db.flush()
-            inactive_grant = RemoteNodeGrant(node_client_id="pc-1", user_id=inactive_user.id, access_level="read_only")
-            proj_grant = RemoteNodeGrant(node_client_id="pc-1", project_id=project.id, access_level="read_only")
-            revoked_grant = RemoteNodeGrant(
-                node_client_id="pc-1",
-                project_id=project.id,
-                access_level="read_only",
-                revoked_at=datetime.now(timezone.utc),
-            )
-            db.add_all([event_row, viewer_grant, inactive_grant, proj_grant, revoked_grant])
+            db.add(event_row)
             await db.commit()
-            event_id, vg_id, ig_id, pg_id, rg_id = (
-                event_row.id,
-                viewer_grant.id,
-                inactive_grant.id,
-                proj_grant.id,
-                revoked_grant.id,
-            )
+            event_id = event_row.id
 
         # Fake local & remote web recording sessions
         stopped_flags: list[str] = []
@@ -801,7 +782,7 @@ async def test_files_grants_alerts_and_web_recordings_crud(tmp_path: Path, monke
                 )
                 assert renamed.status_code == 200
                 new_obj = renamed.json()["object_name"]
-                assert read_bytes(new_obj) == expected_bytes
+                assert _mem_read(new_obj) == expected_bytes
                 listed_after = await client.get(f"/api/v1/projects/{project.id}/{ns_url}")
                 matched_after = next(item for item in listed_after.json() if item["object_name"] == new_obj)
                 assert renamed.json()["filename"] == matched_after["filename"]
@@ -818,32 +799,6 @@ async def test_files_grants_alerts_and_web_recordings_crud(tmp_path: Path, monke
                 assert (
                     await client.delete(f"/api/v1/projects/{project.id}/{ns_url}", params={"object_name": new_obj})
                 ).status_code == 404
-
-            # Remote node grants update
-            assert (
-                await client.patch(
-                    f"/api/v1/remote-nodes/pc-1/grants/{vg_id}",
-                    json={"access_level": "read_write"},
-                )
-            ).status_code == 400
-            assert (
-                await client.patch(
-                    f"/api/v1/remote-nodes/pc-1/grants/{ig_id}",
-                    json={"access_level": "read_write"},
-                )
-            ).status_code == 400
-            assert (
-                await client.patch(
-                    f"/api/v1/remote-nodes/pc-1/grants/{rg_id}",
-                    json={"access_level": "read_write"},
-                )
-            ).status_code == 409
-            ok_grant = await client.patch(
-                f"/api/v1/remote-nodes/pc-1/grants/{pg_id}",
-                json={"access_level": "read_write"},
-            )
-            assert ok_grant.status_code == 200
-            assert ok_grant.json()["access_level"] == "read_write"
 
             # Dashboard alert event update & delete
             snooze_ts = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()

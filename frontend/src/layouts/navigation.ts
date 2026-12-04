@@ -25,7 +25,6 @@ export const routeMenuGroups: Record<string, NavigationGroup> = {
   '/bugs': 'test-assets',
   '/system/bug-trackers': 'test-assets',
   '/reports': 'test-assets',
-  '/cloud-sync': 'test-assets',
   '/hermes': 'intelligence-center',
   '/ai-chat': 'intelligence-center',
   '/ai-workbench': 'intelligence-center',
@@ -63,7 +62,6 @@ export const systemRouteTitles: Record<string, string> = {
   '/system/bug-trackers': 'menu.system.bug_trackers',
   '/system/users': 'menu.system.users',
   '/system/audit-logs': 'menu.system.audit_logs',
-  '/system/remote-nodes': 'menu.system_center.remote_nodes',
   '/system/toolbox': 'menu.system_center.toolbox',
   '/system/config': 'menu.system_center.config',
 }
@@ -81,7 +79,6 @@ const SUBPAGE_HUB_PARENTS: Array<[string, string]> = [
   ['/case-reviews', 'menu.assets.cases'],
   ['/plans', 'menu.assets.plans_and_suites'],
   ['/suites', 'menu.assets.plans_and_suites'],
-  ['/cloud-sync', 'menu.assets.reports'],
   ['/ai-workbench', 'menu.intelligence.ai_hub'],
   ['/system/ai-healing-stats', 'menu.intelligence.ai_hub'],
   ['/system/healing-examples', 'menu.intelligence.ai_hub'],
@@ -93,7 +90,6 @@ const SUBPAGE_HUB_PARENTS: Array<[string, string]> = [
   ['/system/dashboard-alerts', 'menu.system_center.governance'],
   ['/system/security', 'menu.system_center.governance'],
   ['/system/toolbox', 'menu.system_center.remote_ops'],
-  ['/system/remote-nodes', 'menu.system_center.remote_ops'],
   ['/system/environments', 'hub.settings.group_project'],
   ['/system/global-variables', 'hub.settings.group_project'],
   ['/system/notifications', 'hub.settings.group_project'],
@@ -106,7 +102,7 @@ export function findRouteEntry<T>(entries: Record<string, T>, path: string): T |
   return Object.entries(entries).find(([prefix]) => path.startsWith(prefix))?.[1]
 }
 
-export function getMenuOpenKeys(path: string, _localMode = false): string[] {
+export function getMenuOpenKeys(path: string): string[] {
   if (path.startsWith('/projects/') && path.endsWith('/cases')) return ['test-assets']
   const group = findRouteEntry(routeMenuGroups, path)
   return group ? [group] : []
@@ -141,7 +137,6 @@ const ROUTE_TO_MENU_KEY: Array<[string, string]> = [
   ['/bugs', '/bugs'],
   ['/system/bug-trackers', '/system/bug-trackers'],
   ['/reports', '/reports'],
-  ['/cloud-sync', '/reports'],
   ['/hermes', '/hermes'],
   ['/ai-chat', '/hermes'],
   ['/ai-workbench', '/ai-workbench'],
@@ -159,14 +154,13 @@ const ROUTE_TO_MENU_KEY: Array<[string, string]> = [
   ['/system/dashboard-alerts', '/system/users'],
   ['/system/security', '/system/users'],
   ['/system/toolbox', '/system/toolbox'],
-  ['/system/remote-nodes', '/system/toolbox'],
   ['/system/config', '/system/config'],
   ['/system/storage', '/system/config'],
   ['/system/startup-config', '/system/config'],
   ['/system/', '/system/config'],
 ]
 
-export function getSelectedMenuKey(path: string, _localMode = false): string {
+export function getSelectedMenuKey(path: string): string {
   if (path.startsWith('/projects/') && path.endsWith('/cases')) return '/cases'
   if (path.startsWith('/projects/')) return '/projects'
   if (path === '/runs' || path.startsWith('/runs/')) return '/tasks'
@@ -186,7 +180,6 @@ export function getRouteTitleKey(path: string, menuTitleKey?: unknown): string {
   if (path.startsWith('/account')) return 'account.title'
   if (path.startsWith('/cases')) return 'menu.cases'
   if (path.startsWith('/runs')) return 'menu.runs'
-  if (path.startsWith('/cloud-sync')) return 'menu.workbench.cloud_sync'
   if (path.startsWith('/suites')) return 'menu.assets.suites'
   if (path.startsWith('/plans')) return 'menu.assets.plans'
   if (path.startsWith('/hermes')) return 'menu.intelligence.hermes'

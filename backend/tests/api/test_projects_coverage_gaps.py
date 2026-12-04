@@ -433,9 +433,7 @@ def test_update_module_keeps_code_and_accepts_empty_payload(monkeypatch):
 # ── 成员管理补充分支 ─────────────────────────────────────────
 
 
-def test_update_project_member_demotes_owner_with_backup_and_missing_user(monkeypatch):
-    workspace_calls = []
-    monkeypatch.setattr(prj, "require_server_workspace", lambda feature: workspace_calls.append(feature))
+def test_update_project_member_demotes_owner_with_backup_and_missing_user():
     up = SimpleNamespace(id=1, user_id=7, role=ProjectRole.owner, created_at=NOW)
     backup = SimpleNamespace(id=2, user_id=8, role=ProjectRole.owner, created_at=NOW)
     db = _FakeDB(results=[_Result(scalar=up), _Result(rows=[up, backup])])
@@ -448,7 +446,6 @@ def test_update_project_member_demotes_owner_with_backup_and_missing_user(monkey
 
     assert up.role is ProjectRole.editor
     assert out.role == "editor" and out.username == "" and out.email == ""
-    assert workspace_calls == ["修改项目成员"]
     assert db.commits == 1
 
 
@@ -575,28 +572,7 @@ def test_export_audit_logs_writes_bom_csv_and_records_export():
     assert db2.commits == 1
 
 
-# ── 本地模式保护与项目列表 ───────────────────────────────────
-
-
-def test_protect_last_local_project_branches(monkeypatch):
-    monkeypatch.setattr(prj, "settings", SimpleNamespace(ATP_LOCAL_MODE=False))
-    db = _FakeDB()
-    asyncio.run(prj._protect_last_local_project(db, SimpleNamespace(id=1, status="active")))
-    assert db.execute_calls == 0
-
-    monkeypatch.setattr(prj, "settings", SimpleNamespace(ATP_LOCAL_MODE=True))
-    with pytest.raises(HTTPException) as last_one:
-        asyncio.run(prj._protect_last_local_project(_FakeDB(scalars=[0]), SimpleNamespace(id=1, status="active")))
-    assert last_one.value.status_code == 409
-    assert "至少需要保留一个项目" in last_one.value.detail
-
-    with pytest.raises(HTTPException) as last_active:
-        asyncio.run(prj._protect_last_local_project(_FakeDB(scalars=[1, 0]), SimpleNamespace(id=1, status="active")))
-    assert last_active.value.status_code == 409
-    assert "至少需要保留一个活动项目" in last_active.value.detail
-
-    asyncio.run(prj._protect_last_local_project(_FakeDB(scalars=[1, 1]), SimpleNamespace(id=1, status="active")))
-    asyncio.run(prj._protect_last_local_project(_FakeDB(scalars=[1]), SimpleNamespace(id=2, status="archived")))
+# ── 项目列表 ─────────────────────────────────────────────────
 
 
 def test_list_projects_admin_sees_all_with_owner_role():

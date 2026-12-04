@@ -563,8 +563,6 @@ def test_workbench_overview_snooze_count_excludes_stale_and_deletes_todos(tmp_pa
                         elif dep.name in {"current_user", "user", "_user"}:
                             app.dependency_overrides[dep.call] = lambda: actor
 
-            monkeypatch.setattr("app.core.config.settings.ATP_LOCAL_MODE", False)
-
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 only_res = await client.get("/api/v1/workbench/overview", params={"snooze_filter": "only"})
                 assert only_res.status_code == 200
@@ -706,8 +704,6 @@ def test_batch_delete_snooze_and_unsnooze_workbench_todos_e2e(monkeypatch):
                             app.dependency_overrides[dep.call] = _override_db
                         elif dep.name in {"current_user", "user", "_user"}:
                             app.dependency_overrides[dep.call] = lambda: actor
-
-            monkeypatch.setattr("app.core.config.settings.ATP_LOCAL_MODE", False)
 
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 # 1. Batch ignore (snooze=-1) multiple items + partial bad todo_id
@@ -949,7 +945,6 @@ def test_batch_workbench_todos_survives_mid_batch_rollback_and_cascade_children(
                     raise HTTPException(status_code=403, detail="No access to this project")
 
             monkeypatch.setattr(workbench, "assert_project_access", _realish_project_access)
-            monkeypatch.setattr("app.core.config.settings.ATP_LOCAL_MODE", False)
 
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 # 1. Batch snooze with failure in the middle; trailing item must still succeed.

@@ -24,7 +24,7 @@ def _client_key(request: Request) -> str:
 def _storage_uri() -> str | None:
     if settings.RATE_LIMIT_STORAGE_URI:
         return settings.RATE_LIMIT_STORAGE_URI
-    if not settings.ATP_LOCAL_MODE and settings.APP_ENV == "production":
+    if settings.APP_ENV == "production":
         return settings.redis_url(3)
     return None
 

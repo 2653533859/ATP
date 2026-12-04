@@ -279,14 +279,14 @@ async def execute_compat_visual_run(db: AsyncSession, run_id: int) -> None:
                 device = await resolve_device_async(
                     db,
                     device_id=dev_id,
-                    require_claimed=bool(settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE),
+                    require_claimed=bool(settings.ANDROID_MULTI_NODE_ENABLED),
                 )
                 dev_status = getattr(device, "status", None)
                 if dev_status in (DeviceStatus.offline, DeviceStatus.offline.value):
                     raise RuntimeError("设备当前离线，无法执行兼容性巡检")
                 serial = str(device.serial)
                 label = f"{device.brand or ''} {device.model or serial}".strip() or serial
-                if not settings.ATP_LOCAL_MODE and getattr(device, "id", None) is not None and hasattr(db, "execute"):
+                if getattr(device, "id", None) is not None and hasattr(db, "execute"):
                     lease = await acquire_device_lease(
                         db,
                         int(device.id),

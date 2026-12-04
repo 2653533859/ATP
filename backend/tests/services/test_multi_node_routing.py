@@ -60,7 +60,6 @@ def test_resolve_android_device_queue_routes_or_rejects_offline(monkeypatch):
     from app.services import android_worker_registry
 
     monkeypatch.setattr(config_module.settings, "ANDROID_MULTI_NODE_ENABLED", True)
-    monkeypatch.setattr(config_module.settings, "ATP_LOCAL_MODE", False)
 
     async def run():
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -225,7 +224,6 @@ def test_device_id_only_lowcode_case_and_extra_vars_override(monkeypatch):
     from app.worker.executors import android_lowcode_executor as ale
 
     monkeypatch.setattr(config_module.settings, "ANDROID_MULTI_NODE_ENABLED", True)
-    monkeypatch.setattr(config_module.settings, "ATP_LOCAL_MODE", False)
     monkeypatch.setattr(config_module.settings, "ANDROID_WORKER_ID", "win-b")
 
     executed_serials: list[str] = []
@@ -384,7 +382,6 @@ def test_registry_outage_maps_to_503_and_matrix_parent_routes_to_default(monkeyp
     )
 
     monkeypatch.setattr(config_module.settings, "ANDROID_MULTI_NODE_ENABLED", True)
-    monkeypatch.setattr(config_module.settings, "ATP_LOCAL_MODE", False)
 
     async def boom_worker(_wid: str):
         raise android_worker_registry.AndroidWorkerRegistryError("redis down")
@@ -441,7 +438,6 @@ def test_claim_connect_scan_expiry_and_runtime_contracts(monkeypatch):
 
     monkeypatch.setattr(config_module.settings, "ANDROID_MULTI_NODE_ENABLED", True)
     monkeypatch.setattr(config_module.settings, "ADB_SCAN_MODE", "worker")
-    monkeypatch.setattr(config_module.settings, "ATP_LOCAL_MODE", False)
 
     # 1) /runtime exposes adb_scan_mode and android_multi_node_enabled
     rt = runtime.get_runtime_identity()

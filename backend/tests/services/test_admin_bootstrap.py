@@ -71,23 +71,6 @@ async def test_init_admin_creates_missing_identity(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_local_init_admin_keeps_existing_single_user(monkeypatch):
-    session = _Session()
-
-    async def count_users(_query):
-        return 1
-
-    session.scalar = count_users
-    monkeypatch.setattr(main, "AsyncSessionLocal", lambda: session)
-    monkeypatch.setattr(main.settings, "ATP_LOCAL_MODE", True)
-
-    await main._init_admin()
-
-    assert session.statements == []
-    assert session.added == []
-
-
-@pytest.mark.asyncio
 async def test_init_admin_accepts_concurrent_bootstrap_winner(monkeypatch):
     session = _Session(None, object())
 

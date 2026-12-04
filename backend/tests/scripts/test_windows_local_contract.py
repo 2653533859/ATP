@@ -50,7 +50,6 @@ def test_windows_local_script_exposes_doctor_and_windows_safe_repo_resolution():
 def test_windows_start_scripts_apply_selected_env_file_only_to_child_processes():
     helper = _read("scripts/windows-process-env.ps1")
     local_script = _read("scripts/windows-local.ps1")
-    android_script = _read("scripts/windows-android-worker.ps1")
 
     assert "function Push-AtpProcessEnvironment" in helper
     assert "function Pop-AtpProcessEnvironment" in helper
@@ -68,12 +67,7 @@ def test_windows_start_scripts_apply_selected_env_file_only_to_child_processes()
     assert "Push-AtpProcessEnvironment -Values (Get-DotEnvValues)" in local_script
     assert "Pop-AtpProcessEnvironment -Previous $previousEnvironment" in local_script
     assert "Missing selected environment file" in local_script
-    assert "Push-AtpProcessEnvironment -Values (Get-DotEnvValues)" in android_script
-    assert "Pop-AtpProcessEnvironment -Previous $previousEnvironment" in android_script
-    assert "Missing selected environment file" in android_script
     assert "windows-process-env.ps1" in local_script
-    assert "windows-process-env.ps1" in android_script
-    assert "Add-AtpOptionalToolPath" in android_script
 
 
 def test_android_network_doctor_has_a_powershell_entrypoint_and_safe_modes():
@@ -86,30 +80,6 @@ def test_android_network_doctor_has_a_powershell_entrypoint_and_safe_modes():
     assert "shell echo" in script
     assert "windows-process-env.ps1" in script
     assert "Add-AtpOptionalToolPath" in script
-
-
-def test_windows_android_worker_checks_runtime_dependencies_before_starting():
-    script = _read("scripts/windows-android-worker.ps1")
-
-    assert "function Get-AdbDeviceStateSummary" in script
-    assert "List of devices attached" in script
-    assert "ADB state counts: online={0}, unauthorized={1}, offline={2}, other={3}" in script
-    assert "accept the USB debugging RSA prompt" in script
-    assert "Reconnect USB or run adb reconnect" in script
-    assert "function Test-PythonModule" in script
-    assert "Celery and Redis Python dependencies" in script
-    assert "Test-PythonModule -ModuleName 'celery'" in script
-    assert "Test-PythonModule -ModuleName 'redis'" in script
-    assert "function Test-WorkerConsumesAndroidQueue" in script
-    assert "function Assert-NoLocalWorkerQueueConflict" in script
-    assert "Stop local-all first, or use a local Worker environment that excludes android,mobile_special" in script
-
-
-def test_android_worker_doctor_resolves_optional_adb_path_before_checks():
-    script = _read("scripts/windows-android-worker.ps1")
-
-    assert script.index("Add-AtpOptionalToolPath") < script.index("function Show-Doctor")
-    assert script.index("Add-AtpOptionalToolPath") < script.index("Get-Command adb.exe")
 
 
 def test_windows_performance_worker_has_dedicated_node_queue_and_doctor():

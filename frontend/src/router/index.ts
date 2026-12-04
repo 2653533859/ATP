@@ -168,11 +168,6 @@ const router = createRouter({
                 descriptionKey: 'navigation.placeholder.description.reports',
               },
             },
-            {
-              path: 'cloud-sync',
-              name: 'cloud-sync',
-              component: () => import('@/views/cloud-sync/CloudSyncDashboard.vue'),
-            },
           ],
         },
         {
@@ -254,12 +249,6 @@ const router = createRouter({
                 menuTitleKey: 'menu.system_center.toolbox',
                 descriptionKey: 'navigation.placeholder.description.toolbox',
               },
-            },
-            {
-              path: 'system/remote-nodes',
-              name: 'system-remote-nodes',
-              component: () => import('@/views/system/RemoteNodesView.vue'),
-              meta: { requireAdmin: true, roles: ADMIN_ONLY, menuTitleKey: 'menu.system_center.remote_nodes' },
             },
           ],
         },

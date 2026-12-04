@@ -9,7 +9,7 @@ from app.core.package_paths import bundled_resource, installation_root
 def test_source_checkout_resources() -> None:
     repo = Path(__file__).resolve().parents[3]
     assert installation_root() == repo
-    assert bundled_resource("scripts/device_agent.py") == repo / "scripts" / "device_agent.py"
+    assert bundled_resource("Makefile") == repo / "Makefile"
     assert bundled_resource("backend/assets/scrcpy-server.jar").is_file()
 
 
@@ -35,5 +35,4 @@ def test_frozen_resources_are_separate_from_installation_data(monkeypatch, tmp_p
     monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
 
     assert installation_root() == install
-    assert bundled_resource("scripts/device_agent.py") == bundle / "scripts" / "device_agent.py"
     assert bundled_resource("backend/assets/scrcpy-server.jar") == bundle / "backend" / "assets" / "scrcpy-server.jar"

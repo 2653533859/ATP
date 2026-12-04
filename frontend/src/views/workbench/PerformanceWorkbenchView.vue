@@ -19,9 +19,8 @@
           />
         </div>
         <div class="toolbar-status">
-          <span class="live-dot" :class="{ muted: localMode ? !readyExecutorCount : !onlineNodeCount }" />
-          <span v-if="localMode">{{ readyExecutorCount ? t('local_execution.performance_ready', { count: readyExecutorCount }) : t('local_execution.performance_unavailable') }}</span>
-          <span v-else>{{ onlineNodeCount ? t('performance_workbench.worker_ready', { count: onlineNodeCount }) : t('performance_workbench.worker_waiting') }}</span>
+          <span class="live-dot" :class="{ muted: !onlineNodeCount }" />
+          <span>{{ onlineNodeCount ? t('performance_workbench.worker_ready', { count: onlineNodeCount }) : t('performance_workbench.worker_waiting') }}</span>
           <span v-if="selectedProjectName" class="project-pill-tag">{{ selectedProjectName }} ({{ readyExecutorCount }} 执行器)</span>
         </div>
       </div>
@@ -67,10 +66,9 @@
           <span class="signal-note">{{ t('performance_workbench.signals.active_note') }}</span>
         </div>
         <div class="signal-card signal-card-amber">
-          <span class="signal-label">{{ t(localMode ? 'local_execution.executors_label' : 'performance_workbench.signals.online_nodes') }}</span>
-          <strong v-if="localMode">{{ readyExecutorCount }}</strong>
-          <strong v-else>{{ onlineNodeCount }}<small>/{{ nodes.length }}</small></strong>
-          <span class="signal-note">{{ t(localMode ? 'local_execution.executors_hint' : 'performance_workbench.signals.nodes_note') }}</span>
+          <span class="signal-label">{{ t('performance_workbench.signals.online_nodes') }}</span>
+          <strong>{{ onlineNodeCount }}<small>/{{ nodes.length }}</small></strong>
+          <span class="signal-note">{{ t('performance_workbench.signals.nodes_note') }}</span>
         </div>
         <div class="signal-card signal-card-run">
           <span class="signal-label">{{ t('performance_workbench.signals.pass_rate') }}</span>
@@ -151,7 +149,7 @@
             <div>
               <div class="panel-kicker">{{ t('performance_workbench.launch_kicker') }}</div>
               <h2>{{ selectedTest?.name || t('performance_workbench.launch_title') }}</h2>
-              <p>{{ selectedTest ? selectedTest.description || t('performance_workbench.no_description') : t(localMode ? 'local_execution.performance_launch_hint' : 'performance_workbench.launch_description') }}</p>
+              <p>{{ selectedTest ? selectedTest.description || t('performance_workbench.no_description') : t('performance_workbench.launch_description') }}</p>
             </div>
             <div class="launch-badge"><span class="signal-line" />{{ selectedTest?.executor || '—' }}</div>
           </div>
@@ -188,7 +186,7 @@
                 />
                 <small>{{ t('performance.environment_hint') }}</small>
               </div>
-              <div v-if="!localMode">
+              <div>
                 <label>{{ t('performance_workbench.node_label') }}</label>
                 <a-select
                   v-model:value="launchNodeIds"
@@ -318,7 +316,7 @@
             </div>
           </div>
           <div class="context-divider" />
-          <div v-if="!localMode" class="context-block">
+          <div class="context-block">
             <div class="context-block-head"><span>{{ t('performance.nodes') }}</span><span class="count-pill">{{ onlineNodeCount }} {{ t('performance_workbench.online') }}</span></div>
             <div v-if="nodes.length" class="mini-node-list">
               <div v-for="node in nodes.slice(0, 4)" :key="node.id" class="mini-node-row">
@@ -365,8 +363,6 @@
 </template>
 
 <script setup lang="ts">
-import { getRuntimeMode } from '@/runtimeMode'
-const localMode = getRuntimeMode()?.mode === 'local'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import {
@@ -620,7 +616,7 @@ async function loadProjectData() {
       performanceApi.listTests(projectId),
       performanceApi.listRuns(projectId),
       environmentApi.list(projectId),
-      localMode ? Promise.resolve([]) : performanceApi.listNodes(),
+      performanceApi.listNodes(),
       performanceApi.listExecutors(),
     ])
     if (sequence !== loadSequence || selectedProjectId.value !== projectId) return

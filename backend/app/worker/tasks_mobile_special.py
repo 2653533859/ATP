@@ -117,7 +117,7 @@ def run_mobile_special_task(self, run_id: int):
                     return
 
             candidate_serial = run.device_serial or (run.config_snapshot or {}).get("device_serial")
-            require_claimed = bool(settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE)
+            require_claimed = bool(settings.ANDROID_MULTI_NODE_ENABLED)
             if require_claimed or (run.device_id is None and candidate_serial):
                 try:
                     resolved_device = await resolve_device_async(
@@ -564,7 +564,7 @@ def check_mobile_special_schedules():
                     resolved_serial = str(cmeta["device_serial"])
                     target_client_id = str(cmeta["_target_client_id"])
                     client_owner_id = task.updated_by or task.created_by or cmeta.get("owner_id")
-                elif dispatch_error is None and settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE:
+                elif dispatch_error is None and settings.ANDROID_MULTI_NODE_ENABLED:
                     try:
                         dev = await resolve_device_async(
                             db,

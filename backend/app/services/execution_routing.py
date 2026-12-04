@@ -146,7 +146,7 @@ async def resolve_android_device_dispatch(
     if client_target is not None:
         return client_target
 
-    if not settings.ANDROID_MULTI_NODE_ENABLED or settings.ATP_LOCAL_MODE:
+    if not settings.ANDROID_MULTI_NODE_ENABLED:
         return ANDROID_EXECUTION_QUEUE, {}
 
     from app.services.android_worker_registry import (
@@ -239,14 +239,14 @@ async def resolve_android_case_dispatch_target(
         and not merged_extra.get("device_serial")
     )
     if is_matrix_parent:
-        if settings.ANDROID_MULTI_NODE_ENABLED and not settings.ATP_LOCAL_MODE:
+        if settings.ANDROID_MULTI_NODE_ENABLED:
             return DEFAULT_EXECUTION_QUEUE, {}
         return None, {}
 
     from app.services.device_resolution import DeviceResolutionError, extract_target_device_spec
 
     target_id, target_serial = extract_target_device_spec(cfg, merged_extra)
-    if (not settings.ANDROID_MULTI_NODE_ENABLED or settings.ATP_LOCAL_MODE) and target_id is None and not target_serial:
+    if not settings.ANDROID_MULTI_NODE_ENABLED and target_id is None and not target_serial:
         return None, {}
     queue, meta = await resolve_android_device_dispatch(
         db,
@@ -258,7 +258,7 @@ async def resolve_android_case_dispatch_target(
         if incompat_reason:
             raise DeviceResolutionError("client_android_unsupported", incompat_reason)
         return queue, meta
-    if not settings.ANDROID_MULTI_NODE_ENABLED or settings.ATP_LOCAL_MODE:
+    if not settings.ANDROID_MULTI_NODE_ENABLED:
         return None, {}
     return queue, meta
 
@@ -309,7 +309,7 @@ async def resolve_web_case_dispatch_target(
     if execution_target is None and not (preferred_client_id or "").strip():
         return None, {}
     target = (execution_target or "auto").strip().lower()
-    if target == "server" or settings.ATP_LOCAL_MODE:
+    if target == "server":
         return None, {"execution_target": "server"}
 
     incompat_reason = web_case_client_incompatibility_reason(case)
@@ -362,12 +362,6 @@ async def resolve_web_case_dispatch_target(
 
 def enqueue_task(task: Any, args: tuple[Any, ...], queue: str) -> None:
     """Publish a task using the default compatibility path or an explicit queue."""
-    if settings.ATP_LOCAL_MODE:
-        from app.services.local_jobs import enqueue_local_job
-
-        enqueue_local_job(task, args)
-        return
-
     if queue == DEFAULT_EXECUTION_QUEUE:
         task.delay(*args)
     else:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from typing import Any, Literal
@@ -18,7 +17,6 @@ from app.api.v1.cases.common import _generate_case_code, _get_module_for_case_co
 from app.api.v1.cases.runs import trigger_run
 from app.api.v1.statistics import invalidate_stats_cache
 from app.api.v1.suites import trigger_suite_run
-from app.core.config import settings
 from app.core.database import get_db
 from app.core.encryption import decrypt
 from app.models.ai_llm_config import AILLMConfig
@@ -44,7 +42,6 @@ from app.services.ai_case.llm_client import LLMRequest, stream_llm, stream_llm_e
 _DEFAULT_STREAM_LLM = stream_llm
 from app.services.ai_governance import check_and_incr_daily_limit, llm_extra_params
 from app.services.audit import write_audit_log
-from app.services.local_artifact_cleanup import case_run_ids, delete_run_artifacts
 
 logger = logging.getLogger(__name__)
 
@@ -466,7 +463,6 @@ async def execute_chat_action(
         if not module or module.project_id != body.project_id:
             raise HTTPException(status_code=404, detail="用例不属于当前项目")
         case_name = case.name
-        local_run_ids = await case_run_ids(db, [raw_case_id]) if settings.ATP_LOCAL_MODE else []
         await db.delete(case)
         await write_audit_log(
             db,
@@ -479,8 +475,6 @@ async def execute_chat_action(
             detail=f"通过 Hermes 对话删除用例 #{raw_case_id}：{case_name}",
         )
         await db.commit()
-        if local_run_ids:
-            await asyncio.to_thread(delete_run_artifacts, local_run_ids)
         await invalidate_stats_cache()
         return AiChatExecuteActionOut(
             action="delete_case",

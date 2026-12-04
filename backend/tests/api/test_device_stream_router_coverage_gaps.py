@@ -449,8 +449,8 @@ def test_reconnect_scrcpy_by_device_id_routes_local_and_worker_relay(monkeypatch
         asyncio.run(ds_router.reconnect_scrcpy_by_device_id(12, True, db=_DeviceLookupSession(offline_dev)))
     assert offline_exc.value.status_code == 400
 
-    # 3. Local mode reconnect cleans & restarts scrcpy_manager
-    monkeypatch.setattr(ds_router.settings, "ATP_LOCAL_MODE", True)
+    # 3. Direct local ADB mode reconnect cleans & restarts scrcpy_manager
+    monkeypatch.setattr(ds_router.settings, "ADB_SCAN_MODE", "local")
     monkeypatch.setattr(ds_router.settings, "ANDROID_MULTI_NODE_ENABLED", False)
     cleaned = []
     ensured = []
@@ -466,7 +466,6 @@ def test_reconnect_scrcpy_by_device_id_routes_local_and_worker_relay(monkeypatch
     assert ensured == ["SER-LOCAL"]
 
     # 4. Multi-node worker mode
-    monkeypatch.setattr(ds_router.settings, "ATP_LOCAL_MODE", False)
     monkeypatch.setattr(ds_router.settings, "ANDROID_MULTI_NODE_ENABLED", True)
 
     with pytest.raises(HTTPException) as unclaimed_exc:
@@ -513,7 +512,6 @@ def test_device_scoped_ws_stream_enforces_lease_and_relays_worker_frames(monkeyp
     worker_device = Device(id=21, serial="SER-R11", status=DeviceStatus.online, worker_id="worker-win")
     engineer = SimpleNamespace(id=1, username="eng", role=UserRole.engineer, is_active=True)
 
-    monkeypatch.setattr(ds_router.settings, "ATP_LOCAL_MODE", False)
     monkeypatch.setattr(ds_router.settings, "ANDROID_MULTI_NODE_ENABLED", True)
 
     async def _get_eng(_ws):
@@ -621,7 +619,6 @@ def test_legacy_serial_ws_stream_rejects_viewer_role_and_missing_lease(monkeypat
     assert ws_viewer.accepted == 0
 
     _patch_user(monkeypatch)
-    monkeypatch.setattr(ds_router.settings, "ATP_LOCAL_MODE", False)
     monkeypatch.setattr(
         ds_router, "AsyncSessionLocal", lambda: _WsSession(SimpleNamespace(id=30, serial="SER-NOLEASE"))
     )

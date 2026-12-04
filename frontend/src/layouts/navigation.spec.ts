@@ -78,7 +78,6 @@ describe('layout navigation state', () => {
     expect(getSelectedMenuKey('/system/web-assets')).toBe('/ui-workbench')
     expect(getSelectedMenuKey('/system/api-contract-assets')).toBe('/api-workbench')
     expect(getSelectedMenuKey('/mock-rules')).toBe('/api-workbench')
-    expect(getSelectedMenuKey('/cloud-sync')).toBe('/reports')
     expect(getSelectedMenuKey('/system/datasets')).toBe('/system/datasets')
     expect(getSelectedMenuKey('/system/users')).toBe('/system/users')
     expect(getSelectedMenuKey('/system/audit-logs')).toBe('/system/users')
@@ -89,7 +88,6 @@ describe('layout navigation state', () => {
       'menu.system.security_governance',
     ])
     expect(getSelectedMenuKey('/system/toolbox')).toBe('/system/toolbox')
-    expect(getSelectedMenuKey('/system/remote-nodes')).toBe('/system/toolbox')
     expect(getSelectedMenuKey('/system/ai-llm-configs')).toBe('/system/ai-llm-configs')
     expect(getSelectedMenuKey('/system/bug-trackers')).toBe('/system/bug-trackers')
     expect(getSelectedMenuKey('/system/environments')).toBe('/system/environments')
@@ -101,7 +99,6 @@ describe('layout navigation state', () => {
 
     expect(getMenuOpenKeys('/system/web-assets')).toEqual(['test-capabilities'])
     expect(getMenuOpenKeys('/system/api-contract-assets')).toEqual(['test-capabilities'])
-    expect(getMenuOpenKeys('/cloud-sync')).toEqual(['test-assets'])
     expect(getMenuOpenKeys('/system/bug-trackers')).toEqual(['test-assets'])
     expect(getMenuOpenKeys('/system/ai-llm-configs')).toEqual(['system-center'])
   })
