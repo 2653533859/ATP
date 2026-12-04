@@ -636,6 +636,11 @@ class ScrcpyStreamManager:
             self._release_port(dev_info.local_port)
             self.adb_driver.run("-s", serial, "forward", "--remove", f"tcp:{dev_info.local_port}", timeout=5)
 
+    def active_serials(self) -> set[str]:
+        """Return serials currently backed by a live local Scrcpy stream."""
+        with self._lock:
+            return {serial for serial, state in self._devices.items() if state.ready and state.running}
+
     def cleanup_all(self) -> None:
         self._running = False
         with self._lock:

@@ -212,8 +212,11 @@ class AdbDriver:
             "temperature_c": temperature_c,
         }
 
-    def scan_devices(self) -> list[DeviceInfo]:
-        output = self.run("devices") or ""
+    def scan_devices_checked(self) -> tuple[bool, list[DeviceInfo]]:
+        """Run ``adb devices`` distinguishing command failure from zero attached devices."""
+        output = self.run("devices")
+        if output is None:
+            return False, []
         devices: list[DeviceInfo] = []
         for serial, state in parse_adb_devices_output(output):
             ip_address: str | None = None
@@ -239,4 +242,7 @@ class AdbDriver:
                     temperature_c=props.get("temperature_c"),
                 )
             )
-        return devices
+        return True, devices
+
+    def scan_devices(self) -> list[DeviceInfo]:
+        return self.scan_devices_checked()[1]

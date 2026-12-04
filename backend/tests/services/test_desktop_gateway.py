@@ -1020,3 +1020,91 @@ def test_desktop_gateway_web_recorder_loads_and_saves_storage_state(tmp_path):
             },
         )
         assert bad_state.status_code == 400
+
+
+def test_desktop_sync_retains_online_device_across_transient_adb_glitch_and_live_stream(tmp_path: Path) -> None:
+    import asyncio
+    from atp_device_engine.models import DeviceInfo
+    from desktop.gateway.config import GatewayConfig
+    from desktop.gateway.sync import DesktopDeviceSyncService
+
+    class FlakyAdbDriver:
+        def __init__(self) -> None:
+            self.adb_binary = "adb"
+            self.sequence: list[tuple[bool, list[DeviceInfo]]] = []
+
+        def scan_devices_checked(self) -> tuple[bool, list[DeviceInfo]]:
+            return self.sequence.pop(0)
+
+        def scan_devices(self) -> list[DeviceInfo]:
+            return self.scan_devices_checked()[1]
+
+    dev = DeviceInfo(serial="b01ac8cb", status="device", model="OPPO R11")
+    driver = FlakyAdbDriver()
+    active_streams = {"b01ac8cb"}
+    registered_batches: list[list[dict]] = []
+
+    def _remote(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/v1/client-devices/register":
+            payload = json.loads(req.content.decode("utf-8"))
+            registered_batches.append(payload.get("devices", []))
+            return httpx.Response(200, json={"devices": [{"id": 5719, "serial": "b01ac8cb"}]})
+        if req.url.path == "/api/v1/client-devices/heartbeat":
+            return httpx.Response(200, json={"online_device_count": 1, "cancel_job_ids": []})
+        return httpx.Response(200, json={})
+
+    cfg = GatewayConfig(
+        client_id="desktop-glitch-test",
+        machine_name="WIN-GLITCH",
+        platform="win32",
+        server_url="https://atp.example.com",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+    )
+    sync_svc = DesktopDeviceSyncService(
+        cfg,
+        driver=driver,  # type: ignore[arg-type]
+        remote_transport=httpx.MockTransport(_remote),
+        active_stream_serials_fn=lambda: set(active_streams),
+        offline_debounce_scans=2,
+        quick_recheck_delay_sec=0.0,
+    )
+    sync_svc.capture_request_auth(cookie_header="sid=tok", authorization="Bearer tok")
+
+    async def _run() -> None:
+        # 1. Initial discovery registers b01ac8cb online
+        driver.sequence = [(True, [dev])]
+        await sync_svc.sync_once()
+        assert "b01ac8cb" in sync_svc.local_serials
+        assert sync_svc.resolve_local_serial(device_id=5719) == "b01ac8cb"
+        assert len(registered_batches) == 1
+
+        # 2. Failed ADB command retains device and does NOT register empty offline
+        driver.sequence = [(False, [])]
+        await sync_svc.sync_once()
+        assert "b01ac8cb" in sync_svc.local_serials
+        assert len(registered_batches) == 1
+
+        # 3. Active scrcpy stream keeps device online even when ADB briefly drops it
+        driver.sequence = [(True, []), (True, [])]
+        await sync_svc.sync_once()
+        assert "b01ac8cb" in sync_svc.local_serials
+
+        # 4. Live fallback for device_id works even when cache is temporarily cleared
+        sync_svc.local_serials.clear()
+        driver.sequence = [(True, [dev])]
+        assert sync_svc.resolve_local_serial(device_id=5719) == "b01ac8cb"
+
+        # 5. Genuine unplug after stream closes drops only after debounce threshold
+        active_streams.clear()
+        driver.sequence = [(True, []), (True, [])]
+        await sync_svc.sync_once()
+        assert "b01ac8cb" in sync_svc.local_serials  # miss #1 debounced
+        driver.sequence = [(True, []), (True, [])]
+        await sync_svc.sync_once()
+        assert "b01ac8cb" not in sync_svc.local_serials  # miss #2 confirmed offline
+
+        await sync_svc.close_remote_client()
+
+    asyncio.run(_run())
+    sync_svc.outbox.close()

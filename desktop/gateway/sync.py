@@ -8,7 +8,7 @@ import logging
 import os
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 import httpx
 
@@ -36,10 +36,16 @@ class DesktopDeviceSyncService:
         *,
         driver: AdbDriver | None = None,
         remote_transport: httpx.AsyncBaseTransport | None = None,
+        active_stream_serials_fn: Callable[[], set[str]] | None = None,
+        offline_debounce_scans: int = 2,
+        quick_recheck_delay_sec: float = 0.5,
     ) -> None:
         self.config = config
         self.driver = driver or AdbDriver(adb_binary=config.adb_path)
         self.remote_transport = remote_transport
+        self._active_stream_serials_fn = active_stream_serials_fn
+        self._offline_debounce_scans = max(1, int(offline_debounce_scans))
+        self._quick_recheck_delay_sec = max(0.0, float(quick_recheck_delay_sec))
         self.outbox = LocalWalOutboxSink(config.outbox_db_path)
 
         self.local_devices: list[DeviceInfo] = []
@@ -58,6 +64,7 @@ class DesktopDeviceSyncService:
         self._session_cookies: dict[str, str] = {}
         self._auth_header: str | None = None
         self._registered_serial_snapshot: tuple[Any, ...] | None = None
+        self._offline_miss_counts: dict[str, int] = {}
         self._sync_lock = asyncio.Lock()
         self._shared_client: httpx.AsyncClient | None = None
         self._shared_client_base_url: str = ""
@@ -175,27 +182,108 @@ class DesktopDeviceSyncService:
             self.device_id_to_serial.update(id_to_serial)
             self.serial_to_device_id.update(serial_to_id)
 
+    def _active_stream_serials(self) -> set[str]:
+        if self._active_stream_serials_fn is None:
+            return set()
+        try:
+            return {str(s).strip() for s in (self._active_stream_serials_fn() or ()) if str(s).strip()}
+        except Exception:
+            return set()
+
+    def _scan_adb_once(self) -> tuple[bool, list[DeviceInfo]]:
+        driver_cls = type(self.driver)
+        checked_fn = getattr(self.driver, "scan_devices_checked", None)
+        if callable(checked_fn) and (
+            getattr(driver_cls, "scan_devices_checked", None) is not AdbDriver.scan_devices_checked
+            or getattr(driver_cls, "scan_devices", None) is AdbDriver.scan_devices
+        ):
+            return checked_fn()
+        return True, self.driver.scan_devices()
+
     def resolve_local_serial(self, *, device_id: int | None = None, serial: str | None = None) -> str | None:
+        active_streams = self._active_stream_serials()
         if serial:
             cleaned = serial.strip()
-            if cleaned in self.local_serials:
+            if cleaned in self.local_serials or cleaned in active_streams:
                 return cleaned
             # Fallback to live check when stream opens immediately after plugging USB cable
-            scanned = {dev.serial for dev in self.driver.scan_devices() if dev.status == "device"}
-            self.local_serials.update(scanned)
-            if cleaned in scanned:
-                return cleaned
+            scan_ok, scanned_list = self._scan_adb_once()
+            if scan_ok:
+                scanned = {dev.serial for dev in scanned_list if dev.status == "device"}
+                self.local_serials.update(scanned)
+                if cleaned in scanned:
+                    return cleaned
             return None
         if device_id is not None:
             mapped = self.device_id_to_serial.get(int(device_id))
-            if mapped and mapped in self.local_serials:
-                return mapped
+            if mapped:
+                if mapped in self.local_serials or mapped in active_streams:
+                    return mapped
+                scan_ok, scanned_list = self._scan_adb_once()
+                if scan_ok:
+                    scanned = {dev.serial for dev in scanned_list if dev.status == "device"}
+                    self.local_serials.update(scanned)
+                    if mapped in scanned:
+                        return mapped
         return None
 
     async def refresh_local_adb(self) -> list[DeviceInfo]:
-        devices = await asyncio.to_thread(self.driver.scan_devices)
-        self.local_devices = devices
-        self.local_serials = {dev.serial for dev in devices if dev.status != "offline"}
+        prev_online_by_serial = {dev.serial: dev for dev in self.local_devices if dev.status != "offline"}
+        scan_ok, devices = await asyncio.to_thread(self._scan_adb_once)
+        if not scan_ok:
+            logger.warning(
+                "Local ADB scan failed or timed out; retaining previous %d device(s)", len(self.local_devices)
+            )
+            return self.local_devices
+
+        online_now = {dev.serial for dev in devices if dev.status == "device"}
+        missing_or_dropped = set(prev_online_by_serial) - online_now
+        if missing_or_dropped and self._quick_recheck_delay_sec > 0:
+            await asyncio.sleep(self._quick_recheck_delay_sec)
+            recheck_ok, recheck_devices = await asyncio.to_thread(self._scan_adb_once)
+            if recheck_ok:
+                devices = recheck_devices
+                online_now = {dev.serial for dev in devices if dev.status == "device"}
+                missing_or_dropped = set(prev_online_by_serial) - online_now
+            else:
+                logger.warning("ADB re-check scan failed; retaining previous device state")
+                return self.local_devices
+
+        active_streams = self._active_stream_serials()
+        devices_by_serial: dict[str, DeviceInfo] = {dev.serial: dev for dev in devices}
+        for serial in list(online_now):
+            self._offline_miss_counts.pop(serial, None)
+
+        effective_devices: list[DeviceInfo] = []
+        for dev in devices:
+            if dev.serial in missing_or_dropped and dev.status == "offline":
+                if dev.serial in active_streams:
+                    self._offline_miss_counts.pop(dev.serial, None)
+                    effective_devices.append(prev_online_by_serial[dev.serial])
+                    continue
+                miss = self._offline_miss_counts.get(dev.serial, 0) + 1
+                self._offline_miss_counts[dev.serial] = miss
+                if miss < self._offline_debounce_scans:
+                    effective_devices.append(prev_online_by_serial[dev.serial])
+                    continue
+            effective_devices.append(dev)
+
+        for serial in sorted(missing_or_dropped):
+            if serial in devices_by_serial:
+                continue
+            if serial in active_streams:
+                self._offline_miss_counts.pop(serial, None)
+                effective_devices.append(prev_online_by_serial[serial])
+                continue
+            miss = self._offline_miss_counts.get(serial, 0) + 1
+            self._offline_miss_counts[serial] = miss
+            if miss < self._offline_debounce_scans:
+                effective_devices.append(prev_online_by_serial[serial])
+            else:
+                self._offline_miss_counts.pop(serial, None)
+
+        self.local_devices = effective_devices
+        self.local_serials = {dev.serial for dev in effective_devices if dev.status != "offline"}
         try:
             ios_devices = await asyncio.to_thread(discover_ios_devices)
         except Exception:
@@ -204,7 +292,7 @@ class DesktopDeviceSyncService:
         self.local_ios_udids = {dev.udid for dev in ios_devices if dev.status != "offline"}
         for ios_dev in ios_devices:
             self.ios_wda_ports.setdefault(ios_dev.udid, ios_dev.wda_local_port)
-        return devices
+        return effective_devices
 
     async def check_server_health(self) -> bool:
         if not self.config.server_url:

@@ -10,7 +10,6 @@ import secrets
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -155,6 +154,7 @@ def create_gateway_app(
         config,
         driver=driver,
         remote_transport=remote_transport,
+        active_stream_serials_fn=getattr(stream_mgr, "active_serials", None),
     )
     dispatch_worker = DesktopDispatchWorker(sync_service)
     task_scheduler = DesktopTaskScheduler(dispatch_worker)
