@@ -180,29 +180,26 @@
                     <a-spin v-else :tip="t('device.connecting')" />
                   </div>
                 </div>
-
-                <!-- 底部导航三键（Back / Home / Recents） -->
-                <div class="mirror-nav-bar">
-                  <a-tooltip :title="hasControlLease ? t('device.mirror_modal.key_back') : t('device.mirror_modal.need_control')">
-                    <button type="button" class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(4)">
-                      <LeftOutlined />
-                    </button>
-                  </a-tooltip>
-                  <a-tooltip :title="hasControlLease ? t('device.mirror_modal.key_home') : t('device.mirror_modal.need_control')">
-                    <button type="button" class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(3)">
-                      <HomeOutlined />
-                    </button>
-                  </a-tooltip>
-                  <a-tooltip :title="hasControlLease ? t('device.mirror_modal.key_recents') : t('device.mirror_modal.need_control')">
-                    <button type="button" class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(187)">
-                      <AppstoreOutlined />
-                    </button>
-                  </a-tooltip>
-                </div>
               </div>
 
-              <!-- 贴边物理键 & 高频真机工具竖条 -->
+              <!-- 侧边虚拟导航 + 物理键 & 高频真机工具竖条 -->
               <div class="mirror-side-rail">
+                <a-tooltip placement="right" :title="hasControlLease ? t('device.mirror_modal.key_back') : t('device.mirror_modal.need_control')">
+                  <button type="button" class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(4)">
+                    <LeftOutlined />
+                  </button>
+                </a-tooltip>
+                <a-tooltip placement="right" :title="hasControlLease ? t('device.mirror_modal.key_home') : t('device.mirror_modal.need_control')">
+                  <button type="button" class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(3)">
+                    <HomeOutlined />
+                  </button>
+                </a-tooltip>
+                <a-tooltip placement="right" :title="hasControlLease ? t('device.mirror_modal.key_recents') : t('device.mirror_modal.need_control')">
+                  <button type="button" class="nav-key-btn" :disabled="!hasControlLease" @click="sendKeyEvent(187)">
+                    <AppstoreOutlined />
+                  </button>
+                </a-tooltip>
+                <div class="rail-divider"></div>
                 <a-tooltip placement="right" :title="hasControlLease ? t('device.mirror_modal.key_power') : t('device.mirror_modal.need_control')">
                   <button type="button" class="nav-key-btn nav-power-btn" :disabled="!hasControlLease" @click="sendKeyEvent(26)">
                     <PoweroffOutlined />
@@ -1135,13 +1132,13 @@ function updateAutoFitHeight() {
   if (viewportH <= 0) return
   const toolbarH = stageToolbarRef.value?.offsetHeight || 44
   const footerH = stageFooterRef.value?.offsetHeight || 34
-  // 工具栏 + 导航三键 + 快捷输入框 + 底栏 + 画布紧凑内外边距
-  const chromePx = toolbarH + footerH + 112
+  // 工具栏 + 快捷输入框 + 底栏 + 画布紧凑内外边距（导航三键已移至侧边栏）
+  const chromePx = toolbarH + footerH + 74
   const available = props.modalHosted || isStandaloneMirrorWindow.value
     ? viewportH - 36 - chromePx
     : viewportH - Math.max(0, rect.top) - 12 - chromePx
   const minHeight = isStandaloneMirrorWindow.value ? 360 : 440
-  const maxHeight = props.modalHosted || isStandaloneMirrorWindow.value ? 640 : 580
+  const maxHeight = props.modalHosted || isStandaloneMirrorWindow.value ? 660 : 620
   autoFitMaxHeightPx.value = Math.max(minHeight, Math.min(maxHeight, Math.floor(available)))
 }
 
@@ -2790,23 +2787,12 @@ defineExpose({
   0% { transform: translate(-50%, -50%) scale(0.6); opacity: 0.9; }
   100% { transform: translate(-50%, -50%) scale(1.6); opacity: 0; }
 }
-.mirror-nav-bar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 3px 14px;
-  background: var(--c-bg-elevated);
-  border-radius: 999px;
-  border: 1px solid var(--c-border);
-  box-shadow: var(--shadow-xs);
-}
 .mirror-side-rail {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 8px 5px;
+  gap: 2px;
+  padding: 6px 4px;
   border-radius: var(--radius-lg);
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
@@ -2817,17 +2803,17 @@ defineExpose({
   width: 18px;
   height: 1px;
   background: var(--c-border);
-  margin: 4px 0;
+  margin: 2px 0;
 }
 .nav-key-btn,
 .side-tool-btn {
   background: transparent;
   border: none;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--c-text-secondary);
-  width: 32px;
-  height: 30px;
+  width: 30px;
+  height: 27px;
   border-radius: var(--radius-sm);
   display: inline-flex;
   align-items: center;

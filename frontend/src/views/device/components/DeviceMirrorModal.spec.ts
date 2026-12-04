@@ -1277,10 +1277,12 @@ describe('DeviceMirrorModal', () => {
     Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 })
     window.dispatchEvent(new Event('resize'))
     await flushPromises()
-    // 900 - 150 - 12 - (44 + 34 + 112) = 548px
-    expect(wrapper.find('.mirror-canvas').attributes('style') || '').toContain('max-height: 548px')
+    // 900 - 150 - 12 - (44 + 34 + 74) = 586px (nav buttons moved into side rail)
+    expect(wrapper.find('.mirror-canvas').attributes('style') || '').toContain('max-height: 586px')
+    expect(wrapper.find('.mirror-nav-bar').exists()).toBe(false)
+    expect(wrapper.findAll('.mirror-side-rail .nav-key-btn')).toHaveLength(6)
 
-    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 760 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 680 })
     window.dispatchEvent(new Event('resize'))
     await flushPromises()
     // Keeps at least 440px comfortable floor instead of shrinking below 400px
