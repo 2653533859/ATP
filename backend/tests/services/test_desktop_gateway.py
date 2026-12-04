@@ -247,6 +247,20 @@ def test_desktop_gateway_local_interception_and_reverse_proxy(tmp_path: Path) ->
         assert client.get("/api/v1/devices/101/ui-target?x=200&y=1250").json()["target"]["text"] == "立即登录"
         assert client.get("/api/v1/devices/101/ui-anchors").json()["anchors"]["text"] == "立即登录"
         assert len(client.get("/api/v1/devices/101/ui-hierarchy").json()["nodes"]) == 3
+        refresh_pkg = client.post("/api/v1/devices/101/packages/refresh")
+        assert refresh_pkg.status_code == 202
+        assert refresh_pkg.json()["serial"] == "USB-SERIAL-001"
+        pkgs = client.get("/api/v1/devices/101/packages").json()
+        assert pkgs["packages"] == ["com.demo.app", "com.android.settings"]
+        assert pkgs["current_package"] == "com.demo.app"
+        assert pkgs["stale"] is False
+        step_res = client.post(
+            "/api/v1/devices/101/execute-step",
+            json={"action": "start_app", "params": {"package": "com.demo.app"}},
+        ).json()
+        assert step_res["success"] is True
+        reconnect_res = client.post("/api/v1/devices/by-id/101/stream/reconnect?force=true").json()
+        assert reconnect_res["mode"] == "desktop_usb_local"
         assert remote_calls == []
 
         # 6. Non-local device (999) falls through to reverse proxy

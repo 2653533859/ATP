@@ -10,6 +10,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
@@ -35,6 +36,7 @@ from atp_device_engine import (
     send_tap,
     send_text,
 )
+from atp_device_engine.lowcode_runner import _execute_adb_step
 from atp_device_engine.web_recorder import LocalWebRecordingStartError
 from desktop.gateway.config import GatewayConfig, save_config, validate_server_url
 from desktop.gateway.dispatcher import DesktopDispatchWorker
@@ -84,6 +86,13 @@ class KeyEventBodyIn(BaseModel):
 
 class TextBodyIn(BaseModel):
     text: str = Field(min_length=1, max_length=2048)
+
+
+class ExecuteStepBodyIn(BaseModel):
+    action: str = Field(min_length=1, max_length=64)
+    params: dict[str, Any] = Field(default_factory=dict)
+    project_id: int | None = Field(default=None, ge=1)
+    timeout_seconds: float | None = Field(default=None, ge=1.0, le=60.0)
 
 
 def _is_loopback_host_header(host_header: str | None) -> bool:
@@ -150,6 +159,7 @@ def create_gateway_app(
     local_recorder = web_recorder_manager or LocalWebRecorderManager(
         browsers_path=config.playwright_browsers_path,
     )
+    local_package_snapshots: dict[str, dict[str, Any]] = {}
     sync_service = DesktopDeviceSyncService(
         config,
         driver=driver,
@@ -514,6 +524,104 @@ def create_gateway_app(
         if result is None:
             raise HTTPException(status_code=503, detail="读取本地设备包名失败")
         return result
+
+    @app.get("/api/v1/devices/{device_id}/packages")
+    async def local_or_proxy_device_packages(request: Request, device_id: int):
+        local_serial = sync_service.resolve_local_serial(device_id=device_id)
+        if not local_serial:
+            return await _forward_http(request, request.url.path)
+        cached = local_package_snapshots.get(local_serial)
+        if cached is not None:
+            return {**cached, "device_id": device_id}
+        result = await asyncio.to_thread(list_packages, driver, local_serial, include_system=False)
+        if result is None:
+            raise HTTPException(status_code=503, detail="读取本地 USB 设备包名失败")
+        snapshot = {
+            "device_id": device_id,
+            "serial": local_serial,
+            "current_package": result.get("current_package"),
+            "current_activity": result.get("current_activity"),
+            "packages": list(result.get("packages") or []),
+            "read_at": datetime.now(timezone.utc).isoformat(),
+            "stale": False,
+            "source": "desktop_usb_local",
+        }
+        local_package_snapshots[local_serial] = snapshot
+        return snapshot
+
+    @app.post("/api/v1/devices/{device_id}/packages/refresh", status_code=202)
+    async def local_or_proxy_refresh_device_packages(
+        request: Request,
+        device_id: int,
+        include_system: bool = Query(default=False),
+    ):
+        local_serial = sync_service.resolve_local_serial(device_id=device_id)
+        if not local_serial:
+            return await _forward_http(request, request.url.path)
+        result = await asyncio.to_thread(list_packages, driver, local_serial, include_system=include_system)
+        if result is None:
+            raise HTTPException(status_code=503, detail="读取本地 USB 设备包名失败")
+        local_package_snapshots[local_serial] = {
+            "device_id": device_id,
+            "serial": local_serial,
+            "current_package": result.get("current_package"),
+            "current_activity": result.get("current_activity"),
+            "packages": list(result.get("packages") or []),
+            "read_at": datetime.now(timezone.utc).isoformat(),
+            "stale": False,
+            "source": "desktop_usb_local",
+        }
+        return {"status": "completed", "device_id": device_id, "serial": local_serial}
+
+    @app.post("/api/v1/devices/{device_id}/execute-step")
+    async def local_or_proxy_execute_step(request: Request, device_id: int, body: ExecuteStepBodyIn):
+        local_serial = sync_service.resolve_local_serial(device_id=device_id)
+        if not local_serial:
+            return await _forward_http(request, request.url.path)
+        action = str(body.action or "").strip().lower()
+        params = dict(body.params or {})
+        raw_timeout = body.timeout_seconds if body.timeout_seconds is not None else params.get("timeout", 10.0)
+        try:
+            if isinstance(raw_timeout, bool):
+                raise ValueError("bool timeout")
+            timeout_sec = max(1.0, min(float(raw_timeout), 60.0))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="timeout_seconds 必须为 1~60 之间的数字") from exc
+        if action in {"click_image", "assert_image"}:
+            return await _forward_http(request, request.url.path)
+        started = time.monotonic()
+        try:
+            result = await asyncio.wait_for(
+                asyncio.to_thread(_execute_adb_step, driver, local_serial, action, params),
+                timeout=timeout_sec,
+            )
+        except asyncio.TimeoutError as exc:
+            raise HTTPException(status_code=504, detail=f"单步试跑超时（>{timeout_sec:.0f}s）") from exc
+        duration_ms = max(0, int((time.monotonic() - started) * 1000))
+        return {
+            "success": bool(result.get("success")),
+            "error": result.get("error"),
+            "duration_ms": duration_ms,
+            "data": result.get("data"),
+        }
+
+    @app.post("/api/v1/devices/by-id/{device_id}/stream/reconnect")
+    async def local_or_proxy_reconnect_stream(
+        request: Request,
+        device_id: int,
+        force: bool = Query(default=True),
+    ):
+        local_serial = sync_service.resolve_local_serial(device_id=device_id)
+        if not local_serial:
+            return await _forward_http(request, request.url.path)
+        if force and hasattr(stream_mgr, "cleanup_device"):
+            await asyncio.to_thread(stream_mgr.cleanup_device, local_serial)
+        return {
+            "status": "reconnected",
+            "mode": "desktop_usb_local",
+            "device_id": device_id,
+            "serial": local_serial,
+        }
 
     async def _run_local_scrcpy_ws(
         websocket: WebSocket,
