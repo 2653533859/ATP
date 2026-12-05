@@ -1,5 +1,15 @@
 # ATP 项目任务跟踪
 
+## ATP-Desktop 0.2.1 实机验收与构建发布（2026-12-06）
+
+实施依据：[ATP 桌面端与纯 HTTPS 控制面改造计划](docs/desktop-client-refactor-plan.md)。
+
+- [x] 2026-12-06 Windows 构建打包与本机安装升级：`main` 提交 `e15a91ea`（含 `7ae61cc1` 网关本地拦截、`a3f15dc8` 前端设计校准）构建 `ATP Desktop 0.2.1`，产出 NSIS `ATP Desktop Setup 0.2.1.exe`（275,122,833 B，SHA-256 `6cffc952e9e07d03f5510c14897d8cb308cf9916446c43815c8b7b2dfbc2d10a`）与 WiX `ATP Desktop 0.2.1.msi`（305,918,139 B，SHA-256 `db4dccc064e9e1f0f36d10ea3800586c73b327758e5f85d540f7ee495a2189f4`）；`desktop/package.json` 与 `package-lock.json` 版本升至 `0.2.1`；NSIS `/S` 静默升级退出码 0，注册表 `DisplayVersion=0.2.1`，网关与内置 `adb`/`scrcpy-server.jar` 均为本次构建时间戳；升级后启动客户端，网关监听 `127.0.0.1:50159` 并连通 `192.168.3.196:8080`。
+- [x] 2026-12-06 Windows USB 真机本地链路验收：华为 `5CQBB26605200808`（`BZH5-W00`，`device_id=5720`，`connection_mode=client_owned`）通过本地 H.264 投屏（首帧 `metadata` 声明 `desktop_usb_local`、800×1280，收到 10 包 95,395 B、首个 NAL 前缀 `000000016742c028`）、WS 触控与按键、`stream/reconnect`、截图（1,367,717 B / 720×1152，`X-ATP-Transport: desktop_usb_local`）、`tap`/`swipe`/`keyevent`、UI 树 136 节点与 `ui-target`、包名 12 个、`execute-step` 四动作（1250/391/671/233 ms）全部成功；内置 Playwright Chromium 本机录制启动/截图/停止/清理全通过；`docker logs` 核对中心服务端 `/ws/scrcpy`、`/screenshot`、`/screen`、`/ui-hierarchy`、`/ui-target`、`/ui-anchors`、`/packages`、`/execute-step`、`/tap`、`/swipe`、`/keyevent`、`/stream/reconnect` 命中 0 次，零公网视频流量成立。也验证了 `Host` 非回环 403、缺少 `X-Local-Token` 的写端点 403。见[证据](docs/evidence/atp-desktop-0.2.1-windows-usb-acceptance-2026-12-06.md)。
+- [ ] 待办：macOS（Intel / Apple Silicon）USB Android 真机验收（当前无 macOS 实机）。
+- [ ] 待办：远端 Web → 客户端派发 → 本机执行 → 截图回传 → 秒级取消全链路验收。阻塞原因：`docs/credential-access.md` 记载的 `parado` 口令文件（`/root/atp-credentials/parado-password-20260924`）实际登录返回 `401`（口令已轮换未同步文件），`atp-slo-canary` 可登录但角色为 `tester` 无法创建项目/用例；已按规范停止，未猜测口令或绕过登录。见 [credential-access.md](docs/credential-access.md) 的警告块。
+- [ ] 待办：60FPS 帧率定量测量（本轮只确认 H.264 帧持续到达，静态画面 10 包/2.8 s 不具代表性，需连续动画场景采样并对照 scrcpy 编码参数）。
+
 ## 旧分支与历史架构兼容代码清理（2026-12-04）
 
 实施依据：[旧设备接入方案与单机模式退场说明](docs/legacy-tunnel-decommission.md)、[ATP 桌面端与纯 HTTPS 控制面改造计划](docs/desktop-client-refactor-plan.md)。
