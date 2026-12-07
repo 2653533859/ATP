@@ -40,6 +40,11 @@ export function useClientApp() {
     return Boolean(device.serial && localSerialSet.value.has(device.serial))
   }
 
+  function isLocalUsbConnected(device: Pick<DeviceItem, 'serial'> | null | undefined): boolean {
+    if (!device || !isClientMode.value) return false
+    return Boolean(device.serial && localSerialSet.value.has(device.serial))
+  }
+
   async function refreshClientInfo(): Promise<DesktopClientRuntimeInfo | null> {
     try {
       const response = await fetch('/api/v1/client/info', {
@@ -124,6 +129,7 @@ export function useClientApp() {
     localDeviceCount,
     localSerialSet,
     isLocalDevice,
+    isLocalUsbConnected,
     refreshClientInfo,
     syncLocalDevicesNow,
     openFloatingMirror,

@@ -50,12 +50,15 @@ describe('useClientApp & runtimeMode detection', () => {
 
     await verifyRuntimeMode()
 
-    const { isClientMode, localDeviceCount, isLocalDevice, clientInfo } = useClientApp()
+    const { isClientMode, localDeviceCount, isLocalDevice, isLocalUsbConnected, clientInfo } = useClientApp()
     expect(isClientMode.value).toBe(true)
     expect(localDeviceCount.value).toBe(1)
     expect(clientInfo.value?.pending_outbox_count).toBe(2)
     expect(isLocalDevice({ serial: 'SERIAL-USB-1', client_id: 'desktop-mac-01' })).toBe(true)
+    expect(isLocalDevice({ serial: 'UNPLUGGED-USB-2', client_id: 'desktop-mac-01' })).toBe(true)
     expect(isLocalDevice({ serial: 'REMOTE-999', client_id: 'other-client' })).toBe(false)
+    expect(isLocalUsbConnected({ serial: 'SERIAL-USB-1' })).toBe(true)
+    expect(isLocalUsbConnected({ serial: 'UNPLUGGED-USB-2' })).toBe(false)
   })
 
   it('attaches X-Local-Token header in axios when Electron desktop bridge provides it', () => {

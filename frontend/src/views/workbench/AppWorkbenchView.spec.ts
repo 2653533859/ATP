@@ -745,6 +745,33 @@ describe('AppWorkbenchView device status polling', () => {
     wrapper.unmount()
   })
 
+  it('keeps unplugged client_owned devices offline instead of forcing them online by historical client_id', async () => {
+    const { resetClientInfoState, setClientInfoState } = await import('@/composables/useClientApp')
+    setClientInfoState({
+      is_client: true,
+      mode: 'client',
+      client_id: 'desktop-win-1',
+      local_serials: ['5CQBB26605200808'],
+    })
+    deviceList.mockResolvedValueOnce([
+      { id: 5720, serial: '5CQBB26605200808', name: 'BZH5-W00', status: 'online', client_id: 'desktop-win-1', connection_mode: 'client_owned' },
+      { id: 5719, serial: 'b01ac8cb', name: 'OPPO R11', status: 'offline', client_id: 'desktop-win-1', connection_mode: 'client_owned' },
+    ])
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      onlineDevices: Array<{ id: number; serial: string }>
+      offlineDeviceCount: number
+      effectiveDeviceStatus: (device: { id: number; serial: string; status: string; client_id?: string | null }) => string
+    }
+    expect(vm.onlineDevices.map((d) => d.serial)).toEqual(['5CQBB26605200808'])
+    expect(vm.offlineDeviceCount).toBe(1)
+    expect(vm.effectiveDeviceStatus({ id: 5719, serial: 'b01ac8cb', status: 'offline', client_id: 'desktop-win-1' })).toBe('offline')
+    resetClientInfoState()
+    wrapper.unmount()
+  })
+
   it('syncs desktop client ADB without hitting worker scan when no remote Celery worker is online', async () => {
     const { resetClientInfoState, setClientInfoState } = await import('@/composables/useClientApp')
     const fetchMock = vi.fn().mockResolvedValue({

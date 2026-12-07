@@ -737,7 +737,7 @@ import { subscribeMirrorSyncEvent } from '@/utils/mirrorSync'
 type LaunchMode = 'case' | 'special'
 const {
   isClientMode: isDesktopClient,
-  isLocalDevice,
+  isLocalUsbConnected,
   localDeviceCount,
   clientSyncing,
   syncLocalDevicesNow,
@@ -791,7 +791,7 @@ const androidRuns = ref<RunDetailItem[]>([])
 const selectedDeviceId = ref<number | null>(null)
 const deviceFilter = ref<'all' | 'online'>('all')
 function effectiveDeviceStatus(device: DeviceItem): DeviceItem['status'] {
-  if (device.status === 'offline' && isDesktopClient.value && isLocalDevice(device)) {
+  if (device.status === 'offline' && isDesktopClient.value && isLocalUsbConnected(device)) {
     return 'online'
   }
   return device.status
