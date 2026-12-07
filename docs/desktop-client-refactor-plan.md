@@ -62,8 +62,8 @@ flowchart LR
 - [x] 搭建 `desktop/` Electron 工程（主进程生命周期、托盘常驻、服务端地址配置与切换、独立悬浮投屏窗）
 - [x] 实现本地 Python 引擎网关（监听 `127.0.0.1` + `X-Local-Token`，拦截本地 `WS /ws/scrcpy/{serial}` 与镜像/元素审查，业务请求反代至远端服务端）
 - [x] 前端落地 `GET /api/v1/client/info` 自动识别客户端模式（`useClientApp()`），移除对构建期 `VITE_ATP_LOCAL_MODE` 的强依赖
-- [x] 验证 Windows 本地 USB Android 真机投屏、触控与元素抓取零公网视频流量（2026-12-06 Windows 真机通过：华为 `5CQBB26605200808` H.264 投屏、触控/按键/滑动、UI 树与元素定位、包名读取、单步执行均为 `desktop_usb_local`，中心服务端相关端点命中 0 次；证据见 [atp-desktop-0.2.1-windows-usb-acceptance-2026-12-06.md](evidence/atp-desktop-0.2.1-windows-usb-acceptance-2026-12-06.md)）
-- [ ] 验证 macOS（Intel / Apple Silicon）本地 USB Android 真机 60FPS H.264 投屏、触控与元素抓取零公网视频流量（待 macOS 实机）
+- [x] 验证 Windows 本地 USB Android 真机投屏、触控与元素抓取零公网视频流量（2026-12-06/07 Windows 真机通过：华为 `5CQBB26605200808` H.264 投屏实测 **58.08 FPS / 1,674 kbps**，触控/按键/滑动、UI 树 136 节点、元素定位、包名读取、单步执行均为 `desktop_usb_local`，中心服务端 12 个本地端点命中 0 次；远端派发 Run 390 四步全 `passed` 并回传 4 张截图，`/stop` 到 `cancelled` 仅 77 ms。证据见 [atp-desktop-0.2.1-windows-usb-acceptance-2026-12-06.md](evidence/atp-desktop-0.2.1-windows-usb-acceptance-2026-12-06.md)）
+- [ ] 验证 macOS（Intel / Apple Silicon）本地 USB Android 真机 60FPS H.264 投屏、触控与元素抓取零公网视频流量（待 macOS 实机；代码与 CI 矩阵已就绪）
 
 ### Phase 3：UI 用例本地执行 + 秒级远程下发 + 实时取消
 - [x] 将 `android_lowcode_executor` / `android_executor` 接入 `ExecutionSink` 抽象（服务端用 `DirectServerSink`，桌面端用 `LocalWalHttpSink`）
