@@ -246,9 +246,42 @@ async def precheck_android_execution(
             from app.core.config import settings
 
             dev_worker_id = (getattr(device, "worker_id", None) or "").strip()
+            is_client_owned = getattr(device, "connection_mode", None) == "client_owned" or dev_worker_id.startswith(
+                "client:"
+            )
             worker_mode = settings.ANDROID_MULTI_NODE_ENABLED or settings.ADB_SCAN_MODE.strip().lower() == "worker"
 
-            if settings.ANDROID_MULTI_NODE_ENABLED:
+            if is_client_owned:
+                client_id = (getattr(device, "client_id", None) or "").strip()
+                if not client_id and dev_worker_id.startswith("client:"):
+                    client_id = dev_worker_id.removeprefix("client:").strip()
+                if not client_id:
+                    items.append(
+                        PrecheckItem(
+                            scope=PrecheckScope.device,
+                            status=PrecheckStatus.FAIL,
+                            code="DEVICE_UNCLAIMED",
+                            message=f"设备 {device.serial} 尚未绑定桌面客户端节点",
+                            suggestion="请打开 ATP-Desktop 客户端连接该设备后再执行",
+                        )
+                    )
+                elif api_layer:
+                    from app.models.desktop_client import ClientNode, ClientNodeStatus
+
+                    node = (
+                        await db.execute(select(ClientNode).where(ClientNode.client_id == client_id))
+                    ).scalar_one_or_none()
+                    if node is None or node.status != ClientNodeStatus.online.value:
+                        items.append(
+                            PrecheckItem(
+                                scope=PrecheckScope.environment,
+                                status=PrecheckStatus.FAIL,
+                                code="WORKER_OFFLINE",
+                                message=f"设备所属桌面端 '{client_id}' 当前处于离线状态",
+                                suggestion="请打开 ATP-Desktop 客户端并确认已登录且设备在线",
+                            )
+                        )
+            elif settings.ANDROID_MULTI_NODE_ENABLED:
                 if not dev_worker_id:
                     items.append(
                         PrecheckItem(
@@ -329,8 +362,8 @@ async def precheck_android_execution(
                         )
                     )
 
-            # 环境层 ADB 状态检查（API 层处于远程 Worker 模式时不在 Backend 容器本机调 adb）
-            should_run_local_adb = check_adb_environment and not (api_layer and worker_mode)
+            # 环境层 ADB 状态检查（API 层处于远程 Worker 或客户端托管模式时不在 Backend 容器本机调 adb）
+            should_run_local_adb = check_adb_environment and not (api_layer and (worker_mode or is_client_owned))
             if should_run_local_adb and device.status != DeviceStatus.offline:
                 adb_ok, adb_code = await asyncio.to_thread(_check_adb_environment_state, target_serial)
                 if not adb_ok:

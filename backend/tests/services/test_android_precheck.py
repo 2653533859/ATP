@@ -671,3 +671,71 @@ async def test_precheck_allows_same_lease_token_via_ignore_lease_token():
     )
     assert res.ok is True
     assert not any(item.code == "DEVICE_LEASE_CONFLICT" for item in res.items)
+
+
+@pytest.mark.asyncio
+async def test_precheck_client_owned_device_checks_client_node_instead_of_redis_worker(monkeypatch):
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.core import config as config_module
+    from app.models.base import Base
+    from app.models.desktop_client import ClientNode, ClientNodeStatus
+    from app.models.user import User, UserRole
+
+    monkeypatch.setattr(config_module.settings, "ANDROID_MULTI_NODE_ENABLED", True)
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
+    async with maker() as db:
+        user = User(username="owner", email="owner@example.com", hashed_password="x", role=UserRole.admin)
+        db.add(user)
+        await db.flush()
+
+        node = ClientNode(
+            client_id="desktop-c291b42e1154",
+            owner_id=user.id,
+            machine_name="WIN-HOST",
+            platform="windows",
+            capabilities=["android", "adb"],
+            status=ClientNodeStatus.online.value,
+            last_heartbeat_at=datetime.now(timezone.utc),
+        )
+        dev = Device(
+            serial="5CQBB26605200808",
+            status=DeviceStatus.online,
+            connection_mode="client_owned",
+            client_id="desktop-c291b42e1154",
+            worker_id="client:desktop-c291b42e1154",
+        )
+        db.add_all([node, dev])
+        await db.commit()
+
+        with patch(
+            "app.services.android_worker_registry.get_android_worker",
+            side_effect=AssertionError("must not query Redis"),
+        ):
+            res_ok = await precheck_android_execution(
+                db,
+                device_id=dev.id,
+                device_serial=dev.serial,
+                steps=[{"action": "start_app", "params": {"package": "com.hopesen.szr"}}],
+                api_layer=True,
+            )
+            assert res_ok.ok is True
+            assert not any(item.code == "WORKER_OFFLINE" for item in res_ok.items)
+
+            node.status = ClientNodeStatus.offline.value
+            await db.commit()
+            res_offline = await precheck_android_execution(
+                db,
+                device_id=dev.id,
+                device_serial=dev.serial,
+                steps=[{"action": "start_app", "params": {"package": "com.hopesen.szr"}}],
+                api_layer=True,
+            )
+            assert res_offline.ok is False
+            assert any(item.code == "WORKER_OFFLINE" for item in res_offline.items)
+
+    await engine.dispose()
