@@ -39,7 +39,7 @@ celery -A app.worker.celery_app worker --loglevel=info --pool=solo -Q "$CELERY_Q
 ## Docker Compose
 
 公网部署使用 Windows Android Worker 时，Linux 普通 Worker 必须排除 `android,mobile_special`，Windows 主机按 [`android-windows-worker.md`](android-windows-worker.md) 运行 `android,mobile_special`。整个共享 Redis 只能运行一个当前版本 Beat；迁移后必须停止旧部署的 Beat，以及仍消费当前 `default`、`maintenance` 或 `performance` 队列的旧 Worker。
-Windows 本地启动也要区分两种模式：`local-all` 的普通 Worker 可以监听全部队列，适合 Backend、基础设施和 ADB 都在同一台机器；`android-agent` 只启动专用 Android Worker，适合远程 Backend/Redis/MinIO；`performance-agent` 只启动专用性能队列。普通 Worker 的进程识别会排除 `android-win-*` 和 `performance-win-*`，避免把专用 Worker 误当成普通 Worker 管理；Android 模式仍会按队列配置双向阻止 `android`/`mobile_special` 重叠消费。
+Windows 本地启动也要区分两种模式：`local-all` 的普通 Worker 可以监听全部队列，适合 Backend、基础设施和 ADB 都在同一台机器；`performance-agent` 只启动专用性能队列。远程 Android 执行主机已不再由 `startup.cmd` 提供档案（`android-agent` 档案与 `windows-android-worker.ps1` 于 2026-12-04 退役），需按 [`android-windows-worker.md`](android-windows-worker.md) 手动启动只监听 `android,mobile_special` 的 Worker。普通 Worker 的进程识别会排除 `android-win-*` 和 `performance-win-*`，避免把专用 Worker 误当成普通 Worker 管理；Android 模式仍会按队列配置双向阻止 `android`/`mobile_special` 重叠消费。
 
 默认 `worker` 服务监听全部队列。只跑普通执行队列：
 

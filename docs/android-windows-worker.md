@@ -26,7 +26,7 @@ Windows 启动脚本和网络诊断脚本会复用同一套 ADB 路径发现逻�
 - `%LOCALAPPDATA%\Android\Sdk\platform-tools`；
 - `%LOCALAPPDATA%\ATP\tools\platform-tools`。
 
-如果路径来自启动档案，使用 `windows-android-worker.ps1 up -EnvFile <profile>`；脚本会在加载档案后重新发现 ADB。路径发现成功只代表 `adb.exe` 可执行，仍需 `adb devices` 显示 `device` 才能执行 Android 用例。
+路径发现成功只代表 `adb.exe` 可执行，仍需 `adb devices` 显示 `device` 才能执行 Android 用例。执行主机如使用自定义 SDK 目录，请在自身 `.env` 或用户环境变量中设置 `ATP_ADB_HOME`，再启动监听 Android 队列的 Worker。
 
 ## 队列和执行范围
 
@@ -110,24 +110,27 @@ powershell -ExecutionPolicy Bypass -File .\scripts\android-network-doctor.ps1 -T
 
 ## 3. 启动 Windows Worker
 
-先执行诊断：
+先确认 ADB 与依赖可用：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\windows-android-worker.ps1 doctor
+adb devices
+backend\.venv\Scripts\python.exe -c "import celery, redis"
 ```
 
-`up`/`restart` 会先自动执行一次 doctor；PostgreSQL、Redis、MinIO、Python/Celery 或 ADB 不可用时会阻止启动并打印修复提示。没有连接 Android 设备只显示 warning，不阻止 Worker 启动，方便先启动 Agent 再插入设备。
-
-启动、查看状态、查看日志和停止：
+执行主机在自身 `.env` 中设置 `ANDROID_WORKER_ID`（留空表示不注册节点）与 `CELERY_QUEUES`，然后在 `backend/`
+目录下启动 Celery Worker——`-A app.worker.celery_app` 需要 `backend/` 在 `sys.path` 上，`-Q` 必须与
+`CELERY_QUEUES` 一致：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\windows-android-worker.ps1 up
-powershell -ExecutionPolicy Bypass -File .\scripts\windows-android-worker.ps1 status
-powershell -ExecutionPolicy Bypass -File .\scripts\windows-android-worker.ps1 logs -Tail 200
-powershell -ExecutionPolicy Bypass -File .\scripts\windows-android-worker.ps1 down
+Set-Location backend
+.\.venv\Scripts\python.exe -m celery -A app.worker.celery_app worker --loglevel=info --pool=solo -Q android,mobile_special
 ```
 
-脚本会在 `.local-run/` 保存 PID 和日志。它不会启动 Celery Beat；整个 ATP 部署只保留一个 Beat，通常运行在公网后端主机。启动时脚本会为当前机器注入稳定的 `ANDROID_WORKER_ID`，Worker 会按 `ANDROID_WORKER_HEARTBEAT_SECONDS` 刷新 Redis TTL 心跳。
+若服务端开启 `ANDROID_MULTI_NODE_ENABLED=true`，节点队列按 `worker_id` 隔离为
+`android.<worker_id>` 与 `mobile_special.<worker_id>`（代码见 `worker_queues_for`），此时
+`-Q` 要写这两个专属队列名，不要再用共享的 `android,mobile_special`，否则收不到任何任务。
+
+没有连接 Android 设备只影响设备可用性，不阻止 Worker 启动，方便先启动进程再插设备。不要启动 Celery Beat：整个 ATP 部署只保留一个 Beat，通常运行在公网后端主机。填写 `ANDROID_WORKER_ID` 后，Worker 启动时会注册节点、抢占实例代次并按 `ANDROID_WORKER_HEARTBEAT_SECONDS` 刷新 Redis TTL 心跳；旧的 `scripts/windows-android-worker.ps1` 启动器已在 2026-12-04 退役删除。
 设备管理页的 Android Worker 状态来自 `GET /api/v1/devices/workers`；停止进程后记录会在 `ANDROID_WORKER_TTL_SECONDS` 内自动过期。普通 Linux Worker 不配置 `ANDROID_WORKER_ID`，不会出现在这里。
 
 当后端配置 `ADB_SCAN_MODE=worker` 时，设备管理页面的“扫描设备”会把扫描任务投递到
@@ -145,11 +148,10 @@ Worker，否则旧路由仍会污染当前部署。
 为了避免 Linux Worker 抢走需要本机 ADB 的任务，公网后端的普通 Worker 需要排除 `android,mobile_special`。
 仓库提供了不含密钥的服务端模板
 `config/deployment-profiles/android-worker-backend.env.example`，可作为 Docker Compose
-或部署平台变量的起点；它与 Windows 的
-`config/startup-profiles/android-agent.env.example` 是两份不同用途的配置：
+或部署平台变量的起点。执行主机侧不再提供启动档案模板，直接在自身 `.env` 中设定：
 
-- 服务端模板设置 `ADB_SCAN_MODE=worker`，并排除 Android 队列；
-- Windows Agent 设置 `ADB_SCAN_MODE=local`，只消费 Android 队列并调用本机 ADB。
+- 服务端：`ADB_SCAN_MODE=worker`，`CELERY_QUEUES` 排除 `android,mobile_special`；
+- 执行主机：`ADB_SCAN_MODE=local`，只消费 `android,mobile_special` 并调用本机 ADB。
 
 服务端普通 Worker 需要达到以下配置：
 
@@ -176,16 +178,8 @@ Agent 使用自己的启动档案；不要让两侧共享一个同时包含 `ADB
 ```powershell
 python .\scripts\validate-android-worker-config.py `
   --backend-env .\config\deployment-profiles\android-worker-backend.env `
-  --agent-env .\config\startup-profiles\android-agent.env `
+  --agent-env <执行主机 .env> `
   --report .\.local-run\android-worker-config-pair.json
-```
-
-也可以让 Android Worker 的 doctor 在启动前自动执行配对检查：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\windows-android-worker.ps1 doctor `
-  -EnvFile .\config\startup-profiles\android-agent.env `
-  -BackendEnvFile .\config\deployment-profiles\android-worker-backend.env
 ```
 
 该检查只验证配置一致性；PostgreSQL、Redis、MinIO 的实际连通性仍由 doctor 单独检查。
@@ -195,7 +189,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\windows-android-worker.ps1 do
 ## 5. 验收流程
 
 1. 在 Windows 执行 `adb devices`，确认目标设备状态为 `device`。
-2. 执行配置配对检查和 `windows-android-worker.ps1 doctor`，确认 Backend/Agent 配置一致，且 PostgreSQL、Redis、MinIO 和 ADB 检查通过。
+2. 执行配置配对检查，确认两侧数据库、Redis、MinIO、密钥与队列一致；再单独确认 PostgreSQL、Redis、MinIO 连通性和 `adb devices` 状态。
 3. 先用当前发布的 `/health` 和 `/api/v1/runs` 确认 API 入口确实属于目标部署，再在 ATP 中触发一个 Android 用例；不要复用旧验收状态文件中的历史端口。
 4. 查看 Windows Worker 日志，应出现 `android` 队列任务和对应的 `adb` 执行日志。
 5. 在运行详情查看状态、步骤结果和 MinIO 证据。

@@ -190,10 +190,10 @@ N1.3 源码另保存于 `.local-run/development-baselines/20261008-n1-3-suite-di
 - [状态、取消与恢复记录](group-recovery-development-2026-10-08.md)
 - [可靠执行回归与迁移证据](reliable-execution-regression-2026-10-08.md)
 - [原总开发计划与服务器阶段证据](development-plan-2026-09-08.md)
-- [双模式 M0–M9 专项标准](windows-dual-mode-development-plan-2026-09-29.md)
-- [本地扩展记录](windows-local-feature-extension-2026-09-30.md)
+- 双模式 M0–M9 专项标准（文档已随单机模式退役删除）
+- 本地扩展记录（文档已随单机模式退役删除）
 - [Hermes 本地操作记录](hermes-local-assistance-development-2026-09-30.md)
-- [Windows 操作手册](windows-standalone.md)
+- Windows 单机操作手册（文档已随单机模式退役删除）
 - [单节点发布范围](release-scope-2026-09-01.md)
 - [服务器发布准备](c3-release-readiness-2026-09-29.md)
 - [领域边界](domain-boundaries.md)

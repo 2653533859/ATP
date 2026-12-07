@@ -146,7 +146,7 @@ migrationSecret:
 注入 Backend/Beat，同时让 Linux Worker 继续只监听
 `default,ios,ai,maintenance,performance`。该 overlay 默认使用外部 Secret，不会把
 数据库、Redis、MinIO 或加密密钥写入仓库。Windows Agent 仍需使用独立的
-`config/startup-profiles/android-agent.env`。
+`config/startup-profiles/android-agent.env`（该档案已不由 `startup.cmd` 启动，需自行运行只监听 `android,mobile_special` 的 Celery Worker，见 [`android-windows-worker.md`](android-windows-worker.md)）。
 
 Chart 已为 backend / worker / beat / flower 提供 baseline `resources.requests/limits`。上线前应结合实际用例规模、
 浏览器并发、Android 真机数量、LLM 调用频率与压测 VUs / duration 调优。

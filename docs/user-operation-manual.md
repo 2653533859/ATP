@@ -568,9 +568,9 @@ adb devices
 
 看到 `<device-ip>:5555 device` 后，再回到平台扫描设备。
 
-如果当前后端使用 Windows Android Agent，并将 `ADB_SCAN_MODE` 配置为 `worker`，点击扫描后页面会先显示任务排队状态，再等待 Worker 将本机 ADB 结果写回；不要把返回的旧列表当作最终扫描结果。若任务长时间未完成，请检查 `windows-android-worker.ps1 status/logs`。
+如果当前后端使用 Windows Android Agent，并将 `ADB_SCAN_MODE` 配置为 `worker`，点击扫描后页面会先显示任务排队状态，再等待 Worker 将本机 ADB 结果写回；不要把返回的旧列表当作最终扫描结果。若任务长时间未完成，请检查该执行主机上 Worker 进程日志与 Redis 连通性。
 
-Worker 模式下，截图、屏幕流、点击、滑动和“按坐标获取控件”也会通过 `ANDROID_WORKER_QUEUE` 派发到 Windows Android Worker 执行。公网 API 主机只负责鉴权和转发，不需要安装 ADB；若这些操作超时，请确认 Worker 与 API 使用同一个 Redis、Worker 正在监听该队列，并检查 `windows-android-worker.ps1 status/logs`。
+Worker 模式下，截图、屏幕流、点击、滑动和“按坐标获取控件”也会通过 `ANDROID_WORKER_QUEUE` 派发到 Windows Android Worker 执行。公网 API 主机只负责鉴权和转发，不需要安装 ADB；若这些操作超时，请确认 Worker 与 API 使用同一个 Redis、Worker 正在监听该队列，并检查该执行主机上 Worker 进程日志。
 
 ### 13.2 APK 管理
 

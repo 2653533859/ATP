@@ -2,7 +2,7 @@
 
 本文档说明如何在 Windows 本地用一条命令启动 ATP 的前后端开发栈，同时连接运行在 WSL / Linux Docker 主机上的 PostgreSQL、Redis、MinIO。
 
-需要与服务器完全独立、便于换电脑的本机服务时，使用 [`windows-standalone.md`](windows-standalone.md) 中的 SQLite + 本地目录轻量模式；本页历史 `local-up.ps1` 依赖根目录 `.env` 指向的基础设施，不能自动切换为独立本地数据。
+本页只覆盖「Windows 运行前端/后端进程 + WSL/Linux Docker 基础设施」的开发栈；与服务器完全独立的 SQLite 单机模式已于 2026-12-04 退役，本机真机接入改用 ATP-Desktop 桌面客户端（见 [`desktop-client-refactor-plan.md`](desktop-client-refactor-plan.md)）。
 
 性能执行器说明：Windows 启动脚本会自动发现 `%LOCALAPPDATA%\ATP\tools\k6\k6.exe`，也支持通过用户级 `ATP_K6_HOME` 指定 k6 目录。发现路径只注入本次启动的 Worker 子进程，不会修改仓库中的 `.env` 或机器级 PATH；执行 `doctor` 可确认 k6、Locust、gRPC 和 JMeter 的可用性。k6 的 Windows 安装方式参见 [Grafana k6 安装文档](https://grafana.com/docs/k6/latest/set-up/install-k6/)。
 
@@ -28,7 +28,7 @@ Android 工具说明：Windows 启动脚本和 `android-network-doctor.ps1` 会�
 
 Web 录制默认使用 `WEB_RECORDER_MODE=local`，浏览器在 API 进程内启动。如果配置为 `WEB_RECORDER_MODE=worker`，`local-dev.cmd up` 会额外托管 `python -m app.web_recording_worker`；可通过 `local-dev.cmd status` 和 `local-dev.cmd logs` 检查录制 Worker。Windows 桌面模式不需要 `WEB_RECORDER_DISPLAY`。
 
-`local-dev.cmd doctor` 会在启动前校验 `WEB_RECORDER_MODE`、Python Playwright 包和 Chromium 浏览器是否存在；Worker 模式还会校验 Worker 入口、Redis 队列前缀和正整数并发上限。缺少 Chromium 时按提示执行 `backend\.venv\Scripts\python.exe -m playwright install chromium`。Android Agent 的 `scripts\windows-android-worker.ps1 doctor` 会额外检查 Celery/Redis Python 依赖和 ADB，并区分 `online`、`unauthorized`、`offline` 和其他设备状态，避免进程启动后才暴露依赖或授权问题。
+`local-dev.cmd doctor` 会在启动前校验 `WEB_RECORDER_MODE`、Python Playwright 包和 Chromium 浏览器是否存在；Worker 模式还会校验 Worker 入口、Redis 队列前缀和正整数并发上限。缺少 Chromium 时按提示执行 `backend\.venv\Scripts\python.exe -m playwright install chromium`。本机真机接入与 ADB 状态诊断见 [`android-device-debugging.md`](android-device-debugging.md)。
 
 这种模式适合本地开发与联调：Windows 侧进程直接访问真机与浏览器，基础设施继续复用 Linux Docker 环境。
 
@@ -170,7 +170,6 @@ npm run dev
 ```powershell
 Copy-Item .\config\startup-profiles\local-all.env.example .\config\startup-profiles\local-all.env
 Copy-Item .\config\startup-profiles\remote-infra.env.example .\config\startup-profiles\remote-infra.env
-Copy-Item .\config\startup-profiles\android-agent.env.example .\config\startup-profiles\android-agent.env
 ```
 
 交互式选择启动方式：
@@ -184,22 +183,17 @@ Copy-Item .\config\startup-profiles\android-agent.env.example .\config\startup-p
 ```powershell
 .\startup.cmd -Profile local-all -Action up
 .\startup.cmd -Profile remote-infra -Action restart
-.\startup.cmd -Profile android-agent -Action up
-.\startup.cmd -Profile android-agent -Action status
 ```
 
-也可以打开前端的“系统管理 → 启动配置”页面，在“启动方式”下拉框中选择四种档案之一。选择档案会回填对应的基础设施地址、队列、Worker 身份和执行器配置；保存草稿只保存在当前浏览器，不会直接重启服务。复制或下载 `.env` 后，仍需在 Windows 终端执行上面的 `startup.cmd` 命令启动对应进程。
+也可以打开前端的“系统管理 → 启动配置”页面，在“启动方式”下拉框中选择三种档案之一。选择档案会回填对应的基础设施地址、队列、Worker 身份和执行器配置；保存草稿只保存在当前浏览器，不会直接重启服务。复制或下载 `.env` 后，仍需在 Windows 终端执行上面的 `startup.cmd` 命令启动对应进程。
 
-四种档案分别表示：
+三种档案分别表示：
 
 - `local-all`：Windows 本机启动 Backend、Worker、Beat、Frontend，并连接本机基础设施。
 - `remote-infra`：Windows 本机启动 Backend、Worker、Beat、Frontend，但 PostgreSQL、Redis、MinIO 使用远程地址。
-- `android-agent`：Windows 只启动 Android Worker，本机执行 ADB；任务和结果通过远程 PostgreSQL、Redis、MinIO 交互。
 - `performance-agent`：Windows 只启动性能 Worker，消费独立性能队列并通过节点 ID 注册心跳；任务和结果通过远程 PostgreSQL、Redis、MinIO 交互。
 
-使用 `android-agent` 时，如果后端的 `ADB_SCAN_MODE=worker`，设备页扫描会显示 Worker 任务状态并等待本机 ADB 结果；不会立即把旧设备列表当成扫描结果。若只在 Windows 本地运行完整栈，可保持 `ADB_SCAN_MODE=local`。
-`android-agent` 启动的 Worker 会自动注册 `ANDROID_WORKER_ID` 并通过 Redis TTL 发送心跳；设备管理页能显示当前在线 Agent。若 Redis 不可用，设备列表仍可加载，但在线 Agent 状态会显示为空，需先检查 Redis 连通性和 Worker 日志。
-`local-all` 与 `android-agent` 不应在同一台 Windows 主机上同时运行：前者默认的普通 Worker 也会监听 `android,mobile_special`，后者是专用 Android Worker。`windows-local.ps1 up/restart` 和 `windows-android-worker.ps1 up/restart` 会双向识别队列重叠，发现冲突时在停止现有服务前阻止启动并提示切换档案。完整本地栈请选择 `local-all`，远程后端加本机 ADB 请选择 `android-agent`。
+远程后端 + 本机 ADB 的 Android 执行已不再由 `startup.cmd` 提供档案：`android-agent` 档案与 `windows-android-worker.ps1` 启动脚本已在 2026-12-04 退役，本机真机接入统一走 ATP-Desktop 客户端模式（[`desktop-client-refactor-plan.md`](desktop-client-refactor-plan.md)）。若仍需自建远端 Android 执行主机，按 [`android-windows-worker.md`](android-windows-worker.md) 在主机自身 `.env` 设定 `ANDROID_WORKER_ID` 并手动启动只监听 `android,mobile_special` 的 Celery Worker；`local-all` 的普通 Worker 也监听这两个队列，两者不要在同一台主机同时运行。
 
 `startup.cmd -Profile <profile> -Action status` 会显示实际运行档案、PostgreSQL/Redis/MinIO 地址和队列。该状态来自脱敏运行元数据，不会输出密码；如果服务异常退出或执行 `down`，元数据会被清理，避免把未运行的配置文件误认为当前数据源。
 
@@ -532,10 +526,10 @@ adb start-server
 adb devices
 ```
 
-也可以直接查看 Android Worker 的分类诊断：
+也可以直接用网络诊断脚本区分 ADB 与网络侧问题：
 
 ```powershell
-.\scripts\windows-android-worker.ps1 doctor
+.\scripts\android-network-doctor.ps1 -Target '<device-ip>:5555'
 ```
 
 `unauthorized` 需要解锁手机并接受 USB 调试 RSA 弹窗；`offline` 需要重新插拔设备或执行 `adb reconnect`，TCP ADB 还要确认设备可达且已授权。只有状态为 `device` 才能继续 ATP 的扫描、预约和用例执行。
@@ -574,7 +568,7 @@ bash scripts/android-network-doctor.sh <device-ip>:5555
 
 当前 Windows 启动链已经可以完成日常开发，但以下内容仍列为 Windows 主线任务：
 
-- [x] 启动前预检：`local-dev.cmd doctor` 自动检查 `.env`、Python/Node、Python Playwright/Chromium、Web 录制模式、Worker 参数、8000/5173 端口，以及 PostgreSQL、Redis、MinIO 的连通性；`windows-android-worker.ps1 doctor` 额外检查 Celery/Redis Python 依赖和 ADB。
+- [x] 启动前预检：`local-dev.cmd doctor` 自动检查 `.env`、Python/Node、Python Playwright/Chromium、Web 录制模式、Worker 参数、8000/5173 端口，以及 PostgreSQL、Redis、MinIO 的连通性。
 - [x] 性能依赖检测：doctor 检查 k6、Locust、grpcio/grpcio-tools；JMeter 仍需 Windows Java/JMeter 5.6.3，并在 `PERFORMANCE_EXECUTORS` 中显式加入 `jmeter`。Windows Worker 会自动解析 PATH 中的 `jmeter.bat`/`jmeter.exe`，无需手工改成 Unix 命令名。
 - [x] Android 网络诊断：新增 `android-network-doctor.ps1`，原 `android-network-doctor.sh` 继续保留给 Git Bash/WSL。
 - [~] Windows 全量本地冒烟：`windows-local-smoke.ps1` 已自动执行服务预检、真实登录、认证读接口、Web 录制 Worker 状态预检、API 健康、Web 登录页、Playwright mock E2E、三浏览器页面矩阵、临时文件上传/清理、HTML/JUnit 报告生成和可选停止服务，并生成脱敏 JSON 报告；Web 低代码新增 `-SeedWebDownloadCase` 自包含创建/执行/清理链路，已在当前运行环境留下真实 Worker/MinIO 下载对象证据并自动清理，Android 扫描仍需真实设备。

@@ -61,7 +61,7 @@ D5 的多用户/项目授权已完成现场验收：在真实生产 release `atp
 
 修复改变本地库结构，因此重新构建便携包并对现场库副本做了真实升级验收。桌面 MSI 不含 Python 后端（File 表只有 `atp-desktop.exe`），本次未重打，其重建与升级链复验见 [`windows-desktop-msi-acceptance-2026-11-02.md`](windows-desktop-msi-acceptance-2026-11-02.md)。
 
-- 重建产物：`atp-windows-bundled-backend-20261103-v5.zip`，110,539,032 字节，SHA-256 `a0bcec3302162be82469d240f3c4de12c9aff5b71ee5ed30f5ef9d3eeb6d40f9`（sidecar 一致），解压 2657 个文件；包内 `backend/atp-backend.exe` 28,580,469 字节，SHA-256 `a4b6695f26204b84244702b0c3f874e43a53c99d9a5e61317621d948cf542923`。构建步骤与 [`windows-pyinstaller-backend.md`](../windows-pyinstaller-backend.md) 一致：PyInstaller 重建冻结后端，再 `package-windows-standalone-bundle.ps1 -FrozenBackend -SkipFrozenBackendBuild`，前端以 `VITE_ATP_LOCAL_MODE=true` 重新构建。
+- 重建产物：`atp-windows-bundled-backend-20261103-v5.zip`，110,539,032 字节，SHA-256 `a0bcec3302162be82469d240f3c4de12c9aff5b71ee5ed30f5ef9d3eeb6d40f9`（sidecar 一致），解压 2657 个文件；包内 `backend/atp-backend.exe` 28,580,469 字节，SHA-256 `a4b6695f26204b84244702b0c3f874e43a53c99d9a5e61317621d948cf542923`。构建步骤与 `windows-pyinstaller-backend.md`（已随单机模式退役删除）一致：PyInstaller 重建冻结后端，再 `package-windows-standalone-bundle.ps1 -FrozenBackend -SkipFrozenBackendBuild`，前端以 `VITE_ATP_LOCAL_MODE=true` 重新构建。
 - 现场库夹具：`D:\ATP_resources\atp.sqlite3` 的原样副本（Schema v15、73 张表、6 个项目 / 1 个用户 / 19 个用例 / 148 次运行 / 215 条步骤结果，无 `remote_node_grants` 与两张资产表）；另备一份“修复前构建已升到 v16、但缺两张资产表”的副本（74 张表）。两者都是副本，现场库本体未被修改。
 - 阶段 1（空库首启）：`-Action up -Frontend static` 首启成功，`/health`、本地页面与 `/login` 均 200；库为 v17 / 76 张表，含 `remote_node_grants`、`api_schema_assets`、`api_contract_assets`、`local_jobs`、`local_sync_outbox`；停止后 8001 无监听。
 - 阶段 2（现场库 v15 就地升级）：换上 v15 副本后重启，`user_version` 15 升到 17、表数 73 增到 76，两张资产表与授权表补齐；6 个项目 / 19 个用例 / 148 次运行 / 215 条步骤结果与升级前完全一致，既有数据零改动；三个端点均 200；停止后 8001 无监听。

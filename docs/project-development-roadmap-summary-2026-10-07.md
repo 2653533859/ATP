@@ -110,10 +110,10 @@
 - [当前总开发计划](development-plan-2026-09-08.md)
 - [单节点发布范围](release-scope-2026-09-01.md)
 - [发布准备清单](c3-release-readiness-2026-09-29.md)
-- [双模式计划 M0–M9](windows-dual-mode-development-plan-2026-09-29.md)
-- [本地功能扩展](windows-local-feature-extension-2026-09-30.md)
+- 双模式计划 M0–M9（文档已随单机模式退役删除）
+- 本地功能扩展记录（文档已随单机模式退役删除）
 - [Hermes 操作开发记录](hermes-local-assistance-development-2026-09-30.md)
-- [Windows 启动/备份手册](windows-standalone.md)
+- Windows 单机启动/备份手册（文档已随单机模式退役删除）
 
 资料归档还需区分：原计划的旧独立 MinIO 门禁已移出当前单节点范围；Q12/Q14/Q15 对 SLO 与真机的重复承接不是多个独立开发任务；功能 gRPC 与 gRPC 性能执行器的验收不能互相代替。旧发布证据索引仍应归档为历史，新候选需新建当前范围的索引。
 

@@ -24,7 +24,7 @@
 - **Android 移动端 UI 测试**（uiautomator2）
 - **用例统一管理**、调度执行、报告展示
 
-> 说明：本文档保留 2026-03-03 的产品目标与原始分期，不作为当前任务状态表。当前实现与现场验收边界见 [`docs/project-status-2026-10-25.md`](docs/project-status-2026-10-25.md)、[`Task.md`](Task.md)及对应版本的发布说明。
+> 说明：本文档保留 2026-03-03 的产品目标与原始分期，不作为当前任务状态表。当前实现与现场验收边界见 [`docs/project-status-2026-10-26.md`](docs/project-status-2026-10-26.md)、[`Task.md`](Task.md)及对应版本的发布说明。
 
 ### 1.3 核心价值
 

@@ -17,3 +17,15 @@
    - `/api/v1/runtime` 统一返回 `mode="server"`，服务端 `verify_client_mode_header` 仅放行 `server` / `client` 请求头。
 3. **`cloud_sync` 单向摘要同步与 `remote_nodes` 旧反向代理授权**：
    - 移除 `cloud_sync` / `remote_nodes` 后端路由、ORM 模型、同步服务及前端 `CloudSyncDashboard`、`RemoteNodesView` 页面。
+
+## 同步清理的规划与操作文档（2026-12-07）
+
+代码退役后，仍描述上述架构的前瞻性计划与操作手册已一并删除，避免按已不存在的入口操作：
+
+- `docs/windows-standalone.md`（Windows SQLite 单机操作手册）
+- `docs/windows-pyinstaller-backend.md`（PyInstaller 冻结后端与便携包构建说明）
+- `docs/windows-dual-mode-development-plan-2026-09-29.md`（双模式 M0–M9 执行表）
+- `docs/windows-desktop-cloud-result-sync-plan-2026-10-26.md`（`cloud_sync` 单向摘要同步计划）
+- `docs/windows-local-feature-extension-2026-09-30.md`（本地 SQLite 扩展记录）
+
+引用这些文档的 `Task.md`、状态页与计划页已改为纯文本历史提及，历史证据（`docs/evidence/*`）按审计要求原样保留。`docs/windows-local-run.md` 仍然有效——它描述的是「Windows 跑进程 + WSL/Linux Docker 基础设施」的日常开发栈，与已退役的单机 SQLite 模式无关。

@@ -4,6 +4,9 @@
 
 本索引为 ATP 2026-10-15 发布候选（Release Candidate）的统一交付索引，对应任务计划 **N6.2（交付索引、操作手册和任务状态收口）**。
 
+> [!WARNING]
+> 历史记录，仅用于审计追溯。文中 `scripts/windows-standalone.ps1`、`scripts/windows-mode.ps1`、`package-windows-standalone-bundle.ps1` 与 SQLite 单机/双模式入口已在 2026-12-04 随单机模式退役删除，命令不可再执行；现行模式见 [`legacy-tunnel-decommission.md`](legacy-tunnel-decommission.md) 与 [`desktop-client-refactor-plan.md`](desktop-client-refactor-plan.md)。
+
 - **候选 SHA**：`f06c4ec5d460e05b37061c87f08a014080e23ac0`
 - **便携包归档**：`.local-run/atp-windows-standalone-20261015-181718.zip`（SHA-256: `1ef2f45374102695439287e51ed86ca710b38eab9257912a496bfa0029cc2672`）
 - **数据库版本**：SQLite 版本 13 / PostgreSQL Alembic `20261008_0079 (head)`

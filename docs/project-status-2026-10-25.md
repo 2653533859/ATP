@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | 核心平台 | 认证与角色权限、项目/模块/用例、套件/计划、执行、报告、统计、通知与缺陷管理 | [`../Task.md`](../Task.md)、[`current-capability-baseline-2026-10-15.md`](current-capability-baseline-2026-10-15.md) |
 | 测试执行 | HTTP/REST、GraphQL、WebSocket、gRPC、Web UI、Android；脚本和低代码执行 | [`current-capability-baseline-2026-10-15.md`](current-capability-baseline-2026-10-15.md) |
-| Windows 单机 | SQLite、本地任务和文件存储、API/Web 核心流程、Android 工作台及双模式隔离 | [`windows-standalone.md`](windows-standalone.md)、[`evidence-index-2026-10-15.md`](evidence-index-2026-10-15.md) |
+| Windows 单机 | SQLite、本地任务和文件存储、API/Web 核心流程、Android 工作台及双模式隔离 | [`evidence-index-2026-10-15.md`](evidence-index-2026-10-15.md)（Windows 单机操作手册已随该模式退役删除） |
 | v2.6.0 | Hermes MCP、视觉断言与定位自愈、Android 设备池与矩阵、弹性性能任务、企业通知和外部缺陷同步 | [`v2.6.0-release-notes.md`](v2.6.0-release-notes.md) |
 | v2.7.0 | iOS 设备池与 WDA 会话自愈、Trace 检索与异常归因、多协议 DAG 编排与调试、脱敏、API Key 和灾备演练 | [`v2.7.0-release-notes.md`](v2.7.0-release-notes.md) |
 
@@ -28,5 +28,5 @@
 ## 文档使用顺序
 
 1. 看本页了解当前概况，随后查看 [`../Task.md`](../Task.md)和对应版本发布说明确认任务完成情况。
-2. 按操作目标进入 [`user-operation-manual.md`](user-operation-manual.md)、[`windows-standalone.md`](windows-standalone.md)或 [`deploy-helm.md`](deploy-helm.md)。
+2. 按操作目标进入 [`user-operation-manual.md`](user-operation-manual.md)或 [`deploy-helm.md`](deploy-helm.md)。
 3. `PRD.md`、早期路线图、旧版能力基线及带日期的验收记录保留原始规划或历史现场结果；不要将其中的“当前”“待办”直接当作 2026-10-25 的状态。

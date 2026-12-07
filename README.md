@@ -14,7 +14,7 @@ ATP（Automated Testing Platform）是一个面向团队协作的自动化测试
 - **测试执行**：HTTP/REST、GraphQL、WebSocket、gRPC、Web UI、Android；脚本与低代码执行、截图/录像和报告展示。
 - **智能与设备**：Hermes MCP 工具、视觉断言与定位自愈、Android 真机池与矩阵执行、iOS 设备资产与 WDA 会话自愈。
 - **编排与可观测性**：多协议 DAG 工作流、数据流校验与单步调试，TraceContext 注入、Jaeger 瀑布图及异常归因。
-- **治理与部署**：敏感数据脱敏、API Key 治理、灾备演练；Windows SQLite 单机模式与 Linux PostgreSQL/Redis/Celery/MinIO 服务器模式。
+- **治理与部署**：敏感数据脱敏、API Key 治理、灾备演练；Linux PostgreSQL/Redis/Celery/MinIO 服务器模式，以及通过 `ATP-Desktop` 桌面客户端接入的 Windows/macOS 本地 USB 真机模式（`connection_mode=client_owned`）。Windows SQLite 单机模式已于 2026-12-04 退役。
 
 ## 验收与后续工作
 
@@ -237,7 +237,10 @@ make test-frontend-build
 - 平台详细操作手册：`docs/user-operation-manual.md`
 - CI/CD 集成说明：`docs/cicd-integration.md`
 - GitHub Actions 工作流说明：`docs/ci-workflows.md`
-- Windows 本地运行说明：`docs/windows-local-run.md`
+- Windows 本地开发栈（连 WSL/Linux Docker 基础设施）：`docs/windows-local-run.md`
+- ATP-Desktop 桌面客户端与纯 HTTPS 控制面：`docs/desktop-client-refactor-plan.md`
+- 文档分类索引（现行手册 / 历史记录）：`docs/README.md`
+- 旧隧道／单机模式退场范围：`docs/legacy-tunnel-decommission.md`
 - Android 真机联调说明：`docs/android-device-debugging.md`
 - iOS 设备自动化与环境验收：`docs/ios-device-automation-plan.md`
 - 外部基础设施运行说明：`docs/external-infra-run.md`

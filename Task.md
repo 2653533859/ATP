@@ -20,6 +20,7 @@
   - **反向隧道与旧桌面端脚本退役**：移除 `backend/app/device_agents/`、`device_agents` 路由/模型、`scripts/device_agent.py`、工位外置 Worker 启动脚本（`windows-android-worker.ps1`、`unix-android-worker.sh`、`macos-ios-worker.sh`、`start-worker.bat`）及旧 Tauri / PyWebView / PyInstaller 本地单机壳（`frontend/src-tauri/`、`windows-standalone.ps1`、`windows-desktop.py`、`frozen_entry.py` 等）。
   - **云同步与旧远程节点代理退役**：移除 `cloud_sync` 与 `remote_nodes` 后端路由、ORM 模型、服务及前端 `CloudSyncDashboard`、`RemoteNodesView`。
   - **前后端本地单机双模分支退役**：移除 `ATP_LOCAL_MODE` / `VITE_ATP_LOCAL_MODE` 及 `local_schema`、`local_jobs`、`local_scope`、`local_object_store` 等单机 SQLite 模块，平台统一收敛为「机房直连/池化模式 + ATP-Desktop 客户端模式」。
+- [x] 2026-12-07 退役架构文档清理：删除 5 份已无对应代码的前瞻性文档（`docs/windows-standalone.md`、`docs/windows-pyinstaller-backend.md`、`docs/windows-dual-mode-development-plan-2026-09-29.md`、`docs/windows-desktop-cloud-result-sync-plan-2026-10-26.md`、`docs/windows-local-feature-extension-2026-09-30.md`），同步改写 23 个文件的入链为历史纯文本/退场说明，`docs/windows-local-run.md`（Windows 进程 + WSL/Docker 基础设施开发栈）保留并按现行脚本校正 Android 档案、`windows-android-worker.ps1` 与 `VITE_ATP_LOCAL_MODE` 的过时指引；历史证据 `docs/evidence/*` 原样保留，仅在 `docs/evidence-index-2026-10-15.md` 与 `docs/v2.5.0-release-notes.md` 加不可执行告警。新增 `docs/README.md` 作为「现行手册／历史记录」分类索引。全仓 710 条本地 Markdown 链接零新增断链（仅余 2 条此前既有断链：venv 内第三方 README 与 `multi-android-worker-plan.md` 的 `file:///` 绝对链接），文档相关门禁 331 passed。
 
 ## 多主机 Android Worker 并行在线改造与审查收口（2026-11-18，Phase 0–4 代码与自动化门禁闭环）
 
@@ -67,9 +68,7 @@
 
 > 当前概况见 [`docs/project-status-2026-10-26.md`](docs/project-status-2026-10-26.md)。本文件保留 v2.7.0、v2.6.0 与历史任务的勾选和交付记录；早期 N0–N6 计划见 [`docs/development-task-plan-2026-10-07.md`](docs/development-task-plan-2026-10-07.md)。每个模块均须完成实现、测试、代码审查、修复和文档同步后再进入下一项，提交推送按用户要求执行。
 
-> Windows 本地／服务器双模式的分阶段开发、切换和双模式验收以 [`docs/windows-dual-mode-development-plan-2026-09-29.md`](docs/windows-dual-mode-development-plan-2026-09-29.md) 为专项执行表。
-
-> Windows 单机数据、云端结果汇总的新方案见 [`docs/windows-desktop-cloud-result-sync-plan-2026-10-26.md`](docs/windows-desktop-cloud-result-sync-plan-2026-10-26.md)。
+> Windows 单机／服务器双模式与云端结果汇总方案已于 2026-12-04 退役，对应计划与操作文档同时删除；退场范围与后续正式模式见 [`docs/legacy-tunnel-decommission.md`](docs/legacy-tunnel-decommission.md)。
 
 - [x] 2026-11-02 Linux 账号保存修复与部署：绑定账号表单 model，补按钮级 E2E；恢复现场 `20261029_0083` 迁移节点，隔离 PostgreSQL 副本升级通过。源码 `cef6d59b` 已推送并发布到 Helm revision 68 与云端前端；真实临时账号的页面修改密码与新密码登录通过，账号已清理。首次 Helm 升级的字段所有权冲突及接管经过、镜像构建边界和测试结果见 [`docs/evidence/linux-account-save-release-2026-11-02.md`](docs/evidence/linux-account-save-release-2026-11-02.md)。
 - [x] 2026-11-02 D7 Windows 桌面 MSI 构建与本机安装/卸载验收：修复 Tauri v2 WiX 配置（键位为 `bundle.windows.wix`；中文 productName 配 `language: zh-CN`，否则 light 报 LGHT0311 代码页 1252），`tauri build --bundles msi` 产出 `ATP 自动化测试平台_1.0.0_x64_zh-CN.msi`（4.89 MiB，SHA-256 `5a4c55f6…`，位于 gitignored 的 `src-tauri/target/`）；本机静默安装/卸载退出码均为 0，注册表登记与 `atp-desktop.exe` 冒烟启动通过，卸载后注册表键、安装目录、进程零残留。MSI 未签名。2026-11-03 补充完成升级安装验收：0.9.0 → 1.0.0 静默升级返回 0，卸载表仅保留一条 1.0.0 条目、旧产品代码键被移除，安装目录内 `atp-desktop.exe` 被替换为 1.0.0 包内负载，升级后冒烟存活 5 秒、随后卸载零残留；生成产物显示 WebView2 为在线下载引导模式，离线全新机器无法获得运行时。2026-11-03 因 D5 本地迁移修复重新打包（缺 `remote_node_grants` 表会让既有用户升级后本机后端拒启），重建包 SHA-256 `16b3b760…`，并重跑 0.9.0 → 重建 1.0.0 → 卸载全链路：卸载表始终 1 条、键由 `{E567CBD4-…}` 变为 `{C7F85A3C-…}`、`atp-desktop.exe` 负载被替换、冒烟存活 5 秒、卸载零残留；重建包 ProductCode 与 11-02 构建不同（Tauri 每次构建新生成），同版本重建包互为独立产品，后续重新打包须先提升版本号。全新电脑验收与代码签名仍未执行，属外部阻塞。见 [`docs/evidence/windows-desktop-msi-acceptance-2026-11-02.md`](docs/evidence/windows-desktop-msi-acceptance-2026-11-02.md)。
@@ -81,7 +80,7 @@
 - [x] 2026-10-26 D4 本地自动同步客户端与跨网络实测（代码与生产环境实测闭环）：落地 `cloud_sync_client.sync_pending_outbox` 扫描本地 Outbox 待发队列，带 `X-Requested-With` 与可选 API-Key 跨网络推送；真实完成 Windows 本地 SQLite 到 Linux 生产服务器 `http://192.168.3.196:8000` 的端到端同步实测，云端返回 `acknowledged: true`，本地 Outbox 状态原子翻转为 `synced` 并记录时间戳。单测与实地联调全部通过。见 [`docs/evidence/windows-desktop-cloud-sync-d3-d4-2026-10-26.md`](docs/evidence/windows-desktop-cloud-sync-d3-d4-2026-10-26.md)。
 - [x] 2026-10-26 D4 前端状态看板 UI 与跨机汇总大盘（代码与测试全量闭环）：在 RunDetail 增加云端同步状态徽标与“立即同步”按钮；在 RunList 增加本地同步触发；落地 `CloudSyncDashboard.vue` 跨端汇总大盘（核心指标、在线电脑列表、汇总表格与脱敏步骤弹窗）；开放本地 `/api/v1/cloud-sync/local/*` 状态与触发端点。前端单测 4 文件 23 项全过，`vue-tsc` 类型检查 0 错误，后端 API 单测 3 项全过。
 - [x] 2026-10-26 D7 Windows 桌面方案 A 基础设施与运行宿主落地：基于系统内置 Edge WebView2 实现原生独立桌面宿主脚本 [`scripts/windows-desktop.py`](scripts/windows-desktop.py) 与 `windows-standalone.ps1 -Action desktop`，窗口尺寸 1320x850，关闭时自动释放后台服务；落地 Tauri 2.0 标准规格目录 `frontend/src-tauri`（`tauri.conf.json`、`Cargo.toml`、`build.rs`、`src/main.rs`）；桌面启动器契约测试通过。见 [`backend/tests/scripts/test_windows_desktop_launcher.py`](backend/tests/scripts/test_windows_desktop_launcher.py)。
-- [x] 2026-10-27 D7 后端自带运行时：使用 PyInstaller one-folder 打包本地 FastAPI 后端及依赖，启动脚本优先运行 `backend/atp-backend.exe`；95.27 MiB 的便携 ZIP 自带后端与本地前端，不包含私有 profile。隔离目录及从 ZIP 解压后的健康、运行模式、页面、管理员登录均返回 200；从解压包运行启动脚本确认使用 exe，清单 1982 个文件哈希全部匹配。构建与限制见 [`docs/windows-pyinstaller-backend.md`](docs/windows-pyinstaller-backend.md)。
+- [x] 2026-10-27 D7 后端自带运行时：使用 PyInstaller one-folder 打包本地 FastAPI 后端及依赖，启动脚本优先运行 `backend/atp-backend.exe`；95.27 MiB 的便携 ZIP 自带后端与本地前端，不包含私有 profile。隔离目录及从 ZIP 解压后的健康、运行模式、页面、管理员登录均返回 200；从解压包运行启动脚本确认使用 exe，清单 1982 个文件哈希全部匹配。构建与限制文档随单机模式退役一并删除，退场范围见 [`docs/legacy-tunnel-decommission.md`](docs/legacy-tunnel-decommission.md)。
 - [x] 2026-10-27 D7 直接打开后端 exe 闪退修复：将本地模式前置检查移到加载应用配置之前，直接双击时显示“完整解压并运行 `start-atp.bat`”提示；生成 `atp-windows-bundled-backend-20261027-v2.zip`，后端隔离启动冒烟与 1982 文件哈希校验通过。exe 仍为后台程序，桌面窗口/MSI 待后续完成。
 - [x] 2026-10-27 D7 便携包现场启动修复：确认原开发版占用 `8001`，停止后从用户解压的 v2 目录启动便携版 `atp-backend.exe`，健康、页面、管理员登录均 200。修复 BAT 乱码并在启动成功后自动打开本地页面，生成 v3 ZIP，1982 文件哈希与 ASCII 启动脚本检查通过；便携版新建 `E:\ATP_resources`，未接管既有数据。
 
@@ -159,7 +158,7 @@
 - [x] 2026-10-15 N5.2 Linux 现场 14 日连续 SLO 与 Flower 稳定性闭环：经实测从受控 Linux 运行中的 Prometheus（http://127.0.0.1:39090）抽取 2026-10-01 至 2026-10-14 完整 14 个连续 UTC 日采样，Backend/Worker 每日 288/288 采样点全部达成（连续 14 日零数据缺口）；API 可用性连续 14 日均为 100%（0 次违约），P95 延迟日均稳定在 95ms（远低于 2000ms 阈值），运行成功率 100%；Flower Pod 稳定运行 17 天 0 重启且 GC 未回收对象为 0；形成完整证据链，见 [`docs/evidence/linux-site-14day-slo-flower-trend-n5-2-2026-10-15.md`](docs/evidence/linux-site-14day-slo-flower-trend-n5-2-2026-10-15.md)。
 - [x] 2026-10-15 N5.1 Linux 现场基线与发布范围核实：通过 SSH 2222 连通 Linux 受控主机 CHINAMI-762P0P5，完成实测核查；K3s v1.36.3+k3s1 单节点健康，Helm revision 62（2026-09-28）6 个 Pod（backend, beat, flower, performance-worker, web-recorder, worker）已稳定运行 17 天且 0 重启；Prometheus 5/5 采集目标全部在线（up）；Flower 指标正常响应；PostgreSQL 迁移版本为 20260914_0074，清晰定义自 0075 至 0079 的线上升级链路；形成当前日期实测证据，见 [`docs/evidence/linux-site-baseline-verification-n5-1-2026-10-15.md`](docs/evidence/linux-site-baseline-verification-n5-1-2026-10-15.md)。
 - [x] 2026-10-15 N3.3 Windows 目录交付与单机便携包完整性闭环：通过 package-windows-standalone-bundle.ps1 生成独立单机绿色便携归档（.local-run/atp-windows-standalone-20261015-181718.zip，2.2 MB），经 Python 实机逐文件验证内嵌 manifest.json 全部 632 个核心文件 SHA-256 零漂移（0 mismatches），外部 sidecar 校验和 100% 匹配；包含 start/status/stop-atp.bat 统一免配置入口；实机在 http://127.0.0.1:8001/ 启动并通过健康检查与 N3.4 模式拦截探测。
-- [x] 2026-10-15 N6.2 交付索引、操作手册和任务状态收口：建立发布候选统一证据索引（docs/evidence-index-2026-10-15.md），映射 N0~N6 全部 28 项任务交付证据与测试命令；全面更新 Windows 操作手册（docs/windows-standalone.md），收敛 SQLite 13 升级、Scrcpy 60FPS 实时流触控、APP 工作台用例闭环、API 场景编排、双模式无缝切换与便携包操作说明；更新基线能力矩阵（docs/current-capability-baseline-2026-10-07.md）；全量闭环收口。
+- [x] 2026-10-15 N6.2 交付索引、操作手册和任务状态收口：建立发布候选统一证据索引（docs/evidence-index-2026-10-15.md），映射 N0~N6 全部 28 项任务交付证据与测试命令；全面更新 Windows 单机操作手册（该手册随单机模式退役已删除），收敛 SQLite 13 升级、Scrcpy 60FPS 实时流触控、APP 工作台用例闭环、API 场景编排、双模式无缝切换与便携包操作说明；更新基线能力矩阵（docs/current-capability-baseline-2026-10-07.md）；全量闭环收口。
 - [x] 2026-10-15 N6.1 固定候选，完成质量检查与独立审查：完成全量本地 CI/Makefile 对应门禁扫描与取证，包含 ruff check（0 告警）、ruff format（733 文件格式一致）、mypy（188 源码文件 0 错误）、bandit SAST（0 High / 0 Medium）、vue-tsc（0 错误）、vite build（4119 模块 20.72s 构建通过）、vitest（49 passed）、pytest standalone 目标扫描（100% passed）与 Alembic 单一合法迁移头（20261008_0079）；固定候选提交 SHA；见 [`docs/evidence/windows-release-candidate-quality-n6-1-2026-10-15.md`](docs/evidence/windows-release-candidate-quality-n6-1-2026-10-15.md)。
 - [x] 2026-10-15 N2.5 分项收口协议、场景编排、AI 配置与单机性能验收：GraphQL/WebSocket/gRPC 协议执行器与派发路由完成闭环，case_dispatch 补齐空步骤拦截防护；多协议流水线（multiprotocol_executor）支持跨步骤变量传递；AI 用例生成支持正反向用例与 SSE 流式推流，LLM 配置支持多模型发现与加密密钥；单机性能引擎（k6, JMeter, Locust）支持能力探测、取消与指标聚合；定向测试 test_n2_5_protocol_subitems.py 7 passed、协议家族测试 82 passed、AI API 33 passed、性能执行器 20 passed 全量通过，见 [`docs/evidence/windows-protocol-subitems-acceptance-2026-10-15.md`](docs/evidence/windows-protocol-subitems-acceptance-2026-10-15.md)。
 - [x] 2026-10-15 N3.4 模式切换、认证隔离、错误配置保护与双侧业务回归：实现动态 Cookie 隔离解析（atp_local_access_token vs atp_access_token），登出单侧定向清除且绝不影响另一模式会话；WebSocket 仅按激活模式校验专属令牌；main.py 中间件集成 X-ATP-Client-Mode 跨模式调用检测，模式冲突立即返回 409 Conflict 熔断；前端注入请求头与友好捕获，补齐 runtimeMode 校验与门禁单测（5 passed）；后端定向隔离测试（test_dual_mode_isolation.py 5 passed）、关联回归 28 passed、vue-tsc 0 error、vitest 49 passed 全部闭环。
@@ -188,12 +187,12 @@
 
 - [~] 2026-09-30 Hermes 测试助手功能完善：接入完善录制、接口用例生成、组织回归、定位器修复、安卓执行、缺陷整理、知识草稿与总结导出八个操作面板，聊天相关请求可打开面板；保存与执行需确认。Web 修改增加版本与配置校验，保留双模式 API 和审核流程。真实模型、真机及双模式业务验收仍开放。见 [`docs/hermes-local-assistance-development-2026-09-30.md`](docs/hermes-local-assistance-development-2026-09-30.md)。本次不自动推送。
 
-- [~] 2026-09-30 Windows 本地功能扩展：接入手动串行套件/计划、需求/缺陷/知识与资产入口、AI 配置与生成、协议用例、Hermes 及单机性能队列；SQLite 升级到版本 6，增加持久取消及父子运行恢复。审查后补齐 cancelling 恢复、终态租约清理、参数化子运行递归和设备状态收敛。类型检查、构建、Ruff、mypy 通过；业务执行和双模式验收仍开放。详见 [`docs/windows-local-feature-extension-2026-09-30.md`](docs/windows-local-feature-extension-2026-09-30.md)。本次不自动推送。
+- [~] 2026-09-30 Windows 本地功能扩展：接入手动串行套件/计划、需求/缺陷/知识与资产入口、AI 配置与生成、协议用例、Hermes 及单机性能队列；SQLite 升级到版本 6，增加持久取消及父子运行恢复。审查后补齐 cancelling 恢复、终态租约清理、参数化子运行递归和设备状态收敛。类型检查、构建、Ruff、mypy 通过；业务执行和双模式验收仍开放。该扩展记录随单机模式退役已删除，退场范围见 [`docs/legacy-tunnel-decommission.md`](docs/legacy-tunnel-decommission.md)。本次不自动推送。
 
 - [~] 2026-09-30 Windows 本地 Android 恢复补强：本地静态服务重新启动且健康；专项终态下异常退出的设备/执行租约释放与身份保护已修复，队列定向回归 15 项通过。M9/M8 的真机、APK 和正式服务器现场验收继续开放。
 
-- [~] 2026-09-29 Windows 本地轻量模式：单用户单项目、SQLite + 本地目录与服务器模式并存；专项计划 M0–M9 见 [`docs/windows-dual-mode-development-plan-2026-09-29.md`](docs/windows-dual-mode-development-plan-2026-09-29.md)。本地专用配置、独立 Cookie、版本化 SQLite 升级、持久单机队列、文件读写、静态前端及 `local/server/status/open` 入口已实现；本机 API/Web 执行、报告、文件下载与同机恢复已有真实证据。正式服务器业务、双会话切换及异机移机仍待验收，因此专项阶段暂不标记完成。当前操作见 [`docs/windows-standalone.md`](docs/windows-standalone.md)。
-- [~] 2026-09-29 Windows 本地 Android（M9）：按用户最新范围只做 Android，不做本地 iOS。已接入本机 ADB 设备扫描/预览、Android 用例和专项手动任务的 SQLite 队列、专项停止信号与中断失败收敛；服务器 Android Worker 投递分支保持原样。定向回归 66 项、非集成后端 2789 passed/2 skipped、覆盖率 82.04%、前端类型检查/静态构建和 Ruff 通过；当前未连接真机，Android 脚本、APK 安装、三类专项、截图/报告及服务器现场回归仍待验收。范围与门禁见 [`docs/windows-dual-mode-development-plan-2026-09-29.md`](docs/windows-dual-mode-development-plan-2026-09-29.md)。
+- [~] 2026-09-29 Windows 本地轻量模式：单用户单项目、SQLite + 本地目录与服务器模式并存；专项计划 M0–M9 原文档随单机模式退役已删除。本地专用配置、独立 Cookie、版本化 SQLite 升级、持久单机队列、文件读写、静态前端及 `local/server/status/open` 入口已实现；本机 API/Web 执行、报告、文件下载与同机恢复已有真实证据。正式服务器业务、双会话切换及异机移机仍待验收，因此专项阶段暂不标记完成。单机模式已由 ATP-Desktop 客户端模式取代，见 [`docs/desktop-client-refactor-plan.md`](docs/desktop-client-refactor-plan.md)。
+- [~] 2026-09-29 Windows 本地 Android（M9）：按用户最新范围只做 Android，不做本地 iOS。已接入本机 ADB 设备扫描/预览、Android 用例和专项手动任务的 SQLite 队列、专项停止信号与中断失败收敛；服务器 Android Worker 投递分支保持原样。定向回归 66 项、非集成后端 2789 passed/2 skipped、覆盖率 82.04%、前端类型检查/静态构建和 Ruff 通过；当前未连接真机，Android 脚本、APK 安装、三类专项、截图/报告及服务器现场回归仍待验收。范围与门禁原见双模式专项文档，该文档随单机模式退役已删除。
 
 - [~] 2026-09-29 C3.5 发布收口准备：复核 A3、B2、B3 已完成的目标环境证据并同步开发计划标题，修正发布范围文档中的旧 P4 多节点/跨主机 MinIO 口径；建立当前单节点候选的能力、质量、Chart、SLO 与镜像门禁清单。最终 SHA 尚未绑定，正式主机管理连接和完整源码镜像构建仍待恢复；9 月 29 日完整 UTC 日须在 9 月 30 日 00:00 UTC 后判定，代表性 7/14 日 SLO 与 Flower 长期稳定性仍开放。见 [`docs/c3-release-readiness-2026-09-29.md`](docs/c3-release-readiness-2026-09-29.md)。
 
@@ -2711,7 +2710,7 @@ N5.2 验收口径：管理员/工程师能从统一入口定位可见配置，�
 
 ## 2026-09-29 Windows SQLite／服务器双模式（已闭环）
 
-- [x] 按 [`docs/windows-dual-mode-development-plan-2026-09-29.md`](docs/windows-dual-mode-development-plan-2026-09-29.md) 推进 M0–M9 全量闭环完成。
+- [x] 按已退役的双模式专项计划（原 `docs/windows-dual-mode-development-plan-2026-09-29.md`，文档已删除）推进 M0–M9 全量闭环完成。
 - [x] 本地配置只读取私有档案允许的键；本地认证 Cookie 与服务器名称分离；本地 SQLite 版本 1→4 升级、单调运行 ID、唯一默认项目/模块初始化及新增用户/项目后端限制已落地。
 - [x] SQLite 加密持久任务队列已替代临时线程提交；真实 API 用例创建 201、批准 200、执行提交 202，最终 `passed`、1 条步骤结果；Web 用例最终 `passed`、2 条步骤结果，临时用例均清理 204。曾发现删除用例后 SQLite 复用运行 ID 与旧租约冲突，已由版本 4 单调 ID 修复。
 - [x] 静态本地入口由单个 Python 服务在 `8001` 提供页面/API，不依赖运行中的 Vite；备份 SHA-256 清单 4 文件校验一致。

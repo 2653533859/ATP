@@ -33,7 +33,7 @@
 - 当前文本输入最终调用 `adb shell input text`；中文、特殊字符、焦点及敏感输入的可靠性需要真机验证并补齐，不能依据注释假定已支持。
 - `backend/app/services/ai_case/llm_client.py` 的非流式请求支持单张图片，但现有接口不等于完整 Agent、多轮消息或结构化工具调用；需做模型兼容性与能力预检。
 - `backend/app/services/device_leases.py` 提供租约、心跳和释放；Agent、人工接管、重放必须共用同一独占控制约束。
-- 仓库 `backend/app/core/local_schema.py` 当前本地 SQLite schema 版本为 18；`docs/windows-standalone.md` 中记录的 14 已滞后。实施时以实际代码和当前 Alembic head 为准，同时规划 SQLite 本地版本迁移和服务端 Alembic 迁移。
+- 本地 SQLite 单机分支（`local_schema` / `docs/windows-standalone.md`）已于 2026-12-04 移除；Android Agent 只需维护服务端单一 Alembic 迁移链，以实际代码和当前 Alembic head 为准。
 
 ## 4. 技术方案
 
