@@ -2597,8 +2597,12 @@ onUnmounted(() => {
 }
 .focus-actions {
   display: flex;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 13px;
+}
+.focus-actions :deep(.ant-btn) {
+  max-width: 100%;
 }
 
 .launch-panel { min-width: 0; }.launch-head p { max-width: 630px; margin: 8px 0 0; color: var(--c-text-secondary); font-size: 12px; line-height: 1.6; }.launch-signal { color: var(--c-text-tertiary); font-size: 11px; white-space: nowrap; }

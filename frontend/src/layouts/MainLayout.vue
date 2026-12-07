@@ -877,6 +877,8 @@ function onLocaleChange(value: unknown) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  text-align: left;
   font-size: 12px;
   font-weight: 500;
   color: var(--c-text-secondary);
@@ -906,6 +908,7 @@ function onLocaleChange(value: unknown) {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 .status-dot {
   width: 6px;
@@ -926,9 +929,11 @@ function onLocaleChange(value: unknown) {
   background: var(--c-info);
 }
 .worker-badge {
-  font-size: 12px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 11px;
   font-weight: 500;
-  padding: 0 6px;
+  padding: 1px 7px;
   border-radius: var(--radius-full);
   background: var(--c-success-soft);
   color: var(--c-success);

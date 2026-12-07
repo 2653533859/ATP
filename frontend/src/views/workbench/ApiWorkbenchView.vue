@@ -1996,7 +1996,7 @@ onMounted(() => {
 
 .detail-headline { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .detail-headline h2 { margin: 4px 0 0; color: var(--c-text); font-size: 20px; font-weight: 600; }
-.detail-actions { display: flex; gap: 8px; margin: 18px 0 24px; }
+.detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 24px; }
 .detail-block { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--c-border); }
 .detail-block-title { margin-bottom: 11px; color: var(--c-text-secondary); font-size: 12px; font-weight: 600; }
 .request-snapshot { display: flex; align-items: center; gap: 11px; padding: 13px; border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-bg-subtle); }
