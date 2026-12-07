@@ -8,19 +8,298 @@
     @close="handleClose"
   >
     <a-spin v-if="initializing" :spinning="true" />
-    <a-form v-else :model="form" layout="vertical" ref="formRef">
-      <a-divider orientation="left">{{ t('case.detail.basic_info') }}</a-divider>
-      <a-row :gutter="16">
-        <a-col :span="16">
-          <a-form-item
-            :label="t('case.drawer.case_name')"
-            name="name"
-            :rules="[{ required: true, message: t('case.drawer.msg.name_required') }]"
-          >
-            <a-input v-model:value="form.name" :placeholder="t('case.drawer.case_name')" />
-          </a-form-item>
-        </a-col>
-        <a-col :span="8">
+    <a-form v-else :model="form" layout="vertical" ref="formRef" class="case-drawer-form">
+      <div class="drawer-core-panel">
+        <a-row :gutter="12">
+          <a-col :span="!isEdit && (moduleTreeSelectData.length > 0 || !props.moduleId) ? 10 : 16">
+            <a-form-item
+              :label="t('case.drawer.case_name')"
+              name="name"
+              :rules="[{ required: true, message: t('case.drawer.msg.name_required') }]"
+            >
+              <a-input v-model:value="form.name" :placeholder="t('case.drawer.case_name')" />
+            </a-form-item>
+          </a-col>
+          <a-col v-if="!isEdit && (moduleTreeSelectData.length > 0 || !props.moduleId)" :span="6">
+            <a-form-item
+              :label="t('case.detail.module')"
+              name="moduleId"
+              :rules="[{ required: true, message: t('case.drawer.msg.module_required') }]"
+            >
+              <a-tree-select
+                v-model:value="form.moduleId"
+                :tree-data="moduleTreeSelectData"
+                tree-default-expand-all
+                allow-clear
+                :placeholder="t('case.drawer.module_placeholder')"
+                data-testid="web-case-module-select"
+              />
+            </a-form-item>
+          </a-col>
+          <a-col :span="4">
+            <a-form-item :label="t('case.filters.priority')">
+              <a-select v-model:value="form.priority">
+                <a-select-option value="P0">P0</a-select-option>
+                <a-select-option value="P1">P1</a-select-option>
+                <a-select-option value="P2">P2</a-select-option>
+                <a-select-option value="P3">P3</a-select-option>
+              </a-select>
+            </a-form-item>
+          </a-col>
+          <a-col :span="4">
+            <a-form-item :label="t('case.filters.level')">
+              <a-select v-model:value="form.case_level">
+                <a-select-option value="smoke">{{ t('case.levels.smoke') }}</a-select-option>
+                <a-select-option value="core">{{ t('case.levels.core') }}</a-select-option>
+                <a-select-option value="regression">{{ t('case.levels.regression') }}</a-select-option>
+                <a-select-option value="extended">{{ t('case.levels.extended') }}</a-select-option>
+              </a-select>
+            </a-form-item>
+          </a-col>
+        </a-row>
+
+        <a-row :gutter="12">
+          <a-col :span="8">
+            <a-form-item :label="t('case.drawer.edit_mode')">
+              <a-radio-group v-model:value="editMode" button-style="solid" style="width: 100%">
+                <a-radio-button value="lowcode">{{ t('case.drawer.lowcode') }}</a-radio-button>
+                <a-radio-button value="script">{{ t('case.drawer.script') }}</a-radio-button>
+              </a-radio-group>
+            </a-form-item>
+          </a-col>
+          <a-col :span="8">
+            <a-form-item>
+              <template #label>
+                <span>{{ t('case.drawer.browser') }}</span>
+                <a-tooltip :title="t('case.drawer.web.browser_hint')">
+                  <QuestionCircleOutlined class="label-help-icon" />
+                </a-tooltip>
+              </template>
+              <a-select v-model:value="cfg.browser" style="width: 100%">
+                <a-select-option value="chromium">Chromium</a-select-option>
+                <a-select-option value="firefox">Firefox</a-select-option>
+                <a-select-option value="webkit">WebKit</a-select-option>
+              </a-select>
+            </a-form-item>
+          </a-col>
+          <a-col :span="8">
+            <a-form-item :label="t('case.drawer.headless')">
+              <div class="inline-switch-row">
+                <a-switch v-model:checked="cfg.headless" :checked-children="t('common.enabled')" :un-checked-children="t('common.disabled')" />
+                <span class="inline-switch-hint">{{ t('case.drawer.web.headless_hint') }}</span>
+              </div>
+            </a-form-item>
+          </a-col>
+        </a-row>
+      </div>
+
+      <a-tabs v-model:activeKey="activeTab" class="drawer-tabs">
+        <a-tab-pane key="steps" force-render>
+          <template #tab>
+            <span>
+              {{ t('case.drawer.test_content') }}
+              <a-badge v-if="editMode === 'lowcode' && lowcodeSteps.length" :count="lowcodeSteps.length" :offset="[6, -2]" />
+            </span>
+          </template>
+
+          <template v-if="editMode === 'lowcode'">
+            <div class="lowcode-toolbar">
+              <a-space wrap>
+                <a-button size="small" type="primary" ghost @click="recorderOpen = true">
+                  {{ t('case.drawer.web.record_steps') }}
+                </a-button>
+                <a-button v-if="projectId" size="small" @click="historyDrawerOpen = true">
+                  <HistoryOutlined /> {{ t('recording_history.import_button') }}
+                </a-button>
+                <a-button
+                  size="small"
+                  :disabled="!lowcodeSteps.length"
+                  :loading="suggestingWebAssertions"
+                  @click="openWebAssertionSuggest"
+                >
+                  <BulbOutlined /> {{ t('case.drawer.web.recorder.ai_assert_btn') }}
+                </a-button>
+                <a-button
+                  size="small"
+                  :disabled="!lowcodeSteps.length"
+                  :loading="scriptAssetsLoading"
+                  @click="openGeneratedScriptPreview"
+                >
+                  <CodeOutlined /> {{ t('case.drawer.generate_script') }}
+                </a-button>
+              </a-space>
+              <span class="toolbar-hint">{{ t('case.drawer.web.record_hint') }}</span>
+            </div>
+            <LowcodeStepEditor v-model="lowcodeSteps" :project-id="projectId" @resume-recording="handleResumeRecording" />
+          </template>
+
+          <template v-else>
+            <a-alert
+              v-if="!localCaseId"
+              :message="t('case.drawer.web.save_before_script')"
+              type="info"
+              show-icon
+              style="margin-bottom: 0"
+            />
+
+            <template v-else>
+              <div class="script-toolbar">
+                <a-upload :before-upload="handleUpload" :disabled="saving || scriptFilesSaving" :show-upload-list="false" accept=".py">
+                  <a-button :loading="uploading" :disabled="saving || scriptFilesSaving" size="small">
+                    <UploadOutlined /> {{ t('case.drawer.upload_script') }}
+                  </a-button>
+                </a-upload>
+                <span v-if="scriptPath" class="script-path-ok">
+                  <CheckCircleOutlined /> {{ scriptPath }}
+                </span>
+                <span v-else class="script-path-empty">{{ t('case.drawer.no_script') }}</span>
+                <a-tooltip :title="t('case.drawer.web.script_tooltip')">
+                  <a-tag color="blue" style="cursor: default; margin-left: auto">pytest-playwright</a-tag>
+                </a-tooltip>
+              </div>
+
+              <a-spin :spinning="loadingScript">
+                <MonacoEditor
+                  v-model="scriptContent"
+                  height="420px"
+                  language="python"
+                />
+              </a-spin>
+
+              <a-collapse style="margin-top: 12px">
+                <a-collapse-panel key="requirements" :header="t('case.drawer.script_requirements')">
+                  <a-alert :message="t('case.drawer.script_requirements_hint')" type="info" show-icon style="margin-bottom: 8px" />
+                  <a-textarea v-model:value="requirementsContent" :rows="5" placeholder="requests==2.32.3" />
+                  <a-button
+                    :loading="savingRequirements"
+                    :disabled="saving || scriptFilesSaving"
+                    style="margin-top: 8px"
+                    @click="handleSaveRequirements"
+                  >
+                    {{ t('case.drawer.save_requirements') }}
+                  </a-button>
+                </a-collapse-panel>
+              </a-collapse>
+
+              <div style="margin-top: 8px; display: flex; justify-content: flex-end">
+                <a-button
+                  :loading="savingScript"
+                  :disabled="saving || scriptFilesSaving || !scriptContent.trim()"
+                  @click="handleSaveScript"
+                >
+                  {{ t('case.drawer.save_script') }}
+                </a-button>
+              </div>
+            </template>
+          </template>
+        </a-tab-pane>
+
+        <a-tab-pane key="strategy" tab="登录态与执行策略" force-render>
+          <div class="strategy-card">
+            <a-row :gutter="16">
+              <a-col :span="6">
+                <a-form-item :label="t('case.drawer.viewport_width')">
+                  <a-input-number v-model:value="cfg.viewportWidth" :min="320" :max="3840" style="width: 100%" />
+                </a-form-item>
+              </a-col>
+              <a-col :span="6">
+                <a-form-item :label="t('case.drawer.viewport_height')">
+                  <a-input-number v-model:value="cfg.viewportHeight" :min="240" :max="2160" style="width: 100%" />
+                </a-form-item>
+              </a-col>
+              <a-col :span="6">
+                <a-form-item :label="t('case.drawer.timeout_seconds')">
+                  <a-input-number v-model:value="cfg.timeout" :min="10" :max="600" style="width: 100%" />
+                </a-form-item>
+              </a-col>
+              <a-col :span="6">
+                <a-form-item label="常用视口预设">
+                  <a-space size="small" wrap>
+                    <a-tag class="preset-tag" @click="applyViewportPreset(1280, 720)">1280×720</a-tag>
+                    <a-tag class="preset-tag" @click="applyViewportPreset(1440, 900)">1440×900</a-tag>
+                    <a-tag class="preset-tag" @click="applyViewportPreset(1920, 1080)">1920×1080</a-tag>
+                  </a-space>
+                </a-form-item>
+              </a-col>
+            </a-row>
+          </div>
+
+          <template v-if="editMode === 'lowcode'">
+            <div class="switch-card-grid two-cols">
+              <div class="switch-card">
+                <div class="switch-card-head">
+                  <span class="switch-card-title">{{ t('case.drawer.web.save_storage_state') }}</span>
+                  <a-switch v-model:checked="saveStorageStateEnabled" size="small" />
+                </div>
+                <div class="switch-card-desc">{{ t('case.drawer.web.save_storage_state_hint') }}</div>
+                <a-auto-complete
+                  v-if="saveStorageStateEnabled"
+                  v-model:value="saveStorageStateName"
+                  :options="storageStateOptions"
+                  size="small"
+                  style="width: 100%; margin-top: 8px"
+                  :placeholder="t('case.drawer.web.storage_state_name_placeholder')"
+                />
+              </div>
+
+              <div class="switch-card">
+                <div class="switch-card-head">
+                  <span class="switch-card-title">{{ t('case.drawer.web.use_storage_state') }}</span>
+                  <a-switch v-model:checked="useStorageStateEnabled" size="small" />
+                </div>
+                <div class="switch-card-desc">{{ t('case.drawer.web.use_storage_state_hint') }}</div>
+                <div v-if="useStorageStateEnabled" style="display: flex; gap: 6px; margin-top: 8px">
+                  <a-auto-complete
+                    v-model:value="useStorageStateName"
+                    :options="storageStateOptions"
+                    size="small"
+                    style="flex: 1"
+                    :placeholder="t('case.drawer.web.storage_state_name_placeholder')"
+                  />
+                  <a-button v-if="props.projectId" size="small" type="link" @click="refreshStorageStates">
+                    刷新列表
+                  </a-button>
+                </div>
+              </div>
+            </div>
+
+            <div class="switch-card" style="margin-bottom: 12px">
+              <div class="switch-card-head">
+                <span class="switch-card-title">{{ t('case.drawer.web.matrix_label') }}</span>
+                <a-switch v-model:checked="matrixEnabled" size="small" />
+              </div>
+              <div class="switch-card-desc">{{ t('case.drawer.web.matrix_hint') }}</div>
+              <div v-if="matrixEnabled" class="matrix-editor" style="margin-top: 10px">
+                <div v-for="(variant, index) in matrixVariants" :key="index" class="matrix-row">
+                  <a-select v-model:value="variant.browser" style="width: 120px">
+                    <a-select-option value="chromium">Chromium</a-select-option>
+                    <a-select-option value="firefox">Firefox</a-select-option>
+                    <a-select-option value="webkit">WebKit</a-select-option>
+                  </a-select>
+                  <a-input-number v-model:value="variant.viewport.width" :min="320" :max="3840" style="width: 110px" />
+                  <a-input-number v-model:value="variant.viewport.height" :min="240" :max="2160" style="width: 110px" />
+                  <a-input v-model:value="variant.device" :placeholder="t('case.drawer.web.matrix_device_placeholder')" />
+                  <a-button danger type="text" :disabled="matrixVariants.length <= 1" @click="matrixVariants.splice(index, 1)">×</a-button>
+                </div>
+                <a-button size="small" type="dashed" @click="addMatrixVariant">{{ t('case.drawer.web.matrix_add') }}</a-button>
+              </div>
+            </div>
+          </template>
+          <a-alert
+            v-else-if="matrixEnabled || saveStorageStateEnabled || useStorageStateEnabled"
+            :message="t('case.drawer.web.script_mode_config_warning')"
+            type="warning"
+            show-icon
+            style="margin-bottom: 12px"
+          />
+
+          <CaseDatasetBinding
+            v-model="datasetBinding"
+            :project-id="projectId"
+          />
+        </a-tab-pane>
+
+        <a-tab-pane key="details" :tab="`${t('case.detail.basic_info')}与${t('case.detail.tags')}`" force-render>
           <a-form-item :label="t('case.detail.tags')">
             <a-select
               v-model:value="form.tags"
@@ -29,275 +308,11 @@
               :token-separators="[',']"
             />
           </a-form-item>
-        </a-col>
-      </a-row>
-      <a-form-item
-        v-if="!isEdit && (moduleTreeSelectData.length > 0 || !props.moduleId)"
-        :label="t('case.detail.module')"
-        name="moduleId"
-        :rules="[{ required: true, message: t('case.drawer.msg.module_required') }]"
-      >
-        <a-tree-select
-          v-model:value="form.moduleId"
-          :tree-data="moduleTreeSelectData"
-          tree-default-expand-all
-          allow-clear
-          :placeholder="t('case.drawer.module_placeholder')"
-          data-testid="web-case-module-select"
-        />
-      </a-form-item>
-      <a-form-item :label="t('common.description')">
-        <a-textarea v-model:value="form.description" :rows="2" :placeholder="t('case.drawer.optional')" />
-      </a-form-item>
-
-      <a-row :gutter="16">
-        <a-col :span="12">
-          <a-form-item :label="t('case.filters.priority')">
-            <a-select v-model:value="form.priority">
-              <a-select-option value="P0">P0</a-select-option>
-              <a-select-option value="P1">P1</a-select-option>
-              <a-select-option value="P2">P2</a-select-option>
-              <a-select-option value="P3">P3</a-select-option>
-            </a-select>
+          <a-form-item :label="t('common.description')">
+            <a-textarea v-model:value="form.description" :auto-size="{ minRows: 2, maxRows: 5 }" :placeholder="t('case.drawer.optional')" />
           </a-form-item>
-        </a-col>
-        <a-col :span="12">
-          <a-form-item :label="t('case.filters.level')">
-            <a-select v-model:value="form.case_level">
-              <a-select-option value="smoke">{{ t('case.levels.smoke') }}</a-select-option>
-              <a-select-option value="core">{{ t('case.levels.core') }}</a-select-option>
-              <a-select-option value="regression">{{ t('case.levels.regression') }}</a-select-option>
-              <a-select-option value="extended">{{ t('case.levels.extended') }}</a-select-option>
-            </a-select>
-          </a-form-item>
-        </a-col>
-      </a-row>
-
-      <CaseDatasetBinding
-        v-model="datasetBinding"
-        :project-id="projectId"
-      />
-
-      <a-divider orientation="left">{{ t('case.detail.execution_config') }}</a-divider>
-      <a-row :gutter="16">
-        <a-col :span="6">
-          <a-form-item :label="t('case.drawer.browser')">
-            <a-select v-model:value="cfg.browser" style="width: 100%">
-              <a-select-option value="chromium">Chromium</a-select-option>
-              <a-select-option value="firefox">Firefox</a-select-option>
-              <a-select-option value="webkit">WebKit</a-select-option>
-            </a-select>
-            <div style="margin-top: 6px; color: var(--c-text-tertiary); font-size: 12px">
-              {{ t('case.drawer.web.browser_hint') }}
-            </div>
-          </a-form-item>
-        </a-col>
-        <a-col :span="6">
-          <a-form-item :label="t('case.drawer.timeout_seconds')">
-            <a-input-number
-              v-model:value="cfg.timeout"
-              :min="10"
-              :max="600"
-              style="width: 100%"
-            />
-          </a-form-item>
-        </a-col>
-        <a-col :span="6">
-          <a-form-item :label="t('case.drawer.viewport_width')">
-            <a-input-number
-              v-model:value="cfg.viewportWidth"
-              :min="320"
-              :max="3840"
-              style="width: 100%"
-            />
-          </a-form-item>
-        </a-col>
-        <a-col :span="6">
-          <a-form-item :label="t('case.drawer.viewport_height')">
-            <a-input-number
-              v-model:value="cfg.viewportHeight"
-              :min="240"
-              :max="2160"
-              style="width: 100%"
-            />
-          </a-form-item>
-        </a-col>
-      </a-row>
-      <a-form-item :label="t('case.drawer.headless')">
-        <a-switch v-model:checked="cfg.headless" :checked-children="t('common.enabled')" :un-checked-children="t('common.disabled')" />
-        <span style="margin-left: 8px; color: var(--c-text-tertiary); font-size: 12px">
-          {{ t('case.drawer.web.headless_hint') }}
-        </span>
-      </a-form-item>
-      <template v-if="editMode === 'lowcode'">
-        <a-form-item :label="t('case.drawer.web.matrix_label')">
-          <a-switch v-model:checked="matrixEnabled" />
-          <span style="margin-left: 8px; color: var(--c-text-tertiary); font-size: 12px">{{ t('case.drawer.web.matrix_hint') }}</span>
-        </a-form-item>
-        <a-row :gutter="16">
-          <a-col :span="12">
-            <a-form-item :label="t('case.drawer.web.save_storage_state')">
-              <a-space>
-                <a-switch v-model:checked="saveStorageStateEnabled" />
-                <a-auto-complete
-                  v-if="saveStorageStateEnabled"
-                  v-model:value="saveStorageStateName"
-                  :options="storageStateOptions"
-                  size="small"
-                  style="width: 170px"
-                  :placeholder="t('case.drawer.web.storage_state_name_placeholder')"
-                />
-              </a-space>
-              <div style="margin-top: 4px; color: #999; font-size: 12px">
-                {{ t('case.drawer.web.save_storage_state_hint') }}
-              </div>
-            </a-form-item>
-          </a-col>
-          <a-col :span="12">
-            <a-form-item :label="t('case.drawer.web.use_storage_state')">
-              <a-space>
-                <a-switch v-model:checked="useStorageStateEnabled" />
-                <a-auto-complete
-                  v-if="useStorageStateEnabled"
-                  v-model:value="useStorageStateName"
-                  :options="storageStateOptions"
-                  size="small"
-                  style="width: 170px"
-                  :placeholder="t('case.drawer.web.storage_state_name_placeholder')"
-                />
-                <a-button v-if="useStorageStateEnabled && props.projectId" size="small" type="link" @click="refreshStorageStates">
-                  刷新列表
-                </a-button>
-              </a-space>
-              <div style="margin-top: 4px; color: #999; font-size: 12px">
-                {{ t('case.drawer.web.use_storage_state_hint') }}
-              </div>
-            </a-form-item>
-          </a-col>
-        </a-row>
-        <div v-if="matrixEnabled" class="matrix-editor">
-          <div v-for="(variant, index) in matrixVariants" :key="index" class="matrix-row">
-            <a-select v-model:value="variant.browser" style="width: 120px">
-              <a-select-option value="chromium">Chromium</a-select-option>
-              <a-select-option value="firefox">Firefox</a-select-option>
-              <a-select-option value="webkit">WebKit</a-select-option>
-            </a-select>
-            <a-input-number v-model:value="variant.viewport.width" :min="320" :max="3840" style="width: 110px" />
-            <a-input-number v-model:value="variant.viewport.height" :min="240" :max="2160" style="width: 110px" />
-            <a-input v-model:value="variant.device" :placeholder="t('case.drawer.web.matrix_device_placeholder')" />
-            <a-button danger type="text" :disabled="matrixVariants.length <= 1" @click="matrixVariants.splice(index, 1)">×</a-button>
-          </div>
-          <a-button size="small" type="dashed" @click="addMatrixVariant">{{ t('case.drawer.web.matrix_add') }}</a-button>
-        </div>
-      </template>
-      <a-alert
-        v-else-if="matrixEnabled || saveStorageStateEnabled || useStorageStateEnabled"
-        :message="t('case.drawer.web.script_mode_config_warning')"
-        type="warning"
-        show-icon
-      />
-
-      <a-divider orientation="left">{{ t('case.drawer.test_content') }}</a-divider>
-      <a-form-item :label="t('case.drawer.edit_mode')">
-        <a-radio-group v-model:value="editMode" button-style="solid">
-          <a-radio-button value="lowcode">{{ t('case.drawer.lowcode') }}</a-radio-button>
-          <a-radio-button value="script">{{ t('case.drawer.script') }}</a-radio-button>
-        </a-radio-group>
-        <span style="margin-left: 12px; color: #999; font-size: 12px">
-          {{ editMode === 'lowcode' ? t('case.drawer.web.lowcode_hint') : t('case.drawer.web.script_hint') }}
-        </span>
-      </a-form-item>
-
-      <template v-if="editMode === 'lowcode'">
-        <div class="lowcode-toolbar">
-          <a-space>
-            <a-button size="small" @click="recorderOpen = true">
-              {{ t('case.drawer.web.record_steps') }}
-            </a-button>
-            <a-button v-if="projectId" size="small" @click="historyDrawerOpen = true">
-              <HistoryOutlined /> {{ t('recording_history.import_button') }}
-            </a-button>
-            <a-button
-              size="small"
-              :disabled="!lowcodeSteps.length"
-              :loading="suggestingWebAssertions"
-              @click="openWebAssertionSuggest"
-            >
-              <BulbOutlined /> {{ t('case.drawer.web.recorder.ai_assert_btn') }}
-            </a-button>
-            <a-button
-              size="small"
-              :disabled="!lowcodeSteps.length"
-              :loading="scriptAssetsLoading"
-              @click="openGeneratedScriptPreview"
-            >
-              <CodeOutlined /> {{ t('case.drawer.generate_script') }}
-            </a-button>
-          </a-space>
-          <span>{{ t('case.drawer.web.record_hint') }}</span>
-        </div>
-        <LowcodeStepEditor v-model="lowcodeSteps" :project-id="projectId" @resume-recording="handleResumeRecording" />
-      </template>
-
-      <template v-else>
-        <a-alert
-          v-if="!localCaseId"
-          :message="t('case.drawer.web.save_before_script')"
-          type="info"
-          show-icon
-          style="margin-bottom: 0"
-        />
-
-        <template v-else>
-          <div class="script-toolbar">
-            <a-upload :before-upload="handleUpload" :disabled="saving || scriptFilesSaving" :show-upload-list="false" accept=".py">
-              <a-button :loading="uploading" :disabled="saving || scriptFilesSaving" size="small">
-                <UploadOutlined /> {{ t('case.drawer.upload_script') }}
-              </a-button>
-            </a-upload>
-            <span v-if="scriptPath" class="script-path-ok">
-              <CheckCircleOutlined /> {{ scriptPath }}
-            </span>
-            <span v-else class="script-path-empty">{{ t('case.drawer.no_script') }}</span>
-            <a-tooltip :title="t('case.drawer.web.script_tooltip')">
-              <a-tag color="blue" style="cursor: default; margin-left: auto">pytest-playwright</a-tag>
-            </a-tooltip>
-          </div>
-
-          <a-spin :spinning="loadingScript">
-            <MonacoEditor
-              v-model="scriptContent"
-              height="420px"
-              language="python"
-            />
-          </a-spin>
-
-          <a-collapse style="margin-top: 12px">
-            <a-collapse-panel key="requirements" :header="t('case.drawer.script_requirements')">
-              <a-alert :message="t('case.drawer.script_requirements_hint')" type="info" show-icon style="margin-bottom: 8px" />
-              <a-textarea v-model:value="requirementsContent" :rows="5" placeholder="requests==2.32.3" />
-              <a-button
-                :loading="savingRequirements"
-                :disabled="saving || scriptFilesSaving"
-                style="margin-top: 8px"
-                @click="handleSaveRequirements"
-              >
-                {{ t('case.drawer.save_requirements') }}
-              </a-button>
-            </a-collapse-panel>
-          </a-collapse>
-
-          <div style="margin-top: 8px; display: flex; justify-content: flex-end">
-            <a-button
-              :loading="savingScript"
-              :disabled="saving || scriptFilesSaving || !scriptContent.trim()"
-              @click="handleSaveScript"
-            >
-              {{ t('case.drawer.save_script') }}
-            </a-button>
-          </div>
-        </template>
-      </template>
+        </a-tab-pane>
+      </a-tabs>
     </a-form>
 
     <WebRecorderModal
@@ -354,7 +369,7 @@
 <script setup lang="ts">
 import { computed, ref, reactive, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { CodeOutlined, HistoryOutlined, UploadOutlined, CheckCircleOutlined, BulbOutlined } from '@ant-design/icons-vue'
+import { CodeOutlined, HistoryOutlined, UploadOutlined, CheckCircleOutlined, BulbOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import WebAssertionSuggestModal from '@/components/common/WebAssertionSuggestModal.vue'
@@ -595,7 +610,15 @@ function errorMessage(error: unknown, fallback: string) {
   return extractApiError(error, fallback)
 }
 
+const activeTab = ref<'steps' | 'strategy' | 'details'>('steps')
+
+function applyViewportPreset(width: number, height: number) {
+  cfg.viewportWidth = width
+  cfg.viewportHeight = height
+}
+
 function resetDrawerState() {
+  activeTab.value = 'steps'
   isEdit.value = false
   initializing.value = false
   originalConfig.value = {}
@@ -1360,6 +1383,88 @@ async function handleSave() {
 </script>
 
 <style scoped>
+.drawer-core-panel {
+  background: var(--c-bg-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  padding: 14px 16px 2px;
+  margin-bottom: 10px;
+}
+
+.case-drawer-form :deep(.ant-form-item) {
+  margin-bottom: 12px;
+}
+
+.drawer-tabs :deep(.ant-tabs-nav) {
+  margin-bottom: 14px;
+}
+
+.label-help-icon {
+  margin-left: 6px;
+  color: var(--c-text-tertiary);
+  cursor: help;
+}
+
+.inline-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.inline-switch-hint {
+  color: var(--c-text-tertiary);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.strategy-card {
+  background: var(--c-bg-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  padding: 14px 16px 2px;
+  margin-bottom: 12px;
+}
+
+.preset-tag {
+  cursor: pointer;
+  margin-inline-end: 0;
+}
+
+.switch-card-grid.two-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.switch-card {
+  background: var(--c-bg-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.switch-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.switch-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-text-primary);
+}
+
+.switch-card-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--c-text-tertiary);
+}
+
 .script-toolbar {
   display: flex;
   align-items: center;
@@ -1369,11 +1474,13 @@ async function handleSave() {
 .lowcode-toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 10px;
 }
-.lowcode-toolbar span {
-  color: #999;
+.toolbar-hint {
+  color: var(--c-text-tertiary);
   font-size: 12px;
 }
 .script-path-ok {
@@ -1381,7 +1488,7 @@ async function handleSave() {
   font-size: 13px;
 }
 .script-path-empty {
-  color: #999;
+  color: var(--c-text-tertiary);
   font-size: 13px;
 }
 </style>

@@ -6,303 +6,340 @@
     :destroy-on-close="true"
     @close="handleClose"
   >
-    <a-form :model="form" layout="vertical" ref="formRef">
-      <a-divider orientation="left">{{ t('case.detail.basic_info') }}</a-divider>
-      <a-row :gutter="16">
-        <a-col :span="10">
-          <a-form-item :label="t('case.drawer.case_name')" name="name" :rules="[{ required: true, message: t('case.drawer.msg.name_required') }]">
-            <a-input v-model:value="form.name" :placeholder="t('case.drawer.case_name')" />
-          </a-form-item>
-        </a-col>
-        <a-col :span="7">
-          <a-form-item :label="t('case.detail.module')">
-            <a-select
-              v-model:value="targetModuleId"
-              :options="moduleSelectOptions"
-              :loading="modulesLoading"
-              :placeholder="t('case.drawer.module_placeholder')"
-              allow-clear
-            />
-          </a-form-item>
-        </a-col>
-        <a-col :span="7">
-          <a-form-item :label="t('case.detail.tags')">
-            <a-select v-model:value="form.tags" mode="tags" :placeholder="t('case.drawer.tags_placeholder_simple')" :token-separators="[',']" />
-          </a-form-item>
-        </a-col>
-      </a-row>
-      <a-form-item :label="t('case.drawer.android.device_matrix')">
-        <a-switch v-model:checked="deviceMatrixEnabled" />
-        <span class="mode-hint">{{ t('case.drawer.android.device_matrix_hint') }}</span>
-      </a-form-item>
-      <a-form-item v-if="deviceMatrixEnabled" :label="t('case.drawer.android.device_group')">
-        <a-select v-model:value="cfg.device_group_id" allow-clear :placeholder="t('case.drawer.android.device_group_placeholder')" @change="applyDeviceGroup">
-          <a-select-option v-for="group in deviceGroups" :key="group.id" :value="group.id">
-            {{ group.name }}（{{ group.devices.length }}）
-          </a-select-option>
-        </a-select>
-      </a-form-item>
-      <div v-if="deviceMatrixEnabled" class="device-matrix">
-        <a-space v-for="(variant, index) in cfg.device_matrix" :key="index" style="display: flex; margin-bottom: 8px">
-          <a-select v-model:value="variant.serial" :placeholder="t('case.drawer.android.select_device')" style="min-width: 360px">
-            <a-select-option v-for="device in devices" :key="device.serial" :value="device.serial">
-              {{ device.brand }} {{ device.model }} · Android {{ device.os_version || '-' }} ({{ device.serial }})
-            </a-select-option>
-          </a-select>
-          <a-button danger @click="removeDeviceVariant(index)">{{ t('common.delete') }}</a-button>
-        </a-space>
-        <a-button size="small" @click="addDeviceVariant">{{ t('case.drawer.android.device_matrix_add') }}</a-button>
+    <a-form :model="form" layout="vertical" ref="formRef" class="case-drawer-form">
+      <div class="drawer-core-panel">
+        <a-row :gutter="12">
+          <a-col :span="10">
+            <a-form-item :label="t('case.drawer.case_name')" name="name" :rules="[{ required: true, message: t('case.drawer.msg.name_required') }]">
+              <a-input v-model:value="form.name" :placeholder="t('case.drawer.case_name')" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="6">
+            <a-form-item :label="t('case.detail.module')">
+              <a-select
+                v-model:value="targetModuleId"
+                :options="moduleSelectOptions"
+                :loading="modulesLoading"
+                :placeholder="t('case.drawer.module_placeholder')"
+                allow-clear
+              />
+            </a-form-item>
+          </a-col>
+          <a-col :span="4">
+            <a-form-item :label="t('case.filters.priority')">
+              <a-select v-model:value="form.priority">
+                <a-select-option value="P0">P0</a-select-option>
+                <a-select-option value="P1">P1</a-select-option>
+                <a-select-option value="P2">P2</a-select-option>
+                <a-select-option value="P3">P3</a-select-option>
+              </a-select>
+            </a-form-item>
+          </a-col>
+          <a-col :span="4">
+            <a-form-item :label="t('case.drawer.case_level')">
+              <a-select v-model:value="form.case_level">
+                <a-select-option value="smoke">{{ t('case.levels.smoke') }}</a-select-option>
+                <a-select-option value="core">{{ t('case.levels.core') }}</a-select-option>
+                <a-select-option value="regression">{{ t('case.levels.regression') }}</a-select-option>
+                <a-select-option value="extended">{{ t('case.levels.extended') }}</a-select-option>
+              </a-select>
+            </a-form-item>
+          </a-col>
+        </a-row>
+
+        <a-row :gutter="12">
+          <a-col :span="10">
+            <a-form-item :label="t('case.drawer.android.target_device')">
+              <a-select
+                :value="selectedDeviceOptionValue"
+                :placeholder="t('case.drawer.android.select_device')"
+                allow-clear
+                style="width: 100%"
+                :loading="devicesLoading"
+                @change="handleTargetDeviceChange"
+              >
+                <a-select-option v-for="device in devices" :key="device.id" :value="`id:${device.id}`">
+                  <a-badge :status="device.status === 'online' ? 'success' : 'default'" />
+                  {{ device.brand }} {{ device.model }} ({{ device.serial }})
+                  <span v-if="device.worker_hostname || device.worker_id" class="muted">
+                    · {{ device.worker_hostname || device.worker_id }}
+                  </span>
+                </a-select-option>
+              </a-select>
+            </a-form-item>
+          </a-col>
+          <a-col :span="7">
+            <a-form-item :label="t('case.drawer.android.install_apk')">
+              <a-select
+                v-model:value="cfg.apk_id"
+                :placeholder="t('case.drawer.android.no_apk')"
+                allow-clear
+                style="width: 100%"
+                :loading="apksLoading"
+              >
+                <a-select-option v-for="apk in apks" :key="apk.id" :value="apk.id">
+                  {{ apk.filename }}
+                  <span v-if="apk.version_name" class="muted"> v{{ apk.version_name }}</span>
+                  <span v-if="apk.package_name" class="muted"> · {{ apk.package_name }}</span>
+                </a-select-option>
+              </a-select>
+            </a-form-item>
+          </a-col>
+          <a-col :span="7">
+            <a-form-item :label="t('case.drawer.edit_mode')">
+              <a-radio-group v-model:value="editMode" button-style="solid" style="width: 100%">
+                <a-radio-button value="lowcode">{{ t('case.drawer.lowcode') }}</a-radio-button>
+                <a-radio-button value="script">{{ t('case.drawer.script') }}</a-radio-button>
+              </a-radio-group>
+            </a-form-item>
+          </a-col>
+        </a-row>
       </div>
-      <a-form-item :label="t('case.drawer.android.record_video')">
-        <a-switch v-model:checked="cfg.record_video" />
-        <span class="mode-hint">{{ t('case.drawer.android.record_video_hint') }}</span>
-      </a-form-item>
-      <a-form-item v-if="editMode === 'lowcode'" :label="t('case.drawer.android.strict_replay')">
-        <a-switch v-model:checked="cfg.strict_replay" data-testid="android-strict-replay" />
-        <span class="mode-hint">{{ t('case.drawer.android.strict_replay_hint') }}</span>
-      </a-form-item>
 
-      <a-form-item :label="t('case.drawer.scenario_summary')">
-        <a-textarea v-model:value="form.summary" :rows="2" :placeholder="t('case.drawer.scenario_summary_placeholder')" />
-      </a-form-item>
-
-      <a-form-item :label="t('common.description')">
-        <a-textarea v-model:value="form.description" :rows="2" :placeholder="t('case.drawer.optional')" />
-      </a-form-item>
-
-      <a-row :gutter="16">
-        <a-col :span="8">
-          <a-form-item :label="t('case.filters.priority')">
-            <a-select v-model:value="form.priority">
-              <a-select-option value="P0">P0</a-select-option>
-              <a-select-option value="P1">P1</a-select-option>
-              <a-select-option value="P2">P2</a-select-option>
-              <a-select-option value="P3">P3</a-select-option>
-            </a-select>
-          </a-form-item>
-        </a-col>
-        <a-col :span="8">
-          <a-form-item :label="t('case.drawer.case_level')">
-            <a-select v-model:value="form.case_level">
-              <a-select-option value="smoke">{{ t('case.levels.smoke') }}</a-select-option>
-              <a-select-option value="core">{{ t('case.levels.core') }}</a-select-option>
-              <a-select-option value="regression">{{ t('case.levels.regression') }}</a-select-option>
-              <a-select-option value="extended">{{ t('case.levels.extended') }}</a-select-option>
-            </a-select>
-          </a-form-item>
-        </a-col>
-        <a-col :span="8">
-          <a-form-item :label="t('case.filters.automation_status')">
-            <a-select v-model:value="form.automation_status">
-              <a-select-option value="manual">{{ t('case.automation_statuses.manual') }}</a-select-option>
-              <a-select-option value="semi_auto">{{ t('case.automation_statuses.semi_auto') }}</a-select-option>
-              <a-select-option value="auto">{{ t('case.automation_statuses.auto') }}</a-select-option>
-            </a-select>
-          </a-form-item>
-        </a-col>
-      </a-row>
-
-      <CaseDatasetBinding
-        v-model="datasetBinding"
-        :project-id="projectId"
-      />
-
-      <a-row :gutter="16">
-        <a-col :span="12">
-          <a-form-item :label="t('case.detail.preconditions')">
-            <a-select v-model:value="form.preconditions" mode="tags" :placeholder="t('case.drawer.conditions_placeholder')" />
-          </a-form-item>
-        </a-col>
-        <a-col :span="12">
-          <a-form-item :label="t('case.detail.postconditions')">
-            <a-select v-model:value="form.postconditions" mode="tags" :placeholder="t('case.drawer.conditions_placeholder')" />
-          </a-form-item>
-        </a-col>
-      </a-row>
-
-      <div class="standard-step-heading">
-        <a-divider orientation="left">{{ t('case.detail.standard_steps') }}</a-divider>
-        <a-button
-          v-if="editMode === 'lowcode' && lowcodeSteps.length"
-          size="small"
-          @click="regenerateStandardSteps"
-        >
-          {{ t('case.android_standard_steps.regenerate') }}
-        </a-button>
-      </div>
-      <a-alert
-        v-if="editMode === 'lowcode' && lowcodeSteps.length"
-        :message="standardStepsDirty
-          ? t('case.android_standard_steps.manual_hint')
-          : t('case.android_standard_steps.auto_hint')"
-        type="info"
-        show-icon
-        closable
-        style="margin-bottom: 12px"
-      />
-      <CaseStepEditor
-        :model-value="managementSteps"
-        @update:modelValue="handleManagementStepsUpdate"
-      />
-
-      <a-divider orientation="left">{{ t('case.detail.execution_config') }}</a-divider>
-      <a-row :gutter="16">
-        <a-col :span="8">
-          <a-form-item :label="t('case.drawer.android.target_device')">
-            <a-select
-              :value="selectedDeviceOptionValue"
-              :placeholder="t('case.drawer.android.select_device')"
-              allow-clear
-              style="width: 100%"
-              :loading="devicesLoading"
-              @change="handleTargetDeviceChange"
-            >
-              <a-select-option v-for="device in devices" :key="device.id" :value="`id:${device.id}`">
-                <a-badge :status="device.status === 'online' ? 'success' : 'default'" />
-                {{ device.brand }} {{ device.model }} ({{ device.serial }})
-                <span v-if="device.worker_hostname || device.worker_id" class="muted">
-                  · {{ device.worker_hostname || device.worker_id }}
-                </span>
-              </a-select-option>
-            </a-select>
-          </a-form-item>
-        </a-col>
-        <a-col :span="8">
-          <a-form-item :label="t('case.drawer.android.install_apk')">
-            <a-select
-              v-model:value="cfg.apk_id"
-              :placeholder="t('case.drawer.android.no_apk')"
-              allow-clear
-              style="width: 100%"
-              :loading="apksLoading"
-            >
-              <a-select-option v-for="apk in apks" :key="apk.id" :value="apk.id">
-                {{ apk.filename }}
-                <span v-if="apk.version_name" class="muted"> v{{ apk.version_name }}</span>
-                <span v-if="apk.package_name" class="muted"> · {{ apk.package_name }}</span>
-              </a-select-option>
-            </a-select>
-          </a-form-item>
-        </a-col>
-        <a-col :span="8">
-          <a-form-item :label="t('case.drawer.timeout_seconds')">
-            <a-input-number v-model:value="cfg.timeout" :min="10" :max="600" style="width: 100%" />
-          </a-form-item>
-        </a-col>
-      </a-row>
-
-      <a-divider orientation="left">{{ t('case.drawer.automation_content') }}</a-divider>
-      <a-form-item :label="t('case.drawer.edit_mode')">
-        <a-radio-group v-model:value="editMode" button-style="solid">
-          <a-radio-button value="lowcode">{{ t('case.drawer.lowcode') }}</a-radio-button>
-          <a-radio-button value="script">{{ t('case.drawer.script') }}</a-radio-button>
-        </a-radio-group>
-        <span class="mode-hint">
-          {{ editMode === 'lowcode' ? t('case.drawer.android.lowcode_hint') : t('case.drawer.android.script_hint') }}
-        </span>
-      </a-form-item>
-
-      <template v-if="editMode === 'lowcode'">
-        <div class="android-script-toolbar">
-          <a-space>
-            <a-button v-if="resolvedProjectId" size="small" @click="historyDrawerOpen = true">
-              <HistoryOutlined /> {{ t('recording_history.import_button') }}
-            </a-button>
-            <a-button v-if="resolvedProjectId" size="small" class="ai-steps-btn" @click="aiStepsModalOpen = true">
-              {{ t('case.drawer.android.ai_steps_btn') }}
-            </a-button>
-            <a-button
-              v-if="localCaseId && lowcodeSteps.length"
-              size="small"
-              class="ios-autofill-btn"
-              @click="openIosAutofillModal"
-            >
-              {{ t('case.drawer.android.ios_autofill_btn') }}
-            </a-button>
-            <a-button size="small" :disabled="!lowcodeSteps.length" @click="openGeneratedScriptPreview">
-              <CodeOutlined /> {{ t('case.drawer.generate_script') }}
-            </a-button>
-            <a-button
-              v-if="localCaseId && lowcodeSteps.length"
-              size="small"
-              :loading="exportingAutojs"
-              @click="handleExportAutojs"
-            >
-              {{ t('case.drawer.android.export_autojs_btn') }}
-            </a-button>
-          </a-space>
-          <span>{{ t('case.drawer.android.generate_script_hint') }}</span>
-        </div>
-        <a-alert
-          v-if="selectedDeviceId && editorLeaseLoading"
-          :message="t('case.android_editor.lease_acquiring')"
-          type="info"
-          show-icon
-          style="margin-bottom: 12px"
-        />
-        <a-alert
-          v-else-if="selectedDeviceId && !editorLease"
-          :message="t('case.android_editor.lease_required')"
-          type="warning"
-          show-icon
-          style="margin-bottom: 12px"
-        />
-        <AndroidStepEditor
-          v-model="lowcodeSteps"
-          :device-id="selectedDeviceId"
-          :project-id="resolvedProjectId"
-          :lease-token="editorLease?.lease_token"
-          :apk-options="apks"
-          :strict-replay="cfg.strict_replay"
-          @visual-recorded="handleVisualRecorded"
-          @open-ai-steps="aiStepsModalOpen = true"
-        />
-      </template>
-
-      <template v-else>
-        <a-alert
-          v-if="!localCaseId"
-          :message="t('case.drawer.android.save_before_script')"
-          type="info"
-          show-icon
-          style="margin-bottom: 0"
-        />
-
-        <template v-else>
-          <div class="script-toolbar">
-            <a-upload :before-upload="handleUpload" :show-upload-list="false" accept=".py">
-              <a-button :loading="uploading" size="small">
-                <UploadOutlined /> {{ t('case.drawer.upload_script') }}
-              </a-button>
-            </a-upload>
-            <span v-if="scriptPath" class="script-path-ok">
-              <CheckCircleOutlined /> {{ scriptPath }}
+      <a-tabs v-model:activeKey="activeTab" class="drawer-tabs">
+        <a-tab-pane key="automation" force-render>
+          <template #tab>
+            <span>
+              {{ t('case.drawer.automation_content') }}
+              <a-badge v-if="editMode === 'lowcode' && lowcodeSteps.length" :count="lowcodeSteps.length" :offset="[6, -2]" />
             </span>
-            <span v-else class="script-path-empty">{{ t('case.drawer.no_script') }}</span>
-            <a-tag color="green" class="script-tag">uiautomator2 + pytest</a-tag>
-          </div>
+          </template>
 
-          <a-spin :spinning="loadingScript">
-            <MonacoEditor v-model="scriptContent" height="420px" language="python" />
-          </a-spin>
+          <template v-if="editMode === 'lowcode'">
+            <div class="android-script-toolbar">
+              <a-space wrap>
+                <a-button v-if="resolvedProjectId" size="small" @click="historyDrawerOpen = true">
+                  <HistoryOutlined /> {{ t('recording_history.import_button') }}
+                </a-button>
+                <a-button v-if="resolvedProjectId" size="small" class="ai-steps-btn" @click="aiStepsModalOpen = true">
+                  {{ t('case.drawer.android.ai_steps_btn') }}
+                </a-button>
+                <a-button
+                  v-if="localCaseId && lowcodeSteps.length"
+                  size="small"
+                  class="ios-autofill-btn"
+                  @click="openIosAutofillModal"
+                >
+                  {{ t('case.drawer.android.ios_autofill_btn') }}
+                </a-button>
+                <a-button size="small" :disabled="!lowcodeSteps.length" @click="openGeneratedScriptPreview">
+                  <CodeOutlined /> {{ t('case.drawer.generate_script') }}
+                </a-button>
+                <a-button
+                  v-if="localCaseId && lowcodeSteps.length"
+                  size="small"
+                  :loading="exportingAutojs"
+                  @click="handleExportAutojs"
+                >
+                  {{ t('case.drawer.android.export_autojs_btn') }}
+                </a-button>
+              </a-space>
+              <span class="toolbar-hint">{{ t('case.drawer.android.generate_script_hint') }}</span>
+            </div>
+            <a-alert
+              v-if="selectedDeviceId && editorLeaseLoading"
+              :message="t('case.android_editor.lease_acquiring')"
+              type="info"
+              show-icon
+              style="margin-bottom: 12px"
+            />
+            <a-alert
+              v-else-if="selectedDeviceId && !editorLease"
+              :message="t('case.android_editor.lease_required')"
+              type="warning"
+              show-icon
+              style="margin-bottom: 12px"
+            />
+            <AndroidStepEditor
+              v-model="lowcodeSteps"
+              :device-id="selectedDeviceId"
+              :project-id="resolvedProjectId"
+              :lease-token="editorLease?.lease_token"
+              :apk-options="apks"
+              :strict-replay="cfg.strict_replay"
+              @visual-recorded="handleVisualRecorded"
+              @open-ai-steps="aiStepsModalOpen = true"
+            />
+          </template>
 
-          <a-collapse style="margin-top: 12px">
-            <a-collapse-panel key="requirements" :header="t('case.drawer.script_requirements')">
-              <a-alert :message="t('case.drawer.script_requirements_hint')" type="info" show-icon style="margin-bottom: 8px" />
-              <a-textarea v-model:value="requirementsContent" :rows="5" placeholder="requests==2.32.3" />
-              <a-button :loading="savingRequirements" style="margin-top: 8px" @click="handleSaveRequirements">
-                {{ t('case.drawer.save_requirements') }}
-              </a-button>
-            </a-collapse-panel>
-          </a-collapse>
+          <template v-else>
+            <a-alert
+              v-if="!localCaseId"
+              :message="t('case.drawer.android.save_before_script')"
+              type="info"
+              show-icon
+              style="margin-bottom: 0"
+            />
 
-          <div class="script-actions">
-            <a-button :loading="savingScript" :disabled="!scriptContent.trim()" @click="handleSaveScript">
-              {{ t('case.drawer.save_script') }}
+            <template v-else>
+              <div class="script-toolbar">
+                <a-upload :before-upload="handleUpload" :show-upload-list="false" accept=".py">
+                  <a-button :loading="uploading" size="small">
+                    <UploadOutlined /> {{ t('case.drawer.upload_script') }}
+                  </a-button>
+                </a-upload>
+                <span v-if="scriptPath" class="script-path-ok">
+                  <CheckCircleOutlined /> {{ scriptPath }}
+                </span>
+                <span v-else class="script-path-empty">{{ t('case.drawer.no_script') }}</span>
+                <a-tag color="green" class="script-tag">uiautomator2 + pytest</a-tag>
+              </div>
+
+              <a-spin :spinning="loadingScript">
+                <MonacoEditor v-model="scriptContent" height="420px" language="python" />
+              </a-spin>
+
+              <a-collapse style="margin-top: 12px">
+                <a-collapse-panel key="requirements" :header="t('case.drawer.script_requirements')">
+                  <a-alert :message="t('case.drawer.script_requirements_hint')" type="info" show-icon style="margin-bottom: 8px" />
+                  <a-textarea v-model:value="requirementsContent" :rows="5" placeholder="requests==2.32.3" />
+                  <a-button :loading="savingRequirements" style="margin-top: 8px" @click="handleSaveRequirements">
+                    {{ t('case.drawer.save_requirements') }}
+                  </a-button>
+                </a-collapse-panel>
+              </a-collapse>
+
+              <div class="script-actions">
+                <a-button :loading="savingScript" :disabled="!scriptContent.trim()" @click="handleSaveScript">
+                  {{ t('case.drawer.save_script') }}
+                </a-button>
+              </div>
+            </template>
+          </template>
+        </a-tab-pane>
+
+        <a-tab-pane key="details" :tab="`${t('case.detail.basic_info')}与${t('case.detail.standard_steps')}`" force-render>
+          <a-row :gutter="16">
+            <a-col :span="16">
+              <a-form-item :label="t('case.detail.tags')">
+                <a-select v-model:value="form.tags" mode="tags" :placeholder="t('case.drawer.tags_placeholder_simple')" :token-separators="[',']" />
+              </a-form-item>
+            </a-col>
+            <a-col :span="8">
+              <a-form-item :label="t('case.filters.automation_status')">
+                <a-select v-model:value="form.automation_status">
+                  <a-select-option value="manual">{{ t('case.automation_statuses.manual') }}</a-select-option>
+                  <a-select-option value="semi_auto">{{ t('case.automation_statuses.semi_auto') }}</a-select-option>
+                  <a-select-option value="auto">{{ t('case.automation_statuses.auto') }}</a-select-option>
+                </a-select>
+              </a-form-item>
+            </a-col>
+          </a-row>
+
+          <a-row :gutter="16">
+            <a-col :span="12">
+              <a-form-item :label="t('case.drawer.scenario_summary')">
+                <a-textarea v-model:value="form.summary" :auto-size="{ minRows: 1, maxRows: 3 }" :placeholder="t('case.drawer.scenario_summary_placeholder')" />
+              </a-form-item>
+            </a-col>
+            <a-col :span="12">
+              <a-form-item :label="t('common.description')">
+                <a-textarea v-model:value="form.description" :auto-size="{ minRows: 1, maxRows: 3 }" :placeholder="t('case.drawer.optional')" />
+              </a-form-item>
+            </a-col>
+          </a-row>
+
+          <a-row :gutter="16">
+            <a-col :span="12">
+              <a-form-item :label="t('case.detail.preconditions')">
+                <a-select v-model:value="form.preconditions" mode="tags" :placeholder="t('case.drawer.conditions_placeholder')" />
+              </a-form-item>
+            </a-col>
+            <a-col :span="12">
+              <a-form-item :label="t('case.detail.postconditions')">
+                <a-select v-model:value="form.postconditions" mode="tags" :placeholder="t('case.drawer.conditions_placeholder')" />
+              </a-form-item>
+            </a-col>
+          </a-row>
+
+          <div class="standard-step-heading">
+            <span class="section-subtitle">{{ t('case.detail.standard_steps') }}</span>
+            <a-button
+              v-if="editMode === 'lowcode' && lowcodeSteps.length"
+              size="small"
+              @click="regenerateStandardSteps"
+            >
+              {{ t('case.android_standard_steps.regenerate') }}
             </a-button>
           </div>
-        </template>
-      </template>
+          <a-alert
+            v-if="editMode === 'lowcode' && lowcodeSteps.length"
+            :message="standardStepsDirty
+              ? t('case.android_standard_steps.manual_hint')
+              : t('case.android_standard_steps.auto_hint')"
+            type="info"
+            show-icon
+            closable
+            style="margin-bottom: 12px"
+          />
+          <CaseStepEditor
+            :model-value="managementSteps"
+            @update:modelValue="handleManagementStepsUpdate"
+          />
+        </a-tab-pane>
+
+        <a-tab-pane key="strategy" :tab="`${t('case.detail.execution_config')}与高级`" force-render>
+          <div class="switch-card-grid">
+            <div class="switch-card">
+              <div class="switch-card-head">
+                <span class="switch-card-title">{{ t('case.drawer.android.record_video') }}</span>
+                <a-switch v-model:checked="cfg.record_video" size="small" />
+              </div>
+              <div class="switch-card-desc">{{ t('case.drawer.android.record_video_hint') }}</div>
+            </div>
+
+            <div v-if="editMode === 'lowcode'" class="switch-card">
+              <div class="switch-card-head">
+                <span class="switch-card-title">{{ t('case.drawer.android.strict_replay') }}</span>
+                <a-switch v-model:checked="cfg.strict_replay" size="small" data-testid="android-strict-replay" />
+              </div>
+              <div class="switch-card-desc">{{ t('case.drawer.android.strict_replay_hint') }}</div>
+            </div>
+
+            <div class="switch-card">
+              <div class="switch-card-head">
+                <span class="switch-card-title">{{ t('case.drawer.android.device_matrix') }}</span>
+                <a-switch v-model:checked="deviceMatrixEnabled" size="small" />
+              </div>
+              <div class="switch-card-desc">{{ t('case.drawer.android.device_matrix_hint') }}</div>
+            </div>
+          </div>
+
+          <div v-if="deviceMatrixEnabled" class="device-matrix-card">
+            <a-form-item :label="t('case.drawer.android.device_group')">
+              <a-select v-model:value="cfg.device_group_id" allow-clear :placeholder="t('case.drawer.android.device_group_placeholder')" @change="applyDeviceGroup">
+                <a-select-option v-for="group in deviceGroups" :key="group.id" :value="group.id">
+                  {{ group.name }}（{{ group.devices.length }}）
+                </a-select-option>
+              </a-select>
+            </a-form-item>
+            <div class="device-matrix">
+              <a-space v-for="(variant, index) in cfg.device_matrix" :key="index" style="display: flex; margin-bottom: 8px">
+                <a-select v-model:value="variant.serial" :placeholder="t('case.drawer.android.select_device')" style="min-width: 360px">
+                  <a-select-option v-for="device in devices" :key="device.serial" :value="device.serial">
+                    {{ device.brand }} {{ device.model }} · Android {{ device.os_version || '-' }} ({{ device.serial }})
+                  </a-select-option>
+                </a-select>
+                <a-button danger @click="removeDeviceVariant(index)">{{ t('common.delete') }}</a-button>
+              </a-space>
+              <a-button size="small" @click="addDeviceVariant">{{ t('case.drawer.android.device_matrix_add') }}</a-button>
+            </div>
+          </div>
+
+          <a-row :gutter="16" style="margin-top: 12px">
+            <a-col :span="8">
+              <a-form-item :label="t('case.drawer.timeout_seconds')">
+                <a-input-number v-model:value="cfg.timeout" :min="10" :max="600" style="width: 100%" />
+              </a-form-item>
+            </a-col>
+          </a-row>
+
+          <CaseDatasetBinding
+            v-model="datasetBinding"
+            :project-id="projectId"
+          />
+        </a-tab-pane>
+      </a-tabs>
     </a-form>
 
     <GeneratedScriptModal
@@ -686,7 +723,10 @@ function resolveDatasetStrategy(value: unknown): DatasetExecutionStrategy {
     : 'sequential'
 }
 
+const activeTab = ref<'automation' | 'details' | 'strategy'>('automation')
+
 function resetDrawerState() {
+  activeTab.value = 'automation'
   isEdit.value = false
   localCaseId.value = null
   editMode.value = 'lowcode'
@@ -1549,32 +1589,89 @@ onBeforeUnmount(() => {
   color: var(--c-text-tertiary);
 }
 
+.drawer-core-panel {
+  background: var(--c-bg-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  padding: 14px 16px 2px;
+  margin-bottom: 10px;
+}
+
+.case-drawer-form :deep(.ant-form-item) {
+  margin-bottom: 12px;
+}
+
+.drawer-tabs :deep(.ant-tabs-nav) {
+  margin-bottom: 14px;
+}
+
 .standard-step-heading {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
+  margin: 4px 0 10px;
 }
 
-.standard-step-heading :deep(.ant-divider) {
-  flex: 1;
-  margin: 16px 0;
+.section-subtitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-text-primary);
 }
 
-.mode-hint {
-  margin-left: 12px;
-  color: var(--c-text-tertiary);
+.switch-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.switch-card {
+  background: var(--c-bg-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.switch-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.switch-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-text-primary);
+}
+
+.switch-card-desc {
   font-size: 12px;
+  line-height: 1.45;
+  color: var(--c-text-tertiary);
+}
+
+.device-matrix-card {
+  background: var(--c-bg-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
 }
 
 .android-script-toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin: -4px 0 12px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 0 0 12px;
 }
 
-.android-script-toolbar span {
-  color: #98a2b3;
+.toolbar-hint {
+  color: var(--c-text-tertiary);
   font-size: 12px;
 }
 
