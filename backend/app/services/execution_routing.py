@@ -263,15 +263,37 @@ async def resolve_android_case_dispatch_target(
     return queue, meta
 
 
+_LOCAL_ANDROID_UNSUPPORTED_ACTIONS = frozenset(
+    {"click_image", "assert_image", "assert_visual_element", "extract_by_ocr"}
+)
+
+
 def android_case_client_incompatibility_reason(case: Any) -> str | None:
     """Return a Chinese reason string when an Android case cannot execute on desktop USB client."""
     cfg = getattr(case, "config", None) or {}
     if not isinstance(cfg, dict) or "steps" not in cfg:
         return "Python 脚本模式 Android 用例暂不支持桌面端直连设备执行，请改用低代码步骤或服务端 Worker"
+    for idx, step in enumerate(cfg.get("steps") or [], start=1):
+        if not isinstance(step, dict):
+            continue
+        raw_params = step.get("params")
+        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+        if bool(step.get("disabled")) or bool(params.get("disabled")):
+            continue
+        action = str(step.get("action") or "").strip().lower()
+        if action in _LOCAL_ANDROID_UNSUPPORTED_ACTIONS:
+            return f"步骤 {idx} 动作 {action} 暂不支持桌面端本地执行，请改用服务端 Worker"
+        has_fallback_locator = any(
+            params.get(k) for k in ("resourceId", "resource_id", "text", "contentDesc", "content_desc")
+        ) or (params.get("x") is not None and params.get("y") is not None)
+        if params.get("xpath") and not has_fallback_locator:
+            return f"步骤 {idx} 仅配置了 xpath 定位，桌面端本地引擎暂不支持 xpath，请补充 text/resourceId/contentDesc 或改用服务端 Worker"
     return None
 
 
-_LOCAL_WEB_UNSUPPORTED_ACTIONS = frozenset({"visual_assert", "upload", "download", "save_storage_state"})
+_LOCAL_WEB_UNSUPPORTED_ACTIONS = frozenset(
+    {"visual_assert", "assert_visual_element", "upload", "download", "save_storage_state", "page_object"}
+)
 
 
 def web_case_client_incompatibility_reason(case: Any) -> str | None:

@@ -13,6 +13,7 @@ from app.api.v1.android_agent import (
     get_agent_session_events,
     list_agent_sessions,
     manual_action_agent_session,
+    run_agent_session_endpoint,
     start_agent_session,
 )
 from app.models.android_agent import AndroidAgentCommand, AndroidAgentEvent, AndroidAgentSession
@@ -846,5 +847,61 @@ async def test_api_create_session_honors_idempotency_key_header(tmp_path: Path):
                 current_user=user,
             )
             assert first.id == second.id
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_api_create_agent_session_rejects_client_owned_device(tmp_path: Path):
+    engine, factory, user = await _setup_api_test_db(tmp_path)
+    try:
+        async with factory() as db:
+            dev = await db.get(Device, 1)
+            assert dev is not None
+            dev.connection_mode = "client_owned"
+            dev.client_id = "desktop-test-1"
+            await db.commit()
+
+            payload = AgentSessionCreate(
+                device_id=1,
+                package_name="com.example.app",
+                goal="Client device should reject",
+                expected_outcome="409 error",
+            )
+            with pytest.raises(HTTPException) as exc:
+                await create_agent_session(
+                    payload=payload,
+                    project_id=1,
+                    db=db,
+                    current_user=user,
+                )
+            assert exc.value.status_code == status.HTTP_409_CONFLICT
+            assert "client_device_unsupported" in str(exc.value.detail)
+
+            legacy_session = AndroidAgentSession(
+                project_id=1,
+                device_id=1,
+                package_name="com.example.app",
+                goal="Legacy client session",
+                expected_outcome="Blocked on start and run",
+                status=AgentSessionStatus.created.value,
+            )
+            db.add(legacy_session)
+            await db.commit()
+            await db.refresh(legacy_session)
+
+            with pytest.raises(HTTPException) as exc_start:
+                await start_agent_session(project_id=1, session_id=legacy_session.id, db=db, current_user=user)
+            assert exc_start.value.status_code == status.HTTP_409_CONFLICT
+            assert "client_device_unsupported" in str(exc_start.value.detail)
+
+            legacy_session.status = AgentSessionStatus.running.value
+            await db.commit()
+            with pytest.raises(HTTPException) as exc_run:
+                await run_agent_session_endpoint(
+                    project_id=1, session_id=legacy_session.id, max_rounds=5, db=db, current_user=user
+                )
+            assert exc_run.value.status_code == status.HTTP_409_CONFLICT
+            assert "client_device_unsupported" in str(exc_run.value.detail)
     finally:
         await engine.dispose()

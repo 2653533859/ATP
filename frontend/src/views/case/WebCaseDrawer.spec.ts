@@ -447,8 +447,8 @@ describe('WebCaseDrawer low-code flow', () => {
 
   it('preserves a newer local draft written while an older one was being saved', async () => {
     const steps = [{ action: 'goto', name: '打开首页', params: { url: 'https://example.test' } }]
-    const oldTimestamp = '2026-12-01T00:00:00.000Z'
-    const newTimestamp = '2026-12-01T01:00:00.000Z'
+    const oldTimestamp = new Date(Date.now() - 120_000).toISOString()
+    const newTimestamp = new Date(Date.now() - 60_000).toISOString()
     saveLocalRecordingDraft({ kind: 'web', projectId: 11, recordId: 99, steps, updatedAt: newTimestamp }, draftUserId)
     const wrapper = mountDrawer(null, { initialSteps: steps, recordingRecordId: 99, initialDraftUpdatedAt: oldTimestamp })
     await wrapper.findAll('button').find((button) => button.text() === 'case.drawer.create_case')!.trigger('click')

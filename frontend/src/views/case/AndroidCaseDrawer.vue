@@ -520,10 +520,12 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { getActivePinia } from 'pinia'
 import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { CheckCircleOutlined, CodeOutlined, HistoryOutlined, UploadOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
+import { useAuthStore } from '@/stores/auth'
 import { apkApi, aiCaseGenerationApi, caseApi, deviceApi, type DeviceGroupItem, type DeviceItem, type DeviceLeaseItem, type ModuleTreeItem, projectApi, recordingRecordApi, scriptApi, type CaseStepItem, type AndroidPrecheckResponse, type RecordingRecordItem } from '@/api'
 import CaseStepEditor from '@/components/case/CaseStepEditor.vue'
 import { buildAndroidStandardSteps } from '@/utils/androidStandardSteps'
@@ -562,6 +564,7 @@ const AI_STEP_EXAMPLES = [
 
 const route = useRoute()
 const { t } = useI18n()
+const auth = getActivePinia() ? useAuthStore() : null
 
 const props = defineProps<{
   open: boolean
@@ -971,7 +974,7 @@ function persistLocalAndroidDraft() {
       name: step.name,
       params: { ...(step.params || {}) },
     })),
-  })
+  }, auth?.user?.id)
 }
 
 async function persistDraftBeforeClose(): Promise<boolean> {
@@ -1455,7 +1458,7 @@ async function markLinkedRecordingSaved(savedCaseId: number) {
   hasVisualRecordingActivity.value = false
   activeRecordingRecordId.value = null
   initialStepSignature.value = JSON.stringify(lowcodeSteps.value)
-  clearLocalRecordingDraft(resolvedProjectId.value, 'android')
+  clearLocalRecordingDraft(resolvedProjectId.value, 'android', auth?.user?.id)
 }
 
 async function handleSave() {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -573,6 +574,36 @@ def create_gateway_app(
         }
         return {"status": "completed", "device_id": device_id, "serial": local_serial}
 
+    async def _post_local_match_image_preview(
+        request: Request,
+        device_id: int,
+        local_serial: str,
+        payload: dict[str, Any],
+        *,
+        timeout: float = 30.0,
+    ) -> httpx.Response:
+        if not config.server_url:
+            raise HTTPException(status_code=503, detail="server_url_not_configured: 请先配置远程 ATP 服务端地址")
+        _capture_client_auth_from_request(sync_service, request)
+        if not payload.get("screenshot_base64"):
+            captured = await asyncio.to_thread(capture_screenshot, driver, local_serial, max_width=None, fmt="png")
+            if captured is None:
+                raise HTTPException(status_code=503, detail="本地 USB 设备截图失败，无法进行图像匹配")
+            payload["screenshot_base64"] = "data:image/png;base64," + base64.b64encode(captured[0]).decode("ascii")
+        headers = [
+            (k, v) for k, v in build_upstream_headers(request) if k.lower() not in {"content-type", "content-length"}
+        ]
+        async with sync_service.acquire_remote_client() as client:
+            try:
+                return await client.post(
+                    f"/api/v1/devices/{device_id}/match-image-preview",
+                    json=payload,
+                    headers=headers,
+                    timeout=timeout,
+                )
+            except httpx.HTTPError as exc:
+                raise HTTPException(status_code=502, detail=f"upstream_unreachable: 无法连接服务端 ({exc})") from exc
+
     @app.post("/api/v1/devices/{device_id}/execute-step")
     async def local_or_proxy_execute_step(request: Request, device_id: int, body: ExecuteStepBodyIn):
         local_serial = sync_service.resolve_local_serial(device_id=device_id)
@@ -588,7 +619,78 @@ def create_gateway_app(
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail="timeout_seconds 必须为 1~60 之间的数字") from exc
         if action in {"click_image", "assert_image"}:
-            return await _forward_http(request, request.url.path)
+            started = time.monotonic()
+            match_payload: dict[str, Any] = {"project_id": body.project_id, "platform": "android"}
+            obj_name = str(params.get("image_object_name") or params.get("image_path") or "").strip()
+            inline_tpl = str(
+                params.get("template_base64") or params.get("image_base64") or params.get("template") or ""
+            ).strip()
+            if obj_name and not obj_name.startswith("data:image/"):
+                match_payload["image_object_name"] = obj_name
+            elif obj_name.startswith("data:image/"):
+                match_payload["template_base64"] = obj_name
+            elif inline_tpl:
+                match_payload["template_base64"] = inline_tpl
+            if isinstance(params.get("image_options"), dict):
+                match_payload["image_options"] = params["image_options"]
+            match_resp = await _post_local_match_image_preview(
+                request,
+                device_id,
+                local_serial,
+                match_payload,
+                timeout=min(timeout_sec + 5.0, 60.0),
+            )
+            if match_resp.status_code >= 400:
+                detail_msg = f"图像匹配服务返回 HTTP {match_resp.status_code}"
+                try:
+                    detail_json = match_resp.json()
+                    if isinstance(detail_json, dict) and detail_json.get("detail"):
+                        detail_msg = str(detail_json["detail"])
+                except Exception:
+                    pass
+                return {
+                    "success": False,
+                    "error": detail_msg,
+                    "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
+                    "data": None,
+                }
+            match_data = match_resp.json()
+            matched_ok = isinstance(match_data, dict) and match_data.get("status") == "matched"
+            if not matched_ok:
+                reason = (
+                    str(match_data.get("reason") or match_data.get("status") or "未匹配到目标图像")
+                    if isinstance(match_data, dict)
+                    else "未匹配到目标图像"
+                )
+                return {
+                    "success": False,
+                    "error": reason,
+                    "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
+                    "data": match_data if isinstance(match_data, dict) else None,
+                }
+            if action == "click_image":
+                pt = match_data.get("point") if isinstance(match_data, dict) else None
+                if not isinstance(pt, list) or len(pt) < 2:
+                    return {
+                        "success": False,
+                        "error": "图像匹配成功但未返回有效点击坐标",
+                        "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
+                        "data": match_data,
+                    }
+                tapped = await asyncio.to_thread(send_tap, driver, local_serial, int(pt[0]), int(pt[1]))
+                if not tapped:
+                    return {
+                        "success": False,
+                        "error": "本地 USB 点击目标坐标失败",
+                        "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
+                        "data": match_data,
+                    }
+            return {
+                "success": True,
+                "error": None,
+                "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
+                "data": match_data,
+            }
         started = time.monotonic()
         try:
             result = await asyncio.wait_for(
@@ -604,6 +706,27 @@ def create_gateway_app(
             "duration_ms": duration_ms,
             "data": result.get("data"),
         }
+
+    @app.post("/api/v1/devices/{device_id}/match-image-preview")
+    async def local_or_proxy_match_image_preview(request: Request, device_id: int) -> Response:
+        local_serial = sync_service.resolve_local_serial(device_id=device_id)
+        if not local_serial:
+            return await _forward_http(request, request.url.path)
+        raw_body = await request.body()
+        try:
+            payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"请求体 JSON 无效: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+        upstream_resp = await _post_local_match_image_preview(request, device_id, local_serial, payload)
+        resp = Response(
+            content=upstream_resp.content,
+            status_code=upstream_resp.status_code,
+            media_type=upstream_resp.headers.get("content-type"),
+        )
+        apply_upstream_response_headers(resp, upstream_resp.headers.raw)
+        return resp
 
     @app.post("/api/v1/devices/by-id/{device_id}/stream/reconnect")
     async def local_or_proxy_reconnect_stream(

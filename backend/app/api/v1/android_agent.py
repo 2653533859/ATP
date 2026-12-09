@@ -130,6 +130,18 @@ def _require_android_agent_interactive_allowed() -> None:
         )
 
 
+def _assert_agent_device_supported(device: Device | None) -> None:
+    if device is None:
+        return
+    conn_mode = str(getattr(device, "connection_mode", "") or "").strip()
+    worker_id = str(getattr(device, "worker_id", "") or "").strip()
+    if conn_mode == "client_owned" or worker_id.startswith("client:"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="client_device_unsupported: 桌面端直连设备暂不支持自然语言 Agent，请使用低代码录制或机房节点设备",
+        )
+
+
 async def _record_agent_audit(
     db: AsyncSession,
     *,
@@ -254,6 +266,8 @@ async def create_agent_session(
 ) -> AndroidAgentSession:
     await assert_project_access(db, current_user, project_id, ProjectRole.editor)
     _require_android_agent_interactive_allowed()
+    target_device = await db.get(Device, payload.device_id)
+    _assert_agent_device_supported(target_device)
     norm_key = idempotency_key.strip() if isinstance(idempotency_key, str) else ""
     if norm_key:
         cache_tuple = (project_id, int(current_user.id), norm_key)
@@ -288,7 +302,9 @@ async def start_agent_session(
 ) -> AndroidAgentSession:
     await assert_project_access(db, current_user, project_id, ProjectRole.editor)
     _require_android_agent_interactive_allowed()
-    await _get_project_session(db, project_id, session_id)
+    session_obj = await _get_project_session(db, project_id, session_id)
+    if session_obj.device_id is not None:
+        _assert_agent_device_supported(await db.get(Device, session_obj.device_id))
     try:
         session = await coordinator.start_session(db, session_id)
         await db.commit()
@@ -800,6 +816,7 @@ async def run_agent_session_endpoint(
     if session.device_id is None:
         raise HTTPException(status_code=409, detail="device_unavailable: 会话未绑定设备")
     device = await db.get(Device, session.device_id)
+    _assert_agent_device_supported(device)
     if device is None or device.status == DeviceStatus.offline:
         raise HTTPException(status_code=409, detail="device_offline: 所选设备不在线")
 

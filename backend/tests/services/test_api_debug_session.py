@@ -246,3 +246,46 @@ def test_debug_session_ssrf_guard_size_cap_and_frontend_assertion_aliases():
         asyncio.run(_run())
     finally:
         delete_api_debug_session(sess.session_id, user_id=12)
+
+
+def test_debug_session_resolves_relative_url_and_injects_env_auth(monkeypatch):
+    monkeypatch.setattr("app.services.api_debug_session.validate_public_http_url", lambda url: url)
+    captured: list[tuple[str, dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append((str(request.url), dict(request.headers)))
+        return httpx.Response(200, json={"ok": True})
+
+    steps = [{"uid": "rel-1", "method": "GET", "url": "/v1/orders", "assertions": []}]
+    env_vars = {
+        "base_url": "https://api.example.com",
+        "_env_auth_headers": {"Authorization": "Bearer env-tok"},
+        "_env_auth_cookies": {"sid": "cookie-1"},
+    }
+    assert precheck_api_scenario_steps(steps, env_vars=env_vars, mode="debug", target_step_uid="rel-1") == []
+
+    sess = create_api_debug_session(user_id=13, project_id=1, editor_id="rel-auth", env_id=1)
+    try:
+        db = AsyncMock()
+
+        async def _run():
+            async with _mock_transport(handler) as client:
+                res = await execute_api_debug_session(
+                    sess,
+                    steps=steps,
+                    target_step_uid="rel-1",
+                    mode="single",
+                    env_vars=env_vars,
+                    db=db,
+                    http_client=client,
+                )
+            assert res["executed"][0]["status"] == "unchecked"
+            assert res["executed"][0]["request"]["headers"]["Authorization"] == "***"
+            assert res["executed"][0]["request"]["cookies"]["sid"] == "***"
+            assert captured[0][0] == "https://api.example.com/v1/orders"
+            assert captured[0][1].get("authorization") == "Bearer env-tok"
+            assert "sid=cookie-1" in captured[0][1].get("cookie", "")
+
+        asyncio.run(_run())
+    finally:
+        delete_api_debug_session(sess.session_id, user_id=13)

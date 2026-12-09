@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  ATP Linux 服务端自动化发布脚本（发布至 192.168.3.196:2222）。
+  ATP Linux 服务端自动化发布脚本（发布至 172.16.102.195:22）。
 
 .DESCRIPTION
   完成以下自动化闭环：
@@ -16,10 +16,10 @@
   10. 自动清理本地临时构建包。
 
 .PARAMETER ServerHost
-  目标 Linux 主机地址（默认 192.168.3.196）。
+  目标 Linux 主机地址（默认 172.16.102.195）。
 
 .PARAMETER ServerPort
-  目标 SSH 端口（默认 2222）。
+  目标 SSH 端口（默认 22）。
 
 .PARAMETER ServerUser
   目标 SSH 用户（默认 root）。
@@ -38,8 +38,8 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$ServerHost = '192.168.3.196',
-  [int]$ServerPort = 2222,
+  [string]$ServerHost = '172.16.102.195',
+  [int]$ServerPort = 22,
   [string]$ServerUser = 'root',
   [string]$AdbScanMode = '',
   [string]$AdbServerSocket = '',
@@ -255,7 +255,7 @@ $helmConfigLines' > site-image-overrides.yaml",
       timeout: 5s
       retries: 3
 ' > cloud-web/compose.yaml",
-    "printf 'ATP_WEB_BIND_IP=192.168.3.196
+    "printf 'ATP_WEB_BIND_IP=${ServerHost}
 ATP_WEB_PORT=8080
 ' > cloud-web/.env",
     "docker build -f Dockerfile.overlay --build-arg BASE_IMAGE=registry.local/atp/backend:42b8558f -t registry.local/atp/backend:$currentCommit .",
@@ -269,11 +269,11 @@ ATP_WEB_PORT=8080
     "kubectl -n atp-single-node rollout status deployment/atp-single-node-atp-beat --timeout=120s",
     "(cd cloud-web && docker compose up -d)",
     "iptables -C DOCKER-USER -p tcp --dport 80 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp --dport 80 -j ACCEPT",
-    "iptables -t nat -C PREROUTING -p tcp -d 192.168.3.196 --dport 26379 -j DNAT --to-destination 172.18.0.2:6379 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d 192.168.3.196 --dport 26379 -j DNAT --to-destination 172.18.0.2:6379",
+    "iptables -t nat -C PREROUTING -p tcp -d ${ServerHost} --dport 26379 -j DNAT --to-destination 172.18.0.2:6379 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d ${ServerHost} --dport 26379 -j DNAT --to-destination 172.18.0.2:6379",
     "iptables -C DOCKER-USER -p tcp -d 172.18.0.2 --dport 6379 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -d 172.18.0.2 --dport 6379 -j ACCEPT",
-    "iptables -t nat -C PREROUTING -p tcp -d 192.168.3.196 --dport 25432 -j DNAT --to-destination 172.18.0.4:5432 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d 192.168.3.196 --dport 25432 -j DNAT --to-destination 172.18.0.4:5432",
+    "iptables -t nat -C PREROUTING -p tcp -d ${ServerHost} --dport 25432 -j DNAT --to-destination 172.18.0.4:5432 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d ${ServerHost} --dport 25432 -j DNAT --to-destination 172.18.0.4:5432",
     "iptables -C DOCKER-USER -p tcp -d 172.18.0.4 --dport 5432 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -d 172.18.0.4 --dport 5432 -j ACCEPT",
-    "iptables -t nat -C PREROUTING -p tcp -d 192.168.3.196 --dport 29000 -j DNAT --to-destination 172.18.0.5:9000 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d 192.168.3.196 --dport 29000 -j DNAT --to-destination 172.18.0.5:9000",
+    "iptables -t nat -C PREROUTING -p tcp -d ${ServerHost} --dport 29000 -j DNAT --to-destination 172.18.0.5:9000 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d ${ServerHost} --dport 29000 -j DNAT --to-destination 172.18.0.5:9000",
     "iptables -C DOCKER-USER -p tcp -d 172.18.0.5 --dport 9000 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -d 172.18.0.5 --dport 9000 -j ACCEPT"
   ) -join " && "
 
@@ -284,7 +284,7 @@ ATP_WEB_PORT=8080
 
   # 9. 探针验证
   Log-Info "执行线上服务健康探针..."
-  $probeCmd = "curl -sS -f --retry 5 --retry-delay 1 --retry-connrefused http://127.0.0.1:8000/health > /dev/null && curl -sS -f --retry 5 --retry-delay 1 --retry-connrefused http://127.0.0.1:8000/api/v1/runtime > /dev/null && curl -sS -f --retry 5 --retry-delay 1 --retry-connrefused -I http://192.168.3.196:8080/ > /dev/null && curl -sS -f --retry 5 --retry-delay 1 --retry-connrefused http://192.168.3.196:8080/api/v1/runtime > /dev/null && echo 'PROBE_ALL_OK'"
+  $probeCmd = "curl -sS -f --retry 5 --retry-delay 1 --retry-connrefused http://127.0.0.1:8000/health > /dev/null && curl -sS -f --retry 5 --retry-delay 1 --retry-connrefused http://127.0.0.1:8000/api/v1/runtime > /dev/null && curl -sS -f --retry 5 --retry-delay 1 --retry-connrefused -I http://${ServerHost}:8080/ > /dev/null && curl -sS -f --retry 5 --retry-delay 1 --retry-connrefused http://${ServerHost}:8080/api/v1/runtime > /dev/null && echo 'PROBE_ALL_OK'"
   $probeRaw = & ssh @sshOpts $sshTarget $probeCmd
   $probeExit = $LASTEXITCODE
   $probeOutput = (($probeRaw | ForEach-Object { "$_" }) -join "`n").Trim()

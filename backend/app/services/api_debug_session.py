@@ -25,6 +25,7 @@ from app.services.api_hooks import execute_api_hooks
 from app.services.api_session import apply_cookies, serialize_cookies
 from app.services.execution_contract import assertion_result, extraction_result, response_contract
 from app.services.template_variables import render_template_string
+from app.services.url_resolver import resolve_relative_url
 from app.worker.executors._assertion_helpers import build_basic_auth_header
 from app.worker.executors.api_executor import (
     _assert,
@@ -308,6 +309,10 @@ def precheck_api_scenario_steps(
                 )
             else:
                 rendered_url = render_template_string(raw_url, {k: str(v) for k, v in (env_vars or {}).items()})
+                rendered_url = resolve_relative_url(
+                    rendered_url,
+                    str((env_vars or {}).get("base_url") or (env_vars or {}).get("BASE_URL") or ""),
+                )
                 unresolved_path_params = _PATH_PARAM_RE.findall(rendered_url)
                 if unresolved_path_params:
                     issues.append(
@@ -492,6 +497,10 @@ async def _execute_one_debug_step(
     try:
         execute_api_hooks(step.get("pre_actions"), context)
         raw_url = render_template_string(str(step.get("url") or ""), context)
+        raw_url = resolve_relative_url(
+            raw_url,
+            str(context.get("base_url") or context.get("BASE_URL") or ""),
+        )
         if enforce_ssrf:
             url = await asyncio.to_thread(validate_public_http_url, raw_url)
         else:
@@ -500,10 +509,27 @@ async def _execute_one_debug_step(
         headers = {str(k): render_template_string(str(v), context) for k, v in (step.get("headers") or {}).items()}
         params = {str(k): render_template_string(str(v), context) for k, v in (step.get("params") or {}).items()}
         cookies = {str(k): render_template_string(str(v), context) for k, v in (step.get("cookies") or {}).items()}
+        env_auth_cookies = context.get("_env_auth_cookies")
+        injected_cookie_keys: set[str] = set()
+        if isinstance(env_auth_cookies, dict) and env_auth_cookies:
+            for c_key, c_val in env_auth_cookies.items():
+                sk = str(c_key)
+                if sk not in cookies:
+                    cookies[sk] = str(c_val)
+                    injected_cookie_keys.add(sk)
         timeout = float(step.get("timeout", 30))
 
         auth_cfg = step.get("auth") or {}
         auth_type = str(auth_cfg.get("type") or "")
+        env_auth_headers = context.get("_env_auth_headers")
+        injected_header_keys: set[str] = set()
+        if isinstance(env_auth_headers, dict) and env_auth_headers and auth_type in {"", "none"}:
+            existing_lower = {k.lower() for k in headers}
+            for h_key, h_val in env_auth_headers.items():
+                if str(h_key).lower() not in existing_lower:
+                    sk = str(h_key)
+                    headers[sk] = str(h_val)
+                    injected_header_keys.add(sk)
         if auth_type == "bearer":
             headers["Authorization"] = f"Bearer {render_template_string(str(auth_cfg.get('token') or ''), context)}"
         elif auth_type == "basic":
@@ -536,12 +562,14 @@ async def _execute_one_debug_step(
                 oauth_token_cache,
             )
 
+        recorded_headers = {k: ("***" if k in injected_header_keys else v) for k, v in headers.items()}
+        recorded_cookies = {k: ("***" if k in injected_cookie_keys else v) for k, v in cookies.items()}
         request_data = {
             "method": method,
             "url": url,
-            "headers": headers,
+            "headers": recorded_headers,
             "params": params,
-            "cookies": cookies,
+            "cookies": recorded_cookies,
             "body": record_body,
         }
         if cookies:

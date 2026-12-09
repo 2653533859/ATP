@@ -1122,3 +1122,126 @@ def test_desktop_sync_retains_online_device_across_transient_adb_glitch_and_live
 
     asyncio.run(_run())
     sync_svc.outbox.close()
+
+
+def test_desktop_gateway_local_image_preview_and_click_step(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from desktop.gateway.app import create_gateway_app
+    from desktop.gateway.config import GatewayConfig
+
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
+
+    match_requests: list[dict[str, object]] = []
+    driver = FakeAdbDriver()
+    fake_scrcpy = FakeScrcpyManager()
+
+    def _remote(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/v1/client-devices/register":
+            return httpx.Response(200, json={"devices": [{"id": 101, "serial": "USB-SERIAL-001"}]})
+        if req.url.path == "/api/v1/devices/101/match-image-preview":
+            body = json.loads(req.content.decode("utf-8"))
+            match_requests.append(body)
+            return httpx.Response(
+                200,
+                json={"status": "matched", "score": 0.96, "point": [320, 640], "bbox": [300, 620, 340, 660]},
+            )
+        return httpx.Response(200, json={})
+
+    cfg = GatewayConfig(
+        client_id="desktop-img-test",
+        machine_name="WIN-IMG",
+        platform="win32",
+        server_url="https://atp.example.com",
+        local_token="tok-img",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+        frontend_dist_dir=dist_dir,
+    )
+    app = create_gateway_app(
+        cfg,
+        remote_transport=httpx.MockTransport(_remote),
+        adb_driver=driver,  # type: ignore[arg-type]
+        scrcpy_manager=fake_scrcpy,  # type: ignore[arg-type]
+        enable_background_loop=False,
+    )
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        client.headers.update({"Cookie": "atp_session=demo"})
+        client.post("/api/v1/client/sync-now", headers={"X-Local-Token": "tok-img"})
+
+        preview_resp = client.post(
+            "/api/v1/devices/101/match-image-preview",
+            json={"project_id": 1, "image_object_name": "projects/1/tpl.png"},
+        )
+        assert preview_resp.status_code == 200
+        assert preview_resp.json()["status"] == "matched"
+        assert str(match_requests[0]["screenshot_base64"]).startswith("data:image/png;base64,")
+
+        step_resp = client.post(
+            "/api/v1/devices/101/execute-step",
+            json={
+                "action": "click_image",
+                "project_id": 1,
+                "params": {"image_object_name": "projects/1/tpl.png"},
+            },
+        )
+        assert step_resp.status_code == 200
+        assert step_resp.json()["success"] is True
+        assert ("-s", "USB-SERIAL-001", "shell", "input", "tap", "320", "640") in driver.commands
+
+
+def test_desktop_dispatcher_converges_unhandled_exception_to_failed(tmp_path: Path, monkeypatch) -> None:
+    from desktop.gateway.config import GatewayConfig
+    from desktop.gateway.dispatcher import DesktopDispatchWorker
+    from desktop.gateway.sync import DesktopDeviceSyncService
+
+    recorded_finishes: list[dict[str, object]] = []
+
+    def _remote(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/v1/client-runs":
+            return httpx.Response(201, json={"id": 888})
+        if req.url.path == "/api/v1/client-runs/888/finish":
+            recorded_finishes.append(json.loads(req.content.decode("utf-8")))
+            return httpx.Response(200, json={"status": "failed"})
+        return httpx.Response(200, json={})
+
+    cfg = GatewayConfig(
+        client_id="desktop-exc-test",
+        machine_name="WIN-EXC",
+        platform="win32",
+        server_url="https://atp.example.com",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+    )
+    sync_svc = DesktopDeviceSyncService(
+        cfg,
+        driver=FakeAdbDriver(),  # type: ignore[arg-type]
+        remote_transport=httpx.MockTransport(_remote),
+    )
+    sync_svc.capture_request_auth(cookie_header="sid=tok", authorization="Bearer tok")
+    worker = DesktopDispatchWorker(sync_svc)
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("adb_bridge_crashed")
+
+    monkeypatch.setattr("desktop.gateway.dispatcher.execute_lowcode_case", _boom)
+
+    res = worker._execute_claimed_job_sync(
+        {
+            "id": 42,
+            "job_type": "case_run",
+            "project_id": 1,
+            "device_id": 101,
+            "device_serial": "USB-SERIAL-001",
+            "lease_token": "lease-abc",
+            "payload": {"case_id": 9, "config": {"steps": [{"action": "wait", "params": {"ms": 10}}]}},
+        }
+    )
+    assert res["status"] == "failed"
+    assert "adb_bridge_crashed" in str(res.get("error"))
+    assert len(recorded_finishes) == 1
+    assert recorded_finishes[0]["status"] == "failed"
+    worker.close()
+    sync_svc.outbox.close()

@@ -466,3 +466,44 @@ async def test_client_runs_templates_special_artifacts_and_tasks(protocol_env):
         stored_steps = (await db.execute(select(StepResult).where(StepResult.run_id == run_id))).scalars().all()
         assert stored_run is not None and stored_run.status.value == "passed"
         assert len(stored_steps) == 2
+
+
+def test_android_case_client_incompatibility_reason_blocks_unsupported_steps() -> None:
+    from types import SimpleNamespace
+
+    from app.services.execution_routing import android_case_client_incompatibility_reason
+
+    ok_case = SimpleNamespace(config={"steps": [{"action": "click", "params": {"text": "登录"}}]})
+    assert android_case_client_incompatibility_reason(ok_case) is None
+
+    disabled_img_case = SimpleNamespace(
+        config={
+            "steps": [
+                {"action": "click_image", "disabled": True, "params": {"image_object_name": "a.png"}},
+                {"action": "wait", "params": {"ms": 100}},
+            ]
+        }
+    )
+    assert android_case_client_incompatibility_reason(disabled_img_case) is None
+
+    img_case = SimpleNamespace(config={"steps": [{"action": "click_image", "params": {"image_object_name": "a.png"}}]})
+    reason_img = android_case_client_incompatibility_reason(img_case)
+    assert reason_img is not None and "click_image" in reason_img
+
+    ocr_case = SimpleNamespace(config={"steps": [{"action": "extract_by_ocr", "params": {"region": [0, 0, 1, 1]}}]})
+    reason_ocr = android_case_client_incompatibility_reason(ocr_case)
+    assert reason_ocr is not None and "extract_by_ocr" in reason_ocr
+
+    xpath_case = SimpleNamespace(config={"steps": [{"action": "click", "params": {"xpath": "//node[@text='OK']"}}]})
+    reason_xpath = android_case_client_incompatibility_reason(xpath_case)
+    assert reason_xpath is not None and "xpath" in reason_xpath
+
+    xpath_partial_coord = SimpleNamespace(
+        config={"steps": [{"action": "click", "params": {"xpath": "//node", "x": 10}}]}
+    )
+    assert android_case_client_incompatibility_reason(xpath_partial_coord) is not None
+
+    xpath_zero_x = SimpleNamespace(
+        config={"steps": [{"action": "click", "params": {"xpath": "//node", "x": 0, "y": 100}}]}
+    )
+    assert android_case_client_incompatibility_reason(xpath_zero_x) is None

@@ -13,7 +13,9 @@ from atp_device_engine.lowcode_runner import replace_vars_in_params
 from atp_device_engine.models import RunSummary, StepEvent
 from atp_device_engine.sink import ExecutionSink
 
-_SERVER_ONLY_ACTIONS = frozenset({"visual_assert", "upload", "download", "save_storage_state", "page_object"})
+_SERVER_ONLY_ACTIONS = frozenset(
+    {"visual_assert", "assert_visual_element", "upload", "download", "save_storage_state", "page_object"}
+)
 _WAIT_SLICE_MS = 250
 
 

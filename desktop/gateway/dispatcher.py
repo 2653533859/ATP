@@ -6,7 +6,6 @@ import asyncio
 from contextlib import contextmanager
 import logging
 import threading
-import time
 from typing import Any, Callable, Iterator
 
 import httpx
@@ -457,6 +456,27 @@ class DesktopDispatchWorker:
                     custom_step_executor=self.custom_step_executor,
                 )
             return {"claimed": True, "job_id": job_id, "run_id": run_id, "status": summary.status}
+        except Exception as exc:
+            logger.exception("Desktop job %s (run %s) failed with unhandled error", job_id, run_id)
+            err_msg = f"桌面端执行异常: {str(exc)[:500]}"
+            fail_summary = RunSummary(
+                status="failed",
+                duration_ms=0,
+                error_message=err_msg,
+                summary={
+                    "device_serial": device_serial,
+                    "execution_mode": "desktop_usb_local",
+                    "unhandled_exception": type(exc).__name__,
+                },
+                idempotency_key=(
+                    f"client-special-finish:{run_id}:failed" if is_special else f"client-finish:{run_id}:failed"
+                ),
+            )
+            try:
+                sink.on_finish(run_id, fail_summary)
+            except Exception:
+                logger.warning("Failed to record finish fallback for job %s (run %s)", job_id, run_id, exc_info=True)
+            return {"claimed": True, "job_id": job_id, "run_id": run_id, "status": "failed", "error": err_msg}
         finally:
             progress_stop.set()
             watcher.join(timeout=1.5)
@@ -557,4 +577,4 @@ class DesktopDispatchWorker:
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=3.0)
                 except TimeoutError:
-                    time.sleep(0.01)
+                    pass

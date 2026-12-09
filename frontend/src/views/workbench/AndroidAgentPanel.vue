@@ -45,6 +45,14 @@
     />
 
     <a-alert
+      v-else-if="isSelectedClientOwnedDevice"
+      class="agent-alert"
+      type="warning"
+      show-icon
+      message="所选设备为桌面端直连设备（client_owned），暂不支持自然语言 Agent；请改用低代码录制或选择机房节点设备。"
+    />
+
+    <a-alert
       v-if="errorMessage"
       class="agent-alert"
       type="error"
@@ -578,7 +586,14 @@ import { extractApiError } from '@/utils/apiError'
 
 const props = defineProps<{
   projectId: number | null
-  devices: Array<{ id: number; serial?: string; name?: string | null; status?: string }>
+  devices: Array<{
+    id: number
+    serial?: string
+    name?: string | null
+    status?: string
+    connection_mode?: string | null
+    worker_id?: string | null
+  }>
   modules: Array<{ id: number; name: string }>
   apks?: Array<{ id: number; package_name?: string | null; filename?: string; version_name?: string | null }>
   canModify: boolean
@@ -722,8 +737,19 @@ const packageHint = computed(() => {
   return parts.join(' · ')
 })
 
+const selectedAgentDevice = computed(() => {
+  const targetId = formDeviceId.value ?? session.value?.device_id ?? undefined
+  if (targetId === undefined) return null
+  return props.devices.find((d) => d.id === targetId) ?? null
+})
+const isSelectedClientOwnedDevice = computed(() => {
+  const dev = selectedAgentDevice.value
+  if (!dev) return false
+  return dev.connection_mode === 'client_owned' || Boolean(dev.worker_id?.startsWith('client:'))
+})
+
 const statusValue = computed(() => session.value?.status ?? '')
-const interactiveAllowed = computed(() => !agentDisabled.value && !multiNodeDisabled.value)
+const interactiveAllowed = computed(() => !agentDisabled.value && !multiNodeDisabled.value && !isSelectedClientOwnedDevice.value)
 const canCreate = computed(
   () =>
     interactiveAllowed.value &&

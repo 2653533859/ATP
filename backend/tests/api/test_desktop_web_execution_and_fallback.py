@@ -677,3 +677,26 @@ async def test_run_history_filters_type_module_and_case_keyword_before_paginatio
         hidden = await client.get("/api/v1/runs", params={"module_id": hidden_module_id, "keyword": "needle"})
         hidden.raise_for_status()
         assert hidden.json()["total"] == 0
+
+
+def test_web_client_rejects_visual_element_and_page_object_for_local_fallback(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from app.services.execution_routing import web_case_client_incompatibility_reason
+
+    for action in ("assert_visual_element", "page_object"):
+        reason = web_case_client_incompatibility_reason(
+            SimpleNamespace(config={"browser": "chromium", "steps": [{"action": action, "params": {}}]})
+        )
+        assert reason is not None and action in reason
+
+    sink = InMemorySink()
+    with pytest.raises(LocalWebUnavailableError, match="assert_visual_element"):
+        execute_web_lowcode_case(
+            run_id=709,
+            steps=[{"action": "assert_visual_element", "params": {"expected_text": "确定"}}],
+            config={},
+            sink=sink,
+            browsers_path=_make_fake_browsers_dir(tmp_path),
+            playwright_factory=lambda: _FakeSyncPlaywrightCM([]),
+        )
