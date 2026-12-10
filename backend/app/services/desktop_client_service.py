@@ -331,6 +331,8 @@ async def _sync_client_device_snapshots(
                 existing = moved
 
         if existing is None:
+            if _device_status_from_snapshot(snap.status, False) == DeviceStatus.offline:
+                continue
             existing = Device(serial=snap.serial)
             db.add(existing)
             await db.flush()
@@ -392,6 +394,8 @@ async def _sync_client_ios_device_snapshots(
             if leased and not current_url.startswith(f"client://{node.client_id}/"):
                 raise ClientConflictError(f"iOS 设备 {snap.udid} 正在执行其他任务且租约未过期，暂不可接管")
         if row is None:
+            if str(snap.status or "").strip().lower() == "offline":
+                continue
             row = IosDevice(udid=snap.udid, appium_server_url=f"{client_prefix}{snap.udid}")
             db.add(row)
         row.name = snap.name or row.name or snap.udid

@@ -492,6 +492,44 @@ def create_gateway_app(
             "transport": "desktop_usb_local",
         }
 
+    async def _disconnect_local_offline_wifi_serials(target_serials: list[str]) -> None:
+        disconnect_fn = getattr(driver, "disconnect_tcpip", None)
+        for s in target_serials:
+            if ":" not in s:
+                continue
+            try:
+                if callable(disconnect_fn):
+                    await asyncio.to_thread(disconnect_fn, s)
+                else:
+                    await asyncio.to_thread(driver.run, "disconnect", s)
+            except Exception:
+                pass
+            sync_service.drop_local_serial(s)
+
+    @app.delete("/api/v1/devices/offline/purge")
+    async def proxy_purge_offline_and_cleanup_local(request: Request) -> Response:
+        resp = await _forward_http(request, request.url.path)
+        if resp.status_code < 400:
+            offline_wifi = [
+                dev.serial for dev in sync_service.local_devices if dev.status == "offline" and ":" in dev.serial
+            ]
+            if offline_wifi:
+                await _disconnect_local_offline_wifi_serials(offline_wifi)
+        return resp
+
+    @app.delete("/api/v1/devices/{device_id}")
+    async def proxy_delete_device_and_cleanup_local(request: Request, device_id: int) -> Response:
+        mapped_serial = sync_service.device_id_to_serial.get(int(device_id))
+        resp = await _forward_http(request, request.url.path)
+        if resp.status_code < 400 and mapped_serial:
+            sync_service.device_id_to_serial.pop(int(device_id), None)
+            sync_service.serial_to_device_id.pop(mapped_serial, None)
+            sync_service.last_registered_devices.pop(mapped_serial, None)
+            is_local_offline_wifi = ":" in mapped_serial and mapped_serial not in sync_service.local_serials
+            if is_local_offline_wifi:
+                await _disconnect_local_offline_wifi_serials([mapped_serial])
+        return resp
+
     @app.get("/api/v1/ios-devices/{udid}/screenshot")
     async def local_ios_wda_screenshot(request: Request, udid: str) -> Response:
         if udid not in sync_service.local_ios_udids:

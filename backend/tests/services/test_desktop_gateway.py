@@ -1372,3 +1372,10 @@ def test_desktop_gateway_local_wifi_connect_disconnect_and_worker_routing(tmp_pa
         assert res_disc.json()["transport"] == "desktop_usb_local"
         assert driver.disconnected_targets == ["172.16.102.247:5555"]
         assert registered_serials_history[-1] == []
+
+        # 5. Purging offline devices automatically disconnects stale local offline WiFi ADB entries
+        driver.attached.append(DeviceInfo(serial="172.16.102.249:5555", status="offline", model="StaleWiFi"))
+        app.state.sync_service.local_devices = list(driver.attached)
+        res_purge = client.delete("/api/v1/devices/offline/purge")
+        assert res_purge.status_code == 200
+        assert "172.16.102.249:5555" in driver.disconnected_targets

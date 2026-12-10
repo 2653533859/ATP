@@ -507,3 +507,45 @@ def test_android_case_client_incompatibility_reason_blocks_unsupported_steps() -
         config={"steps": [{"action": "click", "params": {"xpath": "//node", "x": 0, "y": 100}}]}
     )
     assert android_case_client_incompatibility_reason(xpath_zero_x) is None
+
+
+@pytest.mark.asyncio
+async def test_deleted_offline_client_device_does_not_resurrect_on_heartbeat(protocol_env) -> None:
+    app = protocol_env["app"]
+    sessions = protocol_env["sessions"]
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        reg = await client.post(
+            "/api/v1/client-devices/register",
+            json={
+                "client_id": "win-no-resurrect",
+                "machine_name": "WIN-NR",
+                "platform": "windows",
+                "devices": [{"serial": "172.16.102.247:5555", "status": "online", "model": "Pixel"}],
+            },
+        )
+        assert reg.status_code == 200
+        dev_id = reg.json()["devices"][0]["id"]
+
+        # Simulate deleting the offline device from DB
+        async with sessions() as db:
+            dev = await db.get(Device, dev_id)
+            assert dev is not None
+            await db.delete(dev)
+            await db.commit()
+
+        # Subsequent heartbeat/register reporting the same serial as offline must NOT recreate it
+        hb = await client.post(
+            "/api/v1/client-devices/heartbeat",
+            json={
+                "client_id": "win-no-resurrect",
+                "devices": [{"serial": "172.16.102.247:5555", "status": "offline"}],
+            },
+        )
+        assert hb.status_code == 200
+
+        async with sessions() as db:
+            reloaded = (
+                await db.execute(select(Device).where(Device.serial == "172.16.102.247:5555"))
+            ).scalar_one_or_none()
+            assert reloaded is None
