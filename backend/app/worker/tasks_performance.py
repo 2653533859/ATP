@@ -186,7 +186,10 @@ async def _aggregate_sharded_run(db, parent_run_id: int) -> None:
     """Finalize a parent run once all node shards have reached a terminal state."""
     from app.models.performance import PerformanceRun, PerformanceRunStatus
 
-    parent = await db.get(PerformanceRun, parent_run_id)
+    try:
+        parent = await db.get(PerformanceRun, parent_run_id, with_for_update=True)
+    except TypeError:
+        parent = await db.get(PerformanceRun, parent_run_id)
     if parent is None:
         return
     result = await db.execute(
@@ -200,7 +203,12 @@ async def _aggregate_sharded_run(db, parent_run_id: int) -> None:
     }
     if not shards or any(shard.status not in terminal for shard in shards):
         return
-    ordered = sorted(shards, key=lambda shard: (shard.summary or {}).get("__shard_index", shard.id))
+    ordered = sorted(
+        shards,
+        key=lambda shard: (shard.summary or {}).get(
+            "shard_index", (shard.summary or {}).get("__shard_index", shard.id)
+        ),
+    )
     parent.summary = aggregate_performance_summaries(
         [
             {
@@ -216,7 +224,7 @@ async def _aggregate_sharded_run(db, parent_run_id: int) -> None:
         PerformanceRunStatus.failed.value
         if any(shard.status == PerformanceRunStatus.failed.value for shard in shards)
         else PerformanceRunStatus.cancelled.value
-        if all(shard.status == PerformanceRunStatus.cancelled.value for shard in shards)
+        if any(shard.status == PerformanceRunStatus.cancelled.value for shard in shards)
         else PerformanceRunStatus.success.value
     )
     parent.started_at = min((shard.started_at for shard in shards if shard.started_at), default=parent.started_at)
@@ -235,8 +243,22 @@ def run_performance_test(self, run_id: int):
     from app.services.performance_target_metrics import build_target_metric_sampler
 
     async def _execute():
+        control_client = None
+        executor = "k6"
+        script_object_name = ""
+        test_id: int | None = None
+        parent_run_id: int | None = None
+        shard_metadata: dict = {}
+        runtime_options: dict = {}
+        metric_boundary: dict = {}
+        target_metric_allowlist: list[str] = []
+        prep_error: str | None = None
+
         async with AsyncSessionLocal() as db:
-            run = await db.get(PerformanceRun, run_id)
+            try:
+                run = await db.get(PerformanceRun, run_id, with_for_update=True)
+            except TypeError:
+                run = await db.get(PerformanceRun, run_id)
             if run is None:
                 logger.error("PerformanceRun %s not found", run_id)
                 return
@@ -251,6 +273,11 @@ def run_performance_test(self, run_id: int):
                     error_message="Performance test not found",
                 )
                 return
+
+            test_id = getattr(test, "id", getattr(run, "performance_test_id", None))
+            script_object_name = test.script_object_name
+            parent_run_id = getattr(run, "parent_run_id", None)
+            shard_metadata = {key: value for key, value in (run.summary or {}).items() if key.startswith("shard_")}
 
             worker_node = await _heartbeat_worker_node(db)
             assigned_node_id = getattr(run, "performance_node_id", None)
@@ -303,11 +330,11 @@ def run_performance_test(self, run_id: int):
                     return
 
             control_client = create_control_client()
-            try:
-                if run.status in {
-                    PerformanceRunStatus.cancelled.value,
-                    PerformanceRunStatus.cancelling.value,
-                } or is_cancel_requested(run_id, client=control_client):
+            if run.status in {
+                PerformanceRunStatus.cancelled.value,
+                PerformanceRunStatus.cancelling.value,
+            } or is_cancel_requested(run_id, client=control_client):
+                try:
                     await _finish_and_notify_performance_run(
                         db,
                         run,
@@ -315,15 +342,81 @@ def run_performance_test(self, run_id: int):
                         status=PerformanceRunStatus.cancelled.value,
                         error_message="用户已停止压测",
                     )
-                    return
+                finally:
+                    clear_cancel_request(run_id, client=control_client)
+                    control_client.close()
+                return
 
-                run.status = PerformanceRunStatus.running.value
-                run.started_at = datetime.now(timezone.utc)
-                await db.commit()
+            run.status = PerformanceRunStatus.running.value
+            run.started_at = datetime.now(timezone.utc)
+            await db.commit()
 
-                metric_samples: list[dict] = []
+            try:
+                runtime_options = dict(run.options_snapshot or {})
+                encrypted_environment = runtime_options.pop(ENVIRONMENT_SNAPSHOT_KEY, None)
+                if encrypted_environment is not None:
+                    if not isinstance(encrypted_environment, dict):
+                        raise RuntimeError("压测环境快照格式无效")
+                    environment_values = {str(key): decrypt(str(value)) for key, value in encrypted_environment.items()}
+                    merged_env = dict(environment_values)
+                    merged_env.update(runtime_options.get("env") or {})
+                    if merged_env:
+                        runtime_options["env"] = merged_env
+                elif getattr(run, "environment_id", None):
+                    # Backward compatibility for runs created before environment values
+                    # were captured at trigger time. New runs always use the encrypted snapshot.
+                    from app.core.encryption import decrypt_env_vars
+                    from app.models.environment import EnvVariable
+
+                    env_result = await db.execute(select(EnvVariable).where(EnvVariable.env_id == run.environment_id))
+                    environment_values = decrypt_env_vars(env_result.scalars().all())
+                    merged_env = dict(environment_values)
+                    merged_env.update(runtime_options.get("env") or {})
+                    if merged_env:
+                        runtime_options["env"] = merged_env
+
+                if getattr(run, "dataset_id", None) is not None:
+                    dataset_rows = await load_dataset_rows(
+                        db,
+                        run.dataset_id,
+                        getattr(run, "dataset_version", None),
+                    )
+                    dataset_env = dict(runtime_options.get("env") or {})
+                    dataset_env["ATP_DATASET_JSON"] = serialize_dataset_rows(dataset_rows)
+                    runtime_options["env"] = dataset_env
+
+                if worker_node is not None:
+                    try:
+                        validate_node_options(runtime_options, worker_node, executor=executor)
+                    except PerformanceNodeConstraintError as exc:
+                        raise RuntimeError(str(exc)) from exc
+
+                metric_boundary = build_metric_boundary(runtime_options)
+                target_metric_allowlist = (
+                    parse_egress_allowlist(getattr(worker_node, "egress_allowlist", []))
+                    if worker_node is not None
+                    else parse_egress_allowlist(settings.PERFORMANCE_NODE_EGRESS_ALLOWLIST)
+                )
+            except Exception as exc:
+                logger.exception("Performance run %s preparation failed", run_id)
+                prep_error = str(exc)[:1000]
+
+        # DB session is closed during long-running load execution to avoid holding pool connections
+        # or failing on idle connection drops when persisting final metrics.
+        metric_samples: list[dict] = []
+        final_status = PerformanceRunStatus.failed.value
+        final_summary: dict | None = None
+        final_raw_object_name: str | None = None
+        final_duration_ms: int | None = None
+        final_error: str | None = prep_error
+
+        try:
+            if prep_error is None:
                 resource_sampler = PerformanceResourceSampler() if settings.PERFORMANCE_METRICS_ENABLED else None
-                target_metric_sampler = None
+                target_metric_sampler = build_target_metric_sampler(
+                    runtime_options,
+                    allowed_hosts=target_metric_allowlist,
+                )
 
                 def collect_metric_sample() -> None:
                     if resource_sampler is not None:
@@ -335,64 +428,10 @@ def run_performance_test(self, run_id: int):
                         metric_samples.append(target_sample)
 
                 try:
-                    runtime_options = dict(run.options_snapshot or {})
-                    encrypted_environment = runtime_options.pop(ENVIRONMENT_SNAPSHOT_KEY, None)
-                    if encrypted_environment is not None:
-                        if not isinstance(encrypted_environment, dict):
-                            raise RuntimeError("压测环境快照格式无效")
-                        environment_values = {
-                            str(key): decrypt(str(value)) for key, value in encrypted_environment.items()
-                        }
-                        merged_env = dict(environment_values)
-                        merged_env.update(runtime_options.get("env") or {})
-                        if merged_env:
-                            runtime_options["env"] = merged_env
-                    elif getattr(run, "environment_id", None):
-                        # Backward compatibility for runs created before environment values
-                        # were captured at trigger time. New runs always use the encrypted snapshot.
-                        from app.core.encryption import decrypt_env_vars
-                        from app.models.environment import EnvVariable
-
-                        env_result = await db.execute(
-                            select(EnvVariable).where(EnvVariable.env_id == run.environment_id)
-                        )
-                        environment_values = decrypt_env_vars(env_result.scalars().all())
-                        merged_env = dict(environment_values)
-                        merged_env.update(runtime_options.get("env") or {})
-                        if merged_env:
-                            runtime_options["env"] = merged_env
-
-                    if getattr(run, "dataset_id", None) is not None:
-                        dataset_rows = await load_dataset_rows(
-                            db,
-                            run.dataset_id,
-                            getattr(run, "dataset_version", None),
-                        )
-                        dataset_env = dict(runtime_options.get("env") or {})
-                        dataset_env["ATP_DATASET_JSON"] = serialize_dataset_rows(dataset_rows)
-                        runtime_options["env"] = dataset_env
-
-                    if worker_node is not None:
-                        try:
-                            validate_node_options(runtime_options, worker_node, executor=executor)
-                        except PerformanceNodeConstraintError as exc:
-                            raise RuntimeError(str(exc)) from exc
-
-                    metric_boundary = build_metric_boundary(runtime_options)
-                    target_metric_allowlist = (
-                        parse_egress_allowlist(getattr(worker_node, "egress_allowlist", []))
-                        if worker_node is not None
-                        else parse_egress_allowlist(settings.PERFORMANCE_NODE_EGRESS_ALLOWLIST)
-                    )
-                    target_metric_sampler = build_target_metric_sampler(
-                        runtime_options,
-                        allowed_hosts=target_metric_allowlist,
-                    )
-
                     summary, raw_object_name, duration_ms = run_performance_executor(
                         executor=executor,
-                        run_id=run.id,
-                        script_object_name=test.script_object_name,
+                        run_id=run_id,
+                        script_object_name=script_object_name,
                         options=runtime_options,
                         cancel_check=lambda: is_cancel_requested(run_id, client=control_client),
                         metric_callback=collect_metric_sample
@@ -401,53 +440,70 @@ def run_performance_test(self, run_id: int):
                         metric_interval_seconds=settings.PERFORMANCE_METRICS_INTERVAL_SECONDS,
                         max_metric_samples=settings.PERFORMANCE_METRICS_MAX_SAMPLES,
                     )
-                    shard_metadata = {
-                        key: value for key, value in (run.summary or {}).items() if key.startswith("shard_")
-                    }
-                    run.summary = {**shard_metadata, **summary}
+                    merged_summary = {**shard_metadata, **summary}
                     if "target_metrics" in runtime_options:
-                        run.summary["metric_boundary"] = metric_boundary
-                    run.raw_result_object_name = raw_object_name
-                    run.duration_ms = duration_ms
+                        merged_summary["metric_boundary"] = metric_boundary
+                    final_summary = merged_summary
+                    final_raw_object_name = raw_object_name
+                    final_duration_ms = duration_ms
                     if is_cancel_requested(run_id, client=control_client):
-                        run.status = PerformanceRunStatus.cancelled.value
-                        run.error_message = "用户已停止压测"
+                        final_status = PerformanceRunStatus.cancelled.value
+                        final_error = "用户已停止压测"
                     else:
-                        run.status = (
+                        final_status = (
                             PerformanceRunStatus.success.value
                             if summary.get("exit_code") == 0
                             else PerformanceRunStatus.failed.value
                         )
-                        run.error_message = (
-                            summary.get("k6_error") or summary.get("locust_error") or summary.get("grpc_error")
+                        final_error = (
+                            summary.get("k6_error")
+                            or summary.get("locust_error")
+                            or summary.get("jmeter_error")
+                            or summary.get("grpc_error")
                         )
                 except PerformanceRunCancelled:
-                    run.status = PerformanceRunStatus.cancelled.value
-                    run.error_message = "用户已停止压测"
+                    final_status = PerformanceRunStatus.cancelled.value
+                    final_error = "用户已停止压测"
                 except Exception as exc:
                     logger.exception("Performance run %s failed", run_id)
-                    run.status = PerformanceRunStatus.failed.value
-                    run.error_message = str(exc)[:1000]
-                finally:
-                    for sample in metric_samples:
-                        db.add(
-                            PerformanceMetricSample(
-                                run_id=run.id,
-                                captured_at=sample["captured_at"],
-                                node_id=sample["node_id"],
-                                source=sample["source"],
-                                metrics=sample["metrics"],
-                                errors=sample["errors"],
-                            )
-                        )
-                    run.finished_at = datetime.now(timezone.utc)
-                    await db.commit()
-            finally:
+                    final_status = PerformanceRunStatus.failed.value
+                    final_error = str(exc)[:1000]
+        finally:
+            if control_client is not None:
                 clear_cancel_request(run_id, client=control_client)
                 control_client.close()
-            if getattr(run, "parent_run_id", None):
-                await _aggregate_sharded_run(db, run.parent_run_id)
-                parent = await db.get(type(run), run.parent_run_id)
+
+        async with AsyncSessionLocal() as db:
+            run = await db.get(PerformanceRun, run_id)
+            if run is None:
+                logger.error("PerformanceRun %s disappeared before finalization", run_id)
+                return
+            test = await db.get(PerformanceTest, test_id) if test_id is not None else None
+            if final_summary is not None:
+                run.summary = final_summary
+            if final_raw_object_name is not None:
+                run.raw_result_object_name = final_raw_object_name
+            if final_duration_ms is not None:
+                run.duration_ms = final_duration_ms
+            run.status = final_status
+            run.error_message = final_error
+            for sample in metric_samples:
+                db.add(
+                    PerformanceMetricSample(
+                        run_id=run.id,
+                        captured_at=sample["captured_at"],
+                        node_id=sample["node_id"],
+                        source=sample["source"],
+                        metrics=sample["metrics"],
+                        errors=sample["errors"],
+                    )
+                )
+            run.finished_at = datetime.now(timezone.utc)
+            await db.commit()
+
+            if parent_run_id:
+                await _aggregate_sharded_run(db, parent_run_id)
+                parent = await db.get(type(run), parent_run_id)
                 if parent is not None and parent.status in {
                     PerformanceRunStatus.success.value,
                     PerformanceRunStatus.failed.value,

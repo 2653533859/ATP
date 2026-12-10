@@ -78,6 +78,7 @@ vi.mock('@/api', () => ({
   apiSchemaAssetApi: { list: vi.fn().mockResolvedValue([]), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
   caseApi: { get: caseGet, list: caseList, run: caseRun, previewRequest, suggestAssertions, listRequestFiles: vi.fn().mockResolvedValue([]), renameRequestFile: vi.fn(), deleteRequestFile: vi.fn() },
   environmentApi: { list: environmentList },
+  performanceApi: { uploadScript: vi.fn(), createTest: vi.fn() },
   projectApi: { list: projectList },
   runApi: { list: runList },
 }))

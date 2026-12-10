@@ -1002,7 +1002,7 @@ async def trigger_performance_run(
             db.add(child)
             children.append(child)
         await db.flush()
-        parent.summary["shard_ids"] = [child.id for child in children]
+        parent.summary = {**(parent.summary or {}), "shard_ids": [child.id for child in children]}
         try:
             await db.commit()
         except IntegrityError:

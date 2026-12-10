@@ -818,6 +818,8 @@ async def run_web_lowcode(
     browser: Any | None = None
     pw: Any | None = None
     is_pooled: bool = False
+    trace_enabled: bool = False
+    storage_state_error: str | None = None
 
     try:
         await _raise_if_cancel_requested(run.id)
@@ -1063,7 +1065,7 @@ async def run_web_lowcode(
                 logger.warning("Step collector flush failed in finally for run %s: %s", run.id, e)
         # Trace 必须在 context close 前停止，否则 trace.zip 可能不完整。
         tracing = getattr(browser_context, "tracing", None) if browser_context else None
-        if tracing is not None:
+        if trace_enabled and tracing is not None:
             try:
                 await tracing.stop(path=str(trace_path))
             except Exception as e:
@@ -1087,6 +1089,9 @@ async def run_web_lowcode(
                     )
                 except Exception as exc:
                     logger.warning("Failed to save Web storage state '%s': %s", cfg.get("save_storage_state"), exc)
+                    storage_state_error = f"保存登录态「{cfg.get('save_storage_state')}」失败: {exc}"[:500]
+            else:
+                storage_state_error = "保存登录态失败：用例所属项目不存在"
         # 释放 BrowserContext，池化状态下复用 Browser 进程
         await release_browser_context(browser_context, browser, pw, is_pooled)
         # 运行结束即释放该 run 的自愈配额计数，避免长生命周期 worker 里字典无界增长
@@ -1139,6 +1144,7 @@ async def run_web_lowcode(
         **({"video_url": video_url} if video_url else {}),
         **({"gif_url": gif_url} if gif_url else {}),
         **({"trace_url": trace_url} if trace_url else {}),
+        **({"storage_state_error": storage_state_error} if storage_state_error else {}),
         "network_events": network_events[-500:],
         "console_events": console_events[-500:],
         "blocked_requests": blocked_requests[-100:],

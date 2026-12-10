@@ -146,7 +146,11 @@ def _percentile(values: list[float], quantile: float) -> float | None:
         return None
     if len(values) == 1:
         return values[0]
-    return statistics.quantiles(values, n=100, method="inclusive")[min(99, max(0, int(quantile * 100) - 1))]
+    if quantile <= 0.0:
+        return min(values)
+    if quantile >= 1.0:
+        return max(values)
+    return statistics.quantiles(values, n=100, method="inclusive")[min(98, max(0, int(quantile * 100) - 1))]
 
 
 def _evaluate_thresholds(metrics: Mapping[str, object], thresholds: object) -> dict[str, dict[str, dict[str, bool]]]:

@@ -1648,3 +1648,89 @@ def test_trigger_performance_run_pins_the_current_dataset_version():
     assert result.dataset_id == 9
     assert result.dataset_version == 4
     assert _delay_recorder.calls == [result.id]
+
+
+def test_trigger_sharded_run_persists_shard_ids_across_real_sqlalchemy_commit(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.models.base import Base
+    from app.models.bootstrap import load_all_models
+    from app.models.performance import PerformanceRun, PerformanceTest
+    from app.models.performance_node import PerformanceNode
+    from app.models.project import Project
+    from app.models.user import User, UserRole
+
+    load_all_models()
+    _delay_recorder.calls.clear()
+
+    async def _run():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'shard_ids.db'}")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            factory = async_sessionmaker(engine, expire_on_commit=False)
+            now = datetime.now(timezone.utc)
+            async with factory() as db:
+                user = User(
+                    username="perf_admin",
+                    email="perf_admin@example.com",
+                    hashed_password="x",
+                    role=UserRole.admin,
+                    is_active=True,
+                )
+                db.add(user)
+                await db.flush()
+                project = Project(name="Perf Shard Proj", owner_id=user.id)
+                db.add(project)
+                await db.flush()
+                n1 = PerformanceNode(
+                    node_id="node-a",
+                    name="Node A",
+                    queue_name="performance.node-a",
+                    status="online",
+                    capabilities={"executors": ["k6"]},
+                    max_concurrency=4,
+                    max_vus=100,
+                    last_heartbeat_at=now,
+                )
+                n2 = PerformanceNode(
+                    node_id="node-b",
+                    name="Node B",
+                    queue_name="performance.node-b",
+                    status="online",
+                    capabilities={"executors": ["k6"]},
+                    max_concurrency=4,
+                    max_vus=100,
+                    last_heartbeat_at=now,
+                )
+                test = PerformanceTest(
+                    project_id=project.id,
+                    name="sharded-test",
+                    executor="k6",
+                    script_object_name="performance/scripts/sharded.js",
+                    default_options={"vus": 20, "duration": "30s"},
+                )
+                db.add_all([n1, n2, test])
+                await db.commit()
+                for obj in (user, n1, n2, test):
+                    await db.refresh(obj)
+
+                parent = await performance.trigger_performance_run(
+                    test_id=test.id,
+                    body=PerformanceRunTrigger(performance_node_ids=[n1.id, n2.id]),
+                    db=db,
+                    user=user,
+                )
+                parent_id = parent.id
+
+            # Verify from a brand-new SQLAlchemy session that shard_ids actually flushed to DB
+            async with factory() as verify_db:
+                reloaded = await verify_db.get(PerformanceRun, parent_id)
+                assert reloaded is not None
+                assert isinstance(reloaded.summary.get("shard_ids"), list)
+                assert len(reloaded.summary["shard_ids"]) == 2
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())

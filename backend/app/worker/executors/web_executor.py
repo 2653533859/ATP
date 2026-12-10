@@ -105,7 +105,11 @@ async def run_web_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
         dependencies_dir = await prepare_script_dependencies(cfg.get("requirements_path"), tmpdir)
 
         # ── 2. 生成 conftest.py（注入环境变量 + playwright 配置）──
-        env_lines = "\n".join(f"    os.environ[{k!r}] = {v!r}" for k, v in extra_vars.items())
+        env_lines = "\n".join(
+            f"    os.environ[{str(k)!r}] = {str(v)!r}"
+            for k, v in extra_vars.items()
+            if v is not None and not isinstance(v, (dict, list))
+        )
         launch_args = {"headless": bool(headless)}
         if browser == "chromium":
             launch_args["args"] = ["--no-sandbox"]

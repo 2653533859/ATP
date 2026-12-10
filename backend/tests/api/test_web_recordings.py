@@ -1241,3 +1241,72 @@ def test_recording_session_interact_dispatch():
     assert ("wheel", 0.0, 50.0) in actions
     assert ("goto", "https://example.com/page2") in actions
     assert ("reload",) in actions
+
+
+def test_recording_session_interact_goto_validates_url_and_surfaces_errors():
+    session = WebRecordingSession(
+        session_id="interact-err-session",
+        owner_id=1,
+        project_id=1,
+        start_url="https://example.com",
+        viewport_width=1280,
+        viewport_height=720,
+    )
+    session.status = "recording"
+
+    class _FailingPage:
+        def is_closed(self):
+            return False
+
+        async def goto(self, url, **kwargs):
+            raise RuntimeError(f"blocked navigation: {url}")
+
+        async def reload(self, **kwargs):
+            raise RuntimeError("reload failed")
+
+    session.page = _FailingPage()
+
+    bad_proto = asyncio.run(session.interact("goto", {"url": "file:///etc/passwd"}))
+    assert bad_proto["ok"] is False
+
+    nav_fail = asyncio.run(session.interact("goto", {"url": "https://example.com/blocked"}))
+    assert nav_fail["ok"] is False
+    assert "blocked navigation" in nav_fail["error"]
+
+    reload_fail = asyncio.run(session.interact("reload"))
+    assert reload_fail["ok"] is False
+    assert "reload failed" in reload_fail["error"]
+
+
+def test_acquire_persist_lock_uses_redis_and_releases_atomically(monkeypatch):
+    from app.api.v1 import web_recordings
+    from app.core import redis_client
+
+    calls: list[tuple[str, object]] = []
+
+    class _FakeAsyncRedis:
+        async def set(self, key, value, **kwargs):
+            calls.append(("set", (key, kwargs.get("nx"), kwargs.get("ex"))))
+            return True
+
+        async def eval(self, _script, _numkeys, key, _token):
+            calls.append(("eval", key))
+            return 1
+
+    fake_redis = _FakeAsyncRedis()
+    monkeypatch.setattr(redis_client, "get_async_redis", lambda **_kw: fake_redis)
+
+    async def _fake_close(_client):
+        calls.append(("close", True))
+
+    monkeypatch.setattr(redis_client, "close_async_redis", _fake_close)
+
+    async def _run():
+        async with web_recordings._acquire_persist_lock("sess-redis-1"):
+            calls.append(("inside", True))
+
+    asyncio.run(_run())
+    assert calls[0] == ("set", ("atp:web_recording:persist_lock:sess-redis-1", True, 30))
+    assert ("inside", True) in calls
+    assert ("eval", "atp:web_recording:persist_lock:sess-redis-1") in calls
+    assert ("close", True) in calls

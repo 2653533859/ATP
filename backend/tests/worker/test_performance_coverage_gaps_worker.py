@@ -1004,3 +1004,53 @@ def test_schedule_task_creates_run_with_dataset_binding(perf_task, monkeypatch):
     assert captured["validation_options"]["env"]["ATP_DATASET_JSON"] == '{"count": 1}'
     assert captured["enqueued"] == [(perf_task.run_performance_test, run.id, None)]
     assert session.commits == 1
+
+
+def test_aggregate_sharded_run_orders_by_shard_index_and_cancels_on_partial_cancel(perf_task, monkeypatch):
+    payloads = []
+    monkeypatch.setattr(
+        perf_task, "aggregate_performance_summaries", lambda items: payloads.append(items) or {"shards": len(items)}
+    )
+    parent = _run(42, status="running", summary={})
+    second = _run(50, status="success", summary={"shard_index": 1}, performance_node_id=17)
+    first = _run(51, status="cancelled", summary={"shard_index": 0}, performance_node_id=18, error_message="cancelled")
+    session = _GapSession({"PerformanceRun": {42: parent}}, [_Result([second, first])])
+
+    asyncio.run(perf_task._aggregate_sharded_run(session, 42))
+
+    assert parent.status == "cancelled"
+    assert [item["run_id"] for item in payloads[0]] == [51, 50]
+    assert session.commits == 1
+
+
+def test_run_performance_test_releases_db_during_exec_and_propagates_jmeter_error(perf_task, monkeypatch):
+    run = _run(77)
+    test = _test(executor="jmeter")
+    active_sessions = [0]
+
+    class _TrackingSession(_GapSession):
+        async def __aenter__(self):
+            active_sessions[0] += 1
+            return self
+
+        async def __aexit__(self, *_exc):
+            active_sessions[0] -= 1
+            return None
+
+    _install_session(monkeypatch, _TrackingSession({"PerformanceRun": {77: run}, "PerformanceTest": {3: test}}))
+    monkeypatch.setattr(perf_task, "configured_performance_executors", lambda: ["jmeter"])
+    _install_notify_recorder(monkeypatch, perf_task)
+
+    observed_sessions_during_exec = []
+
+    def fake_executor(**_kwargs):
+        observed_sessions_during_exec.append(active_sessions[0])
+        return {"exit_code": 2, "jmeter_error": "JTL parse error"}, "performance/runs/77/summary.json", 123
+
+    monkeypatch.setattr(perf_task, "run_performance_executor", fake_executor)
+
+    perf_task.run_performance_test(None, 77)
+
+    assert observed_sessions_during_exec == [0]
+    assert run.status == "failed"
+    assert run.error_message == "JTL parse error"

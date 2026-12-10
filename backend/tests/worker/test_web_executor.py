@@ -359,3 +359,34 @@ def test_web_executor_popen_redirects_logs_to_files_and_kills_tree_on_cancel(mon
     assert captured_popen_kwargs["stdout"] is not web_executor.subprocess.PIPE
     assert captured_popen_kwargs["stderr"] is not web_executor.subprocess.PIPE
     assert events[-1] == {"type": "completed", "run_id": 1, "status": "cancelled"}
+
+
+def test_web_executor_conftest_stringifies_non_str_extra_vars(monkeypatch, events, fake_minio, healing):
+    written_conftest: list[str] = []
+
+    def capture_run(cmd, **kwargs):
+        cwd = Path(kwargs["cwd"])
+        written_conftest.append((cwd / "conftest.py").read_text(encoding="utf-8"))
+        (cwd / "report.json").write_text('{"tests": []}', encoding="utf-8")
+        return _Obj(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(web_executor.subprocess, "run", capture_run)
+    db = _FakeDB()
+    run = _run_stub()
+
+    asyncio.run(
+        web_executor.run_web_case(
+            db,
+            run,
+            _Obj(config={"script_path": "s.py"}),
+            {"STR_VAR": "ok", "PORT": 8080, "FLAG": True, "NONE_VAL": None, "META": {"nested": 1}},
+        )
+    )
+
+    assert written_conftest
+    content = written_conftest[0]
+    assert "os.environ['STR_VAR'] = 'ok'" in content
+    assert "os.environ['PORT'] = '8080'" in content
+    assert "os.environ['FLAG'] = 'True'" in content
+    assert "NONE_VAL" not in content
+    assert "META" not in content

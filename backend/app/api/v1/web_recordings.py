@@ -446,12 +446,12 @@ class WebRecordingSession:
                 await self.page.mouse.wheel(dx, dy)
             elif act in ("goto", "navigate"):
                 url = str(params.get("url") or "").strip()
-                if url:
-                    with contextlib.suppress(Exception):
-                        await self.page.goto(url, wait_until="commit", timeout=12_000)
+                if not url:
+                    return {"ok": False, "error": "缺少导航 URL"}
+                validate_http_url_syntax(url)
+                await self.page.goto(url, wait_until="commit", timeout=12_000)
             elif act == "reload":
-                with contextlib.suppress(Exception):
-                    await self.page.reload(wait_until="commit", timeout=12_000)
+                await self.page.reload(wait_until="commit", timeout=12_000)
             else:
                 return {"ok": False, "error": f"不支持的交互动作: {action}"}
         except Exception as exc:
@@ -1143,6 +1143,9 @@ async def start_recording(
 
 
 _PERSIST_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+_RELEASE_REDIS_LOCK_LUA = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
+)
 
 
 def _get_persist_lock(session_id: str) -> asyncio.Lock:
@@ -1152,6 +1155,47 @@ def _get_persist_lock(session_id: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         _PERSIST_LOCKS[session_id] = lock
     return lock
+
+
+@contextlib.asynccontextmanager
+async def _acquire_persist_lock(session_id: str, *, ttl_seconds: int = 30, wait_seconds: float = 5.0):
+    """Serialize terminal persistence across both in-process tasks and multi-replica workers via Redis."""
+    local_lock = _get_persist_lock(session_id)
+    async with local_lock:
+        redis_client_obj = None
+        lock_key = f"atp:web_recording:persist_lock:{session_id}"
+        token = uuid.uuid4().hex
+        acquired_remote = False
+        try:
+            from app.core.redis_client import close_async_redis, get_async_redis
+
+            redis_client_obj = get_async_redis(socket_timeout=0.5)
+            deadline = time.monotonic() + wait_seconds
+            while True:
+                if await redis_client_obj.set(lock_key, token, nx=True, ex=ttl_seconds):
+                    acquired_remote = True
+                    break
+                if time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(0.05)
+        except Exception:
+            redis_client_obj = None
+            acquired_remote = False
+        try:
+            yield
+        finally:
+            if redis_client_obj is not None:
+                try:
+                    if acquired_remote:
+                        await redis_client_obj.eval(_RELEASE_REDIS_LOCK_LUA, 1, lock_key, token)
+                except Exception:
+                    pass
+                try:
+                    from app.core.redis_client import close_async_redis
+
+                    await close_async_redis(redis_client_obj)
+                except Exception:
+                    pass
 
 
 def _is_async_db_session(db: Any) -> bool:
@@ -1167,7 +1211,7 @@ async def _persist_terminal_recording(
     force_record_upsert: bool = False,
 ) -> dict[str, Any]:
     """Persist assets + durable RecordingRecord idempotently once a session reaches a terminal state."""
-    async with _get_persist_lock(session.session_id):
+    async with _acquire_persist_lock(session.session_id):
         if session.status not in {"stopped", "error"}:
             return session.snapshot()
         if session.recording_record_id is not None and session.assets_persisted and not force_record_upsert:

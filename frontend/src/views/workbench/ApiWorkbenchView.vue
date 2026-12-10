@@ -364,6 +364,7 @@
                     <div class="dense-row-actions" @click.stop>
                       <a-button type="link" size="small" @click="handleRequestItemClick(item); setWorkbenchView('debug')">调试</a-button>
                       <a-button type="link" size="small" :disabled="!canModify || !item.is_ready_for_execution" @click="openRun(item)">运行</a-button>
+                      <a-button v-if="item.case_type === 'api'" type="link" size="small" :disabled="!canModify" @click="openConvertPerfFromCase(item)">转压测</a-button>
                       <a-button type="link" size="small" @click="openSourceUsagesDrawer(item.id)">引用同步</a-button>
                       <a-button type="link" size="small" :disabled="!canModify" @click="openEdit(item)">编辑</a-button>
                     </div>
@@ -410,6 +411,7 @@
                   <td style="text-align: right">
                     <div class="dense-row-actions" @click.stop>
                       <a-button type="link" size="small" @click="selectSavedScenario(sc); setWorkbenchView('automation')">编排</a-button>
+                      <a-button type="link" size="small" :disabled="!canModify || !(sc.steps?.length || sc.step_count)" @click="openConvertPerfFromScenario(sc)">转压测</a-button>
                       <a-popconfirm
                         v-if="canModify"
                         :title="t('api_workbench.scenario_delete_confirm')"
@@ -760,6 +762,52 @@
         </div>
       </div>
     </a-modal>
+
+    <a-modal
+      v-model:open="perfConvertOpen"
+      title="一键生成 k6 性能压测任务"
+      ok-text="创建并前往性能工作台"
+      :confirm-loading="perfConverting"
+      width="560px"
+      @ok="confirmConvertToPerformance"
+    >
+      <a-form layout="vertical">
+        <a-form-item label="压测任务名称" required>
+          <a-input v-model:value="perfConvertForm.name" placeholder="例如：订单接口 - k6 基准压测" />
+        </a-form-item>
+        <a-form-item label="目标环境（用于补全相对路径）">
+          <a-select
+            v-model:value="perfConvertForm.envId"
+            allow-clear
+            placeholder="可选，不选则直接使用用例内完整 URL"
+            :options="environmentOptions"
+          />
+        </a-form-item>
+        <a-form-item label="负载模板">
+          <a-select v-model:value="perfConvertForm.loadTemplate">
+            <a-select-option value="smoke">冒烟验证（1 VU / 30s）</a-select-option>
+            <a-select-option value="load">常规负载（自定义 VUs / 时长）</a-select-option>
+            <a-select-option value="stress">压力阶梯（10 → 50 VU）</a-select-option>
+            <a-select-option value="spike">突发峰值（5 → 50 VU）</a-select-option>
+            <a-select-option value="soak">长稳压测（10 VU / 10m）</a-select-option>
+          </a-select>
+        </a-form-item>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+          <a-form-item label="并发虚拟用户 (VUs)">
+            <a-input-number v-model:value="perfConvertForm.vus" :min="1" :max="500" style="width: 100%" />
+          </a-form-item>
+          <a-form-item label="持续时长（如 1m / 30s）">
+            <a-input v-model:value="perfConvertForm.duration" placeholder="例如：2m" />
+          </a-form-item>
+          <a-form-item label="P95 延迟阈值 (ms)">
+            <a-input-number v-model:value="perfConvertForm.p95ThresholdMs" :min="10" :max="60000" style="width: 100%" />
+          </a-form-item>
+          <a-form-item label="错误率上限 (%)">
+            <a-input-number v-model:value="perfConvertForm.errorRateThresholdPercent" :min="0" :max="100" :step="0.5" style="width: 100%" />
+          </a-form-item>
+        </div>
+      </a-form>
+    </a-modal>
   </div>
 </template>
 
@@ -786,6 +834,7 @@ import {
   apiSchemaAssetApi,
   caseApi,
   environmentApi,
+  performanceApi,
   projectApi,
   runApi,
   type ApiContractAssetItem,
@@ -808,6 +857,15 @@ import AIGenerateDrawer from '@/views/case/AIGenerateDrawer.vue'
 import { canEditProjectByRole } from '@/utils/permissions'
 import { extractApiError } from '@/utils/apiError'
 import { useAuthStore } from '@/stores/auth'
+import {
+  buildPerformanceScenarioFromApiConfig,
+  buildPerformanceScenarioFromApiSteps,
+} from '@/utils/apiToPerformance'
+import {
+  buildPerformanceOptions,
+  generatePerformanceK6Script,
+  type PerformanceLoadTemplate,
+} from '@/utils/performanceScriptGenerator'
 function positiveInt(value: unknown): number | null {
   const raw = Array.isArray(value) ? value[0] : value
   const parsed = Number(raw)
@@ -1841,6 +1899,114 @@ async function handleBatchSyncAutoSteps() {
     message.error(errorMessage(error, '批量同步失败'))
   } finally {
     syncingUsages.value = false
+  }
+}
+
+const perfConvertOpen = ref(false)
+const perfConverting = ref(false)
+const perfConvertSource = ref<{ kind: 'case'; item: CaseSummaryItem } | { kind: 'scenario'; scenario: ApiScenarioRecord } | null>(null)
+const perfConvertForm = ref<{
+  name: string
+  envId?: number
+  loadTemplate: PerformanceLoadTemplate
+  vus: number
+  duration: string
+  p95ThresholdMs: number
+  errorRateThresholdPercent: number
+}>({
+  name: '',
+  envId: undefined,
+  loadTemplate: 'load',
+  vus: 20,
+  duration: '2m',
+  p95ThresholdMs: 500,
+  errorRateThresholdPercent: 1,
+})
+
+function openConvertPerfFromCase(item: CaseSummaryItem) {
+  if (!canModify.value) return
+  perfConvertSource.value = { kind: 'case', item }
+  perfConvertForm.value = {
+    name: `${item.name} - k6 压测`,
+    envId: environments.value[0]?.id,
+    loadTemplate: 'load',
+    vus: 20,
+    duration: '2m',
+    p95ThresholdMs: 500,
+    errorRateThresholdPercent: 1,
+  }
+  perfConvertOpen.value = true
+}
+
+function openConvertPerfFromScenario(scenario: ApiScenarioRecord) {
+  if (!canModify.value) return
+  perfConvertSource.value = { kind: 'scenario', scenario }
+  perfConvertForm.value = {
+    name: `${scenario.name} - k6 压测`,
+    envId: scenario.env_id ?? environments.value[0]?.id,
+    loadTemplate: 'load',
+    vus: 20,
+    duration: '2m',
+    p95ThresholdMs: 500,
+    errorRateThresholdPercent: 1,
+  }
+  perfConvertOpen.value = true
+}
+
+async function confirmConvertToPerformance() {
+  const projectId = selectedProjectId.value
+  const source = perfConvertSource.value
+  const testName = perfConvertForm.value.name.trim()
+  if (!projectId || !source || !testName) {
+    message.warning('请填写压测任务名称')
+    return
+  }
+  perfConverting.value = true
+  try {
+    const selectedEnv = perfConvertForm.value.envId
+      ? environments.value.find((e) => e.id === perfConvertForm.value.envId)
+      : undefined
+    const baseUrl = selectedEnv?.base_url || undefined
+    const commonOpts = {
+      baseUrl,
+      loadTemplate: perfConvertForm.value.loadTemplate,
+      vus: perfConvertForm.value.vus,
+      duration: perfConvertForm.value.duration,
+      p95ThresholdMs: perfConvertForm.value.p95ThresholdMs,
+      errorRateThresholdPercent: perfConvertForm.value.errorRateThresholdPercent,
+    }
+    let scenarioDef
+    if (source.kind === 'case') {
+      const detail = await caseApi.get(source.item.id)
+      scenarioDef = buildPerformanceScenarioFromApiConfig(
+        (detail.config as Record<string, unknown> | undefined) ?? {},
+        commonOpts,
+      )
+    } else {
+      scenarioDef = buildPerformanceScenarioFromApiSteps(source.scenario.steps || [], commonOpts)
+    }
+    const scriptText = generatePerformanceK6Script(scenarioDef)
+    const safeSlug = testName.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'api-load'
+    const scriptFile = new File([scriptText], `${safeSlug}.js`, { type: 'application/javascript' })
+    const uploaded = await performanceApi.uploadScript(projectId, scriptFile, 'k6')
+    const created = await performanceApi.createTest({
+      project_id: projectId,
+      name: testName,
+      description: source.kind === 'case' ? `由接口用例 #${source.item.id} 一键生成` : `由接口场景 ${source.scenario.scenario_code} 一键生成`,
+      executor: 'k6',
+      script_object_name: uploaded.script_object_name,
+      default_options: buildPerformanceOptions(scenarioDef),
+    })
+    perfConvertOpen.value = false
+    message.success('已生成 k6 性能压测任务，正在前往性能工作台')
+    await router.push({
+      path: '/workbench/performance',
+      query: { project_id: String(projectId), test_id: String(created.id) },
+    })
+  } catch (error: unknown) {
+    message.error(errorMessage(error, '生成压测任务失败'))
+  } finally {
+    perfConverting.value = false
   }
 }
 

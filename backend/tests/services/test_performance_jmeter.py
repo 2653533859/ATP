@@ -143,3 +143,8 @@ def test_run_jmeter_script_archives_successful_html_report(monkeypatch):
 
     assert summary["html_report_object_name"] == "performance/runs/8/jmeter-html-report.zip"
     assert ("performance/runs/8/jmeter-html-report.zip", "application/zip") in uploaded
+
+
+def test_jmeter_percentile_handles_upper_bound_quantile_without_index_error():
+    assert performance_jmeter._percentile([10.0, 20.0, 30.0, 40.0], 1.0) == 40.0
+    assert performance_jmeter._percentile([10.0, 20.0, 30.0, 40.0], 0.0) == 10.0

@@ -1695,3 +1695,24 @@ def test_run_web_matrix_records_duration_ms_and_handles_cancel(monkeypatch):
     assert 300 in cancelled_children
     assert published[-1]["status"] == "cancelled"
     assert isinstance(published[-1]["duration_ms"], int)
+
+
+def test_run_web_lowcode_skips_tracing_stop_when_collect_trace_disabled(monkeypatch):
+    events, _page, ctx = _install_web_env(monkeypatch)
+    stop_calls = []
+
+    async def _fail_stop(**_kwargs):
+        stop_calls.append(True)
+        raise RuntimeError("tracing was never started")
+
+    async def _noop_start(**_kwargs):
+        return None
+
+    ctx.tracing = types.SimpleNamespace(start=_noop_start, stop=_fail_stop)
+    db, run, case = _run_entities(
+        [{"action": "goto", "params": {"url": "https://demo"}}],
+        cfg={"collect_trace": False},
+    )
+    asyncio.run(wlc.run_web_lowcode(db, run, case, {}))
+    assert run.status == RunStatus.passed
+    assert stop_calls == []
