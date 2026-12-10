@@ -208,7 +208,7 @@ try {
       $helmConfigLines += "  ADB_SERVER_SOCKET: $($AdbServerSocket.Trim())`n"
     }
   }
-  $remoteCommands = @(
+  $remoteCommands = (@(
     "set -eo pipefail",
     "cd $releaseDir",
     "tar -xf source-$currentCommit.tar",
@@ -221,7 +221,8 @@ COPY atp_device_engine/ /app/atp_device_engine/
 RUN if ! cmp -s /tmp/base-requirements.txt /app/requirements.txt; then pip install --no-cache-dir -r /app/requirements.txt; fi && rm -f /tmp/base-requirements.txt && chmod 0755 /app/docker-start.sh && find /app -type d -name __pycache__ -exec rm -rf {} +
 LABEL org.opencontainers.image.revision=$currentCommit
 ' > Dockerfile.overlay",
-    "printf 'FROM registry.local/atp/frontend:42b8558f
+    "printf 'ARG BASE_IMAGE=registry.local/atp/frontend:42b8558f
+FROM `${BASE_IMAGE}
 RUN rm -rf /usr/share/nginx/html/*
 COPY deploy/cloud-web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY dist/ /usr/share/nginx/html/
@@ -258,24 +259,41 @@ $helmConfigLines' > site-image-overrides.yaml",
     "printf 'ATP_WEB_BIND_IP=${ServerHost}
 ATP_WEB_PORT=8080
 ' > cloud-web/.env",
-    "docker build -f Dockerfile.overlay --build-arg BASE_IMAGE=registry.local/atp/backend:42b8558f -t registry.local/atp/backend:$currentCommit .",
-    "docker build -f Dockerfile.overlay --build-arg BASE_IMAGE=registry.local/atp/worker:42b8558f -t registry.local/atp/worker:$currentCommit .",
-    "docker build -f Dockerfile.frontend -t registry.local/atp/frontend:$currentCommit .",
+    @'
+BASE_BACKEND=$(docker images --format '{{.Repository}}:{{.Tag}}' registry.local/atp/backend | grep -v '<none>' | head -n1 || true)
+if [ -z "$BASE_BACKEND" ]; then
+  BASE_BACKEND=$(kubectl get deployment atp-single-node-atp-backend -n atp-single-node -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+  [ -n "$BASE_BACKEND" ] && k3s ctr -n k8s.io images export - "$BASE_BACKEND" | docker load
+fi
+[ -n "$BASE_BACKEND" ] || { echo "Missing base backend image" >&2; exit 1; }
+BASE_WORKER=$(docker images --format '{{.Repository}}:{{.Tag}}' registry.local/atp/worker | grep -v '<none>' | head -n1 || true)
+if [ -z "$BASE_WORKER" ]; then
+  BASE_WORKER=$(kubectl get deployment atp-single-node-atp-worker -n atp-single-node -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+  [ -n "$BASE_WORKER" ] && k3s ctr -n k8s.io images export - "$BASE_WORKER" | docker load
+fi
+[ -n "$BASE_WORKER" ] || { echo "Missing base worker image" >&2; exit 1; }
+BASE_FRONTEND=$(docker images --format '{{.Repository}}:{{.Tag}}' registry.local/atp/frontend | grep -v '<none>' | head -n1 || true)
+[ -n "$BASE_FRONTEND" ] || { echo "Missing base frontend image" >&2; exit 1; }
+'@,
+    "docker build -f Dockerfile.overlay --build-arg BASE_IMAGE=`$BASE_BACKEND -t registry.local/atp/backend:$currentCommit .",
+    "docker build -f Dockerfile.overlay --build-arg BASE_IMAGE=`$BASE_WORKER -t registry.local/atp/worker:$currentCommit .",
+    "docker build -f Dockerfile.frontend --build-arg BASE_IMAGE=`$BASE_FRONTEND -t registry.local/atp/frontend:$currentCommit .",
     "docker save registry.local/atp/backend:$currentCommit | k3s ctr images import -",
     "docker save registry.local/atp/worker:$currentCommit | k3s ctr images import -",
     "helm upgrade atp-single-node deploy/helm/atp -n atp-single-node --reuse-values -f site-image-overrides.yaml | tee helm-upgrade.log",
     "kubectl -n atp-single-node rollout status deployment/atp-single-node-atp-backend --timeout=120s",
     "kubectl -n atp-single-node rollout status deployment/atp-single-node-atp-worker --timeout=120s",
     "kubectl -n atp-single-node rollout status deployment/atp-single-node-atp-beat --timeout=120s",
+    "docker rm -f atp-cloud-web 2>/dev/null || true",
     "(cd cloud-web && docker compose up -d)",
-    "iptables -C DOCKER-USER -p tcp --dport 80 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp --dport 80 -j ACCEPT",
-    "iptables -t nat -C PREROUTING -p tcp -d ${ServerHost} --dport 26379 -j DNAT --to-destination 172.18.0.2:6379 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d ${ServerHost} --dport 26379 -j DNAT --to-destination 172.18.0.2:6379",
-    "iptables -C DOCKER-USER -p tcp -d 172.18.0.2 --dport 6379 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -d 172.18.0.2 --dport 6379 -j ACCEPT",
-    "iptables -t nat -C PREROUTING -p tcp -d ${ServerHost} --dport 25432 -j DNAT --to-destination 172.18.0.4:5432 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d ${ServerHost} --dport 25432 -j DNAT --to-destination 172.18.0.4:5432",
-    "iptables -C DOCKER-USER -p tcp -d 172.18.0.4 --dport 5432 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -d 172.18.0.4 --dport 5432 -j ACCEPT",
-    "iptables -t nat -C PREROUTING -p tcp -d ${ServerHost} --dport 29000 -j DNAT --to-destination 172.18.0.5:9000 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d ${ServerHost} --dport 29000 -j DNAT --to-destination 172.18.0.5:9000",
-    "iptables -C DOCKER-USER -p tcp -d 172.18.0.5 --dport 9000 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -d 172.18.0.5 --dport 9000 -j ACCEPT"
-  ) -join " && "
+    "{ iptables -C DOCKER-USER -p tcp --dport 80 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp --dport 80 -j ACCEPT; }",
+    "{ iptables -t nat -C PREROUTING -p tcp -d ${ServerHost} --dport 26379 -j DNAT --to-destination 172.18.0.2:6379 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d ${ServerHost} --dport 26379 -j DNAT --to-destination 172.18.0.2:6379; }",
+    "{ iptables -C DOCKER-USER -p tcp -d 172.18.0.2 --dport 6379 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -d 172.18.0.2 --dport 6379 -j ACCEPT; }",
+    "{ iptables -t nat -C PREROUTING -p tcp -d ${ServerHost} --dport 25432 -j DNAT --to-destination 172.18.0.4:5432 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d ${ServerHost} --dport 25432 -j DNAT --to-destination 172.18.0.4:5432; }",
+    "{ iptables -C DOCKER-USER -p tcp -d 172.18.0.4 --dport 5432 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -d 172.18.0.4 --dport 5432 -j ACCEPT; }",
+    "{ iptables -t nat -C PREROUTING -p tcp -d ${ServerHost} --dport 29000 -j DNAT --to-destination 172.18.0.5:9000 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d ${ServerHost} --dport 29000 -j DNAT --to-destination 172.18.0.5:9000; }",
+    "{ iptables -C DOCKER-USER -p tcp -d 172.18.0.5 --dport 9000 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -d 172.18.0.5 --dport 9000 -j ACCEPT; }"
+  ) -join "`n") -replace "`r`n", "`n"
 
   & ssh @sshOpts $sshTarget $remoteCommands
   if ($LASTEXITCODE -ne 0) {
