@@ -1245,3 +1245,130 @@ def test_desktop_dispatcher_converges_unhandled_exception_to_failed(tmp_path: Pa
     assert recorded_finishes[0]["status"] == "failed"
     worker.close()
     sync_svc.outbox.close()
+
+
+def test_desktop_gateway_local_wifi_connect_disconnect_and_worker_routing(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from atp_device_engine.models import DeviceInfo
+    from desktop.gateway.app import create_gateway_app
+    from desktop.gateway.config import GatewayConfig
+
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
+
+    class _WifiDriver(FakeAdbDriver):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attached: list[DeviceInfo] = []
+            self.connected_targets: list[str] = []
+            self.disconnected_targets: list[str] = []
+
+        def scan_devices_checked(self) -> tuple[bool, list[DeviceInfo]]:
+            return True, list(self.attached)
+
+        def connect_tcpip(self, host: str, port: int = 5555, *, timeout: int = 10) -> tuple[bool, str]:
+            target = f"{host}:{port}"
+            self.connected_targets.append(target)
+            self.attached.append(DeviceInfo(serial=target, status="device", model="Pixel-WiFi"))
+            return True, f"connected to {target}"
+
+        def disconnect_tcpip(self, serial: str, *, timeout: int = 10) -> tuple[bool, str]:
+            self.disconnected_targets.append(serial)
+            self.attached = [d for d in self.attached if d.serial != serial]
+            return True, f"disconnected {serial}"
+
+    driver = _WifiDriver()
+    fake_scrcpy = FakeScrcpyManager()
+    remote_connect_calls: list[dict[str, object]] = []
+    registered_serials_history: list[list[str]] = []
+
+    def _remote(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/v1/client-devices/register":
+            body = json.loads(req.content.decode("utf-8"))
+            devs = body.get("devices") or []
+            registered_serials_history.append([str(d.get("serial")) for d in devs])
+            return httpx.Response(
+                200,
+                json={"devices": [{"id": 701 + idx, "serial": d["serial"]} for idx, d in enumerate(devs)]},
+            )
+        if req.url.path == "/api/v1/devices/connect":
+            body = json.loads(req.content.decode("utf-8"))
+            remote_connect_calls.append(body)
+            return httpx.Response(
+                200,
+                json={"success": True, "message": "proxied", "serial": f"{body['host']}:{body.get('port', 5555)}"},
+            )
+        return httpx.Response(200, json={})
+
+    cfg = GatewayConfig(
+        client_id="desktop-wifi-1",
+        machine_name="WIN-WIFI",
+        platform="win32",
+        server_url="https://atp.example.com",
+        local_token="tok-wifi",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+        frontend_dist_dir=dist_dir,
+    )
+    app = create_gateway_app(
+        cfg,
+        remote_transport=httpx.MockTransport(_remote),
+        adb_driver=driver,  # type: ignore[arg-type]
+        scrcpy_manager=fake_scrcpy,  # type: ignore[arg-type]
+        enable_background_loop=False,
+    )
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        # 0. Unauthenticated local connect is rejected with 401
+        res_unauth = client.post("/api/v1/devices/connect", json={"host": "172.16.102.247", "port": 5555})
+        assert res_unauth.status_code == 401
+
+        client.headers.update({"Cookie": "atp_session=demo"})
+
+        # 1. Local connect (embedded host:port) stays local and registers with server
+        res_local = client.post("/api/v1/devices/connect", json={"host": "172.16.102.247:5555", "port": 5555})
+        assert res_local.status_code == 200
+        assert res_local.json()["serial"] == "172.16.102.247:5555"
+        assert res_local.json()["transport"] == "desktop_usb_local"
+        assert driver.connected_targets == ["172.16.102.247:5555"]
+        assert remote_connect_calls == []
+        assert ["172.16.102.247:5555"] in registered_serials_history
+
+        # 2. Explicit remote Celery worker_id is forwarded to central server
+        res_remote = client.post(
+            "/api/v1/devices/connect",
+            json={"host": "10.0.0.9", "port": 5555, "worker_id": "win-worker-1"},
+        )
+        assert res_remote.status_code == 200
+        assert len(remote_connect_calls) == 1
+        assert remote_connect_calls[0]["worker_id"] == "win-worker-1"
+
+        # 3. Other desktop client target returns clear 409
+        res_other = client.post(
+            "/api/v1/devices/connect",
+            json={"host": "172.16.102.248", "port": 5555, "worker_id": "client:other-desktop"},
+        )
+        assert res_other.status_code == 409
+        assert "client_device_local_only" in res_other.json()["detail"]
+
+        # 3b. Busy active job blocks disconnecting that device with 409
+        app.state.dispatch_worker.active_job_id = 99
+        app.state.dispatch_worker.active_device_serial = "172.16.102.247:5555"
+        res_busy = client.post(
+            "/api/v1/devices/disconnect",
+            json={"serial": "172.16.102.247:5555", "worker_id": "client:desktop-wifi-1"},
+        )
+        assert res_busy.status_code == 409
+        app.state.dispatch_worker.active_job_id = None
+        app.state.dispatch_worker.active_device_serial = None
+
+        # 4. Local WiFi device disconnect executes locally and immediately syncs offline
+        res_disc = client.post(
+            "/api/v1/devices/disconnect",
+            json={"serial": "172.16.102.247:5555", "worker_id": "client:desktop-wifi-1"},
+        )
+        assert res_disc.status_code == 200
+        assert res_disc.json()["transport"] == "desktop_usb_local"
+        assert driver.disconnected_targets == ["172.16.102.247:5555"]
+        assert registered_serials_history[-1] == []

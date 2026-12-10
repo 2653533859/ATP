@@ -37,6 +37,7 @@ from atp_device_engine import (
     send_tap,
     send_text,
 )
+from atp_device_engine.adb_driver import normalize_tcpip_target
 from atp_device_engine.lowcode_runner import _execute_adb_step
 from atp_device_engine.web_recorder import LocalWebRecordingStartError
 from desktop.gateway.config import GatewayConfig, save_config, validate_server_url
@@ -94,6 +95,18 @@ class ExecuteStepBodyIn(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     project_id: int | None = Field(default=None, ge=1)
     timeout_seconds: float | None = Field(default=None, ge=1.0, le=60.0)
+
+
+class RemoteDeviceConnectBodyIn(BaseModel):
+    host: str = Field(min_length=1, max_length=255)
+    port: int = Field(default=5555, ge=1, le=65535)
+    worker_id: str | None = Field(default=None, max_length=128)
+
+
+class RemoteDeviceDisconnectBodyIn(BaseModel):
+    serial: str = Field(default="", max_length=128)
+    device_id: int | None = Field(default=None, ge=1)
+    worker_id: str | None = Field(default=None, max_length=128)
 
 
 def _is_loopback_host_header(host_header: str | None) -> bool:
@@ -389,6 +402,95 @@ def create_gateway_app(
         stream_mgr.cleanup_all()
         logged_out = await sync_service.logout_cleanly()
         return {"ok": True, "logged_out_remote": logged_out}
+
+    @app.post("/api/v1/devices/connect")
+    async def local_or_proxy_connect_device(request: Request, body: RemoteDeviceConnectBodyIn):
+        own_client_worker = f"client:{config.client_id}"
+        requested_worker = (body.worker_id or "").strip()
+        if requested_worker and not requested_worker.startswith("client:"):
+            return await _forward_http(request, request.url.path)
+        if requested_worker.startswith("client:") and requested_worker != own_client_worker:
+            raise HTTPException(
+                status_code=409,
+                detail=f"client_device_local_only: 目标节点 '{requested_worker}' 为其他桌面客户端，请在对应 ATP-Desktop 客户端内发起连接",
+            )
+
+        try:
+            host, port = normalize_tcpip_target(body.host, int(body.port or 5555))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        serial = f"{host}:{port}"
+
+        _capture_client_auth_from_request(sync_service, request)
+        if not sync_service._has_auth_credentials():
+            raise HTTPException(status_code=401, detail="请先登录后再连接本地 ADB 设备")
+        connect_fn = getattr(driver, "connect_tcpip", None)
+        if callable(connect_fn):
+            ok, msg = await asyncio.to_thread(connect_fn, host, port)
+        else:
+            out = await asyncio.to_thread(driver.run, "connect", serial)
+            ok = out is not None and "connected" in str(out).lower() and "failed" not in str(out).lower()
+            msg = str(out or f"无法连接到 {serial}")
+        if not ok:
+            raise HTTPException(status_code=400, detail=f"本地 WiFi ADB 连接失败: {msg}")
+
+        sync_service._registered_serial_snapshot = None
+        await sync_service.sync_once()
+        return {
+            "success": True,
+            "message": msg or f"已通过本机桌面端连接到 {serial}",
+            "serial": serial,
+            "device": sync_service.last_registered_devices.get(serial),
+            "transport": "desktop_usb_local",
+        }
+
+    @app.post("/api/v1/devices/disconnect")
+    async def local_or_proxy_disconnect_device(request: Request, body: RemoteDeviceDisconnectBodyIn):
+        own_client_worker = f"client:{config.client_id}"
+        requested_worker = (body.worker_id or "").strip()
+        if requested_worker and requested_worker != own_client_worker:
+            if requested_worker.startswith("client:"):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"client_device_local_only: 设备由其他桌面客户端 '{requested_worker}' 托管，请在对应 ATP-Desktop 客户端中断开",
+                )
+            return await _forward_http(request, request.url.path)
+
+        serial = (body.serial or "").strip()
+        local_serial = sync_service.resolve_local_serial(device_id=body.device_id, serial=serial or None)
+        if not local_serial and requested_worker != own_client_worker:
+            return await _forward_http(request, request.url.path)
+
+        target_serial = local_serial or serial
+        if not target_serial:
+            raise HTTPException(status_code=400, detail="缺少待断开的设备序列号")
+
+        _capture_client_auth_from_request(sync_service, request)
+        if not sync_service._has_auth_credentials():
+            raise HTTPException(status_code=401, detail="请先登录后再断开本地 ADB 设备")
+        if dispatch_worker.active_job_id is not None and dispatch_worker.active_device_serial == target_serial:
+            raise HTTPException(
+                status_code=409,
+                detail="设备当前正在本机执行自动化任务，请等待任务结束或先取消后再断开",
+            )
+        if hasattr(stream_mgr, "cleanup_device"):
+            await asyncio.to_thread(stream_mgr.cleanup_device, target_serial)
+        disconnect_fn = getattr(driver, "disconnect_tcpip", None)
+        if callable(disconnect_fn):
+            ok, msg = await asyncio.to_thread(disconnect_fn, target_serial)
+        else:
+            out = await asyncio.to_thread(driver.run, "disconnect", target_serial)
+            ok = out is not None
+            msg = str(out or f"已断开 {target_serial}")
+        sync_service.drop_local_serial(target_serial)
+        await sync_service.sync_once()
+        return {
+            "success": bool(ok),
+            "message": msg or f"已断开 {target_serial}",
+            "serial": target_serial,
+            "worker_id": own_client_worker,
+            "transport": "desktop_usb_local",
+        }
 
     @app.get("/api/v1/ios-devices/{udid}/screenshot")
     async def local_ios_wda_screenshot(request: Request, udid: str) -> Response:

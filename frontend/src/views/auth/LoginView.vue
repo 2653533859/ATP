@@ -2,7 +2,7 @@
   <div class="login-page">
     <div class="login-card">
       <div class="login-brand">
-        <div class="brand-logo"><ThunderboltFilled /></div>
+        <div class="brand-logo"><BrandLogoMark :size="44" /></div>
         <h1 class="brand-title">{{ t('login.title') }}</h1>
         <p class="brand-subtitle">{{ t('login.subtitle') }}</p>
       </div>
@@ -43,7 +43,8 @@ import { computed, nextTick, reactive, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { UserOutlined, LockOutlined, ThunderboltFilled } from '@ant-design/icons-vue'
+import { UserOutlined, LockOutlined } from '@ant-design/icons-vue'
+import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import { useAuthStore } from '@/stores/auth'
 import { getLocale, setLocale, type SupportedLocale } from '@/locales'
 
@@ -131,9 +132,6 @@ async function onFinish() {
   height: 44px;
   margin: 0 auto 14px;
   border-radius: var(--radius-sm);
-  background: var(--c-primary);
-  color: #fff;
-  font-size: 22px;
   display: flex;
   align-items: center;
   justify-content: center;

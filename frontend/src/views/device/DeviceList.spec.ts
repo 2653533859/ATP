@@ -540,6 +540,52 @@ describe('DeviceList RBAC, table filter, and remote worker selection', () => {
     wrapper.unmount()
   })
 
+  it('defaults remote connect target to local desktop client and skips legacy local worker probe in desktop mode', async () => {
+    const { setClientInfoState, resetClientInfoState } = await import('@/composables/useClientApp')
+    setClientInfoState({
+      is_client: true,
+      mode: 'client',
+      client_id: 'desktop-wifi-1',
+      machine_name: 'MY-WIN-PC',
+      platform: 'win32',
+      connected: true,
+      authenticated: true,
+      local_serials: [],
+      local_device_ids: {},
+      pending_outbox_count: 0,
+      adb_available: true,
+      scrcpy_available: true,
+    })
+    deviceWorkers.mockResolvedValue([])
+    deviceConnect.mockResolvedValue({ success: true, message: 'connected', serial: '172.16.102.247:5555' })
+    try {
+      const wrapper = mountDeviceList()
+      await flushPromises()
+      expect(probeLocalAndroidWorker).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('本机桌面端')
+      expect(wrapper.text()).toContain('MY-WIN-PC')
+
+      const vm = wrapper.vm as unknown as {
+        openRemoteConnectModal: () => void
+        remoteForm: { host: string; port: number; worker_id?: string }
+        handleRemoteConnect: () => Promise<void>
+      }
+      vm.openRemoteConnectModal()
+      expect(vm.remoteForm.worker_id).toBe('client:desktop-wifi-1')
+      vm.remoteForm.host = '172.16.102.247'
+      vm.remoteForm.port = 5555
+      await vm.handleRemoteConnect()
+      expect(deviceConnect).toHaveBeenCalledWith({
+        host: '172.16.102.247',
+        port: 5555,
+        worker_id: 'client:desktop-wifi-1',
+      })
+      wrapper.unmount()
+    } finally {
+      resetClientInfoState()
+    }
+  })
+
   it('renders pure standalone mirror host without device page or outer modal when standaloneMirror=1', async () => {
     const originalUrl = window.location.href
     window.history.replaceState({}, '', '/devices?standaloneMirror=1&mirrorDeviceId=5719&serial=b01ac8cb')

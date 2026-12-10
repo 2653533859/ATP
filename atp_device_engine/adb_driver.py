@@ -120,6 +120,30 @@ def parse_dumpsys_battery(output: str) -> tuple[int | None, float | None]:
     return level, temp_c
 
 
+_SAFE_TCP_HOST_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_IPV6_HOST_RE = re.compile(r"^\[[0-9A-Fa-f:]+\]$")
+
+
+def normalize_tcpip_target(host: str, port: int = 5555) -> tuple[str, int]:
+    """Normalize and validate a TCP/IP ADB ``(host, port)`` target (supports embedded ``host:port``)."""
+    cleaned_host = str(host or "").strip()
+    resolved_port = port
+    if ":" in cleaned_host and not cleaned_host.startswith("["):
+        host_part, port_part = cleaned_host.rsplit(":", 1)
+        if port_part.isdigit():
+            cleaned_host = host_part.strip()
+            resolved_port = int(port_part)
+    if (
+        not cleaned_host
+        or cleaned_host.startswith("-")
+        or not (_SAFE_TCP_HOST_RE.match(cleaned_host) or _SAFE_IPV6_HOST_RE.match(cleaned_host))
+    ):
+        raise ValueError(f"非法设备地址: {host}")
+    if not isinstance(resolved_port, int) or isinstance(resolved_port, bool) or not (1 <= resolved_port <= 65535):
+        raise ValueError(f"非法调试端口: {resolved_port}")
+    return cleaned_host, resolved_port
+
+
 class AdbDriver:
     """Lightweight cross-platform ADB wrapper without backend framework dependencies."""
 
@@ -246,3 +270,27 @@ class AdbDriver:
 
     def scan_devices(self) -> list[DeviceInfo]:
         return self.scan_devices_checked()[1]
+
+    def connect_tcpip(self, host: str, port: int = 5555, *, timeout: int = 10) -> tuple[bool, str]:
+        """Connect to a LAN/WiFi Android device over TCP/IP ADB."""
+        try:
+            cleaned_host, resolved_port = normalize_tcpip_target(host, port)
+        except ValueError as exc:
+            return False, str(exc)
+        target = f"{cleaned_host}:{resolved_port}"
+        ok, output = self.run_status("connect", target, timeout=timeout)
+        lowered = output.lower()
+        connected = (
+            ok
+            and ("connected to" in lowered or "already connected to" in lowered)
+            and not any(err in lowered for err in ("failed", "unable", "cannot", "refused", "timed out"))
+        )
+        return connected, output or (f"已连接到 {target}" if connected else f"无法连接到 {target}")
+
+    def disconnect_tcpip(self, serial: str, *, timeout: int = 10) -> tuple[bool, str]:
+        """Disconnect a TCP/IP ADB device."""
+        cleaned = str(serial or "").strip()
+        if not cleaned or cleaned.startswith("-") or any(ch.isspace() for ch in cleaned):
+            return False, f"非法设备序列号: {serial}"
+        ok, output = self.run_status("disconnect", cleaned, timeout=timeout)
+        return ok, output or (f"已断开 {cleaned}" if ok else f"断开 {cleaned} 失败")

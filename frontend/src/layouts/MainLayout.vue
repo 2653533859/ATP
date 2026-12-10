@@ -12,7 +12,7 @@
     >
       <div class="sider-inner">
         <div class="brand" :class="{ 'brand-collapsed': collapsed }">
-          <div class="brand-logo"><ThunderboltFilled /></div>
+          <div class="brand-logo"><BrandLogoMark :size="30" /></div>
           <div v-if="!collapsed" class="brand-text">
             <span class="brand-name">{{ t('layout.sider_title_full') }}</span>
             <span class="brand-tag">PRO</span>
@@ -367,6 +367,7 @@ import { message } from 'ant-design-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
 import { useClientApp } from '@/composables/useClientApp'
+import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { getLocale, setLocale, type SupportedLocale } from '@/locales'
 import { hasAnyRole, type UserRole } from '@/utils/permissions'
@@ -778,12 +779,9 @@ function onLocaleChange(value: unknown) {
   width: 30px;
   height: 30px;
   border-radius: var(--radius-sm);
-  background: var(--c-primary);
-  color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 15px;
   flex-shrink: 0;
 }
 .brand-text {

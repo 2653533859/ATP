@@ -52,6 +52,7 @@ class DesktopDeviceSyncService:
         self.local_serials: set[str] = set()
         self.device_id_to_serial: dict[int, str] = {}
         self.serial_to_device_id: dict[str, int] = {}
+        self.last_registered_devices: dict[str, dict[str, Any]] = {}
         self.local_ios_devices: list[IosDeviceInfo] = []
         self.local_ios_udids: set[str] = set()
         self.ios_wda_ports: dict[str, int] = {}
@@ -181,6 +182,20 @@ class DesktopDeviceSyncService:
         if id_to_serial:
             self.device_id_to_serial.update(id_to_serial)
             self.serial_to_device_id.update(serial_to_id)
+        for item in devices_payload:
+            serial = str(item.get("serial") or "").strip()
+            if serial:
+                self.last_registered_devices[serial] = dict(item)
+
+    def drop_local_serial(self, serial: str) -> None:
+        """Immediately evict a manually disconnected serial without waiting for offline debounce."""
+        cleaned = str(serial or "").strip()
+        if not cleaned:
+            return
+        self._offline_miss_counts.pop(cleaned, None)
+        self.local_serials.discard(cleaned)
+        self.local_devices = [dev for dev in self.local_devices if dev.serial != cleaned]
+        self._registered_serial_snapshot = None
 
     def _active_stream_serials(self) -> set[str]:
         if self._active_stream_serials_fn is None:

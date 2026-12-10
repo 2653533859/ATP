@@ -59,25 +59,39 @@
     <!-- Worker 状态与设备分组简报 -->
     <div class="worker-status-bar">
       <div class="worker-status-item">
-        <span class="worker-label">{{ t('device.worker.title') }}:</span>
-        <span v-if="workers.length" class="worker-online">
-          {{ workers.map((worker) => worker.worker_id).join(', ') }} · {{ t('device.worker.online') }}
-        </span>
-        <span v-else class="worker-offline">{{ t('device.worker.offline') }}</span>
-        <a-tag
-          v-if="localWorkerIdentity && isLocalWorkerOnline"
-          color="green"
-          style="margin-left: 8px; font-size: 11px"
-        >
-          本机 ADB: {{ localWorkerIdentity.worker_id }}
-        </a-tag>
-        <a-tag
-          v-else-if="localWorkerIdentity && !isLocalWorkerOnline"
-          color="orange"
-          style="margin-left: 8px; font-size: 11px"
-        >
-          本机 Worker ({{ localWorkerIdentity.worker_id }}) 未注册到当前服务端
-        </a-tag>
+        <template v-if="isDesktopClient">
+          <span class="worker-label">本机桌面端:</span>
+          <span class="worker-online">
+            {{ localClientLabel }} · 内置 ADB 就绪 ({{ localDeviceCount }} 台本地在线)
+          </span>
+          <a-tag v-if="workers.length" color="blue" style="margin-left: 8px; font-size: 11px">
+            远端 Worker: {{ workers.length }} 个在线
+          </a-tag>
+          <a-tag v-else style="margin-left: 8px; font-size: 11px">
+            远端 Worker: 0（仅使用本机 ADB）
+          </a-tag>
+        </template>
+        <template v-else>
+          <span class="worker-label">{{ t('device.worker.title') }}:</span>
+          <span v-if="workers.length" class="worker-online">
+            {{ workers.map((worker) => worker.worker_id).join(', ') }} · {{ t('device.worker.online') }}
+          </span>
+          <span v-else class="worker-offline">{{ t('device.worker.offline') }}</span>
+          <a-tag
+            v-if="localWorkerIdentity && isLocalWorkerOnline"
+            color="green"
+            style="margin-left: 8px; font-size: 11px"
+          >
+            本机 ADB: {{ localWorkerIdentity.worker_id }}
+          </a-tag>
+          <a-tag
+            v-else-if="localWorkerIdentity && !isLocalWorkerOnline"
+            color="orange"
+            style="margin-left: 8px; font-size: 11px"
+          >
+            本机 Worker ({{ localWorkerIdentity.worker_id }}) 未注册到当前服务端
+          </a-tag>
+        </template>
       </div>
       <div class="group-chips">
         <span class="group-label">设备组:</span>
@@ -138,11 +152,18 @@
         />
         <a-select
           v-model:value="selectedWorkerId"
-          placeholder="ADB 节点 (全部)"
+          placeholder="执行节点 (全部)"
           allow-clear
           class="filter-select"
           @change="handleWorkerChange"
         >
+          <a-select-option
+            v-if="localClientWorkerId"
+            :key="localClientWorkerId"
+            :value="localClientWorkerId"
+          >
+            {{ localClientLabel }} [本机桌面端]
+          </a-select-option>
           <a-select-option
             v-for="worker in workers"
             :key="worker.worker_id"
@@ -231,14 +252,21 @@
           <template v-if="column.key === 'device_info'">
             <div>
               {{ record.brand }} {{ record.model }}
-              <a-tag v-if="record.serial && record.serial.includes(':')" color="blue" style="margin-left: 6px; font-size: 11px">
-                远程 ADB
+              <a-tag v-if="record.serial && record.serial.includes(':') && !isLocalDevice(asDevice(record))" color="blue" style="margin-left: 6px; font-size: 11px">
+                WiFi ADB
               </a-tag>
               <a-tag v-if="isLocalDevice(asDevice(record))" color="green" style="margin-left: 4px; font-size: 11px">
-                本机 USB
+                {{ record.serial && record.serial.includes(':') ? '本机桌面 · WiFi' : '本机桌面 · USB' }}
+              </a-tag>
+              <a-tag
+                v-else-if="record.connection_mode === 'client_owned' || (record.worker_id && record.worker_id.startsWith('client:'))"
+                color="cyan"
+                style="margin-left: 4px; font-size: 11px"
+              >
+                桌面端 · {{ record.worker_hostname || record.client_id || record.worker_id }}
               </a-tag>
               <a-tag v-else-if="record.worker_hostname || record.worker_id || record.client_id" style="margin-left: 4px; font-size: 11px">
-                {{ record.worker_hostname || record.worker_id || record.client_id }}
+                Worker · {{ record.worker_hostname || record.worker_id || record.client_id }}
               </a-tag>
               <a-tag v-else color="orange" style="margin-left: 4px; font-size: 11px">
                 待认领
@@ -416,20 +444,42 @@
         <a-tab-pane key="direct" tab="网络 ADB 直连（推荐）">
           <div class="remote-connect-pane">
             <a-alert
+              v-if="!hasRemoteConnectTarget"
+              type="warning"
+              show-icon
+              style="margin-bottom: 16px"
+              message="当前未检测到在线的远端 Android Worker，且未在 ATP-Desktop 客户端内运行。请先启动远端 Worker，或改用 ATP-Desktop 桌面客户端直连本机局域网设备。"
+            />
+            <a-alert
+              v-else-if="isRemoteConnectUsingLocalClient"
+              type="info"
+              show-icon
+              style="margin-bottom: 16px"
+              message="将通过当前电脑的 ATP-Desktop 内置 ADB 直接连接该局域网 WiFi 设备（无需远端 Worker）。请确认手机已开启「无线调试」或已执行 adb tcpip 5555。"
+            />
+            <a-alert
+              v-else
               type="info"
               show-icon
               style="margin-bottom: 16px"
               message="支持连接局域网、VPN 或云端的 Android 真机、车机或模拟器。手机需在开发者选项开启「无线调试」或已在工位执行 adb tcpip 5555。"
             />
             <a-form layout="vertical">
-              <a-form-item v-if="workers.length > 0" label="执行节点">
+              <a-form-item v-if="hasRemoteConnectTarget" label="连接载体（执行节点）">
                 <a-select
                   v-model:value="remoteForm.worker_id"
-                  placeholder="请选择接入该远程设备的 Android Worker"
-                  allow-clear
+                  placeholder="请选择发起 ADB 连接的客户端或远端 Worker"
+                  :allow-clear="!isDesktopClient"
                 >
+                  <a-select-option
+                    v-if="isDesktopClient"
+                    :key="localClientWorkerId || '__local_desktop__'"
+                    :value="localClientWorkerId || '__local_desktop__'"
+                  >
+                    本机桌面端 ({{ localClientLabel }}) · 本地 ADB
+                  </a-select-option>
                   <a-select-option v-for="w in workers" :key="w.worker_id" :value="w.worker_id">
-                    {{ w.hostname || w.worker_id }} ({{ w.worker_id }})
+                    远端 Worker: {{ w.hostname || w.worker_id }} ({{ w.worker_id }})
                   </a-select-option>
                 </a-select>
               </a-form-item>
@@ -459,7 +509,12 @@
               </a-form-item>
               <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px">
                 <a-button @click="remoteConnectModalVisible = false">取消</a-button>
-                <a-button type="primary" :loading="remoteConnecting" @click="handleRemoteConnect">
+                <a-button
+                  type="primary"
+                  :loading="remoteConnecting"
+                  :disabled="!hasRemoteConnectTarget"
+                  @click="handleRemoteConnect"
+                >
                   <LinkOutlined /> 连接设备
                 </a-button>
               </div>
@@ -555,7 +610,27 @@ const takeoverForm = ref({ ttl_seconds: 900, reason: '' })
 let pageUnmounted = false
 
 const { t } = useI18n()
-const { isClientMode: isDesktopClient, isLocalDevice, syncLocalDevicesNow } = useClientApp()
+const {
+  clientInfo,
+  isClientMode: isDesktopClient,
+  localDeviceCount,
+  isLocalDevice,
+  syncLocalDevicesNow,
+} = useClientApp()
+const localClientWorkerId = computed(() =>
+  isDesktopClient.value && clientInfo.value?.client_id ? `client:${clientInfo.value.client_id}` : undefined,
+)
+const localClientLabel = computed(
+  () => clientInfo.value?.machine_name || clientInfo.value?.client_id || '本机桌面端',
+)
+const hasRemoteConnectTarget = computed(() => isDesktopClient.value || workers.value.length > 0)
+const isRemoteConnectUsingLocalClient = computed(
+  () =>
+    isDesktopClient.value &&
+    (!remoteForm.value.worker_id ||
+      remoteForm.value.worker_id === '__local_desktop__' ||
+      remoteForm.value.worker_id === localClientWorkerId.value),
+)
 let autoOpenedStandaloneMirror = false
 const devices = ref<DeviceItem[]>([])
 const workers = ref<AndroidWorkerItem[]>([])
@@ -614,10 +689,15 @@ const currentOrigin = computed(() => {
 })
 
 function openRemoteConnectModal() {
+  const defaultTarget = isDesktopClient.value
+    ? (selectedWorkerId.value && !selectedWorkerId.value.startsWith('client:')
+      ? selectedWorkerId.value
+      : (localClientWorkerId.value || '__local_desktop__'))
+    : (selectedWorkerId.value || workers.value[0]?.worker_id || undefined)
   remoteForm.value = {
     host: '',
     port: 5555,
-    worker_id: selectedWorkerId.value || workers.value[0]?.worker_id || undefined,
+    worker_id: defaultTarget,
   }
   remoteConnectTab.value = 'direct'
   remoteConnectModalVisible.value = true
@@ -629,7 +709,12 @@ async function handleRemoteConnect() {
     message.warning('请输入设备 IP 地址')
     return
   }
-  const workerId = remoteForm.value.worker_id || selectedWorkerId.value
+  if (!hasRemoteConnectTarget.value) {
+    message.warning('当前没有可用的远端 Worker 或本地桌面端，请先启动远端 Worker 或使用 ATP-Desktop 客户端')
+    return
+  }
+  const rawWorkerId = remoteForm.value.worker_id || selectedWorkerId.value
+  const workerId = rawWorkerId === '__local_desktop__' ? localClientWorkerId.value : rawWorkerId
   remoteConnecting.value = true
   try {
     const res = await deviceApi.connect({
@@ -920,7 +1005,7 @@ async function loadWorkers() {
   try {
     const [remoteWorkers, localIdentity] = await Promise.all([
       deviceApi.workers(),
-      probeLocalAndroidWorker(),
+      isDesktopClient.value ? Promise.resolve(null) : probeLocalAndroidWorker(),
     ])
     workers.value = remoteWorkers
     localWorkerIdentity.value = localIdentity
@@ -938,8 +1023,11 @@ async function loadWorkers() {
       return
     }
 
+    const isSelectedLocalClient =
+      Boolean(localClientWorkerId.value) && selectedWorkerId.value === localClientWorkerId.value
     if (
       selectedWorkerId.value &&
+      !isSelectedLocalClient &&
       workers.value.length > 0 &&
       !workers.value.some((w) => w.worker_id === selectedWorkerId.value)
     ) {
@@ -987,8 +1075,17 @@ async function handleScan() {
   ++deviceLoadSequence
   scanning.value = true
   try {
-    if (isDesktopClient.value && !selectedWorkerId.value) {
+    const scanningLocalClientOnly =
+      Boolean(localClientWorkerId.value) && selectedWorkerId.value === localClientWorkerId.value
+    if (isDesktopClient.value && (scanningLocalClientOnly || !selectedWorkerId.value)) {
       await syncLocalDevicesNow()
+      if (scanningLocalClientOnly) {
+        await loadDevices()
+        const onlineCount = devices.value.filter((d) => d.status !== 'offline').length
+        message.success(t('device.msg.scan_success', { count: onlineCount }))
+        markSynced()
+        return
+      }
       try {
         workers.value = await deviceApi.workers()
       } catch {

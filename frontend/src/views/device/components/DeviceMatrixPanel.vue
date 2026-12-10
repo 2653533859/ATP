@@ -14,8 +14,15 @@
           <span class="device-brand-subtitle">{{ device.brand || t('device.brand_unknown') }}</span>
         </div>
         <div class="card-tags">
-          <span v-if="device.serial && device.serial.includes(':')" class="protocol-tag" style="background: rgba(22, 119, 255, 0.15); color: #1677ff">{{ t('device.remote_tag') }}</span>
-          <span class="protocol-tag">ADB</span>
+          <span v-if="device.serial && device.serial.includes(':')" class="protocol-tag" style="background: rgba(22, 119, 255, 0.15); color: #1677ff">WiFi ADB</span>
+          <span v-else class="protocol-tag">USB ADB</span>
+          <span
+            v-if="isClientOwned(device)"
+            class="protocol-tag"
+            style="background: rgba(16, 185, 129, 0.14); color: #059669"
+          >
+            桌面端
+          </span>
           <span :class="['status-chip', `chip-${device.status}`]">{{ statusText(device.status) }}</span>
         </div>
       </div>
@@ -36,7 +43,7 @@
           <div class="spec-row"><span class="spec-label">系统</span><span class="spec-val">Android {{ device.os_version || '--' }}</span></div>
           <div class="spec-row"><span class="spec-label">分辨率</span><span class="spec-val">{{ device.resolution || '--' }}</span></div>
           <div class="spec-row"><span class="spec-label">最后使用人</span><span class="spec-val user-val">--</span></div>
-          <div class="spec-row"><span class="spec-label">节点</span><span class="spec-val agent-val">{{ device.worker_hostname || device.worker_id || '--' }}</span></div>
+          <div class="spec-row"><span class="spec-label">节点</span><span class="spec-val agent-val">{{ formatDeviceOwner(device) }}</span></div>
           <div class="spec-row"><span class="spec-label">备注</span><span class="spec-val remark-val">{{ device.description || '--' }}</span></div>
         </div>
       </div>
@@ -97,6 +104,21 @@ const emit = defineEmits<{
   disconnect: [device: DeviceItem]
 }>()
 const { t } = useI18n()
+
+function isClientOwned(device: DeviceItem): boolean {
+  return device.connection_mode === 'client_owned' || Boolean(device.worker_id?.startsWith('client:'))
+}
+
+function formatDeviceOwner(device: DeviceItem): string {
+  if (isClientOwned(device)) {
+    const label = device.worker_hostname || device.client_id || device.worker_id?.replace(/^client:/, '') || 'ATP-Desktop'
+    return `桌面端 · ${label}`
+  }
+  if (device.worker_hostname || device.worker_id) {
+    return `Worker · ${device.worker_hostname || device.worker_id}`
+  }
+  return '--'
+}
 
 function statusText(status: DeviceStatus) {
   if (status === 'online') return t('device.status_idle')

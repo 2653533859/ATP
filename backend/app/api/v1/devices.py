@@ -380,14 +380,23 @@ async def connect_remote_adb_device(
         except ValueError:
             pass
     serial = f"{host}:{port}"
+    requested_worker = (body.worker_id or "").strip()
+    if requested_worker.startswith("client:"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"client_device_local_only: 节点 '{requested_worker}' 为桌面客户端，请在对应 ATP-Desktop 客户端内发起本地 WiFi ADB 连接",
+        )
 
     if settings.ADB_SCAN_MODE.strip().lower() == "worker":
         from app.worker.tasks_device import run_android_device_operation, scan_adb_devices
 
-        target_worker = (body.worker_id or "").strip()
+        target_worker = requested_worker
         if not target_worker:
             if settings.ANDROID_MULTI_NODE_ENABLED:
-                raise HTTPException(status_code=400, detail="多节点模式下远程连接必须明确指定 worker_id")
+                raise HTTPException(
+                    status_code=400,
+                    detail="多节点模式下远程连接必须明确指定 worker_id（如需连接本机局域网设备请在 ATP-Desktop 客户端内操作）",
+                )
             try:
                 workers = await list_android_workers()
             except AndroidWorkerRegistryError as exc:
@@ -494,10 +503,15 @@ async def disconnect_remote_adb_device(
     from app.services.device_leases import lease_is_active
 
     serial = body.serial.strip()
+    requested_worker = (body.worker_id or "").strip()
+    if requested_worker.startswith("client:"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"client_device_local_only: 节点 '{requested_worker}' 为桌面客户端，请在对应 ATP-Desktop 客户端中断开连接",
+        )
     if settings.ADB_SCAN_MODE.strip().lower() == "worker":
         from app.worker.tasks_device import run_android_device_operation, scan_adb_devices
 
-        requested_worker = (body.worker_id or "").strip()
         device = None
         if body.device_id is not None:
             try:
@@ -516,7 +530,14 @@ async def disconnect_remote_adb_device(
                 raise HTTPException(status_code=409, detail=f"{exc.code}: {exc.message}") from exc
 
         if device is not None:
+            conn_mode = str(getattr(device, "connection_mode", "") or "").strip()
             db_worker = (device.worker_id or "").strip()
+            if conn_mode == "client_owned" or db_worker.startswith("client:"):
+                owner_client = getattr(device, "client_id", None) or db_worker or "ATP-Desktop"
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"client_device_local_only: 该设备由桌面客户端 ({owner_client}) 托管，请在对应 ATP-Desktop 客户端中断开连接",
+                )
             if db_worker and requested_worker and requested_worker != db_worker:
                 raise HTTPException(
                     status_code=409,
@@ -532,6 +553,11 @@ async def disconnect_remote_adb_device(
         else:
             target_worker = requested_worker
 
+        if target_worker.startswith("client:"):
+            raise HTTPException(
+                status_code=409,
+                detail=f"client_device_local_only: 节点 '{target_worker}' 为桌面客户端，请在对应 ATP-Desktop 客户端中断开连接",
+            )
         if not target_worker:
             raise HTTPException(status_code=400, detail="device_unclaimed: 无法确定设备所属 Android Worker 节点")
         try:
@@ -592,6 +618,29 @@ async def disconnect_remote_adb_device(
     local_owner = settings.ANDROID_LOCAL_OWNER_ID.strip() or "local"
     local_device = None
     if hasattr(db, "scalar"):
+        client_owned_device = None
+        if body.device_id is not None:
+            client_owned_device = await db.scalar(select(Device).where(Device.id == body.device_id))
+        elif serial:
+            client_owned_device = await db.scalar(
+                select(Device).where(
+                    Device.serial == serial,
+                    (Device.connection_mode == "client_owned") | Device.worker_id.like("client:%"),
+                )
+            )
+        if client_owned_device is not None and (
+            getattr(client_owned_device, "connection_mode", None) == "client_owned"
+            or str(getattr(client_owned_device, "worker_id", "") or "").startswith("client:")
+        ):
+            owner_client = (
+                getattr(client_owned_device, "client_id", None)
+                or getattr(client_owned_device, "worker_id", None)
+                or "ATP-Desktop"
+            )
+            raise HTTPException(
+                status_code=409,
+                detail=f"client_device_local_only: 该设备由桌面客户端 ({owner_client}) 托管，请在对应 ATP-Desktop 客户端中断开连接",
+            )
         local_device = await db.scalar(
             select(Device).where(
                 Device.serial == serial,

@@ -269,3 +269,63 @@ async def test_api_disconnect_holds_the_scan_lock_until_commit(monkeypatch):
         )
 
     await _assert_holds_scan_lock_until_commit(monkeypatch, call, [])
+
+
+@pytest.mark.asyncio
+async def test_worker_mode_rejects_client_owned_connect_and_disconnect_with_409(monkeypatch):
+    from fastapi import HTTPException
+
+    from app.api.v1 import devices
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ADB_SCAN_MODE", "worker")
+    monkeypatch.setattr(settings, "ANDROID_MULTI_NODE_ENABLED", True)
+
+    class _ClientDeviceDB:
+        async def scalar(self, *_args, **_kwargs):
+            return Device(
+                id=88,
+                serial="172.16.102.247:5555",
+                worker_id="client:desktop-abc",
+                client_id="desktop-abc",
+                connection_mode="client_owned",
+                status=DeviceStatus.online,
+            )
+
+    with pytest.raises(HTTPException) as exc_conn:
+        await devices.connect_remote_adb_device(
+            body=RemoteDeviceConnectIn(host="172.16.102.247", port=5555, worker_id="client:desktop-abc"),
+            db=_ClientDeviceDB(),
+            _=User(id=1, username="engineer"),
+        )
+    assert exc_conn.value.status_code == 409
+    assert "client_device_local_only" in str(exc_conn.value.detail)
+
+    with pytest.raises(HTTPException) as exc_disc:
+        await devices.disconnect_remote_adb_device(
+            body=RemoteDeviceDisconnectIn(serial="172.16.102.247:5555", worker_id="client:desktop-abc"),
+            db=_ClientDeviceDB(),
+            _=User(id=1, username="engineer"),
+        )
+    assert exc_disc.value.status_code == 409
+    assert "client_device_local_only" in str(exc_disc.value.detail)
+
+    # Local ADB_SCAN_MODE must also reject client-owned connect/disconnect with 409
+    monkeypatch.setattr(settings, "ADB_SCAN_MODE", "local")
+    with pytest.raises(HTTPException) as exc_local_conn:
+        await devices.connect_remote_adb_device(
+            body=RemoteDeviceConnectIn(host="172.16.102.247", port=5555, worker_id="client:desktop-abc"),
+            db=_ClientDeviceDB(),
+            _=User(id=1, username="engineer"),
+        )
+    assert exc_local_conn.value.status_code == 409
+    assert "client_device_local_only" in str(exc_local_conn.value.detail)
+
+    with pytest.raises(HTTPException) as exc_local_disc:
+        await devices.disconnect_remote_adb_device(
+            body=RemoteDeviceDisconnectIn(serial="172.16.102.247:5555"),
+            db=_ClientDeviceDB(),
+            _=User(id=1, username="engineer"),
+        )
+    assert exc_local_disc.value.status_code == 409
+    assert "client_device_local_only" in str(exc_local_disc.value.detail)

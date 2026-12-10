@@ -25,7 +25,7 @@
               type="button"
               class="worker-status-pill"
               :class="{ active: hasLocalEngine || workers.length, offline: !hasLocalEngine && !workers.length }"
-              @click="nodeModalOpen = true"
+              @click="openNodeModal"
             >
               <span class="live-dot" :class="{ muted: !hasLocalEngine && !workers.length }" />
               <span v-if="isDesktopClient">内置 ADB 就绪 · {{ localDeviceCount }} 台</span>
@@ -637,22 +637,35 @@
 
             <div class="wifi-connect-box">
               <div class="quick-step-title">快速接入 WiFi 局域网真机</div>
-              <p class="quick-step-desc">确保手机与云端服务器网络互通并开启了网络调试，在此输入手机 IP 地址即可建立直连：</p>
+              <p v-if="!hasWifiConnectTarget" class="quick-step-desc" style="color: var(--c-warning)">
+                当前未检测到在线的远端 Worker 且未在 ATP-Desktop 客户端内运行，请先启动远端 Worker 或使用 ATP-Desktop 客户端连接。
+              </p>
+              <p v-else-if="isDesktopClient && (!wifiWorkerId || wifiWorkerId === localClientWorkerId)" class="quick-step-desc">
+                将通过当前电脑的 ATP-Desktop 内置 ADB 直连该局域网手机（无需远端 Worker）：
+              </p>
+              <p v-else class="quick-step-desc">确保手机与目标执行节点网络互通并开启了网络调试，在此输入手机 IP 地址即可建立直连：</p>
               <div class="wifi-input-row">
                 <a-select
-                  v-if="workers.length"
+                  v-if="hasWifiConnectTarget"
                   v-model:value="wifiWorkerId"
-                  placeholder="选择执行节点"
-                  allow-clear
-                  style="width: 170px;"
+                  placeholder="选择连接载体"
+                  :allow-clear="!isDesktopClient"
+                  style="width: 190px;"
                 >
+                  <a-select-option
+                    v-if="isDesktopClient"
+                    :key="localClientWorkerId || '__local_desktop__'"
+                    :value="localClientWorkerId || '__local_desktop__'"
+                  >
+                    本机桌面端 · 本地 ADB
+                  </a-select-option>
                   <a-select-option v-for="w in workers" :key="w.worker_id" :value="w.worker_id">
-                    {{ w.hostname || w.worker_id }}
+                    Worker: {{ w.hostname || w.worker_id }}
                   </a-select-option>
                 </a-select>
                 <a-input v-model:value="wifiHostInput" placeholder="输入手机局域网 IP" style="flex: 2;" />
                 <a-input-number v-model:value="wifiPortInput" :min="1024" :max="65535" placeholder="端口 5555" style="width: 100px;" />
-                <a-button type="primary" :loading="connectingWifi" :disabled="!canManageDevices" @click="quickConnectWifiDevice">
+                <a-button type="primary" :loading="connectingWifi" :disabled="!canManageDevices || !hasWifiConnectTarget" @click="quickConnectWifiDevice">
                   连接 WiFi 设备
                 </a-button>
               </div>
@@ -736,6 +749,7 @@ import { subscribeMirrorSyncEvent } from '@/utils/mirrorSync'
 
 type LaunchMode = 'case' | 'special'
 const {
+  clientInfo,
   isClientMode: isDesktopClient,
   isLocalUsbConnected,
   localDeviceCount,
@@ -743,6 +757,10 @@ const {
   syncLocalDevicesNow,
   refreshClientInfo,
 } = useClientApp()
+const localClientWorkerId = computed(() =>
+  isDesktopClient.value && clientInfo.value?.client_id ? `client:${clientInfo.value.client_id}` : undefined,
+)
+const hasWifiConnectTarget = computed(() => isDesktopClient.value || workers.value.length > 0)
 const hasLocalEngine = computed(() => isDesktopClient.value)
 const emptyDeviceDescription = computed(() => {
   if (isDesktopClient.value) {
@@ -914,20 +932,26 @@ async function syncDesktopDevices() {
 
 async function quickConnectWifiDevice() {
   if (!canManageDevices.value) return
+  if (!hasWifiConnectTarget.value) {
+    message.warning('当前没有可用的远端 Worker 或本地桌面端，请先启动远端 Worker 或使用 ATP-Desktop 客户端')
+    return
+  }
   if (!wifiHostInput.value.trim()) {
     message.warning('请输入设备 IP 地址')
     return
   }
   connectingWifi.value = true
   try {
-    const wid = wifiWorkerId.value || workers.value[0]?.worker_id
+    const rawWid = wifiWorkerId.value
+      || (isDesktopClient.value ? (localClientWorkerId.value || '__local_desktop__') : workers.value[0]?.worker_id)
+    const wid = rawWid === '__local_desktop__' ? localClientWorkerId.value : rawWid
     const res = await deviceApi.connect({
       host: wifiHostInput.value.trim(),
       port: Number(wifiPortInput.value) || 5555,
       ...(wid ? { worker_id: wid } : {}),
     })
     if (res.success) {
-      message.success(`WiFi 设备 ${res.serial} 连接成功！已接入云端设备池`)
+      message.success(`WiFi 设备 ${res.serial} 连接成功！`)
       await scanDevices()
       nodeModalOpen.value = false
     } else {
@@ -1503,9 +1527,18 @@ function openApks() {
 function openIosAssets() {
   void router.push({ path: '/ios-assets', query: selectedProjectId.value ? { project_id: String(selectedProjectId.value) } : {} })
 }
+function openNodeModal() {
+  if (!wifiWorkerId.value) {
+    wifiWorkerId.value = isDesktopClient.value
+      ? (localClientWorkerId.value || '__local_desktop__')
+      : workers.value[0]?.worker_id
+  }
+  nodeModalOpen.value = true
+}
+
 function handleToolbarToolAction(info: { key: string | number }) {
   const key = String(info.key)
-  if (key === 'node') nodeModalOpen.value = true
+  if (key === 'node') openNodeModal()
   else if (key === 'devices') openDevices()
   else if (key === 'compat' && selectedProjectId.value) {
     void router.push({ path: '/mobile-special/compat-page-sets', query: { project_id: String(selectedProjectId.value) } })

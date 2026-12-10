@@ -56,6 +56,7 @@ class DesktopDispatchWorker:
         self._sync_client: httpx.Client | None = None
         self._sync_client_base_url: str = ""
         self.active_job_id: int | None = None
+        self.active_device_serial: str | None = None
         self._active_cancel_event: threading.Event | None = None
 
     def trigger_cancel(self, job_ids: list[int] | set[int]) -> bool:
@@ -322,6 +323,7 @@ class DesktopDispatchWorker:
             cancel_event.set()
         with self._lock:
             self.active_job_id = job_id
+            self.active_device_serial = device_serial or None
             self._active_cancel_event = cancel_event
 
         progress_stop = threading.Event()
@@ -482,6 +484,7 @@ class DesktopDispatchWorker:
             watcher.join(timeout=1.5)
             with self._lock:
                 self.active_job_id = None
+                self.active_device_serial = None
                 self._active_cancel_event = None
 
     def execute_scheduled_special_task_sync(self, task: dict[str, Any], *, minute_key: str) -> dict[str, Any]:
