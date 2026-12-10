@@ -29,8 +29,10 @@ function createTrayIcon() {
   // Compact embedded 16x16 SVG data URL ensures tray renders without external icon binary in dev
   const svg =
     '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">' +
-    '<rect x="1" y="1" width="14" height="14" rx="4" fill="#1677ff"/>' +
-    '<path d="M5 11.5L8 3.5L11 11.5M6.2 9H9.8" stroke="#ffffff" stroke-width="1.5" fill="none" stroke-linecap="round"/>' +
+    '<rect x="1" y="1" width="14" height="14" rx="4" fill="#0f172a"/>' +
+    '<path d="M4.3 11.8L7.3 4.2C7.6 3.6 8.4 3.6 8.7 4.2L10.8 9.6" stroke="#38bdf8" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<polygon points="7,6.8 9.6,8.2 7,9.6" fill="#38bdf8"/>' +
+    '<path d="M9.8 10.6L11 11.9L13.1 9.3" stroke="#10b981" stroke-width="1.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' +
     '</svg>'
   return nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`)
 }
