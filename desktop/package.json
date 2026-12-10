@@ -1,6 +1,6 @@
 {
   "name": "atp-desktop",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "author": "ATP Team",
   "description": "ATP-Desktop Electron shell + local 127.0.0.1 Python Android engine gateway",
   "private": true,
