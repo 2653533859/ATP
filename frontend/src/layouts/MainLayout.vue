@@ -13,7 +13,7 @@
       <div class="sider-inner">
         <div class="brand" :class="{ 'brand-collapsed': collapsed }">
           <div class="brand-logo"><BrandLogoMark :size="30" /></div>
-          <div v-if="!collapsed" class="brand-text">
+          <div class="brand-text" :aria-hidden="collapsed">
             <span class="brand-name">{{ t('layout.sider_title_full') }}</span>
             <span class="brand-tag">PRO</span>
           </div>
@@ -185,7 +185,7 @@
             </a-tag>
           </a-popover>
           <a-tooltip :title="t('layout.theme_toggle')">
-            <a-button type="text" class="icon-btn" @click="themeStore.toggle()">
+            <a-button type="text" class="icon-btn" @click="themeStore.toggle($event)">
               <BulbFilled v-if="isDark" />
               <BulbOutlined v-else />
             </a-button>
@@ -237,7 +237,11 @@
           :message="t('layout.prototype_data_warning')"
         />
         <div class="content-card">
-          <RouterView :key="projectContextKey" />
+          <RouterView v-slot="{ Component, route: currentRoute }">
+            <Transition name="atp-page" mode="out-in">
+              <component :is="Component" v-if="Component" :key="routeTransitionKey(currentRoute)" />
+            </Transition>
+          </RouterView>
         </div>
       </a-layout-content>
     </a-layout>
@@ -344,7 +348,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import { useRouter, useRoute, type RouteLocationNormalizedLoaded } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
   PlayCircleOutlined,
@@ -668,6 +672,18 @@ const activeProjectId = computed(() => {
   return projectId ? String(projectId) : ''
 })
 const projectContextKey = computed(() => projectContextRenderKey(route))
+
+function routeTransitionKey(currentRoute: RouteLocationNormalizedLoaded): string {
+  for (let i = currentRoute.matched.length - 1; i >= 0; i -= 1) {
+    const hubId = currentRoute.matched[i]?.meta?.hubId
+    if (typeof hubId === 'string' && hubId.length > 0) {
+      const rawProjectId = currentRoute.query.project_id ?? currentRoute.params.projectId
+      const projectId = Array.isArray(rawProjectId) ? rawProjectId[0] : rawProjectId
+      return `hub:${hubId}:${projectId || 'none'}`
+    }
+  }
+  return projectContextRenderKey(currentRoute)
+}
 const globalProjectName = computed(() => {
   const selected = projectOptions.value.find((project) => String(project.id) === activeProjectId.value)
   return selected?.name ?? (activeProjectId.value ? `项目 #${activeProjectId.value}` : t('layout.project_unselected'))
@@ -730,6 +746,10 @@ function onLocaleChange(value: unknown) {
   top: 0;
   left: 0;
   z-index: 20;
+  transition:
+    width var(--duration-base) var(--ease-spring),
+    background-color var(--duration-base) var(--ease-standard),
+    border-color var(--duration-base) var(--ease-standard);
 }
 
 .sider-inner {
@@ -770,9 +790,11 @@ function onLocaleChange(value: unknown) {
   padding: 0 var(--space-4);
   border-bottom: 1px solid var(--c-border-subtle);
   overflow: hidden;
+  transition: padding var(--duration-base) var(--ease-spring);
 }
 .brand-collapsed {
   padding: 0;
+  gap: 0;
   justify-content: center;
 }
 .brand-logo {
@@ -788,6 +810,18 @@ function onLocaleChange(value: unknown) {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    transform var(--duration-base) var(--ease-spring);
+}
+.brand-collapsed .brand-text {
+  width: 0;
+  opacity: 0;
+  transform: translateX(-8px);
+  overflow: hidden;
+  pointer-events: none;
 }
 .brand-name {
   font-size: 15px;
@@ -835,7 +869,7 @@ function onLocaleChange(value: unknown) {
 .app-menu :deep(.ant-menu-submenu-title) {
   border-radius: var(--radius-sm);
   margin-block: 2px;
-  transition: background-color 0.15s var(--ease-spring), color 0.15s var(--ease-spring);
+  transition: background-color var(--duration-fast) var(--ease-spring), color var(--duration-fast) var(--ease-spring);
 }
 .app-menu :deep(.ant-menu-submenu > .ant-menu-submenu-title) {
   color: var(--c-text-secondary);
@@ -857,6 +891,7 @@ function onLocaleChange(value: unknown) {
   background-color: var(--c-sider-active-bg) !important;
   color: var(--c-sider-text-active) !important;
   font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--c-primary);
 }
 
 /* 侧栏底部精简 Worker 状态条 */
@@ -970,20 +1005,23 @@ function onLocaleChange(value: unknown) {
   font-variant-numeric: tabular-nums;
 }
 
-/* 顶栏 */
+/* 顶栏（毛玻璃吸顶） */
 .app-header {
   position: sticky;
   top: 0;
   z-index: 15;
-  height: 50px;
-  padding: 0 16px;
+  height: 52px;
+  padding: 0 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: var(--c-header-bg);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--c-border);
+  background: var(--c-glass-bg);
+  backdrop-filter: blur(12px) saturate(160%);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  border-bottom: 1px solid var(--c-glass-border);
+  transition:
+    background-color var(--duration-base) var(--ease-standard),
+    border-color var(--duration-base) var(--ease-standard);
 }
 .header-left {
   display: flex;
@@ -1050,19 +1088,23 @@ function onLocaleChange(value: unknown) {
   height: 34px;
   padding: 0 12px;
   border-radius: var(--radius-md);
-  background: var(--c-bg-subtle);
+  background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-xs);
   display: flex;
   align-items: center;
   justify-content: space-between;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition:
+    border-color var(--duration-fast) var(--ease-spring),
+    box-shadow var(--duration-fast) var(--ease-spring),
+    background-color var(--duration-fast) var(--ease-spring);
   font: inherit;
   text-align: left;
 }
 .quick-search-trigger:hover {
   background: var(--c-bg-elevated);
-  border-color: var(--c-primary);
+  border-color: var(--c-primary-border-hover);
   box-shadow: var(--shadow-sm);
 }
 .search-icon {
@@ -1118,7 +1160,9 @@ function onLocaleChange(value: unknown) {
   border: 1px solid var(--c-border);
   background: var(--c-bg-elevated);
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition:
+    background-color var(--duration-fast) var(--ease-spring),
+    border-color var(--duration-fast) var(--ease-spring);
 }
 .user-chip:hover {
   background: var(--c-bg-subtle);
@@ -1157,7 +1201,7 @@ function onLocaleChange(value: unknown) {
   display: flex;
   flex-direction: column;
   flex: 1;
-  min-height: calc(100dvh - 50px);
+  min-height: calc(100dvh - 52px);
 }
 .content-card {
   min-width: 0;
@@ -1242,7 +1286,9 @@ function onLocaleChange(value: unknown) {
   font-weight: 500;
   color: var(--c-text);
   cursor: pointer;
-  transition: background 0.15s ease;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
   font-family: inherit;
   text-align: left;
 }

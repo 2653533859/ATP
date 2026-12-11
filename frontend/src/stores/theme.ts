@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 
 export type ThemeMode = 'light' | 'dark'
 
@@ -16,6 +16,12 @@ function applyToDom(mode: ThemeMode) {
   document.documentElement.setAttribute('data-theme', mode)
 }
 
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : false
+}
+
 export const useThemeStore = defineStore('theme', () => {
   const mode = ref<ThemeMode>(resolveInitial())
   applyToDom(mode.value)
@@ -26,8 +32,44 @@ export const useThemeStore = defineStore('theme', () => {
     applyToDom(next)
   }
 
-  function toggle() {
-    setMode(mode.value === 'dark' ? 'light' : 'dark')
+  function toggle(event?: MouseEvent) {
+    const next: ThemeMode = mode.value === 'dark' ? 'light' : 'dark'
+    const doc = document as Document & {
+      startViewTransition?: (callback: () => void | Promise<void>) => { ready: Promise<void> }
+    }
+    if (!event || prefersReducedMotion() || typeof doc.startViewTransition !== 'function') {
+      setMode(next)
+      return
+    }
+
+    const x = event.clientX || window.innerWidth - 48
+    const y = event.clientY || 26
+    const endRadius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y),
+    )
+
+    const transition = doc.startViewTransition(async () => {
+      setMode(next)
+      await nextTick()
+    })
+
+    void transition.ready
+      .then(() => {
+        if (typeof document.documentElement.animate === 'function') {
+          document.documentElement.animate(
+            {
+              clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${endRadius}px at ${x}px ${y}px)`],
+            },
+            {
+              duration: 320,
+              easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+              pseudoElement: '::view-transition-new(root)',
+            },
+          )
+        }
+      })
+      .catch(() => {})
   }
 
   return { mode, setMode, toggle }

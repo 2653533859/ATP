@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useAuthStore } from '@/stores/auth'
 import { hasAnyRole, type UserRole } from '@/utils/permissions'
+import { finishRouteProgress, startRouteProgress } from './routeProgress'
 
 const ADMIN_ONLY: UserRole[] = ['admin']
 const ENGINEER_ONLY: UserRole[] = ['admin', 'engineer']
@@ -455,6 +456,7 @@ const router = createRouter({
 
 // 路由守卫：未登录跳转 /login；按路由声明校验角色
 router.beforeEach(async (to) => {
+  startRouteProgress()
   const auth = useAuthStore()
   if (!to.meta.public && !auth.initialized) {
     await auth.restoreSession()
@@ -468,6 +470,14 @@ router.beforeEach(async (to) => {
     message.error('无权限访问该页面')
     return { name: 'dashboard' }
   }
+})
+
+router.afterEach?.(() => {
+  finishRouteProgress()
+})
+
+router.onError?.(() => {
+  finishRouteProgress()
 })
 
 export default router
