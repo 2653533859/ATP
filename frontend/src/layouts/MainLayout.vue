@@ -6,7 +6,7 @@
       v-model:collapsed="collapsed"
       collapsible
       :trigger="null"
-      :width="208"
+      :width="232"
       :theme="siderTheme"
       class="app-sider"
     >
@@ -15,7 +15,6 @@
           <div class="brand-logo"><BrandLogoMark :size="30" /></div>
           <div class="brand-text" :aria-hidden="collapsed">
             <span class="brand-name">{{ t('layout.sider_title_full') }}</span>
-            <span class="brand-tag">PRO</span>
           </div>
         </div>
         <div class="sider-menu-scroll">
@@ -24,6 +23,7 @@
             :openKeys="openKeys"
             :theme="siderTheme"
             mode="inline"
+            :inline-indent="18"
             class="app-menu"
             @openChange="onMenuOpenChange"
             @click="onMenuClick"
@@ -765,7 +765,7 @@ function onLocaleChange(value: unknown) {
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: thin;
-  scrollbar-color: var(--c-border) transparent;
+  scrollbar-color: var(--c-sider-border) transparent;
 }
 
 .sider-menu-scroll::-webkit-scrollbar {
@@ -773,7 +773,7 @@ function onLocaleChange(value: unknown) {
 }
 
 .sider-menu-scroll::-webkit-scrollbar-thumb {
-  background: var(--c-border);
+  background: var(--c-sider-border);
   border-radius: 999px;
 }
 
@@ -788,7 +788,7 @@ function onLocaleChange(value: unknown) {
   align-items: center;
   gap: var(--space-3);
   padding: 0 var(--space-4);
-  border-bottom: 1px solid var(--c-border-subtle);
+  border-bottom: 1px solid var(--c-sider-border);
   overflow: hidden;
   transition: padding var(--duration-base) var(--ease-spring);
 }
@@ -824,27 +824,35 @@ function onLocaleChange(value: unknown) {
   pointer-events: none;
 }
 .brand-name {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   white-space: nowrap;
-  color: var(--c-text);
+  color: var(--c-sider-text-active);
   letter-spacing: -0.02em;
 }
-.brand-tag {
-  font-size: 12px;
-  font-weight: 500;
-  font-family: var(--font-mono);
-  padding: 0 6px;
-  border-radius: var(--radius-xs);
-  background: var(--c-bg-subtle);
-  color: var(--c-text-secondary);
-  border: 1px solid var(--c-border);
-}
+
 
 .app-menu {
   background: transparent;
   border-inline-end: none !important;
-  padding: 8px;
+  padding: 14px 8px;
+}
+
+.app-menu :deep(.ant-menu-sub.ant-menu-inline) {
+  background: transparent;
+}
+.app-menu :deep(.ant-menu-submenu-open > .ant-menu-submenu-title) {
+  color: var(--c-sider-text-active);
+}
+.app-menu :deep(.ant-menu-submenu-title .anticon) {
+  color: var(--c-sider-accent);
+  font-size: 17px;
+}
+.sider-footer {
+  --c-success: #4ed7ad;
+  --c-error: #ff8195;
+  --c-warning: #f8bc67;
+  --c-info: #63ccf2;
 }
 
 .menu-item-with-badge {
@@ -872,39 +880,39 @@ function onLocaleChange(value: unknown) {
   transition: background-color var(--duration-fast) var(--ease-spring), color var(--duration-fast) var(--ease-spring);
 }
 .app-menu :deep(.ant-menu-submenu > .ant-menu-submenu-title) {
-  color: var(--c-text-secondary);
+  color: var(--c-sider-text);
   font-weight: 600;
-  font-size: 13px;
+  font-size: 14px;
 }
 .app-menu :deep(.ant-menu-item) {
-  color: var(--c-text-secondary);
+  color: var(--c-sider-text);
   font-size: 14px;
-  height: 34px;
-  line-height: 34px;
+  height: 36px;
+  line-height: 36px;
 }
 .app-menu :deep(.ant-menu-item:hover),
 .app-menu :deep(.ant-menu-submenu-title:hover) {
-  color: var(--c-text) !important;
-  background-color: var(--c-bg-subtle) !important;
+  color: var(--c-sider-text-active) !important;
+  background-color: var(--c-sider-hover) !important;
 }
 .app-menu :deep(.ant-menu-item-selected) {
   background-color: var(--c-sider-active-bg) !important;
   color: var(--c-sider-text-active) !important;
   font-weight: 600;
-  box-shadow: inset 3px 0 0 var(--c-primary);
+  box-shadow: 0 3px 10px rgba(10, 9, 45, 0.2);
 }
 
 /* 侧栏底部精简 Worker 状态条 */
 .sider-footer {
   flex-shrink: 0;
   padding: 10px 12px;
-  border-top: 1px solid var(--c-border-subtle);
-  background: var(--c-bg-elevated);
+  border-top: 1px solid var(--c-sider-border);
+  background: transparent;
 }
 .worker-compact-bar {
   width: 100%;
-  border: 1px solid var(--c-border);
-  background: var(--c-bg-body);
+  border: 1px solid var(--c-sider-border);
+  background: var(--c-sider-hover);
   border-radius: var(--radius-sm);
   padding: 8px 10px;
   display: flex;
@@ -914,14 +922,14 @@ function onLocaleChange(value: unknown) {
   text-align: left;
   font-size: 12px;
   font-weight: 500;
-  color: var(--c-text-secondary);
+  color: var(--c-sider-text);
   cursor: pointer;
   font-family: inherit;
   transition: border-color 0.15s var(--ease-spring), background-color 0.15s var(--ease-spring);
 }
 .worker-compact-bar:hover {
-  border-color: var(--c-border-strong);
-  background: var(--c-bg-subtle);
+  border-color: var(--c-sider-accent);
+  background: var(--c-sider-hover);
 }
 .worker-popover-card {
   width: 210px;
@@ -1010,12 +1018,12 @@ function onLocaleChange(value: unknown) {
   position: sticky;
   top: 0;
   z-index: 15;
-  height: 52px;
+  height: 56px;
   padding: 0 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: var(--c-glass-bg);
+  background: var(--c-header-bg);
   backdrop-filter: blur(12px) saturate(160%);
   -webkit-backdrop-filter: blur(12px) saturate(160%);
   border-bottom: 1px solid var(--c-glass-border);
@@ -1169,8 +1177,8 @@ function onLocaleChange(value: unknown) {
   border-color: var(--c-border-strong);
 }
 .user-avatar {
-  background: var(--c-primary);
-  color: #ffffff;
+  background: var(--c-sider-active-bg);
+  color: var(--c-sider-text-active);
   font-weight: 600;
   font-size: 12px;
 }
@@ -1201,7 +1209,7 @@ function onLocaleChange(value: unknown) {
   display: flex;
   flex-direction: column;
   flex: 1;
-  min-height: calc(100dvh - 52px);
+  min-height: calc(100dvh - 56px);
 }
 .content-card {
   min-width: 0;
@@ -1405,6 +1413,14 @@ function onLocaleChange(value: unknown) {
 
   .content-card {
     min-height: calc(100vh - 80px);
+  }
+}
+@media (max-width: 600px) {
+  .header-breadcrumb {
+    display: none;
+  }
+  .project-context {
+    max-width: 36vw;
   }
 }
 </style>

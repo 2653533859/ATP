@@ -12,9 +12,9 @@ use([CanvasRenderer, LineChart, BarChart, PieChart, TitleComponent, TooltipCompo
 export const ATP_CHART_LIGHT = 'atp-light'
 export const ATP_CHART_DARK = 'atp-dark'
 
-// 调色板：冰白澄蓝主色 + 清晰中性阶与克制低饱和语义色
-const LIGHT_PALETTE = ['#2563eb', '#64748b', '#15805b', '#b96f1c', '#b83232', '#475569', '#1e6f9f', '#94a3b8']
-const DARK_PALETTE = ['#5b8cff', '#9aa3b2', '#34a87e', '#d9943b', '#dc5a5a', '#6b7485', '#4da3d4', '#475569']
+// 调色板：暮光靛紫主色 + 清晰中性阶与克制低饱和语义色
+const LIGHT_PALETTE = ['#5746d9', '#64748b', '#08795e', '#995507', '#c13252', '#505671', '#096e96', '#94a3b8']
+const DARK_PALETTE = ['#a99aff', '#b6b9d1', '#4ed7ad', '#f8bc67', '#ff8195', '#999fbc', '#63ccf2', '#505671']
 
 interface ThemeColors {
   palette: string[]
@@ -62,12 +62,12 @@ export function ensureChartThemes() {
     buildTheme({
       palette: LIGHT_PALETTE,
       axis: '#e2e6ef',
-      label: '#8492a6',
+      label: '#686e86',
       split: '#f1f5f9',
-      legend: '#475569',
+      legend: '#505671',
       tooltipBg: '#ffffff',
       tooltipBorder: '#e2e6ef',
-      tooltipText: '#0f172a',
+      tooltipText: '#191c33',
     }),
   )
   registerTheme(
@@ -75,10 +75,10 @@ export function ensureChartThemes() {
     buildTheme({
       palette: DARK_PALETTE,
       axis: '#2a303f',
-      label: '#9aa3b2',
-      split: '#171a24',
-      legend: '#9aa3b2',
-      tooltipBg: '#11131a',
+      label: '#b6b9d1',
+      split: '#212438',
+      legend: '#b6b9d1',
+      tooltipBg: '#191b2c',
       tooltipBorder: '#252a36',
       tooltipText: '#f4f6fb',
     }),

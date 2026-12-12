@@ -142,3 +142,44 @@ test.describe('configuration center', () => {
     await expect(mockedPage.getByText('配置中心')).not.toBeVisible()
   })
 })
+
+test('深色模式下登录和配置中心实心按钮保持可读对比度', async ({ mockedPage: page }) => {
+  await page.addInitScript(() => localStorage.setItem('atp-theme', 'dark'))
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await installConfigurationMocks(page)
+  await page.goto('/login')
+
+  async function checkContrast(selector: string) {
+    const button = page.locator(selector)
+    await expect(button).toBeVisible()
+    const ratio = await button.evaluate((el) => {
+      function luminance(rgb: string) {
+        const [r, g, b] = rgb.match(/\d+/g)!.map(value => {
+          const c = Number(value) / 255
+          return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+        })
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+      }
+      const style = getComputedStyle(el)
+      const fg = luminance(style.color)
+      const bg = luminance(style.backgroundColor)
+      return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)
+    })
+    expect(ratio, selector).toBeGreaterThanOrEqual(4.5)
+  }
+
+  const submit = '.login-form .ant-btn-primary'
+  await checkContrast(submit)
+  await page.locator(submit).hover()
+  await checkContrast(submit)
+  await page.mouse.down()
+  await checkContrast(submit)
+  await page.mouse.move(0, 0)
+  await page.mouse.up()
+  await loginAsAdmin(page)
+  await page.goto('/system/config')
+  await checkContrast('.button-light')
+  await checkContrast('.button-teal')
+  await page.getByRole('button', { name: /v701.*变更前备份/i }).click()
+  await checkContrast('.diff-card .button-danger')
+})

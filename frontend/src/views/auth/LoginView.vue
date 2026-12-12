@@ -1,5 +1,21 @@
 <template>
   <div class="login-page">
+    <svg class="login-wave" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <linearGradient id="wave" x1="0" y1="0" x2="1" y2="0">
+          <stop stop-color="var(--c-sider-accent)" />
+          <stop offset=".55" stop-color="var(--c-primary)" />
+          <stop offset="1" stop-color="var(--c-info)" />
+        </linearGradient>
+      </defs>
+      <g fill="none" stroke="url(#wave)">
+        <path
+          v-for="i in 42"
+          :key="i"
+          :d="`M -10 ${270 + i * 9} C 380 ${-180 + i * 21} 820 ${1260 - i * 24} 1450 ${420 + i * 8}`"
+        />
+      </g>
+    </svg>
     <div class="login-card">
       <div class="login-brand">
         <div class="brand-logo"><BrandLogoMark :size="44" /></div>
@@ -8,12 +24,12 @@
       </div>
       <a-form ref="formRef" :model="form" @finish="onFinish" @validate="onFieldValidate" layout="vertical" class="login-form">
         <a-form-item name="username" :rules="[{ required: true, message: t('login.required_username') }]">
-          <a-input v-model:value="form.username" :placeholder="t('login.username')" size="large">
+          <a-input v-model:value="form.username" :aria-label="t('login.username')" :placeholder="t('login.username')" size="large">
             <template #prefix><UserOutlined /></template>
           </a-input>
         </a-form-item>
         <a-form-item name="password" :rules="[{ required: true, message: t('login.required_password') }]">
-          <a-input-password v-model:value="form.password" :placeholder="t('login.password')" size="large">
+          <a-input-password v-model:value="form.password" :aria-label="t('login.password')" :placeholder="t('login.password')" size="large">
             <template #prefix><LockOutlined /></template>
           </a-input-password>
         </a-form-item>
@@ -110,22 +126,44 @@ async function onFinish() {
   display: flex;
   justify-content: center;
   align-items: center;
-  min-height: 100vh;
+  position: relative;
+  min-height: 100dvh;
   padding: 24px;
-  background: var(--c-bg-body);
+  background:
+    radial-gradient(ellipse at 15% 18%, var(--c-primary-ring), transparent 55%),
+    radial-gradient(ellipse at 90% 85%, var(--c-info-soft), transparent 55%),
+    var(--c-bg-body);
+}
+.login-wave {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.48;
+  pointer-events: none;
 }
 .login-card {
   width: 100%;
-  max-width: 390px;
+  position: relative;
+  max-width: 412px;
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm);
-  padding: 36px 32px 24px;
+  border-radius: 20px;
+  box-shadow: var(--shadow-lg);
+  padding: 40px clamp(20px, 5vw, 40px) 28px;
+}
+.login-form :deep(.ant-input-affix-wrapper),
+.login-form :deep(.ant-btn) {
+  min-height: 46px;
+  border-radius: 10px;
+}
+.login-form :deep(.ant-input-prefix) {
+  margin-inline-end: 10px;
+  color: var(--c-text-tertiary);
 }
 .login-brand {
   text-align: center;
-  margin-bottom: 24px;
+  margin-bottom: 30px;
 }
 .brand-logo {
   width: 44px;
@@ -138,7 +176,7 @@ async function onFinish() {
 }
 .brand-title {
   margin: 0;
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 600;
   color: var(--c-text);
   letter-spacing: -0.01em;

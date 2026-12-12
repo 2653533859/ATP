@@ -1,12 +1,12 @@
-# ATP 自动化测试平台 UI 视觉与动效主题规范（冰白澄蓝 · Sapphire Mist v2）
+# ATP 自动化测试平台 UI 视觉与动效主题规范（暮光靛紫 · Dusk Indigo）
 
-> 本文档在保留 [DESIGN.md](file:///d:/csh/MyProject/ATP/.stitch/DESIGN.md) 工程克制基调（单一蓝调品牌主色、中性色阶、双主题一致、禁用纯黑 `#000000` 与装饰性 Emoji）的前提下，针对历史界面“偏灰偏沉、纯线框偏死板、路由与组件切换硬切不丝滑”的痛点，正式确立 **「冰白澄蓝（Sapphire Mist v2）」** 作为全站统一视觉体系、主题 Token、动效编排与 Ant Design Vue 4 组件定制规范。后续所有前端视觉与交互改造均以本文档为唯一权威约束。
+> 本文档在保留 [DESIGN.md](../.stitch/DESIGN.md) 工程克制基调（靛紫品牌主色、中性色阶、双主题一致、禁用纯黑 `#000000` 与装饰性 Emoji）的前提下，针对历史界面“偏灰偏沉、纯线框偏死板、路由与组件切换硬切不丝滑”的痛点，正式确立 **「暮光靛紫（Dusk Indigo）」** 作为全站统一视觉体系、主题 Token、动效编排与 Ant Design Vue 4 组件定制规范。后续所有前端视觉与交互改造均以本文档为唯一权威约束。
 
 ---
 
 ## 1. 文档定位与设计目标
 
-- **设计语言**：**冰白澄蓝（Sapphire Mist v2）** —— 通透极简的精密工程工作台美学。以纯净冰白画布（`#fafbfc`）与高通透半透明发际线边框托起纯白卡片表面，主色采用清澈通透的澄净蓝（`#2563eb` / 深色 `#5b8cff`），配合克制的毛玻璃顶栏/浮层与统一物理弹簧动效，兼顾专业测试工具的高信息密度与轻盈高级感。
+- **设计语言**：**暮光靛紫（Dusk Indigo）** —— 通透极简的精密工程工作台美学。以纯净雾灰画布（`#f3f4f9`）与高通透半透明发际线边框托起纯白卡片表面，主色采用清澈通透的靛紫（`#5746d9` / 深色 `#a99aff`），配合克制的毛玻璃顶栏/浮层与统一物理弹簧动效，兼顾专业测试工具的高信息密度与轻盈高级感。
 - **核心改进目标**：
   1. **消除硬切**：全站路由切换、Hub 子页签切换、懒加载等待、主题日夜切换、侧栏折叠均具备统一、连贯、可预测的微动效。
   2. **打破线框死板感**：拉开画布与卡片之间的明度差，激活顶栏毛玻璃通透感，建立 4 级表面深度（Elevation）区分静态容器、可交互卡片与悬浮浮层。
@@ -19,67 +19,67 @@
 
 ### 2.1 双主题颜色 Token（写入 `frontend/src/styles/theme.css`）
 
-#### 浅色主题（Light · 冰白澄蓝 Sapphire Mist）
+#### 浅色主题（Light · 暮光靛紫 Dusk Indigo）
 
 | Token | 色值 | 语义与用途 |
 | :--- | :--- | :--- |
-| `--c-primary` | `#2563eb` | 唯一品牌主色（清澈澄蓝） |
-| `--c-primary-hover` | `#1d4ed8` | 主按钮 / 主交互悬停态 |
-| `--c-primary-active` | `#1e40af` | 主按钮按下态 |
-| `--c-primary-soft` | `rgba(37, 99, 235, 0.075)` | 选中项底色、轻胶囊标签、活跃页签背景 |
-| `--c-primary-ring` | `rgba(37, 99, 235, 0.16)` | 输入框/可聚焦控件键盘与焦点光环 |
-| `--c-primary-border-hover` | `rgba(37, 99, 235, 0.28)` | 可交互卡片悬停时主色边框高亮 |
-| `--c-bg-body` | `#fafbfc` | 纯净冰白主画布（去灰调，与纯白卡片形成轻盈分层） |
-| `--c-bg-elevated` | `#ffffff` | 一级卡片、表格容器、抽屉、弹窗、侧栏底色 |
-| `--c-bg-subtle` | `#f5f7fa` | 次级分组、悬停背景、未激活 Tab 背景、禁用态填充 |
-| `--c-bg-muted` | `#edf0f5` | 按下/分隔槽背景、进度条轨道 |
-| `--c-table-head-bg` | `rgba(15, 23, 42, 0.018)` | 轻透表头底色（避免实心灰块压迫感） |
-| `--c-border` | `rgba(15, 23, 42, 0.075)` | 通透半透明 1px 轮廓分割线 |
-| `--c-border-subtle` | `rgba(15, 23, 42, 0.048)` | 内部次级发际线 |
-| `--c-border-strong` | `rgba(15, 23, 42, 0.14)` | 表单边框、悬停态强调边框 |
-| `--c-text` | `#0f172a` | 一级正文、标题、KPI 数值 |
-| `--c-text-secondary` | `#475569` | 次级标签、表头、导航文案 |
-| `--c-text-tertiary` | `#8492a6` | 辅助说明、时间戳、占位符（禁止低于 12px 弱对比灰） |
+| `--c-primary` | `#5746d9` | 唯一品牌主色（靛紫） |
+| `--c-primary-hover` | `#4838c4` | 主按钮 / 主交互悬停态 |
+| `--c-primary-active` | `#392caa` | 主按钮按下态 |
+| `--c-primary-soft` | `rgba(87, 70, 217, 0.075)` | 选中项底色、轻胶囊标签、活跃页签背景 |
+| `--c-primary-ring` | `rgba(87, 70, 217, 0.16)` | 输入框/可聚焦控件键盘与焦点光环 |
+| `--c-primary-border-hover` | `rgba(87, 70, 217, 0.28)` | 可交互卡片悬停时主色边框高亮 |
+| `--c-bg-body` | `#f3f4f9` | 雾灰画布，与纯白卡片分层 |
+| `--c-bg-elevated` | `#ffffff` | 一级卡片、表格容器、抽屉、弹窗 |
+| `--c-bg-subtle` | `#f6f6fb` | 次级分组、悬停背景、未激活 Tab 背景、禁用态填充 |
+| `--c-bg-muted` | `#eceef6` | 按下/分隔槽背景、进度条轨道 |
+| `--c-table-head-bg` | `#f1f2f9` | 轻透表头底色（避免实心灰块压迫感） |
+| `--c-border` | `rgba(25, 28, 51, 0.105)` | 通透半透明 1px 轮廓分割线 |
+| `--c-border-subtle` | `rgba(25, 28, 51, 0.048)` | 内部次级发际线 |
+| `--c-border-strong` | `rgba(25, 28, 51, 0.14)` | 表单边框、悬停态强调边框 |
+| `--c-text` | `#191c33` | 一级正文、标题、KPI 数值 |
+| `--c-text-secondary` | `#505671` | 次级标签、表头、导航文案 |
+| `--c-text-tertiary` | `#686e86` | 辅助说明、时间戳、占位符（禁止低于 12px 弱对比灰） |
 | `--c-glass-bg` | `rgba(255, 255, 255, 0.84)` | 顶栏 `.app-header` 与悬浮条毛玻璃底色 |
-| `--c-glass-border` | `rgba(15, 23, 42, 0.07)` | 毛玻璃区域边框 |
-| `--c-sider-bg` | `#ffffff` | 侧边栏表面底色 |
-| `--c-sider-border` | `rgba(15, 23, 42, 0.07)` | 侧边栏右分割线 |
+| `--c-glass-border` | `rgba(25, 28, 51, 0.07)` | 毛玻璃区域边框 |
+| `--c-sider-bg` | `#191b35` | 侧边栏表面底色 |
+| `--c-sider-border` | `rgba(215, 218, 255, 0.13)` | 侧边栏右分割线 |
 | `--c-bezel` | `#14161b` | 设备镜像外壳物理深色框（禁止使用 `#000000`） |
 
-#### 深色主题（Dark · 深空澄蓝）
+#### 深色主题（Dark · 深夜靛紫）
 
 | Token | 色值 | 语义与用途 |
 | :--- | :--- | :--- |
-| `--c-primary` | `#5b8cff` | 深色模式清澈澄蓝主色 |
-| `--c-primary-hover` | `#7aa2ff` | 悬停态提亮 |
-| `--c-primary-active` | `#3b72f6` | 按下态 |
-| `--c-primary-soft` | `rgba(91, 140, 255, 0.13)` | 选中项底色、活跃页签背景 |
-| `--c-primary-ring` | `rgba(91, 140, 255, 0.24)` | 焦点光环 |
-| `--c-primary-border-hover` | `rgba(91, 140, 255, 0.42)` | 悬停态主色边框高亮 |
-| `--c-bg-body` | `#090a0f` | 全局深色主画布（深蓝墨，非纯黑） |
-| `--c-bg-elevated` | `#11131a` | 一级卡片、表格容器、弹窗表面 |
-| `--c-bg-subtle` | `#171a24` | 次级槽、悬停/禁用背景 |
-| `--c-bg-muted` | `#202534` | 分隔槽、进度条轨道 |
+| `--c-primary` | `#a99aff` | 深色模式靛紫主色 |
+| `--c-primary-hover` | `#c3baff` | 悬停态提亮 |
+| `--c-primary-active` | `#9180fa` | 按下态 |
+| `--c-primary-soft` | `rgba(169, 154, 255, 0.13)` | 选中项底色、活跃页签背景 |
+| `--c-primary-ring` | `rgba(169, 154, 255, 0.24)` | 焦点光环 |
+| `--c-primary-border-hover` | `rgba(169, 154, 255, 0.42)` | 悬停态主色边框高亮 |
+| `--c-bg-body` | `#10111d` | 全局深色主画布（深蓝墨，非纯黑） |
+| `--c-bg-elevated` | `#191b2c` | 一级卡片、表格容器、弹窗表面 |
+| `--c-bg-subtle` | `#212438` | 次级槽、悬停/禁用背景 |
+| `--c-bg-muted` | `#2c2f47` | 分隔槽、进度条轨道 |
 | `--c-table-head-bg` | `rgba(255, 255, 255, 0.024)` | 轻透深色表头底色 |
 | `--c-border` | `rgba(255, 255, 255, 0.08)` | 通透 1px 轮廓线 |
 | `--c-border-subtle` | `rgba(255, 255, 255, 0.048)` | 内部次级发际线 |
 | `--c-border-strong` | `rgba(255, 255, 255, 0.15)` | 悬停态边框、默认输入轮廓 |
 | `--c-text` | `#f4f6fb` | 一级文字 |
-| `--c-text-secondary` | `#9aa3b2` | 次级文字 |
-| `--c-text-tertiary` | `#6b7485` | 辅助说明与占位符 |
-| `--c-glass-bg` | `rgba(17, 19, 26, 0.80)` | 深色顶栏与悬浮条毛玻璃底色 |
+| `--c-text-secondary` | `#b6b9d1` | 次级文字 |
+| `--c-text-tertiary` | `#999fbc` | 辅助说明与占位符 |
+| `--c-glass-bg` | `rgba(25, 27, 44, 0.80)` | 深色顶栏与悬浮条毛玻璃底色 |
 | `--c-glass-border` | `rgba(255, 255, 255, 0.08)` | 深色毛玻璃边框 |
-| `--c-sider-bg` | `#0d0f15` | 深色侧边栏表面底色 |
-| `--c-sider-border` | `rgba(255, 255, 255, 0.07)` | 深色侧边栏右分割线 |
+| `--c-sider-bg` | `#101124` | 深色侧边栏表面底色 |
+| `--c-sider-border` | `rgba(215, 218, 255, 0.13)` | 深色侧边栏右分割线 |
 
 #### 克制语义状态色（浅色 / 深色）
 
 | 语义 | Light | Dark | Soft Tint |
 | :--- | :--- | :--- | :--- |
-| Success（通过/在线） | `#15805b` | `#34a87e` | `rgba(21, 128, 91, 0.10)` / `rgba(52, 168, 126, 0.15)` |
-| Warning（忙碌/降级） | `#b96f1c` | `#d9943b` | `rgba(185, 111, 28, 0.10)` / `rgba(217, 148, 59, 0.15)` |
-| Error（失败/异常） | `#b83232` | `#dc5a5a` | `rgba(184, 50, 50, 0.10)` / `rgba(220, 90, 90, 0.15)` |
-| Info（进行中/WiFi） | `#1e6f9f` | `#4da3d4` | `rgba(30, 111, 159, 0.10)` / `rgba(77, 163, 212, 0.15)` |
+| Success（通过/在线） | `#08795e` | `#4ed7ad` | `rgba(8, 121, 94, 0.10)` / `rgba(78, 215, 173, 0.15)` |
+| Warning（忙碌/降级） | `#995507` | `#f8bc67` | `rgba(153, 85, 7, 0.10)` / `rgba(248, 188, 103, 0.15)` |
+| Error（失败/异常） | `#c13252` | `#ff8195` | `rgba(193, 50, 82, 0.10)` / `rgba(255, 129, 149, 0.15)` |
+| Info（进行中/WiFi） | `#096e96` | `#63ccf2` | `rgba(9, 110, 150, 0.10)` / `rgba(99, 204, 242, 0.15)` |
 
 ### 2.2 四级表面深度（Elevation）契约
 
@@ -96,7 +96,7 @@
 
 ### 3.1 字体族与数字对齐
 
-- **正文字体（`--font-sans`）**：`'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif`（与 [App.vue](file:///d:/csh/MyProject/ATP/frontend/src/App.vue) 的 AntD `fontFamily` 严格同步）。
+- **正文字体（`--font-sans`）**：`'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif`（与 [App.vue](../frontend/src/App.vue) 的 AntD `fontFamily` 严格同步）。
 - **等宽字体（`--font-mono`）**：`'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace`。
 - **强约束**：
   - 所有 KPI 数值、耗时（ms/s）、版本号、用例编号、设备序列号、时间戳、URL 必须使用 `var(--font-mono)` 并开启 `font-variant-numeric: tabular-nums`（`.tabular-nums`）。
@@ -134,25 +134,25 @@
 
 ### 4.2 六大统一切换模式规范
 
-1. **主路由切换（[MainLayout.vue](file:///d:/csh/MyProject/ATP/frontend/src/layouts/MainLayout.vue)）**
+1. **主路由切换（[MainLayout.vue](../frontend/src/layouts/MainLayout.vue)）**
    - 使用 Vue `<RouterView v-slot="{ Component, route }">` 配合 `<Transition name="atp-page" mode="out-in">` 包裹内部组件，保留 `:key="projectContextKey + ':' + routeTransitionKey"`。
    - **进入**：`200ms var(--ease-spring)`，`opacity: 0 -> 1` 与 `transform: translateY(6px) -> translateY(0)`。
    - **离开**：`120ms var(--ease-exit)`，`opacity: 1 -> 0` 与 `transform: translateY(0) -> translateY(-4px)`。
    - **同 TabbedHub 内切换约束**：当多个子路由共享同一个 `TabbedHubLayout` 时，由外层 `MainLayout` 识别同一 `hubId` 保持父布局不重播整页进入动画，避免顶栏 TabBar 重复闪烁。
 
-2. **Hub 顶栏滑块指示器与方向感知内容切换（[TabbedHubLayout.vue](file:///d:/csh/MyProject/ATP/frontend/src/layouts/TabbedHubLayout.vue)）**
+2. **Hub 顶栏滑块指示器与方向感知内容切换（[TabbedHubLayout.vue](../frontend/src/layouts/TabbedHubLayout.vue)）**
    - `.hub-tabbar` 内新增随活跃按钮定位的**平滑滑动胶囊/底线指示器**（通过 `offsetLeft` / `offsetWidth` 计算并使用 `transform: translate3d(...)` + `width` 过渡 `220ms var(--ease-spring)`）。
    - 子 `<RouterView />` 依据前后 Tab 索引自动切换 `atp-tab-next`（右入左出 `10px`）或 `atp-tab-prev`（左入右出 `10px`）过渡动画，时长 `200ms var(--ease-spring)`。
 
-3. **懒加载路由顶部进度条（`RouteProgressBar.vue` + [router/index.ts](file:///d:/csh/MyProject/ATP/frontend/src/router/index.ts)）**
+3. **懒加载路由顶部进度条（`RouteProgressBar.vue` + [router/index.ts](../frontend/src/router/index.ts)）**
    - 全局固定顶部 `2px` 进度条（`z-index: 2000`，主色 `--c-primary`）。
    - **防闪烁阈值**：路由跳转超过 `80ms` 仍未解析完异步 chunk 时才显示并缓慢推进至 `85%`；`afterEach` / `onError` 立即推进至 `100%` 并 `180ms` 淡出复位。快速本地切换不闪现。
 
-4. **深浅色主题平滑切换（[theme.ts](file:///d:/csh/MyProject/ATP/frontend/src/stores/theme.ts)）**
+4. **深浅色主题平滑切换（[theme.ts](../frontend/src/stores/theme.ts)）**
    - 切换主题时优先检测 `document.startViewTransition`：以触发按钮坐标（或视口右上角）为圆心做 `320ms var(--ease-spring)` 圆形扩散动画（`clip-path: circle(...)`），从视觉上消除 AntD token 与 CSS 变量不同步导致的跳闪。
    - 若用户启用 `prefers-reduced-motion: reduce` 或浏览器不支持 `startViewTransition`，自动退化为直接切换。
 
-5. **侧栏折叠与菜单指示条（[MainLayout.vue](file:///d:/csh/MyProject/ATP/frontend/src/layouts/MainLayout.vue)）**
+5. **侧栏折叠与菜单指示条（[MainLayout.vue](../frontend/src/layouts/MainLayout.vue)）**
    - 侧栏展开/收起采用统一的 `220ms var(--ease-spring)`；`.brand-text` 与 `.sider-footer` 使用平滑 `opacity` + `transform` 过渡替代生硬显隐跳变。
    - 选中菜单项（`.ant-menu-item-selected`）增加左侧 `3px` 圆角主色指示条（`inset 3px 0 0 var(--c-primary)` 或伪元素滑出）。
 
@@ -165,7 +165,7 @@
 ### 4.3 性能与无障碍红线
 
 - **合成层属性优先**：常规交互动画严格使用 `transform` 与 `opacity`；禁止对大面积列表、全页容器动画 `width`/`height`/`top`/`left`。
-- **尊重减弱动态偏好**：必须在 [theme.css](file:///d:/csh/MyProject/ATP/frontend/src/styles/theme.css) 全局声明：
+- **尊重减弱动态偏好**：必须在 [theme.css](../frontend/src/styles/theme.css) 全局声明：
 
 ```css
 @media (prefers-reduced-motion: reduce) {
@@ -182,15 +182,15 @@
 
 ## 5. Ant Design Vue 4 组件主题配置规范（`App.vue`）
 
-在 [App.vue](file:///d:/csh/MyProject/ATP/frontend/src/App.vue) 的 `ConfigProvider` 中统一收口基础 `token` 与 `components` 覆写，替代零散的 CSS `!important` 魔改：
+在 [App.vue](../frontend/src/App.vue) 的 `ConfigProvider` 中统一收口基础 `token` 与 `components` 覆写，替代零散的 CSS `!important` 魔改：
 
 - **全局 `token`**：
-  - `colorPrimary`: `#2563eb`（light）/ `#5b8cff`（dark）
-  - `colorBgLayout`: `#fafbfc` / `#090a0f`
-  - `colorBgContainer`: `#ffffff` / `#11131a`
-  - `colorBgElevated`: `#ffffff` / `#161923`
-  - `colorBorder`: `rgba(15, 23, 42, 0.09)` / `rgba(255, 255, 255, 0.08)`
-  - `colorBorderSecondary`: `rgba(15, 23, 42, 0.055)` / `rgba(255, 255, 255, 0.05)`
+  - `colorPrimary`: `#5746d9`（light）/ `#a99aff`（dark）
+  - `colorBgLayout`: `#f3f4f9` / `#10111d`
+  - `colorBgContainer`: `#ffffff` / `#191b2c`
+  - `colorBgElevated`: `#ffffff` / `#22253b`
+  - `colorBorder`: `rgba(25, 28, 51, 0.09)` / `rgba(255, 255, 255, 0.08)`
+  - `colorBorderSecondary`: `rgba(25, 28, 51, 0.09)` / `rgba(255, 255, 255, 0.05)`
   - `borderRadius`: `8`、`borderRadiusSM`: `6`、`borderRadiusLG`: `12`
   - `motionDurationFast`: `'0.15s'`、`motionDurationMid`: `'0.22s'`、`motionDurationSlow`: `'0.30s'`
 - **组件级 `components` 定制要点（兼容 Ant Design Vue 4.2 类型契约）**：

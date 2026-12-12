@@ -20,3 +20,15 @@ test.describe('dashboard', () => {
     await expect(mockedPage.getByText('99', { exact: false }).first()).toBeVisible()
   })
 })
+
+test('窄屏看板保留项目切换入口，指标卡分行且不重叠', async ({ mockedPage: page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await loginAsAdmin(page)
+  await expect(page.locator('.project-context')).toBeInViewport({ ratio: 1 })
+  const cards = page.locator('.kpi-card')
+  await expect(cards).toHaveCount(4)
+  await expect.poll(() => cards.evaluateAll(items =>
+    items[2].getBoundingClientRect().top - items[0].getBoundingClientRect().bottom,
+  )).toBeGreaterThan(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+})

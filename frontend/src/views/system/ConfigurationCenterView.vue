@@ -671,8 +671,6 @@ onMounted(async () => {
   padding: 0 12px;
   font-size: 12px;
   border-radius: 6px;
-  background: var(--c-primary);
-  color: #ffffff;
   border: none;
 }
 .sr-only {
@@ -695,13 +693,13 @@ select, input { min-height: 36px; border: 1px solid var(--line); border-radius: 
 select:focus, input:focus, button:focus-visible { border-color: var(--c-primary); box-shadow: 0 0 0 2px var(--c-primary-soft); outline: none; }
 .button { min-height: 36px; border: 1px solid transparent; border-radius: var(--radius-md); padding: 0 14px; cursor: pointer; font: inherit; font-size: 13px; font-weight: 600; transition: background-color .15s ease, border-color .15s ease; }
 .button:disabled { cursor: not-allowed; opacity: .52; }
-.button-light { border-color: var(--c-border); background: var(--c-primary); color: #fff; }
+.button-light { border-color: var(--c-border); background: var(--c-primary-solid); color: #fff; }
 .button-secondary { border-color: var(--line); background: var(--c-bg-elevated); color: var(--ink); }
-.button-teal { background: var(--c-primary); color: #fff; }
-.button-danger { background: var(--c-error); color: #fff; }
+.button-teal { background: var(--c-primary-solid); color: #fff; }
+.button-danger { background: var(--c-error-solid); color: #fff; }
 .text-button, .icon-button { border: 0; background: transparent; color: var(--c-primary); cursor: pointer; font: inherit; font-weight: 600; }
 .state-banner { display: flex; align-items: center; gap: 10px; max-width: 1600px; margin: 0 auto 16px; border: 1px solid var(--c-error); border-radius: var(--radius-md); background: var(--c-error-soft); padding: 10px 14px; color: var(--c-error); font-size: 13px; }
-.state-mark, .modal-warning { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--c-error); color: #fff; font-weight: 600; }
+.state-mark, .modal-warning { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--c-error-solid); color: #fff; font-weight: 600; }
 .state-banner .text-button { margin-left: auto; color: var(--c-error); }
 .metric-strip { display: grid; grid-template-columns: repeat(4, 1fr); max-width: 1600px; margin: 0 auto 16px; overflow: hidden; border: 1px solid var(--c-border); border-radius: var(--radius-lg); background: var(--c-bg-elevated); }
 .metric-cell { min-height: 98px; border-right: 1px solid var(--c-border); padding: 16px 18px; }

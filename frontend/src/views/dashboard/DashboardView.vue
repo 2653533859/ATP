@@ -124,55 +124,57 @@
         </a-col>
       </a-row>
 
-      <div v-if="canSeeServices" class="service-status">
-        <div class="service-status-header">
-          <div class="section-title">{{ t('dashboard.workbench.services_title') }}</div>
-          <a-space :size="8">
-            <span v-if="serviceOverviewStatus" class="service-overall" :class="`service-overall-${serviceOverviewStatus}`">
-              {{ t(`dashboard.workbench.service_overall.${serviceOverviewStatus}`) }}
-            </span>
-            <a-button type="link" size="small" @click="goToToolbox">{{ t('dashboard.workbench.services_open') }}</a-button>
-          </a-space>
-        </div>
-        <a-skeleton v-if="servicesLoading" active :title="false" :paragraph="{ rows: 1 }" />
-        <div v-else-if="serviceChecks.length" class="service-row-list">
-          <div v-for="check in serviceChecks" :key="check.key" class="service-row">
-            <span class="service-dot" :class="`service-dot-${check.status}`" />
-            <span class="service-name">{{ t(`remote_toolbox.check.${check.key}`) }}</span>
-            <span class="service-state" :class="`service-state-${check.status}`">
-              {{ t(`remote_toolbox.status.${check.status}`) }}
-            </span>
+      <div class="workbench-details" :class="{ 'details-split': canSeeServices && recentRuns.length <= 2 }">
+        <div v-if="canSeeServices" class="service-status">
+          <div class="service-status-header">
+            <div class="section-title">{{ t('dashboard.workbench.services_title') }}</div>
+            <a-space :size="8">
+              <span v-if="serviceOverviewStatus" class="service-overall" :class="`service-overall-${serviceOverviewStatus}`">
+                {{ t(`dashboard.workbench.service_overall.${serviceOverviewStatus}`) }}
+              </span>
+              <a-button type="link" size="small" @click="goToToolbox">{{ t('dashboard.workbench.services_open') }}</a-button>
+            </a-space>
           </div>
+          <a-skeleton v-if="servicesLoading" active :title="false" :paragraph="{ rows: 1 }" />
+          <div v-else-if="serviceChecks.length" class="service-row-list">
+            <div v-for="check in serviceChecks" :key="check.key" class="service-row">
+              <span class="service-dot" :class="`service-dot-${check.status}`" />
+              <span class="service-name">{{ t(`remote_toolbox.check.${check.key}`) }}</span>
+              <span class="service-state" :class="`service-state-${check.status}`">
+                {{ t(`remote_toolbox.status.${check.status}`) }}
+              </span>
+            </div>
+          </div>
+          <div v-else class="service-unavailable">{{ t('dashboard.workbench.services_unavailable') }}</div>
         </div>
-        <div v-else class="service-unavailable">{{ t('dashboard.workbench.services_unavailable') }}</div>
-      </div>
 
-      <div class="recent-runs">
-        <div class="recent-runs-header">
-          <div class="section-title">{{ t('dashboard.workbench.recent_runs') }}</div>
-          <a-button type="link" size="small" @click="goToRuns">{{ t('common.view_all') }}</a-button>
-        </div>
-        <a-skeleton v-if="workbenchLoading" active :paragraph="{ rows: 2 }" />
-        <a-empty v-else-if="recentRuns.length === 0" :description="t('dashboard.workbench.no_recent_runs')" />
-        <div v-else class="recent-run-list">
-          <button
-            v-for="run in recentRuns"
-            :key="run.id"
-            class="recent-run-item"
-            type="button"
-            @click="goToRunDetail(run.id)"
-          >
-            <span class="recent-run-main">
-              <span class="recent-run-title">{{ run.case_name || run.case?.name || `#${run.case_id}` }}</span>
-              <span class="recent-run-meta">{{ formatRunTime(run.created_at) }} · {{ formatDuration(run.duration_ms) }}</span>
-            </span>
-            <a-tag :color="runStatusColor(run.status)">{{ runStatusLabel(run.status) }}</a-tag>
-          </button>
+        <div class="recent-runs">
+          <div class="recent-runs-header">
+            <div class="section-title">{{ t('dashboard.workbench.recent_runs') }}</div>
+            <a-button type="link" size="small" @click="goToRuns">{{ t('common.view_all') }}</a-button>
+          </div>
+          <a-skeleton v-if="workbenchLoading" active :paragraph="{ rows: 2 }" />
+          <a-empty v-else-if="recentRuns.length === 0" :description="t('dashboard.workbench.no_recent_runs')" />
+          <div v-else class="recent-run-list">
+            <button
+              v-for="run in recentRuns"
+              :key="run.id"
+              class="recent-run-item"
+              type="button"
+              @click="goToRunDetail(run.id)"
+            >
+              <span class="recent-run-main">
+                <span class="recent-run-title">{{ run.case_name || run.case?.name || `#${run.case_id}` }}</span>
+                <span class="recent-run-meta">{{ formatRunTime(run.created_at) }} · {{ formatDuration(run.duration_ms) }}</span>
+              </span>
+              <a-tag :color="runStatusColor(run.status)">{{ runStatusLabel(run.status) }}</a-tag>
+            </button>
+          </div>
         </div>
       </div>
     </section>
 
-    <a-row :gutter="12" style="margin-bottom: 16px">
+    <a-row :gutter="[12, 12]" style="margin-bottom: 16px">
       <a-col :xs="12" :sm="12" :md="6">
         <div class="kpi-card">
           <div class="kpi-icon kpi-icon-primary"><ProfileOutlined /></div>
@@ -577,8 +579,7 @@ function buildPassRateOption(data: PassRateTrendItem[] = []) {
         type: 'line' as const,
         smooth: true,
         data: data.map(item => item.rate),
-        itemStyle: { color: '#2d5fbf' },
-        areaStyle: { color: 'rgba(45, 95, 191, 0.08)' },
+        areaStyle: { opacity: 0.12 },
       },
       {
         name: t('dashboard.charts.run_count'),
@@ -657,7 +658,6 @@ function buildExecutorTopOption(data: ExecutorTopItem[] = []) {
       {
         type: 'bar' as const,
         data: sorted.map(item => item.run_count),
-        itemStyle: { color: '#2d5fbf' },
       },
     ],
   }
@@ -729,8 +729,7 @@ function buildAggregateTrendOption(data: AggregateTrendItem[] = [], label: strin
         type: 'line' as const,
         smooth: true,
         data: data.map(item => item.rate),
-        itemStyle: { color: '#2d5fbf' },
-        areaStyle: { color: 'rgba(45, 95, 191, 0.08)' },
+        areaStyle: { opacity: 0.12 },
       },
       {
         name: `${label} ${t('dashboard.charts.run_count_suffix')}`,
@@ -1451,12 +1450,7 @@ function formatAlertTime(value?: string | null) {
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-3);
   min-height: 48px;
-  padding: var(--space-2) var(--space-4);
-  margin-bottom: var(--space-4);
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
-  box-shadow: none;
+  margin-bottom: var(--space-3);
 }
 .toolbar-left {
   display: flex;
@@ -1468,11 +1462,11 @@ function formatAlertTime(value?: string | null) {
 }
 .toolbar-icon {
   color: var(--c-primary);
-  font-size: 16px;
+  font-size: 21px;
 }
 .toolbar-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 21px;
   font-weight: 600;
   color: var(--c-text);
   white-space: nowrap;
@@ -1508,7 +1502,7 @@ function formatAlertTime(value?: string | null) {
 }
 @media (max-width: 640px) {
   .dashboard-toolbar {
-    padding: 10px 12px;
+    padding: 4px 0;
   }
   .toolbar-right {
     width: 100%;
@@ -1533,8 +1527,10 @@ function formatAlertTime(value?: string | null) {
   padding: var(--space-4);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);
-  background: var(--c-bg-elevated);
-  box-shadow: none;
+  background:
+    radial-gradient(ellipse at 95% 0%, var(--c-primary-soft), transparent 52%),
+    var(--c-bg-elevated);
+  box-shadow: var(--shadow-xs);
   transition: border-color 0.15s var(--ease-spring);
 }
 .workbench-panel:hover {
@@ -1574,7 +1570,9 @@ function formatAlertTime(value?: string | null) {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
-.service-status {
+.workbench-details {
+  display: grid;
+  gap: var(--space-4);
   margin-top: var(--space-4);
   padding-top: var(--space-3);
   border-top: 1px solid var(--c-border-subtle);
@@ -1654,6 +1652,9 @@ function formatAlertTime(value?: string | null) {
   color: var(--c-text-tertiary);
   font-size: 12px;
 }
+.workbench-header .section-title {
+  font-size: 18px;
+}
 .workbench-card {
   width: 100%;
   min-height: 84px;
@@ -1663,7 +1664,7 @@ function formatAlertTime(value?: string | null) {
   padding: var(--space-4);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-md);
-  background: var(--c-bg-subtle);
+  background: linear-gradient(110deg, var(--card-tint), transparent 90%), var(--c-bg-elevated);
   color: inherit;
   cursor: pointer;
   text-align: left;
@@ -1695,21 +1696,36 @@ function formatAlertTime(value?: string | null) {
   font-size: 20px;
   flex-shrink: 0;
 }
+.workbench-card:has(.workbench-card-icon-primary) {
+  --card-tint: var(--c-primary-soft);
+}
 .workbench-card-icon-primary {
   color: var(--c-primary);
   background: var(--c-primary-soft);
+}
+.workbench-card:has(.workbench-card-icon-success) {
+  --card-tint: var(--c-success-soft);
 }
 .workbench-card-icon-success {
   color: var(--c-success);
   background: var(--c-success-soft);
 }
+.workbench-card:has(.workbench-card-icon-warning) {
+  --card-tint: var(--c-warning-soft);
+}
 .workbench-card-icon-warning {
   color: var(--c-warning);
   background: var(--c-warning-soft);
 }
+.workbench-card:has(.workbench-card-icon-error) {
+  --card-tint: var(--c-error-soft);
+}
 .workbench-card-icon-error {
   color: var(--c-error);
   background: var(--c-error-soft);
+}
+.workbench-card:has(.workbench-card-icon-muted) {
+  --card-tint: var(--c-bg-muted);
 }
 .workbench-card-icon-muted {
   color: var(--c-text-tertiary);
@@ -1734,17 +1750,23 @@ function formatAlertTime(value?: string | null) {
   font-size: 12px;
   font-weight: 500;
 }
-.recent-runs {
-  margin-top: var(--space-4);
+.recent-runs,
+.service-status {
+  min-width: 0;
+}
+@media (min-width: 1080px) {
+  .details-split {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
 }
 .recent-run-list {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
   gap: var(--space-3);
 }
 .recent-run-item {
   min-width: 0;
-  min-height: 76px;
+  min-height: 64px;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -1791,14 +1813,30 @@ function formatAlertTime(value?: string | null) {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
-@media (max-width: 1200px) {
-  .recent-run-list {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.recent-run-item:only-child .recent-run-main {
+  flex-flow: row wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.recent-run-item:only-child {
+  align-items: center;
+  min-height: 48px;
 }
 @media (max-width: 640px) {
-  .workbench-header,
-  .recent-runs-header {
+  .workbench-card {
+    padding: 10px;
+    gap: 8px;
+  }
+  .workbench-card-icon {
+    width: 32px;
+    height: 32px;
+    font-size: 17px;
+  }
+  .service-status-header {
+    flex-wrap: wrap;
+  }
+  .workbench-header {
+    margin-bottom: 18px;
     align-items: flex-start;
     flex-direction: column;
   }

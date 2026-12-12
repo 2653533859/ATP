@@ -9,12 +9,12 @@
   >
     <defs>
       <linearGradient :id="`atp-bg-${uid}`" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color="#1e293b" />
-        <stop offset="100%" stop-color="#0f172a" />
+        <stop offset="0%" stop-color="#9685ff" />
+        <stop offset="100%" stop-color="#4333c9" />
       </linearGradient>
       <linearGradient :id="`atp-a-${uid}`" x1="20%" y1="0%" x2="80%" y2="100%">
-        <stop offset="0%" stop-color="#38bdf8" />
-        <stop offset="100%" stop-color="#2563eb" />
+        <stop offset="0%" stop-color="#ffffff" />
+        <stop offset="100%" stop-color="#ebeaff" />
       </linearGradient>
     </defs>
     <rect x="2" y="2" width="60" height="60" rx="15" :fill="`url(#atp-bg-${uid})`" />
@@ -26,12 +26,12 @@
       stroke-linejoin="round"
       fill="none"
     />
-    <polygon points="29,28 39,33.5 29,39" fill="#38bdf8" />
+    <polygon points="29,28 39,33.5 29,39" fill="#ffffff" />
     <circle cx="32" cy="18" r="2.3" fill="#e0f2fe" />
     <circle cx="23.8" cy="33.5" r="2.1" fill="#bae6fd" />
     <path
       d="M39.5 42L44 46.8L52 36.8"
-      stroke="#10b981"
+      stroke="#5fffd1"
       stroke-width="4.6"
       stroke-linecap="round"
       stroke-linejoin="round"
