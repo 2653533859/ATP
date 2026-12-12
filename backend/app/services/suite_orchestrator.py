@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from app.core.case_readiness import execution_block_reason
 from app.core.config import settings
 from app.services.local_group_control import is_group_cancelled
 from app.services.api_hooks import ApiHookError, execute_api_hooks
@@ -168,6 +169,7 @@ async def execute_case_run(
                 }
 
         is_client_dispatch = bool(queue_override and queue_override.startswith("client:"))
+        timed_out = False
         if route_to_worker or is_client_dispatch:
             if is_client_dispatch:
                 from app.models.project import Module
@@ -246,6 +248,7 @@ async def execute_case_run(
                 else:
                     case_run.status = RunStatus.error
                     case_run.error_message = "专用 Worker 执行超时，请检查设备 Worker 是否在线并监听正确队列"
+                    timed_out = True
                     await db.commit()
         else:
             if dispatch_case_fn is None:
@@ -269,7 +272,9 @@ async def execute_case_run(
                 await db.commit()
                 await dispatch_case_fn(db, case_run, case, extra_vars)
         await db.refresh(case_run)
-        (record_outcome_fn or _record_run_outcome)("case", case_run.status)
+        # Celery 子任务在其 Worker 记录终态，父编排只记录本地、桌面或超时任务。
+        if not route_to_worker or is_client_dispatch or timed_out:
+            (record_outcome_fn or _record_run_outcome)("case", case_run.status)
     except Exception as e:
         logger.exception(f"Suite case {case.id} run failed: {e}")
         case_run.status = RunStatus.error
@@ -345,6 +350,12 @@ async def execute_suite_cases(
     case_items = sorted(suite.case_ids or [], key=lambda x: x.get("sort", 0))
     suite_config = normalize_suite_config(suite.config)
     total_cases = len(case_items)
+    if not total_cases:
+        suite_run.status = SuiteRunStatus.error
+        suite_run.error_message = "套件中没有用例"
+        suite_run.case_run_ids = []
+        suite_run.result_summary = {"total": 0, "passed": 0, "failed": 0, "error": 0, "skipped": 0, **suite_config}
+        return
     case_run_results: list[dict] = []
     counts = {"total": 0, "passed": 0, "failed": 0, "error": 0, "skipped": 0}
     raw_config = suite.config if isinstance(suite.config, dict) else {}
@@ -446,12 +457,12 @@ async def execute_suite_cases(
             return {"ignored": True}
 
         case = await case_db.get(TestCase, case_id)
-        if not case:
+        if reason := execution_block_reason(case):
             return {
                 "case_id": case_id,
                 "run_id": None,
                 "status": "error",
-                "error": "用例不存在",
+                "error": reason,
             }
 
         extra_case_vars = {**fixture_context}
@@ -553,6 +564,9 @@ async def execute_suite_cases(
     if is_cancelled_fn("suite", suite_run.id, suite_run.identity_token):
         suite_run.status = SuiteRunStatus.error
         suite_run.error_message = "套件已请求停止或执行归属无法确认；已启动子任务/批次已结束，后续用例未继续执行"
+    elif all_passed and not counts["passed"]:
+        suite_run.status = SuiteRunStatus.error
+        suite_run.error_message = "套件没有实际执行的用例"
     elif not all_passed and not getattr(suite_run, "error_message", None):
         first_failure = next(
             (

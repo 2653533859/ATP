@@ -487,7 +487,7 @@ def test_trigger_performance_run_injects_environment_and_hides_secret_snapshot(m
             return _ListResult(variables)
 
     monkeypatch.setattr(
-        performance,
+        performance.validation,
         "decrypt_env_vars",
         lambda _variables: {"TARGET_URL": "https://api.example.test", "API_TOKEN": "secret"},
     )
@@ -1734,3 +1734,38 @@ def test_trigger_sharded_run_persists_shard_ids_across_real_sqlalchemy_commit(tm
             await engine.dispose()
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_manual_and_webhook_share_ramp_snapshot_and_default_validation(monkeypatch, invalid):
+    from app.api.v1 import webhook
+
+    test = _performance_test()
+    if invalid:
+        test.default_options = {"env": {"API_TOKEN": "private"}}
+    db = _FakeDB({"PerformanceTest": {test.id: test}})
+    options = {"auto_ramp": {"start_vus": 1, "step_vus": 1, "max_vus": 3, "hold_duration": "10s"}}
+    monkeypatch.setitem(
+        sys.modules, "app.worker.tasks_performance", types.SimpleNamespace(run_performance_test=_delay_recorder)
+    )
+    manual = performance.trigger_performance_run(test.id, PerformanceRunTrigger(options=options), db, _User())
+    automated = webhook.webhook_trigger(
+        request=webhook.Request({"type": "http", "method": "POST", "path": "/webhook/trigger", "headers": []}),
+        body=webhook.WebhookTriggerBody(target_type="performance_test", target_id=test.id, options=options),
+        db=db,
+        _api_key="ok",
+    )
+    if invalid:
+        errors = []
+        for coro in [manual, automated]:
+            with pytest.raises(HTTPException) as exc:
+                asyncio.run(coro)
+            errors.append((exc.value.status_code, exc.value.detail))
+        assert errors[0] == errors[1] and errors[0][0] == 400
+        assert "API_TOKEN" in errors[0][1] and not db.added
+    else:
+        asyncio.run(manual)
+        asyncio.run(automated)
+        first, second = db.added
+        assert first.options_snapshot == second.options_snapshot
+        assert [s["target"] for s in first.options_snapshot["stages"]] == [1, 2, 3]

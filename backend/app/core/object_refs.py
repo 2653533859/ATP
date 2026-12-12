@@ -11,17 +11,26 @@ RUN_ARTIFACT_PREFIXES = (
 )
 
 
+_MEDIA_PREFIX = "api/v1/storage/media/"
+
+
 def extract_object_name(value: str | None) -> str | None:
     """从对象名或 MinIO presigned URL 中提取 object name。"""
     if not value:
         return None
     if value.startswith("http"):
         path = urlparse(value).path
+        normalized_path = path.lstrip("/")
+        if normalized_path.startswith(_MEDIA_PREFIX):
+            return unquote(normalized_path[len(_MEDIA_PREFIX) :]).lstrip("/") or None
         parts = path.split("/", 2)
         if len(parts) >= 3 and parts[2]:
             return unquote(parts[2]).lstrip("/")
         return None
-    return value.lstrip("/") or None
+    cleaned = value.lstrip("/")
+    if cleaned.startswith(_MEDIA_PREFIX):
+        cleaned = unquote(cleaned[len(_MEDIA_PREFIX) :]).lstrip("/")
+    return cleaned or None
 
 
 def collect_run_artifact_object_names(value: object, *, run_ids: set[int] | None = None) -> list[str]:

@@ -178,7 +178,7 @@ async def execute_plan_suites(
     suite_items = sorted(plan.suite_ids or [], key=lambda x: x.get("sort", 0))
     total_suites = len(suite_items)
     suite_run_results: list[dict] = []
-    counts = {"total": 0, "passed": 0, "failed": 0, "error": 0}
+    counts = {"total": 0, "passed": 0, "failed": 0, "error": 0, "skipped": 0}
     plan_meta = {
         "plan_run_id": plan_run.id,
         "plan_identity": plan_run.identity_token,
@@ -192,8 +192,7 @@ async def execute_plan_suites(
         suite_run_results.append(result)
         status_str = result.get("status", "error")
         counts["total"] += 1
-        if status_str in counts:
-            counts[status_str] += 1
+        counts[status_str if status_str in {"passed", "failed", "skipped"} else "error"] += 1
         return plan_run_should_stop(
             counts,
             total_suites,
@@ -244,26 +243,29 @@ async def execute_plan_suites(
                 break
 
     # 早停或并发批次结束后剩余未执行的 suite 标记为 skipped
-    executed_suite_ids = {r.get("suite_id") for r in suite_run_results}
-    for item in valid_items:
+    cancelled = is_cancelled_fn("plan", plan_run.id, plan_run.identity_token)
+    for item in valid_items[len(suite_run_results) :]:
         suite_id = item["suite_id"]
-        if suite_id in executed_suite_ids:
-            continue
+        counts["total"] += 1
+        counts["skipped"] += 1
         suite_run_results.append(
             {
                 "suite_id": suite_id,
                 "suite_run_id": None,
                 "status": "skipped",
-                "error": "已根据计划失败策略提前停止",
+                "error": "计划已取消或归属无法确认" if cancelled else "已根据计划失败策略提前停止",
             }
         )
 
     total_ms = int((time.monotonic() - total_start) * 1000)
     all_passed = counts["failed"] == 0 and counts["error"] == 0
     plan_run.status = PlanRunStatus.passed if all_passed else PlanRunStatus.failed
-    if is_cancelled_fn("plan", plan_run.id, plan_run.identity_token):
+    if cancelled:
         plan_run.status = PlanRunStatus.error
         plan_run.error_message = "计划已请求停止或执行归属无法确认；当前批次已结束，后续套件未继续执行"
+    elif all_passed and not counts["passed"]:
+        plan_run.status = PlanRunStatus.error
+        plan_run.error_message = "计划没有实际执行的套件"
     elif not all_passed and not getattr(plan_run, "error_message", None):
         first_failure = next(
             (

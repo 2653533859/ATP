@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.models.base import Base
+from app.models.case import TestCase, TestRun
+from app.models.project import Project, Module
 from app.models.bootstrap import load_all_models
 from app.models.execution_dispatch import ExecutionDispatch
 from app.models.execution_run_lease import ExecutionRunLease
@@ -33,7 +35,19 @@ def store(tmp_path, monkeypatch):
     load_all_models()
     path = tmp_path / "acceptance.sqlite3"
     engine = create_engine(f"sqlite:///{path}")
-    tables = [TestSuite, SuiteRun, TestPlan, PlanRun, ExecutionDispatch, ExecutionRunLease, GroupRunChild]
+    tables = [
+        Project,
+        Module,
+        TestCase,
+        TestRun,
+        TestSuite,
+        SuiteRun,
+        TestPlan,
+        PlanRun,
+        ExecutionDispatch,
+        ExecutionRunLease,
+        GroupRunChild,
+    ]
     Base.metadata.create_all(engine, tables=[model.__table__ for model in tables])
     sessions = sessionmaker(engine, expire_on_commit=False)
     import app.core.database as database
@@ -45,7 +59,7 @@ def store(tmp_path, monkeypatch):
     with sessions.begin() as db:
         suite = TestSuite(name="Isolated", project_id=1, creator_id=1)
         plan = TestPlan(name="Isolated", project_id=1, creator_id=1)
-        db.add_all([suite, plan])
+        db.add_all([suite, plan, Project(id=1, name="Test", owner_id=1)])
         db.flush()
         run = SuiteRun(suite_id=suite.id, triggered_by=1, trace_id="n16-fixture")
         plan_run = PlanRun(plan_id=plan.id, triggered_by=1)
@@ -335,3 +349,109 @@ def test_expired_worker_preserves_replacements_and_terminal_results(store, kind,
         status = db.get(model, source.id).status.value
     assert status == ("passed" if terminal else "running" if replacement else "error")
     assert counts[kind] == (0 if replacement or terminal else 1)
+
+
+@pytest.mark.parametrize("kind", ["case", "plan"])
+def test_delivery_verifies_payload_and_accepts_once(store, kind):
+    from app.services.suite_delivery import accept_delivery
+
+    dispatch.process_next_dispatch()
+    name = f"run_test_{kind}"
+    with store.sessions.begin() as db:
+        if kind == "case":
+            db.add(Module(id=1, name="mod", project_id=1))
+            db.add(TestCase(id=1, name="case", summary="s", case_code="1", case_type="api", module_id=1, creator_id=1))
+            run = TestRun(case_id=1, triggered_by=1)
+        else:
+            run = db.get(PlanRun, store.plan_run.id)
+        db.add(run)
+        db.flush()
+        row = dispatch.record_dispatch(
+            db, task_name=name, run=run, project_id=1, extra_vars={"private": "sensitive"}, queue="default"
+        )
+        assert "sensitive" not in row.args_ciphertext
+    assert dispatch.process_next_dispatch()
+    args, kwargs = store.sent_tasks[-1]
+    assert args == (name,)
+    task = SimpleNamespace(request=SimpleNamespace(id=kwargs["task_id"], headers=kwargs["headers"]))
+    with pytest.raises(SuiteDeliveryRejected, match="DISPATCH_HEADERS_REQUIRED"):
+        accept_delivery(name, None, *kwargs["args"])
+    with pytest.raises(SuiteDeliveryRejected, match="PAYLOAD"):
+        accept_delivery(name, task, run.id, {}, run.trace_id)
+    assert accept_delivery(name, task, *kwargs["args"]) == run.identity_token
+    with pytest.raises(SuiteDeliveryRejected):
+        accept_delivery(name, task, *kwargs["args"])
+
+
+@pytest.mark.parametrize("scenario", ["stale", "concurrent", "rollback", "invalid", "empty"])
+def test_cron_claim_and_dispatch_share_transaction(store, monkeypatch, scenario):
+    from app.services import plan_schedule as scheduler
+    from app.services.execution_context import ExecutionContext
+    from app.models.plan import ScheduleType
+
+    now = datetime(2026, 12, 12, 1, 0, tzinfo=timezone.utc)
+    due = now - timedelta(minutes=1)
+
+    async def context(db, project_id, env_id, overrides):
+        assert (project_id, env_id) == (1, 3)
+        return ExecutionContext("test", {"source": "env"})
+
+    monkeypatch.setattr(scheduler, "build_execution_context", context)
+    with store.sessions.begin() as db:
+        plan = db.get(TestPlan, store.plan_run.plan_id)
+        plan.env_id = 3
+        plan.suite_ids = [] if scenario == "empty" else [{"suite_id": 1}]
+        plan.schedule_type = ScheduleType.cron
+        plan.cron_expression = "bad cron" if scenario == "invalid" else "*/5 * * * *"
+        plan.next_run_at = due
+        plan.is_enabled = True
+
+    async def scan():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{store.path}")
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            if scenario == "concurrent":
+                ready = asyncio.Barrier(2)
+
+                async def claim():
+                    async with factory() as db:
+                        snapshot = await db.get(TestPlan, plan.id)
+                        await asyncio.wait_for(ready.wait(), timeout=5)
+                        claimed = await scheduler.schedule_due_plan(db, snapshot, now)
+                        await db.commit()
+                        return claimed
+
+                assert sorted(await asyncio.gather(claim(), claim())) == [False, True]
+                return
+
+            async with factory() as db:
+                first = await db.get(TestPlan, plan.id)
+                claimed = await scheduler.schedule_due_plan(db, first, now)
+                assert claimed == (scenario in {"rollback", "stale"})
+                if scenario == "rollback":
+                    await db.rollback()
+                else:
+                    await db.commit()
+            if scenario == "stale":
+                async with factory() as db:
+                    assert not await scheduler.schedule_due_plan(db, first, now)
+                    await db.commit()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scan())
+    with store.sessions() as db:
+        saved = db.get(TestPlan, plan.id)
+        assert saved.is_enabled == (scenario != "invalid")
+        intents = db.scalars(select(ExecutionDispatch).where(ExecutionDispatch.task_name == "run_test_plan")).all()
+        runs = db.scalars(select(PlanRun)).all()
+        if scenario in {"stale", "concurrent"}:
+            assert len(intents) == 1 and len(runs) == 2
+            assert saved.next_run_at.replace(tzinfo=timezone.utc) == now + timedelta(minutes=5)
+            assert dispatch._prepare(db, intents[0])[1] == {"source": "env"}
+        else:
+            assert not intents and len(runs) == 1
+            if scenario == "invalid":
+                assert saved.next_run_at is None
+            else:
+                assert saved.next_run_at.replace(tzinfo=timezone.utc) == due

@@ -26,9 +26,10 @@ def test_site_revision_is_ancestor_of_single_head():
     config.set_main_option("script_location", str(VERSIONS.parent))
     scripts = ScriptDirectory.from_config(config)
     # 单一迁移头；新增迁移时同步更新此处，确保线上库可按单链升级
-    assert scripts.get_heads() == ["20261202_0098"]
+    assert scripts.get_heads() == ["20261212_0099"]
     revisions = [revision.revision for revision in scripts.iterate_revisions("head", "20261026_0082")]
     assert revisions == [
+        "20261212_0099",
         "20261202_0098",
         "20261202_0097",
         "20261202_0096",
@@ -74,3 +75,17 @@ def test_remote_agent_upgrade_preserves_existing_site_data(tmp_path):
             assert not inspect(connection).has_table("remote_agents")
             assert not inspect(connection).has_table("remote_agent_devices")
     engine.dispose()
+
+
+def test_case_dispatch_identity_preserves_legacy_runs():
+    migration = _load("20261212_0099_case_dispatch_identity.py")
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE test_runs (id INTEGER PRIMARY KEY)"))
+        conn.execute(text("INSERT INTO test_runs (id) VALUES (1)"))
+        migration.op = Operations(MigrationContext.configure(conn))
+        migration.upgrade()
+        assert conn.execute(text("SELECT id, identity_token FROM test_runs")).one() == (1, None)
+        migration.downgrade()
+        assert [c["name"] for c in inspect(conn).get_columns("test_runs")] == ["id"]
+        assert conn.scalar(text("SELECT id FROM test_runs")) == 1

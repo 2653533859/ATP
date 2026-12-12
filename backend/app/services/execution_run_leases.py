@@ -10,7 +10,7 @@ from contextlib import AbstractContextManager
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
-from sqlalchemy import select, update
+from sqlalchemy import event, inspect, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -60,20 +60,22 @@ def acquire_execution_run_lease(
         from app.models.suite import SuiteRun
         from app.models.plan import PlanRun
 
-        if task_type not in {"suite", "plan"}:
-            raise ValueError("UUID-aware lease currently supports groups only")
-        model: Any = SuiteRun if task_type == "suite" else PlanRun
+        from app.models.case import TestRun
+
+        if task_type not in {"case", "suite", "plan"}:
+            raise ValueError("invalid task type for UUID-aware lease")
+        model: Any = {"case": TestRun, "suite": SuiteRun, "plan": PlanRun}[task_type]
         same_run = session.scalar(select(model.id).where(model.id == run_id, model.identity_token == run_identity))
         if same_run is None:
-            raise ExecutionLeaseConflict("suite run identity changed before lease acquisition")
+            raise ExecutionLeaseConflict("run identity changed before lease acquisition")
     lease = session.scalar(
         select(ExecutionRunLease)
         .where(ExecutionRunLease.task_type == task_type, ExecutionRunLease.run_id == run_id)
         .with_for_update()
     )
     if lease is not None:
-        if task_type in {"suite", "plan"} and run_identity is not None and lease.run_identity != run_identity:
-            raise ExecutionLeaseConflict("existing suite lease identity cannot be verified; reconcile explicitly")
+        if run_identity is not None and lease.run_identity != run_identity:
+            raise ExecutionLeaseConflict("existing lease identity cannot be verified; reconcile explicitly")
         if lease.status == "active" and _as_utc(lease.expires_at) <= current_time:
             lease.status = "expired"
             lease.released_at = current_time
@@ -137,6 +139,7 @@ def heartbeat_execution_run_lease(
             ExecutionRunLease.run_id == run_id,
             ExecutionRunLease.lease_token == lease_token,
             ExecutionRunLease.status == "active",
+            ExecutionRunLease.expires_at > current_time,
         )
         .values(
             heartbeat_at=current_time,
@@ -181,13 +184,32 @@ def _recover_run(
     if task_type == "case":
         from app.models.case import RunStatus, TestRun
 
-        case_run = session.get(TestRun, run_id)
-        case_active = {RunStatus.pending, RunStatus.running}
-        if case_run is None or (not force and case_run.status not in case_active):
-            return False
-        case_run.status = RunStatus.error
-        case_run.error_message = _LOST_WORKER_ERROR
-        if _release_android_case_device_lease(session, case_run):
+        if hasattr(session, "execute"):
+            conditions = [
+                TestRun.id == run_id,
+                TestRun.status.in_([RunStatus.pending, RunStatus.running]),
+            ]
+            if run_identity is not None:
+                conditions.append(TestRun.identity_token == run_identity)
+            result = session.execute(
+                update(TestRun)
+                .where(*conditions)
+                .values(status=RunStatus.error, error_message=_LOST_WORKER_ERROR)
+                .execution_options(synchronize_session=False)
+            )
+            if getattr(result, "rowcount", 0) != 1:
+                return False
+            case_run = session.get(TestRun, run_id)
+        else:
+            case_run = session.get(TestRun, run_id)
+            case_active = {RunStatus.pending, RunStatus.running}
+            if case_run is None or case_run.status not in case_active:
+                return False
+            if run_identity is not None and case_run.identity_token != run_identity:
+                return False
+            case_run.status = RunStatus.error
+            case_run.error_message = _LOST_WORKER_ERROR
+        if case_run is not None and _release_android_case_device_lease(session, case_run):
             case_run.result_summary = {
                 **(case_run.result_summary or {}),
                 "execution_recovery": {
@@ -384,6 +406,43 @@ class ExecutionRunLeaseGuard(AbstractContextManager["ExecutionRunLeaseGuard"]):
         )
         self._thread.start()
         return self
+
+    def protect_case_writes(self, session: Session) -> None:
+        """执行器自行提交终态，在本次任务的会话中统一检查归属。"""
+        from app.models.case import RunStatus, TestRun
+
+        @event.listens_for(session, "before_flush")
+        def check_ownership(db: Session, _context: Any, _instances: Any) -> None:
+            for run in db.dirty:
+                if not isinstance(run, TestRun) or run.id != self.run_id:
+                    continue
+                if not inspect(run).attrs.status.history.has_changes():
+                    continue
+                # 与巡检采用相同的加锁顺序，直到当前终态写入事务提交才解锁。
+                expires_at = db.scalar(
+                    select(ExecutionRunLease.expires_at)
+                    .where(
+                        ExecutionRunLease.task_type == "case",
+                        ExecutionRunLease.run_id == self.run_id,
+                        ExecutionRunLease.run_identity == self.run_identity,
+                        ExecutionRunLease.lease_token == self.lease_token,
+                        ExecutionRunLease.status == "active",
+                    )
+                    .with_for_update()
+                )
+                if expires_at is None or self._lost.is_set() or _as_utc(expires_at) <= _utcnow():
+                    raise ExecutionLeaseConflict(f"case run {self.run_id} lost its lease before commit")
+                current = db.scalar(
+                    select(TestRun.id)
+                    .where(
+                        TestRun.id == self.run_id,
+                        TestRun.identity_token == self.run_identity,
+                        TestRun.status == RunStatus.running,
+                    )
+                    .with_for_update()
+                )
+                if current is None:
+                    raise ExecutionLeaseConflict(f"case run {self.run_id} was replaced or already finished")
 
     def _heartbeat_loop(self) -> None:
         from app.core.database import sync_session_factory

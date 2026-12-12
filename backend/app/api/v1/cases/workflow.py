@@ -75,6 +75,7 @@ async def submit_review(
         detail=build_review_audit_detail(action="submit", status="pending", comment=body.comment),
     )
     await db.commit()
+    await _cases.invalidate_stats_cache()
     return await _cases._get_case_detail_or_404(db, case_id)
 
 
@@ -107,6 +108,7 @@ async def approve_case(
         detail=build_review_audit_detail(action="approve", status="approved", comment=body.comment),
     )
     await db.commit()
+    await _cases.invalidate_stats_cache()
     return await _cases._get_case_detail_or_404(db, case_id)
 
 
@@ -137,6 +139,7 @@ async def reject_case(
         detail=build_review_audit_detail(action="reject", status="rejected", comment=body.comment),
     )
     await db.commit()
+    await _cases.invalidate_stats_cache()
     return await _cases._get_case_detail_or_404(db, case_id)
 
 
@@ -154,6 +157,7 @@ async def deprecate_case(
     case.status = CaseStatus.deprecated
     case.review_comment = body.comment or case.review_comment
     await db.commit()
+    await _cases.invalidate_stats_cache()
     return await _cases._get_case_detail_or_404(db, case_id)
 
 
@@ -173,6 +177,7 @@ async def reactivate_case(
     case.status = CaseStatus.active
     case.review_comment = body.comment or case.review_comment
     await db.commit()
+    await _cases.invalidate_stats_cache()
     return await _cases._get_case_detail_or_404(db, case_id)
 
 
@@ -320,6 +325,7 @@ async def rollback_case(
         project_id=module.project_id if module else None,
     )
     await db.commit()
+    await _cases.invalidate_stats_cache()
 
     return await _cases._get_case_detail_or_404(db, case_id)
 
@@ -546,4 +552,5 @@ async def clone_case_from_snapshot(
         data.get("steps") or _cases._derive_steps_from_config(new_case.case_type, new_case.config, new_case.name),
     )
     await db.commit()
+    await _cases.invalidate_stats_cache()
     return await _cases._get_case_detail_or_404(db, new_case.id)

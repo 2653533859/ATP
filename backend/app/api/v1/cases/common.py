@@ -350,9 +350,7 @@ def _reset_review_after_edit(case: TestCase) -> None:
 
 
 def _assert_can_trigger_run(case: TestCase) -> None:
-    if case.status != CaseStatus.active:
-        raise HTTPException(status_code=409, detail="仅 active 状态用例可执行")
-    if case.review_status != "approved":
-        raise HTTPException(status_code=409, detail="仅审核通过的用例可执行")
-    if case.automation_status not in {"auto", "semi_auto"}:
-        raise HTTPException(status_code=409, detail="当前用例未配置为可自动执行")
+    from app.core.case_readiness import execution_block_reason
+
+    if reason := execution_block_reason(case):
+        raise HTTPException(status_code=409, detail=reason)

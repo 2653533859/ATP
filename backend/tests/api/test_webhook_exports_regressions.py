@@ -81,6 +81,7 @@ class _FakeExecuteResult:
 
 class _FakeSuite:
     def __init__(self, suite_id: int = 11, creator_id: int = 42, case_ids=None):
+        self.project_id = 1
         self.id = suite_id
         self.creator_id = creator_id
         self.case_ids = case_ids if case_ids is not None else [{"case_id": 1, "sort": 0}]
@@ -88,6 +89,8 @@ class _FakeSuite:
 
 class _FakePlan:
     def __init__(self, plan_id: int = 21, suite_ids=None, is_enabled: bool = True):
+        self.project_id = 1
+        self.env_id = None
         self.id = plan_id
         self.is_enabled = is_enabled
         self.suite_ids = suite_ids if suite_ids is not None else [{"suite_id": 1, "sort": 0}]
@@ -144,6 +147,9 @@ class _FakeWebhookDB:
     def add(self, obj):
         self.added.append(obj)
 
+    async def flush(self):
+        self.added[0].id = 1001
+
     async def commit(self):
         return None
 
@@ -184,19 +190,12 @@ def test_webhook_suite_trigger_uses_valid_user_reference(monkeypatch):
     delayed = {}
     monkeypatch.setattr(webhook, "SuiteRun", _FakeSuiteRun)
     monkeypatch.setattr(webhook, "get_trace_id", lambda: "trace-webhook-suite")
-    monkeypatch.setitem(
-        sys.modules,
-        "app.worker.tasks",
-        types.SimpleNamespace(
-            run_test_suite=types.SimpleNamespace(
-                delay=lambda run_id, extra_vars, trace_id: delayed.update(
-                    run_id=run_id,
-                    extra_vars=extra_vars,
-                    trace_id=trace_id,
-                )
-            )
-        ),
-    )
+
+    def record(db, *, run, task_name, extra_vars, **kw):
+        assert task_name == "run_test_suite"
+        delayed.update(run_id=run.id, extra_vars=extra_vars, trace_id=run.trace_id)
+
+    monkeypatch.setattr("app.services.execution_dispatch.record_dispatch", record)
 
     db = _FakeWebhookDB(suite=_FakeSuite(creator_id=99), env=None)
     body = webhook.WebhookTriggerBody(target_type="suite", target_id=11, extra_vars={"branch": "main"})
@@ -213,19 +212,12 @@ def test_webhook_plan_trigger_passes_trace_id(monkeypatch):
     delayed = {}
     monkeypatch.setattr(webhook, "PlanRun", _FakePlanRun)
     monkeypatch.setattr(webhook, "get_trace_id", lambda: "trace-webhook-plan")
-    monkeypatch.setitem(
-        sys.modules,
-        "app.worker.tasks",
-        types.SimpleNamespace(
-            run_test_plan=types.SimpleNamespace(
-                delay=lambda run_id, extra_vars, trace_id: delayed.update(
-                    run_id=run_id,
-                    extra_vars=extra_vars,
-                    trace_id=trace_id,
-                )
-            )
-        ),
-    )
+
+    def record(db, *, run, task_name, extra_vars, **kw):
+        assert task_name == "run_test_plan"
+        delayed.update(run_id=run.id, extra_vars=extra_vars, trace_id=run.trace_id)
+
+    monkeypatch.setattr("app.services.execution_dispatch.record_dispatch", record)
 
     db = _FakeWebhookDB(plan=_FakePlan(), env=None)
     body = webhook.WebhookTriggerBody(target_type="plan", target_id=21, extra_vars={"commit": "abc"})
@@ -330,11 +322,11 @@ def test_webhook_performance_trigger_passes_executor_to_validation_and_node_sele
         types.SimpleNamespace(run_performance_test=types.SimpleNamespace(delay=lambda _run_id: None)),
     )
 
-    from app.api.v1 import performance
+    from app.services import performance_validation as performance
 
     monkeypatch.setattr(
         performance,
-        "_validate_performance_options",
+        "validate_performance_options",
         lambda _options, executor="k6": calls.update(validation=executor),
     )
 
@@ -342,7 +334,7 @@ def test_webhook_performance_trigger_passes_executor_to_validation_and_node_sele
         calls["node"] = executor
         return None
 
-    monkeypatch.setattr(performance, "_resolve_performance_node", fake_resolve)
+    monkeypatch.setattr(webhook.checks, "resolve_performance_node", fake_resolve)
 
     test = types.SimpleNamespace(
         id=32,

@@ -143,7 +143,12 @@ def test_export_run_junit_renders_android_matrix_children():
 
 @pytest.mark.parametrize(
     ("run_status", "element"),
-    [(RunStatus.failed, "failure"), (RunStatus.error, "error"), (RunStatus.skipped, "skipped")],
+    [
+        (RunStatus.failed, "failure"),
+        (RunStatus.error, "error"),
+        (RunStatus.skipped, "skipped"),
+        (RunStatus.cancelled, "error"),
+    ],
 )
 def test_export_run_junit_synthesizes_case_for_stepless_runs(run_status, element):
     run = _Obj(id=2, status=run_status, duration_ms=100, error_message="run 级失败")
@@ -228,6 +233,27 @@ def test_export_suite_run_junit_batch_keeps_item_order_and_tolerates_missing_run
 # ── plan 级 JUnit ───────────────────────────────────────────
 
 
+def test_plan_junit_counts_rendered_cases_and_preserves_skip_reason():
+    plan = _Obj(
+        id=7,
+        suite_run_ids=[{"suite_id": 1, "suite_run_id": 3}, {"suite_id": 2, "status": "skipped", "error": "策略早停"}],
+    )
+    sr = _Obj(
+        id=3,
+        case_run_ids=[{"case_id": 1, "status": "cancelled", "error": None}, {"case_id": 2, "status": "skipped"}],
+        result_summary={"total": 99},
+    )
+    db = _FakeDB({("PlanRun", 7): plan, ("SuiteRun", 3): sr})
+    root = ET.fromstring(asyncio.run(exports_mod.export_plan_run_junit(7, db=db)).body)
+    first, second = root.findall("testsuite")
+    for suite in [first, second]:
+        assert int(suite.get("tests")) == len(suite.findall("testcase"))
+        for key, tag in [("errors", "error"), ("failures", "failure"), ("skipped", "skipped")]:
+            assert int(suite.get(key)) == len(suite.findall("testcase/" + tag))
+    assert first.get("errors") == "1" and first.get("skipped") == "1"
+    assert second.get("errors") == "0" and second.find("testcase/skipped").get("message") == "策略早停"
+
+
 def test_export_plan_run_junit_404():
     with pytest.raises(HTTPException) as exc:
         asyncio.run(exports_mod.export_plan_run_junit(404, db=_FakeDB()))
@@ -273,14 +299,17 @@ def test_export_plan_run_junit_covers_missing_and_real_suites():
 
 
 def test_normalize_status_format_duration_and_merge_summary():
-    assert exports_mod._normalize_status(RunStatus.passed) == "passed"
-    assert exports_mod._normalize_status(None) == "pending"
-    assert exports_mod._format_duration(None) == "-"
-    assert exports_mod._format_duration(2500) == "2.5s"
-    assert exports_mod._format_duration("oops") == "-"
-    assert exports_mod._merge_summary(None, 4) == {"total": 4, "passed": 0, "failed": 0, "error": 0}
-    assert exports_mod._merge_summary({"total": 0, "passed": 2}, 3) == {
+    from app.services import group_reports
+
+    assert group_reports.normalize_status(RunStatus.passed) == "passed"
+    assert group_reports.normalize_status(None) == "pending"
+    assert group_reports.format_duration(None) == "-"
+    assert group_reports.format_duration(2500) == "2.5s"
+    assert group_reports.format_duration("oops") == "-"
+    assert group_reports.merge_summary(None, 4) == {"total": 4, "passed": 0, "failed": 0, "error": 0, "skipped": 0}
+    assert group_reports.merge_summary({"total": 0, "passed": 2, "skipped": 1}, 3) == {
         "total": 3,
+        "skipped": 1,
         "passed": 2,
         "failed": 0,
         "error": 0,
@@ -449,3 +478,73 @@ def test_suite_and_plan_html_pdf_routes(monkeypatch):
     ):
         with pytest.raises(HTTPException):
             asyncio.run(route(404, db=_FakeDB()))
+
+
+def test_export_plan_run_junit_sanitizes_control_chars_and_handles_none_suite_name():
+    from app.models.suite import SuiteRunStatus
+
+    plan_run = _Obj(
+        id=11,
+        plan_id=4,
+        suite_run_ids=[
+            {"suite_id": 2, "suite_name": None, "suite_run_id": 22},
+        ],
+    )
+    suite_run = _Obj(
+        id=22,
+        status=SuiteRunStatus.failed,
+        duration_ms=100,
+        error_message=None,
+        case_run_ids=[
+            {"case_id": 1, "case_name": "登录\x07", "status": "error", "error": "\x1b[31mboom\x1b[0m"},
+        ],
+    )
+    db = _FakeDB({("PlanRun", 11): plan_run, ("SuiteRun", 22): suite_run})
+
+    response = asyncio.run(exports_mod.export_plan_run_junit(11, db=db))
+    root = ET.fromstring(response.body)
+    ts = root.find("testsuite")
+    assert ts.get("name") == "Suite-2"
+    tc = ts.find("testcase")
+    assert tc.get("name") == "登录"
+    assert tc.find("error").get("message") == "[31mboom[0m"
+
+
+def test_export_run_html_skips_cache_for_non_terminal_run(monkeypatch):
+    run = _Obj(id=15, case_id=10, status=RunStatus.running, duration_ms=100, updated_at=_dt(), created_at=_dt())
+    case = _Obj(id=10, name="执行中用例", case_type=types.SimpleNamespace(value="api"))
+    db = _FakeDB({("TestRun", 15): run, ("TestCase", 10): case}, step_rows=[])
+    reads = []
+    writes = []
+    monkeypatch.setattr(exports_mod, "_try_read_cached_report", lambda name: reads.append(name))
+    monkeypatch.setattr(exports_mod, "_try_write_cached_report", lambda name, _html: writes.append(name))
+
+    response = asyncio.run(exports_mod.export_run_html(15, db=db))
+    assert response.headers["X-Atp-Cache"] == "miss"
+    assert reads == [] and writes == []
+
+
+def test_plan_junit_preserves_teardown_and_cancellation_after_passing_cases():
+    plan = _Obj(id=8, status="failed", suite_run_ids=[{"suite_id": 1, "suite_run_id": 2}])
+    suite = _Obj(
+        id=2,
+        status="failed",
+        case_run_ids=[{"case_id": 1, "status": "passed"}],
+        result_summary={"fixtures": {"status": "failed", "error": "teardown failed"}},
+    )
+    db = _FakeDB({("PlanRun", 8): plan, ("SuiteRun", 2): suite})
+    root = ET.fromstring(asyncio.run(exports_mod.export_plan_run_junit(8, db=db)).body)
+    assert len(root.findall("testsuite")) == 1
+    assert root.find("testsuite").get("tests") == "2"
+    assert root.find("testsuite").get("errors") == "1"
+    assert root.find(".//error").get("message") == "teardown failed"
+
+    suite.status = "passed"
+    suite.result_summary = {}
+    plan.status = "error"
+    plan.error_message = "cancelled between batches"
+    plan.suite_run_ids.append({"suite_id": 3, "status": "skipped"})
+    root = ET.fromstring(asyncio.run(exports_mod.export_plan_run_junit(8, db=db)).body)
+    assert [node.get("errors") for node in root] == ["0", "0", "1"]
+    assert root[1].get("skipped") == "1"
+    assert root[2].find("testcase/error").get("message") == plan.error_message

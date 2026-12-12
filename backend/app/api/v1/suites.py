@@ -20,10 +20,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
-from app.core.encryption import decrypt_env_vars
+from app.api.execution_context import request_execution_context
 from app.core.tracing import get_trace_id
 from app.models.case import TestCase, TestRun
-from app.models.environment import Environment, EnvVariable
 from app.models.project import Project
 from app.models.suite import SuiteRun, SuiteRunStatus, TestSuite
 from app.models.user import User
@@ -430,20 +429,8 @@ async def trigger_suite_run(
     if not suite.case_ids:
         raise HTTPException(status_code=400, detail="套件中没有用例")
 
-    # 解析环境变量
-    env_name: str | None = None
-    merged_vars = dict(body.extra_vars)
-    if body.env_id is not None:
-        env = await db.get(Environment, body.env_id)
-        if not env:
-            raise HTTPException(status_code=404, detail="环境不存在")
-        if env.project_id != suite.project_id:
-            raise HTTPException(status_code=400, detail="环境不属于套件所在项目")
-        env_name = env.name
-        result = await db.execute(select(EnvVariable).where(EnvVariable.env_id == env.id))
-        env_vars = decrypt_env_vars(result.scalars().all())
-        merged_vars = {**env_vars, **body.extra_vars}
-
+    context = await request_execution_context(db, project_id, body.env_id, body.extra_vars)
+    env_name, merged_vars = context.environment, context.variables
     suite_run = SuiteRun(
         suite_id=suite_id,
         triggered_by=current_user.id,

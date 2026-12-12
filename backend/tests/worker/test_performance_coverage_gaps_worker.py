@@ -777,13 +777,13 @@ def _scheduled_test(**overrides):
 
 
 def _install_schedule_dependencies(monkeypatch, perf_task, captured):
-    api_module = importlib.import_module("app.api.v1.performance")
+    validation = importlib.import_module("app.services.performance_validation")
 
     def validate(options, executor):
         captured["validation_options"] = options
         captured["validation_executor"] = executor
 
-    monkeypatch.setattr(api_module, "_validate_performance_options", validate)
+    monkeypatch.setattr(validation, "validate_performance_options", validate)
     enqueued = []
     monkeypatch.setattr(
         perf_task,
@@ -791,7 +791,7 @@ def _install_schedule_dependencies(monkeypatch, perf_task, captured):
         lambda task_obj, run_id, queue: enqueued.append((task_obj, run_id, queue)),
     )
     captured["enqueued"] = enqueued
-    return api_module
+    return validation
 
 
 def test_schedule_task_skips_tests_without_cron(perf_task, monkeypatch):
@@ -805,10 +805,10 @@ def test_schedule_task_skips_tests_without_cron(perf_task, monkeypatch):
 
 
 def test_schedule_task_creates_run_with_environment_overrides(perf_task, monkeypatch):
-    encryption = importlib.import_module("app.core.encryption")
+    validation = importlib.import_module("app.services.performance_validation")
     runtime_module = importlib.import_module("app.services.performance_runtime")
     monkeypatch.setattr(
-        encryption,
+        validation,
         "decrypt_env_vars",
         lambda variables: {variable.key: "plain:" + variable.value for variable in variables},
     )
@@ -818,11 +818,12 @@ def test_schedule_task_creates_run_with_environment_overrides(perf_task, monkeyp
     session = _install_session(
         monkeypatch,
         _GapSession(
+            objects={"Environment": {9: types.SimpleNamespace(project_id=2)}},
             execute_queue=[
                 _Result([test]),
                 _Result(scalar=None),
                 _Result([types.SimpleNamespace(key="TOKEN", value="v", is_secret=False)]),
-            ]
+            ],
         ),
     )
     captured: dict = {}
@@ -849,7 +850,7 @@ def test_schedule_task_skips_invalid_dataset_binding(perf_task, monkeypatch):
     def raising_binding(*_args, **_kwargs):
         raise PerformanceDatasetBindingError("dataset version missing")
 
-    monkeypatch.setattr(perf_task, "resolve_dataset_binding", raising_binding)
+    monkeypatch.setattr("app.services.performance_validation.resolve_dataset_binding", raising_binding)
     test = _scheduled_test(dataset_id=9)
     session = _install_session(monkeypatch, _GapSession(execute_queue=[_Result([test]), _Result(scalar=None)]))
     captured: dict = {}
@@ -866,12 +867,12 @@ def test_schedule_task_skips_invalid_runtime_options(perf_task, monkeypatch):
     test = _scheduled_test()
     session = _install_session(monkeypatch, _GapSession(execute_queue=[_Result([test]), _Result(scalar=None)]))
     captured: dict = {}
-    api_module = _install_schedule_dependencies(monkeypatch, perf_task, captured)
+    validation = _install_schedule_dependencies(monkeypatch, perf_task, captured)
 
     def rejecting_validate(options, executor):
-        raise ValueError("vus 非法")
+        raise validation.PerformanceValidationError(400, "vus 非法")
 
-    monkeypatch.setattr(api_module, "_validate_performance_options", rejecting_validate)
+    monkeypatch.setattr(validation, "validate_performance_options", rejecting_validate)
 
     perf_task.check_performance_schedules()
 
@@ -901,7 +902,7 @@ def test_schedule_task_skips_offline_node(perf_task, monkeypatch):
     )
     captured: dict = {}
     _install_schedule_dependencies(monkeypatch, perf_task, captured)
-    monkeypatch.setattr(perf_task, "effective_node_status", lambda _node: "offline")
+    monkeypatch.setattr("app.services.performance_validation.effective_node_status", lambda _node: "offline")
 
     perf_task.check_performance_schedules()
 
@@ -918,8 +919,8 @@ def test_schedule_task_skips_node_without_executor(perf_task, monkeypatch):
     )
     captured: dict = {}
     _install_schedule_dependencies(monkeypatch, perf_task, captured)
-    monkeypatch.setattr(perf_task, "effective_node_status", lambda _node: "online")
-    monkeypatch.setattr(perf_task, "node_supports_executor", lambda _node, _executor: False)
+    monkeypatch.setattr("app.services.performance_validation.effective_node_status", lambda _node: "online")
+    monkeypatch.setattr("app.services.performance_validation.node_supports_executor", lambda _node, _executor: False)
 
     perf_task.check_performance_schedules()
 
@@ -938,13 +939,13 @@ def test_schedule_task_skips_node_constraint_violation(perf_task, monkeypatch):
     )
     captured: dict = {}
     _install_schedule_dependencies(monkeypatch, perf_task, captured)
-    monkeypatch.setattr(perf_task, "effective_node_status", lambda _node: "online")
-    monkeypatch.setattr(perf_task, "node_supports_executor", lambda _node, _executor: True)
+    monkeypatch.setattr("app.services.performance_validation.effective_node_status", lambda _node: "online")
+    monkeypatch.setattr("app.services.performance_validation.node_supports_executor", lambda _node, _executor: True)
 
     def reject(*_args, **_kwargs):
         raise PerformanceNodeConstraintError("egress 不允许")
 
-    monkeypatch.setattr(perf_task, "validate_node_options", reject)
+    monkeypatch.setattr("app.services.performance_validation.validate_node_options", reject)
 
     perf_task.check_performance_schedules()
 
@@ -961,14 +962,14 @@ def test_schedule_task_skips_full_node(perf_task, monkeypatch):
     )
     captured: dict = {}
     _install_schedule_dependencies(monkeypatch, perf_task, captured)
-    monkeypatch.setattr(perf_task, "effective_node_status", lambda _node: "online")
-    monkeypatch.setattr(perf_task, "node_supports_executor", lambda _node, _executor: True)
-    monkeypatch.setattr(perf_task, "validate_node_options", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("app.services.performance_validation.effective_node_status", lambda _node: "online")
+    monkeypatch.setattr("app.services.performance_validation.node_supports_executor", lambda _node, _executor: True)
+    monkeypatch.setattr("app.services.performance_validation.validate_node_options", lambda *_args, **_kwargs: None)
 
     async def no_capacity(*_args, **_kwargs):
         return False
 
-    monkeypatch.setattr(perf_task, "node_has_capacity", no_capacity)
+    monkeypatch.setattr("app.services.performance_validation.node_has_capacity", no_capacity)
 
     perf_task.check_performance_schedules()
 
@@ -986,9 +987,9 @@ def test_schedule_task_creates_run_with_dataset_binding(perf_task, monkeypatch):
         loaded.append((dataset_id, dataset_version))
         return [{"stage": "smoke"}]
 
-    monkeypatch.setattr(perf_task, "resolve_dataset_binding", fake_binding)
-    monkeypatch.setattr(perf_task, "load_dataset_rows", fake_load)
-    monkeypatch.setattr(perf_task, "serialize_dataset_rows", lambda rows: '{"count": 1}')
+    monkeypatch.setattr("app.services.performance_validation.resolve_dataset_binding", fake_binding)
+    monkeypatch.setattr("app.services.performance_validation.load_dataset_rows", fake_load)
+    monkeypatch.setattr("app.services.performance_validation.serialize_dataset_rows", lambda rows: '{"count": 1}')
     test = _scheduled_test(dataset_id=9)
     session = _install_session(monkeypatch, _GapSession(execute_queue=[_Result([test]), _Result(scalar=None)]))
     captured: dict = {}

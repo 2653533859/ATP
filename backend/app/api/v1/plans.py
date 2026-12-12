@@ -17,9 +17,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.encryption import decrypt_env_vars
+from app.api.execution_context import request_execution_context
+from app.services.execution_dispatch import stage_execution, wake_dispatcher
 from app.core.tracing import get_trace_id
-from app.models.environment import Environment, EnvVariable
+from app.models.environment import Environment
 from app.models.plan import TestPlan, PlanRun, PlanRunStatus, ScheduleType, TriggerType
 from app.models.project import Project
 from app.models.suite import TestSuite
@@ -39,7 +40,8 @@ from app.schemas.plan import (
 )
 from app.api.deps import assert_project_access, get_current_user
 from app.models.user_project import ProjectRole
-from app.services.execution_routing import enqueue_task, resolve_plan_execution_queue
+from app.services.execution_routing import resolve_plan_execution_queue
+from app.services.plan_schedule import next_plan_time
 from app.services.project_scope import scope_to_visible_projects
 
 router = APIRouter(tags=["测试计划"])
@@ -118,7 +120,7 @@ async def create_plan(
     if body.schedule_type == ScheduleType.webhook:
         plan.generate_webhook_secret()
     # Cron 类型计算下次执行时间
-    if body.schedule_type == ScheduleType.cron and body.cron_expression:
+    if body.schedule_type == ScheduleType.cron:
         plan.next_run_at = _calc_next_run(body.cron_expression)
 
     db.add(plan)
@@ -167,22 +169,28 @@ async def update_plan(
         raise HTTPException(status_code=404, detail="测试计划不存在")
     await assert_project_access(db, user, plan.project_id, ProjectRole.editor)
 
-    update_data = body.model_dump(exclude_none=True)
+    update_data = body.model_dump(exclude_unset=True)
+    for key, value in update_data.items():
+        if value is None and key not in {"description", "env_id", "cron_expression"}:
+            raise HTTPException(status_code=422, detail=f"{key} 不允许为空")
     if "suite_ids" in update_data:
         update_data["suite_ids"] = await _validate_plan_suite_ids(db, plan.project_id, update_data["suite_ids"])
     if "env_id" in update_data:
         await _validate_plan_environment(db, plan.project_id, update_data["env_id"])
+    cron_config_changed = any(
+        getattr(plan, key) != update_data[key] for key in {"schedule_type", "cron_expression"} & update_data.keys()
+    )
+    enabling = bool(update_data.get("is_enabled")) and not plan.is_enabled
     for k, v in update_data.items():
         setattr(plan, k, v)
 
     # 切换为 webhook 时自动生成 secret
     if body.schedule_type == ScheduleType.webhook and not plan.webhook_secret:
         plan.generate_webhook_secret()
-    # 更新 cron 时重新计算下次执行时间
-    if plan.schedule_type == ScheduleType.cron and plan.cron_expression:
-        plan.next_run_at = _calc_next_run(plan.cron_expression)
-    else:
+    if plan.schedule_type != ScheduleType.cron:
         plan.next_run_at = None
+    elif cron_config_changed or (plan.is_enabled and (enabling or plan.next_run_at is None)):
+        plan.next_run_at = _calc_next_run(plan.cron_expression)
 
     await db.commit()
     await db.refresh(plan)
@@ -240,6 +248,8 @@ async def batch_toggle_plans(
     changed: list[int] = []
     for plan in rows:
         if plan.is_enabled != body.is_enabled:
+            if body.is_enabled and plan.schedule_type == ScheduleType.cron:
+                plan.next_run_at = _calc_next_run(plan.cron_expression)
             plan.is_enabled = body.is_enabled
             changed.append(plan.id)
         else:
@@ -266,19 +276,9 @@ async def trigger_plan_run(
     if not plan.suite_ids:
         raise HTTPException(status_code=400, detail="计划中没有测试套件")
 
-    # 解析环境变量
-    env_id = body.env_id if body.env_id is not None else plan.env_id
-    merged_vars = dict(body.extra_vars)
-    if env_id is not None:
-        env = await db.get(Environment, env_id)
-        if not env:
-            raise HTTPException(status_code=404, detail="环境不存在")
-        if env.project_id != plan.project_id:
-            raise HTTPException(status_code=400, detail="环境不属于计划所在项目")
-        result = await db.execute(select(EnvVariable).where(EnvVariable.env_id == env.id))
-        env_vars = decrypt_env_vars(result.scalars().all())
-        merged_vars = {**env_vars, **body.extra_vars}
-
+    context = await request_execution_context(
+        db, plan.project_id, body.env_id if body.env_id is not None else plan.env_id, body.extra_vars
+    )
     plan_run = PlanRun(
         plan_id=plan_id,
         triggered_by=current_user.id,
@@ -286,15 +286,18 @@ async def trigger_plan_run(
         trigger_type=TriggerType.manual,
         status=PlanRunStatus.pending,
     )
-    db.add(plan_run)
-    await db.commit()
-    await db.refresh(plan_run)
-
-    from app.worker.tasks import run_test_plan
-
     queue = await resolve_plan_execution_queue(db, plan)
-    enqueue_task(run_test_plan, (plan_run.id, merged_vars, plan_run.trace_id), queue)
-
+    await stage_execution(
+        db,
+        task_name="run_test_plan",
+        run=plan_run,
+        project_id=plan.project_id,
+        extra_vars=context.variables,
+        queue=queue,
+    )
+    await db.commit()
+    wake_dispatcher()
+    await db.refresh(plan_run)
     return plan_run
 
 
@@ -320,15 +323,7 @@ async def webhook_trigger(
     if not project or project.status == "archived":
         raise HTTPException(status_code=409, detail="项目已归档，无法触发执行")
 
-    # 解析环境变量
-    merged_vars = dict(body.extra_vars)
-    if plan.env_id:
-        env = await db.get(Environment, plan.env_id)
-        if env:
-            result = await db.execute(select(EnvVariable).where(EnvVariable.env_id == env.id))
-            env_vars = decrypt_env_vars(result.scalars().all())
-            merged_vars = {**env_vars, **body.extra_vars}
-
+    context = await request_execution_context(db, plan.project_id, plan.env_id, body.extra_vars)
     plan_run = PlanRun(
         plan_id=plan.id,
         triggered_by=None,
@@ -336,15 +331,18 @@ async def webhook_trigger(
         trigger_type=TriggerType.webhook,
         status=PlanRunStatus.pending,
     )
-    db.add(plan_run)
-    await db.commit()
-    await db.refresh(plan_run)
-
-    from app.worker.tasks import run_test_plan
-
     queue = await resolve_plan_execution_queue(db, plan)
-    enqueue_task(run_test_plan, (plan_run.id, merged_vars, plan_run.trace_id), queue)
-
+    await stage_execution(
+        db,
+        task_name="run_test_plan",
+        run=plan_run,
+        project_id=plan.project_id,
+        extra_vars=context.variables,
+        queue=queue,
+    )
+    await db.commit()
+    wake_dispatcher()
+    await db.refresh(plan_run)
     return plan_run
 
 
@@ -424,14 +422,8 @@ async def get_plan_run_sub_runs(
     )
 
 
-def _calc_next_run(cron_expression: str):
-    """计算 cron 表达式的下次执行时间"""
+def _calc_next_run(cron_expression: str | None):
     try:
-        from croniter import croniter
-        from datetime import datetime, timezone
-
-        now = datetime.now(timezone.utc)
-        cron = croniter(cron_expression, now)
-        return cron.get_next(datetime)
-    except Exception:
-        return None
+        return next_plan_time(cron_expression)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

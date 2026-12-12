@@ -288,3 +288,79 @@ def test_export_runs_zip_rejects_invalid_template():
     with pytest.raises(HTTPException) as exc:
         asyncio.run(exports_mod.export_runs_zip(payload={"run_ids": [1], "template": "weird"}, db=db))
     assert exc.value.status_code == 400
+
+
+def test_shared_report_embeds_screenshots_only_for_full_report(monkeypatch):
+    from app.services import case_reports
+
+    calls = []
+
+    def read(name):
+        calls.append(name)
+        return b"ATP"
+
+    monkeypatch.setattr(case_reports, "read_bytes", read)
+    run = types.SimpleNamespace(
+        id=12, status="passed", duration_ms=10, created_at=None, error_message=None, result_summary={}
+    )
+    step = types.SimpleNamespace(
+        name="UI",
+        step_index=0,
+        status="passed",
+        duration_ms=10,
+        error_message=None,
+        screenshot_url="screenshots/item.png",
+    )
+    summary = asyncio.run(case_reports.build_report_html(run, [step], "case", template_mode="summary"))
+    assert calls == [] and "QVRQ" not in summary
+    full = asyncio.run(exports_mod._build_report_html(run, [step], "case"))
+    assert calls == ["screenshots/item.png"] and "QVRQ" in full
+
+
+def test_shared_report_blocks_arbitrary_minio_objects_and_javascript_urls(monkeypatch):
+    from app.services import case_reports
+
+    calls = []
+
+    def read(name):
+        calls.append(name)
+        return b"SECRET"
+
+    monkeypatch.setattr(case_reports, "read_bytes", read)
+    run = types.SimpleNamespace(
+        id=12,
+        status="passed",
+        duration_ms=10,
+        created_at=None,
+        error_message=None,
+        result_summary={"video_url": "javascript:alert(1)"},
+    )
+    steps = [
+        types.SimpleNamespace(
+            name="Exfil",
+            step_index=0,
+            status="passed",
+            duration_ms=10,
+            error_message=None,
+            screenshot_url="storage-states/projects/2/admin.json",
+        ),
+        types.SimpleNamespace(
+            name="MediaStep",
+            step_index=1,
+            status="passed",
+            duration_ms=10,
+            error_message=None,
+            screenshot_url="/api/v1/storage/media/screenshots/runs/12/step_1.png",
+        ),
+    ]
+    html = asyncio.run(
+        case_reports.build_report_html(
+            run,
+            steps,
+            "case",
+            cover_logo_url="javascript:alert(2)",
+        )
+    )
+    assert calls == ["screenshots/runs/12/step_1.png"]
+    assert "javascript:" not in html
+    assert "U0VDUkVU" in html

@@ -6,26 +6,21 @@ import asyncio
 import csv
 import io
 import json
-import math
-import os
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlparse
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
 from sqlalchemy import or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api import performance_validation as checks
 from app.api.deps import assert_project_access, get_current_user, require_engineer, require_project_access
-from app.core.config import settings
-from app.core.database import get_db
 from app.core import minio_client
-from app.core.encryption import decrypt_env_vars, encrypt
-from app.models.environment import Environment, EnvVariable
+from app.core.database import get_db
 from app.models.performance import PerformanceMetricSample, PerformanceRun, PerformanceRunStatus, PerformanceTest
 from app.models.performance_node import PerformanceNode
 from app.models.user import User
@@ -34,39 +29,29 @@ from app.schemas.performance import (
     PerformanceBaselineComparisonOut,
     PerformanceBaselineUpdate,
     PerformanceCapacityAnalyzeRequest,
+    PerformanceExecutor,
+    PerformanceExecutorOut,
     PerformanceGateOut,
-    PerformanceRunOut,
     PerformanceMetricSampleOut,
-    PerformanceTrendOut,
-    PerformanceRunTrigger,
+    PerformanceRunOut,
     PerformanceRunRawResultOut,
-    PerformanceScriptUploadOut,
+    PerformanceRunTrigger,
     PerformanceScheduleUpdate,
+    PerformanceScriptUploadOut,
     PerformanceTestCreate,
     PerformanceTestOut,
     PerformanceTestUpdate,
-    PerformanceExecutor,
-    PerformanceExecutorOut,
+    PerformanceTrendOut,
 )
 from app.schemas.performance_node import PerformanceNodeCreate, PerformanceNodeOut, PerformanceNodeUpdate
-from app.services.performance_options import ENVIRONMENT_SNAPSHOT_KEY
-from app.services.performance_control import request_cancel
+from app.services import performance_validation as validation
 from app.services.execution_state import decide_execution_action, execution_action_rejection_detail
-from app.services.performance_report import (
-    apply_baseline_gate,
-    build_baseline_comparison,
-    build_performance_gate,
-    build_threshold_gate,
-    build_threshold_rows,
-)
-from app.services.performance_schedule import next_schedule_time
-from app.services.performance_node import (
-    PerformanceNodeConstraintError,
-    effective_node_status,
-    enqueue_performance_run,
-    node_has_capacity,
-    parse_egress_allowlist,
-    validate_node_options,
+from app.services.performance_capacity import analyze_capacity_runs
+from app.services.performance_control import request_cancel
+from app.services.performance_executor import (
+    PerformanceExecutorError,
+    ensure_ready_executor,
+    list_executor_capabilities,
 )
 from app.services.performance_idempotency import (
     PerformanceIdempotencyConflict,
@@ -74,30 +59,44 @@ from app.services.performance_idempotency import (
     find_idempotent_run,
     normalize_idempotency_key,
 )
-from app.services.performance_dataset import PerformanceDatasetBindingError, resolve_dataset_binding
-from app.services.performance_dataset import load_dataset_rows, serialize_dataset_rows
-from app.services.performance_grpc import GrpcPerformanceOptionsError, target_hostname, validate_grpc_options
-from app.services.performance_executor import (
-    PerformanceExecutorError,
-    ensure_ready_executor,
-    list_executor_capabilities,
-    node_supports_executor,
+from app.services.performance_node import (
+    effective_node_status,
+    enqueue_performance_run,
+    parse_egress_allowlist,
 )
+from app.services.performance_report import (
+    apply_baseline_gate,
+    build_baseline_comparison,
+    build_performance_gate,
+    build_threshold_gate,
+    build_threshold_rows,
+)
+from app.services.performance_runtime import merge_options
+from app.services.performance_schedule import next_schedule_time
 from app.services.performance_sharding import PerformanceShardingError, split_performance_options
-from app.services.performance_capacity import analyze_capacity_runs
 from app.services.performance_trend import build_performance_trend
-from app.services.performance_ramp import PerformanceRampError, expand_auto_ramp
-from app.services.performance_metric_boundary import PerformanceMetricBoundaryError, build_metric_boundary
 from app.worker.tasks_performance import run_performance_test
+
+settings = validation.settings
+_merge_options = merge_options
+
+# 旧的校验入口委托给同一套服务规则。
+_validate_performance_options = checks.validate_performance_options
+_validate_environment_overrides = checks.validate_environment_overrides
+_resolve_performance_node = checks.resolve_performance_node
+_resolve_performance_dataset = checks.resolve_performance_dataset
+_load_environment_variables = checks.checked_async(validation.load_environment_variables)
+_build_options_snapshot = checks.checked(validation.build_options_snapshot)
+_validate_duration_fields = checks.checked(validation.validate_duration_fields)
+_parse_duration_seconds = validation.parse_duration_seconds
+_max_duration_from_options = validation.max_duration_from_options
+_max_vus_from_options = validation.max_vus_from_options
+_target_hosts_from_options = validation.target_hosts_from_options
+_host_allowed = validation.host_allowed
 
 router = APIRouter(tags=["性能压测"])
 
 _MAX_PERFORMANCE_SCRIPT_SIZE = 2 * 1024 * 1024
-_TARGET_ENV_KEYS = {"TARGET_URL", "BASE_URL", "URL"}
-_DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h)?\s*$", re.IGNORECASE)
-_SENSITIVE_ENV_KEY_RE = re.compile(
-    r"(?:token|secret|password|passwd|api[_-]?key|credential|authorization|cookie)", re.IGNORECASE
-)
 
 
 @router.get("/performance/executors", response_model=list[PerformanceExecutorOut])
@@ -130,316 +129,11 @@ def _validate_script_suffix(executor: str, script_object_name: str) -> None:
         raise HTTPException(status_code=400, detail=f"{capability.label} 执行器仅支持脚本类型: {extensions}")
 
 
-def _merge_options(default_options: dict | None, override: dict | None) -> dict:
-    merged = dict(default_options or {})
-    merged.update(override or {})
-    env = dict((default_options or {}).get("env") or {})
-    env.update((override or {}).get("env") or {})
-    if env:
-        merged["env"] = env
-    return merged
-
-
-def _validate_environment_overrides(options: dict | None) -> None:
-    env = (options or {}).get("env") if isinstance(options, dict) else None
-    if not isinstance(env, dict):
-        return
-    for key, value in env.items():
-        if _SENSITIVE_ENV_KEY_RE.search(str(key)) and str(value).strip():
-            raise HTTPException(
-                status_code=400,
-                detail=f"敏感变量 {key} 必须通过所选环境注入，不能直接写入压测参数",
-            )
-
-
-async def _load_environment_variables(db: AsyncSession, environment_id: int, project_id: int) -> tuple[dict, set[str]]:
-    """Load environment variables for validation without exposing secret values in the run snapshot."""
-    environment = await db.get(Environment, environment_id)
-    if environment is None:
-        raise HTTPException(status_code=404, detail="目标环境不存在")
-    if environment.project_id != project_id:
-        raise HTTPException(status_code=400, detail="目标环境不属于当前项目")
-
-    result = await db.execute(select(EnvVariable).where(EnvVariable.env_id == environment_id))
-    variables = result.scalars().all()
-    return decrypt_env_vars(variables), {variable.key for variable in variables if variable.is_secret}
-
-
-def _build_options_snapshot(
-    default_options: dict | None,
-    override: dict | None,
-    environment_values: dict,
-    secret_keys: set[str],
-) -> tuple[dict, dict]:
-    """Return a safe persisted snapshot and the full runtime options used for validation."""
-    try:
-        snapshot = expand_auto_ramp(_merge_options(default_options, override))
-    except PerformanceRampError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    snapshot_env = dict(snapshot.get("env") or {})
-
-    # Environment variables are loaded again by the worker. Do not duplicate them in the
-    # visible run snapshot; secret keys must never be returned through the run API.
-    for key in environment_values:
-        snapshot_env.pop(key, None)
-    for key in secret_keys:
-        snapshot_env.pop(key, None)
-    if snapshot_env:
-        snapshot["env"] = snapshot_env
-    else:
-        snapshot.pop("env", None)
-
-    runtime = dict(snapshot)
-    runtime_env = dict(environment_values)
-    runtime_env.update(snapshot_env)
-    if runtime_env:
-        runtime["env"] = runtime_env
-    if environment_values:
-        snapshot[ENVIRONMENT_SNAPSHOT_KEY] = {key: encrypt(str(value)) for key, value in environment_values.items()}
-    return snapshot, runtime
-
-
-def _parse_duration_seconds(value) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        parsed = float(value)
-        return parsed if math.isfinite(parsed) and parsed >= 0 else None
-    if not isinstance(value, str):
-        return None
-    match = _DURATION_RE.match(value)
-    if not match:
-        return None
-    amount = float(match.group(1))
-    unit = (match.group(2) or "s").lower()
-    if unit == "ms":
-        return amount / 1000
-    if unit == "m":
-        return amount * 60
-    if unit == "h":
-        return amount * 3600
-    return amount
-
-
-def _validate_duration_fields(options: dict) -> None:
-    for key in ("duration", "run_time", "duration_seconds"):
-        if key in options and options[key] is not None and _parse_duration_seconds(options[key]) is None:
-            raise HTTPException(status_code=400, detail=f"压测 {key} 必须是非负有限时长")
-
-    stages = options.get("stages")
-    if not isinstance(stages, list):
-        return
-    for index, stage in enumerate(stages):
-        if not isinstance(stage, dict) or stage.get("duration") is None:
-            continue
-        if _parse_duration_seconds(stage["duration"]) is None:
-            raise HTTPException(status_code=400, detail=f"压测 stages[{index}].duration 必须是非负有限时长")
-
-
-def _max_vus_from_options(options: dict) -> int:
-    candidates: list[int] = []
-    try:
-        if options.get("vus") is not None:
-            candidates.append(int(options["vus"]))
-    except (TypeError, ValueError):
-        pass
-    try:
-        if options.get("users") is not None:
-            candidates.append(int(options["users"]))
-    except (TypeError, ValueError):
-        pass
-    try:
-        if options.get("concurrency") is not None:
-            candidates.append(int(options["concurrency"]))
-    except (TypeError, ValueError):
-        pass
-    for stage in options.get("stages") or []:
-        if not isinstance(stage, dict):
-            continue
-        try:
-            candidates.append(int(stage.get("target")))
-        except (TypeError, ValueError):
-            continue
-    return max(candidates or [0])
-
-
-def _max_duration_from_options(options: dict) -> float:
-    candidates: list[float] = []
-    duration = _parse_duration_seconds(options.get("duration"))
-    if duration is not None:
-        candidates.append(duration)
-    for stage in options.get("stages") or []:
-        if not isinstance(stage, dict):
-            continue
-        stage_duration = _parse_duration_seconds(stage.get("duration"))
-        if stage_duration is not None:
-            candidates.append(stage_duration)
-    if options.get("stages"):
-        return sum(candidates)
-    run_time = _parse_duration_seconds(options.get("run_time"))
-    if run_time is not None:
-        candidates.append(run_time)
-    duration_seconds = options.get("duration_seconds")
-    if isinstance(duration_seconds, (int, float)):
-        candidates.append(float(duration_seconds))
-    return max(candidates or [0.0])
-
-
-def _target_hosts_from_options(options: dict) -> set[str]:
-    hosts: set[str] = set()
-    grpc_host = target_hostname(options.get("target"))
-    if grpc_host:
-        hosts.add(grpc_host)
-    direct_host = options.get("host")
-    if isinstance(direct_host, str):
-        parsed = urlparse(direct_host)
-        if parsed.hostname:
-            hosts.add(parsed.hostname.lower())
-    env = options.get("env") if isinstance(options.get("env"), dict) else {}
-    for key, value in env.items():
-        if str(key).upper() not in _TARGET_ENV_KEYS or not isinstance(value, str):
-            continue
-        parsed = urlparse(value)
-        if parsed.hostname:
-            hosts.add(parsed.hostname.lower())
-    target_metrics = options.get("target_metrics")
-    if isinstance(target_metrics, dict):
-        target_url = target_metrics.get("prometheus_url") or target_metrics.get("url")
-        target_env_key = target_metrics.get("url_env")
-        if not target_url and isinstance(target_env_key, str):
-            target_url = env.get(target_env_key) or os.getenv(target_env_key)
-        if isinstance(target_url, str):
-            parsed = urlparse(target_url)
-            if parsed.hostname:
-                hosts.add(parsed.hostname.lower())
-    raw_rows = env.get("ATP_DATASET_JSON")
-    if isinstance(raw_rows, str):
-        try:
-            rows = json.loads(raw_rows)
-        except json.JSONDecodeError:
-            rows = []
-        if isinstance(rows, list):
-            for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                for key, value in row.items():
-                    if str(key).upper() not in _TARGET_ENV_KEYS or not isinstance(value, str):
-                        continue
-                    parsed = urlparse(value)
-                    if parsed.hostname:
-                        hosts.add(parsed.hostname.lower())
-    return hosts
-
-
-def _allowed_performance_hosts() -> set[str]:
-    return {item.strip().lower() for item in settings.PERFORMANCE_TARGET_ALLOWLIST.split(",") if item.strip()}
-
-
-def _host_allowed(host: str, allowed: set[str]) -> bool:
-    return not allowed or host in allowed or any(host.endswith(f".{item}") for item in allowed)
-
-
-def _validate_performance_options(options: dict, executor: str = "k6") -> None:
-    try:
-        ensure_ready_executor(executor)
-    except PerformanceExecutorError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not isinstance(options, dict):
-        raise HTTPException(status_code=400, detail="压测 options 必须是 JSON 对象")
-    try:
-        normalized_options = expand_auto_ramp(options)
-    except PerformanceRampError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    _validate_duration_fields(normalized_options)
-    try:
-        build_metric_boundary(normalized_options)
-    except PerformanceMetricBoundaryError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if executor == "grpc":
-        try:
-            normalized_options = validate_grpc_options(normalized_options)
-        except GrpcPerformanceOptionsError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-    max_vus = _max_vus_from_options(normalized_options)
-    if max_vus > settings.PERFORMANCE_MAX_VUS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"压测 VUs 超过上限 {settings.PERFORMANCE_MAX_VUS}",
-        )
-    max_duration = _max_duration_from_options(normalized_options)
-    if max_duration > settings.PERFORMANCE_MAX_DURATION_SECONDS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"压测 duration 超过上限 {settings.PERFORMANCE_MAX_DURATION_SECONDS}s",
-        )
-    allowed = _allowed_performance_hosts()
-    blocked = sorted(
-        host for host in _target_hosts_from_options(normalized_options) if not _host_allowed(host, allowed)
-    )
-    if blocked:
-        raise HTTPException(status_code=400, detail=f"压测目标域名不在 allowlist: {', '.join(blocked)}")
-
-
 def _next_schedule_time(cron_expression: str, timezone_name: str, base: datetime | None = None) -> datetime:
     try:
         return next_schedule_time(cron_expression, timezone_name, base)
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Cron 表达式或时区无效") from exc
-
-
-async def _resolve_performance_node(
-    db: AsyncSession,
-    node_id: int | None,
-    runtime_options: dict,
-    executor: str = "k6",
-) -> PerformanceNode | None:
-    if node_id is None:
-        return None
-    # Keep the node row locked until the caller commits the newly created run.
-    # Without this, concurrent API replicas can all observe the same free slot
-    # and oversubscribe max_concurrency before any of their runs is committed.
-    node = await db.get(PerformanceNode, node_id, with_for_update=True)
-    if node is None:
-        raise HTTPException(status_code=404, detail="性能压测节点不存在")
-    if effective_node_status(node) != "online":
-        raise HTTPException(status_code=409, detail="性能压测节点当前不在线或未启用")
-    if not node_supports_executor(node, executor):
-        raise HTTPException(status_code=409, detail=f"性能压测节点不支持 {executor} 执行器")
-    try:
-        validate_node_options(runtime_options, node, executor=executor)
-    except PerformanceNodeConstraintError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not await node_has_capacity(db, node):
-        raise HTTPException(status_code=409, detail="性能压测节点并发容量已满")
-    return node
-
-
-async def _resolve_performance_dataset(
-    db: AsyncSession,
-    dataset_id: int | None,
-    project_id: int,
-) -> tuple[int, int | None] | None:
-    try:
-        return await resolve_dataset_binding(db, dataset_id, project_id)
-    except PerformanceDatasetBindingError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-async def _add_dataset_runtime_options(
-    db: AsyncSession,
-    options: dict,
-    dataset_binding: tuple[int, int | None] | None,
-) -> dict:
-    if dataset_binding is None:
-        return options
-    rows = await load_dataset_rows(db, dataset_binding[0], dataset_binding[1])
-    enriched = dict(options)
-    env = dict(options.get("env") or {})
-    env["ATP_DATASET_JSON"] = serialize_dataset_rows(rows)
-    enriched["env"] = env
-    return enriched
 
 
 @router.get("/performance/nodes", response_model=list[PerformanceNodeOut])
@@ -856,20 +550,7 @@ async def update_performance_schedule(
     if body.enabled and not body.cron_expression:
         raise HTTPException(status_code=400, detail="启用定时执行时必须填写 Cron 表达式")
     schedule_options = body.options or {}
-    _validate_environment_overrides(schedule_options)
-    environment_values: dict = {}
-    secret_keys: set[str] = set()
-    if body.environment_id is not None:
-        environment_values, secret_keys = await _load_environment_variables(db, body.environment_id, item.project_id)
-    _, runtime_options = _build_options_snapshot(
-        item.default_options,
-        schedule_options,
-        environment_values,
-        secret_keys,
-    )
-    dataset_binding = await _resolve_performance_dataset(db, item.dataset_id, item.project_id)
-    validation_options = await _add_dataset_runtime_options(db, runtime_options, dataset_binding)
-    _validate_performance_options(validation_options, item.executor)
+    _, validation_options, _ = await checks.prepare_performance_run(db, item, body.environment_id, schedule_options)
     node = await _resolve_performance_node(db, body.performance_node_id, validation_options, item.executor)
 
     item.schedule_enabled = body.enabled
@@ -922,21 +603,9 @@ async def trigger_performance_run(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if existing is not None:
             return existing
-    _validate_environment_overrides(item.default_options)
-    _validate_environment_overrides(body.options)
-    environment_values: dict = {}
-    secret_keys: set[str] = set()
-    if body.environment_id is not None:
-        environment_values, secret_keys = await _load_environment_variables(db, body.environment_id, item.project_id)
-    options_snapshot, runtime_options = _build_options_snapshot(
-        item.default_options,
-        body.options,
-        environment_values,
-        secret_keys,
+    options_snapshot, validation_options, dataset_binding = await checks.prepare_performance_run(
+        db, item, body.environment_id, body.options
     )
-    dataset_binding = await _resolve_performance_dataset(db, item.dataset_id, item.project_id)
-    validation_options = await _add_dataset_runtime_options(db, runtime_options, dataset_binding)
-    _validate_performance_options(validation_options, item.executor)
     if body.performance_node_id is not None and body.performance_node_ids:
         raise HTTPException(status_code=400, detail="performance_node_id 与 performance_node_ids 不能同时传入")
     selected_nodes: list[PerformanceNode] = []

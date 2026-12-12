@@ -19,7 +19,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.api.deps import assert_project_access, get_current_user
 from app.core.database import get_db
 from app.models.case import CaseType, RunStatus, TestCase, TestRun
-from app.models.environment import Environment
+from app.api.execution_context import request_execution_context
 from app.models.project import Module
 from app.models.user import User
 from app.models.user_project import ProjectRole
@@ -41,16 +41,15 @@ from app.schemas.android_precheck import (
 )
 from app.services.android_precheck import precheck_android_execution
 from app.services.execution_routing import (
-    enqueue_case_run,
+    execution_queue_for_case_type,
     http_status_for_device_resolution,
     resolve_android_case_dispatch_target,
     resolve_web_case_dispatch_target,
 )
 from app.services.device_resolution import DeviceResolutionError
 from app.services.failure_diagnosis import generate_failure_diagnosis
-from app.services.env_auth import resolve_environment_auth_context
+from app.services.execution_dispatch import stage_execution, wake_dispatcher
 from app.services.project_scope import visible_project_ids
-from app.services.variable_loader import load_environment_variables_map, load_global_variables_map
 from app.services.web_run_control import request_cancel
 
 router = APIRouter(tags=["用例管理"])
@@ -121,37 +120,20 @@ async def trigger_run(
     if not case:
         raise HTTPException(status_code=404, detail="用例不存在")
     module = await db.get(Module, case.module_id)
-    if module:
-        await assert_project_access(db, current_user, module.project_id, ProjectRole.editor)
+    if module is None:
+        raise HTTPException(status_code=404, detail="用例所属模块不存在")
+    await assert_project_access(db, current_user, module.project_id, ProjectRole.editor)
     _cases._assert_can_trigger_run(case)
 
-    env_name: str | None = None
-    global_vars = await load_global_variables_map(db, module.project_id if module else None)
-    env_vars: dict[str, str] = {}
-    env_obj: Environment | None = None
-    if body.env_id is not None:
-        env = await db.get(Environment, body.env_id)
-        if not env:
-            raise HTTPException(status_code=404, detail="环境不存在")
-        if not module or env.project_id != module.project_id:
-            raise HTTPException(status_code=400, detail="环境不属于用例所在项目")
-        env_obj = env
-        env_name = env.name
-        env_vars = await load_environment_variables_map(db, env.id)
-    merged_vars: dict = {**global_vars, **env_vars, **body.extra_vars}
-    if env_obj is not None and case.case_type in {CaseType.api, CaseType.graphql, CaseType.websocket, CaseType.grpc}:
-        try:
-            auth_ctx = await resolve_environment_auth_context(db, env_obj, {**global_vars, **env_vars})
-            if auth_ctx.variables:
-                merged_vars = {**global_vars, **env_vars, **auth_ctx.variables, **body.extra_vars}
-            if auth_ctx.headers:
-                merged_vars["_env_auth_headers"] = dict(auth_ctx.headers)
-            if auth_ctx.cookies:
-                merged_vars["_env_auth_cookies"] = dict(auth_ctx.cookies)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=f"环境自动登录失败: {exc}") from exc
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"环境自动登录失败: {exc}") from exc
+    context = await request_execution_context(
+        db,
+        module.project_id,
+        body.env_id,
+        body.extra_vars,
+        auto_login=case.case_type in {CaseType.api, CaseType.graphql, CaseType.websocket, CaseType.grpc},
+    )
+    merged_vars = context.variables
+    env_name = context.environment
 
     queue_override: str | None = None
     worker_meta: dict = {}
@@ -188,11 +170,9 @@ async def trigger_run(
         environment=env_name,
         result_summary=initial_summary,
     )
-    db.add(run)
-    await db.commit()
-    await db.refresh(run)
-
     if queue_override and queue_override.startswith("client:"):
+        db.add(run)
+        await db.flush()
         from app.services.desktop_client_service import (
             ClientConflictError,
             ClientNotFoundError,
@@ -206,7 +186,7 @@ async def trigger_run(
                 user=current_user,
                 case=case,
                 run=run,
-                project_id=module.project_id if module else 0,
+                project_id=module.project_id,
                 device_id=int(worker_meta["device_id"]) if worker_meta.get("device_id") is not None else None,
                 device_serial=str(worker_meta.get("device_serial") or "") or None,
                 platform=str(worker_meta.get("platform") or "android"),
@@ -214,17 +194,17 @@ async def trigger_run(
             )
         except (ClientPermissionError, ClientNotFoundError, ClientConflictError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-    elif queue_override:
-        enqueue_case_run(
-            _cases.run_test_case,
-            run.id,
-            merged_vars,
-            run.trace_id,
-            case.case_type,
-            queue_override=queue_override,
-        )
     else:
-        enqueue_case_run(_cases.run_test_case, run.id, merged_vars, run.trace_id, case.case_type)
+        await stage_execution(
+            db,
+            task_name="run_test_case",
+            run=run,
+            project_id=module.project_id,
+            extra_vars=merged_vars,
+            queue=queue_override or execution_queue_for_case_type(case.case_type),
+        )
+        await db.commit()
+        wake_dispatcher()
     result = await db.execute(select(TestRun).where(TestRun.id == run.id).options(selectinload(TestRun.steps)))
     return TestRunOut.model_validate(result.scalar_one())
 

@@ -360,7 +360,7 @@ def test_resolve_performance_node_rejects_full_capacity(monkeypatch):
     async def _no_capacity(*_args, **_kwargs):
         return False
 
-    monkeypatch.setattr(performance, "node_has_capacity", _no_capacity)
+    monkeypatch.setattr(performance.validation, "node_has_capacity", _no_capacity)
     db = _GapDB({"PerformanceNode": {17: node}})
     err = _http_error(performance._resolve_performance_node(db, 17, {}, "k6"), 409)
     assert err.detail
@@ -370,7 +370,7 @@ def test_resolve_performance_dataset_wraps_binding_errors(monkeypatch):
     async def _raise_binding_error(*_args, **_kwargs):
         raise PerformanceDatasetBindingError("性能压测数据集不存在")
 
-    monkeypatch.setattr(performance, "resolve_dataset_binding", _raise_binding_error)
+    monkeypatch.setattr(performance.validation, "resolve_dataset_binding", _raise_binding_error)
     err = _http_error(performance._resolve_performance_dataset(_GapDB(), 9, 2), 400)
     assert "数据集不存在" in err.detail
 

@@ -38,8 +38,10 @@ def test_incident_drill_matches_worker_implementation_contract(repo_file):
     assert '"check-cron-plans"' in celery
     assert '"task": "check_cron_plans"' in celery
     assert '"run_test_plan": {"queue": "default"}' in celery
-    assert "trigger_type=TriggerType.cron" in tasks
-    assert "enqueue_task(run_test_plan" in tasks
+    schedule = repo_file("backend/app/services/plan_schedule.py")
+    assert "scan_due_plans(AsyncSessionLocal)" in tasks
+    assert "trigger_type=TriggerType.cron" in schedule
+    assert "await stage_execution(" in schedule
     assert '"auto_bugs": bug_results' in tasks
     assert '"auto_bugs_error": str(e)[:500]' in tasks
     assert "Plan notification failed" in tasks

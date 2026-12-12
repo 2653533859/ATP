@@ -6,28 +6,27 @@ POST /webhook/trigger   通用 Webhook 触发（API Key 认证）
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api import performance_validation as checks
+from app.api.execution_context import request_execution_context
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.rate_limit import limiter
-from app.models.suite import TestSuite, SuiteRun, SuiteRunStatus
-from app.models.plan import TestPlan, PlanRun, PlanRunStatus, TriggerType
-from app.models.performance import PerformanceRun, PerformanceRunStatus, PerformanceTest
-from app.models.environment import Environment, EnvVariable
-from app.core.encryption import decrypt_env_vars
 from app.core.tracing import get_trace_id
-from app.services.performance_report import apply_baseline_gate, build_performance_gate
-from app.services.performance_runtime import build_options_snapshot
+from app.models.performance import PerformanceRun, PerformanceRunStatus, PerformanceTest
+from app.models.plan import PlanRun, PlanRunStatus, TestPlan, TriggerType
+from app.models.suite import SuiteRun, SuiteRunStatus, TestSuite
+from app.services.execution_dispatch import stage_execution, wake_dispatcher
+from app.services.execution_routing import resolve_plan_execution_queue, resolve_suite_execution_queue
 from app.services.performance_idempotency import (
     PerformanceIdempotencyConflict,
     build_idempotency_fingerprint,
     find_idempotent_run,
     normalize_idempotency_key,
 )
-from app.services.execution_routing import enqueue_task, resolve_plan_execution_queue, resolve_suite_execution_queue
+from app.services.performance_report import apply_baseline_gate, build_performance_gate
 
 router = APIRouter(tags=["Webhook"])
 
@@ -89,16 +88,6 @@ async def webhook_trigger(
     - extra_vars: 可选，额外变量
     - options: 可选，performance_test 的本次 options 覆盖
     """
-    # 解析环境变量
-    merged_vars = dict(body.extra_vars)
-    if body.env_id is not None:
-        env = await db.get(Environment, body.env_id)
-        if not env:
-            raise HTTPException(status_code=404, detail="环境不存在")
-        result = await db.execute(select(EnvVariable).where(EnvVariable.env_id == env.id))
-        env_vars = decrypt_env_vars(result.scalars().all())
-        merged_vars = {**env_vars, **body.extra_vars}
-
     if body.target_type == "suite":
         suite = await db.get(TestSuite, body.target_id)
         if not suite:
@@ -106,20 +95,26 @@ async def webhook_trigger(
         if not suite.case_ids:
             raise HTTPException(status_code=400, detail="套件中没有用例")
 
+        context = await request_execution_context(db, suite.project_id, body.env_id, body.extra_vars)
         suite_run = SuiteRun(
             suite_id=suite.id,
+            environment=context.environment,
             triggered_by=suite.creator_id,
             trace_id=get_trace_id() or None,
             status=SuiteRunStatus.pending,
         )
-        db.add(suite_run)
-        await db.commit()
-        await db.refresh(suite_run)
-
-        from app.worker.tasks import run_test_suite
-
         queue = await resolve_suite_execution_queue(db, suite)
-        enqueue_task(run_test_suite, (suite_run.id, merged_vars, suite_run.trace_id), queue)
+        await stage_execution(
+            db,
+            task_name="run_test_suite",
+            run=suite_run,
+            project_id=suite.project_id,
+            extra_vars=context.variables,
+            queue=queue,
+        )
+        await db.commit()
+        wake_dispatcher()
+        await db.refresh(suite_run)
 
         return WebhookTriggerResponse(
             run_id=suite_run.id,
@@ -137,6 +132,9 @@ async def webhook_trigger(
         if not plan.suite_ids:
             raise HTTPException(status_code=400, detail="计划中没有测试套件")
 
+        context = await request_execution_context(
+            db, plan.project_id, body.env_id if body.env_id is not None else plan.env_id, body.extra_vars
+        )
         plan_run = PlanRun(
             plan_id=plan.id,
             triggered_by=None,
@@ -144,14 +142,18 @@ async def webhook_trigger(
             trigger_type=TriggerType.webhook,
             status=PlanRunStatus.pending,
         )
-        db.add(plan_run)
-        await db.commit()
-        await db.refresh(plan_run)
-
-        from app.worker.tasks import run_test_plan
-
         queue = await resolve_plan_execution_queue(db, plan)
-        enqueue_task(run_test_plan, (plan_run.id, merged_vars, plan_run.trace_id), queue)
+        await stage_execution(
+            db,
+            task_name="run_test_plan",
+            run=plan_run,
+            project_id=plan.project_id,
+            extra_vars=context.variables,
+            queue=queue,
+        )
+        await db.commit()
+        wake_dispatcher()
+        await db.refresh(plan_run)
 
         return WebhookTriggerResponse(
             run_id=plan_run.id,
@@ -195,39 +197,11 @@ async def webhook_trigger(
                     status=existing.status,
                 )
 
-        environment_values: dict = {}
-        secret_keys: set[str] = set()
-        if body.env_id is not None:
-            environment = await db.get(Environment, body.env_id)
-            if not environment:
-                raise HTTPException(status_code=404, detail="环境不存在")
-            if environment.project_id != test.project_id:
-                raise HTTPException(status_code=400, detail="环境不属于当前项目")
-            result = await db.execute(select(EnvVariable).where(EnvVariable.env_id == body.env_id))
-            variables = result.scalars().all()
-            environment_values = decrypt_env_vars(variables)
-            secret_keys = {variable.key for variable in variables if variable.is_secret}
-
-        from app.api.v1.performance import (
-            _add_dataset_runtime_options,
-            _resolve_performance_dataset,
-            _resolve_performance_node,
-            _validate_environment_overrides,
-            _validate_performance_options,
+        options_snapshot, validation_options, dataset_binding = await checks.prepare_performance_run(
+            db, test, body.env_id, body.options, extra_vars=body.extra_vars
         )
-
-        _validate_environment_overrides(body.options)
-        options_snapshot, runtime_options = build_options_snapshot(
-            test.default_options,
-            body.options,
-            {**environment_values, **body.extra_vars},
-            secret_keys | set(body.extra_vars),
-        )
-        dataset_binding = await _resolve_performance_dataset(db, getattr(test, "dataset_id", None), test.project_id)
-        validation_options = await _add_dataset_runtime_options(db, runtime_options, dataset_binding)
         executor = getattr(test, "executor", "k6")
-        _validate_performance_options(validation_options, executor)
-        node = await _resolve_performance_node(db, body.performance_node_id, validation_options, executor)
+        node = await checks.resolve_performance_node(db, body.performance_node_id, validation_options, executor)
         run = PerformanceRun(
             performance_test_id=test.id,
             project_id=test.project_id,
@@ -268,9 +242,8 @@ async def webhook_trigger(
             raise
         await db.refresh(run)
 
-        from app.worker.tasks_performance import run_performance_test
-
         from app.services.performance_node import enqueue_performance_run
+        from app.worker.tasks_performance import run_performance_test
 
         enqueue_performance_run(run_performance_test, run.id, node.queue_name if node else None)
         return WebhookTriggerResponse(

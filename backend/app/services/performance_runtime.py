@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from app.core.encryption import encrypt
 from app.services.performance_options import ENVIRONMENT_SNAPSHOT_KEY
+from app.services.performance_ramp import expand_auto_ramp
 
 
 def merge_options(default_options: dict | None, override: dict | None) -> dict:
@@ -23,7 +24,7 @@ def build_options_snapshot(
     secret_keys: set[str],
 ) -> tuple[dict, dict]:
     """Return a safe persisted snapshot and the full runtime options."""
-    snapshot = merge_options(default_options, override)
+    snapshot = expand_auto_ramp(merge_options(default_options, override))
     snapshot_env = dict(snapshot.get("env") or {})
     for key in environment_values:
         snapshot_env.pop(key, None)

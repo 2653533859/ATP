@@ -26,6 +26,7 @@ from app.models.case import CaseStatus, CaseType, RunStatus, StepResult, TestCas
 from app.models.dataset import TestDataset
 from app.models.desktop_client import ClientDispatchJob, ClientDispatchJobStatus
 from app.models.project import Module, Project
+from app.models.execution_dispatch import ExecutionDispatch
 from app.models.user import User, UserRole
 from app.models.user_project import ProjectRole, UserProject
 from atp_device_engine import (
@@ -351,7 +352,10 @@ async def test_web_case_routing_client_first_and_auto_fallback(web_dispatch_env,
         server_enqueued.append((run_id, dict(extra_vars), case_type))
         return "default"
 
-    monkeypatch.setattr(cases_runs_api, "enqueue_case_run", _fake_enqueue_case_run)
+    monkeypatch.setattr(
+        "app.services.execution_dispatch.record_dispatch",
+        lambda db, *, run, extra_vars, **kw: server_enqueued.append((run.id, dict(extra_vars), kw["queue"])),
+    )
     monkeypatch.setattr(execution_routing, "enqueue_case_run", _fake_enqueue_case_run)
 
     browsers_dir = _make_fake_browsers_dir(tmp_path)
@@ -528,7 +532,9 @@ async def test_web_dispatch_routes_server_only_features_to_worker(web_dispatch_e
         await db.commit()
 
     enqueued = []
-    monkeypatch.setattr(cases_runs_api, "enqueue_case_run", lambda _task, run_id, *_args: enqueued.append(run_id))
+    monkeypatch.setattr(
+        "app.services.execution_dispatch.record_dispatch", lambda db, *, run, **kw: enqueued.append(run.id)
+    )
     transport = ASGITransport(app=web_dispatch_env["app"])
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         await _register_web_desktop(client)
@@ -700,3 +706,207 @@ def test_web_client_rejects_visual_element_and_page_object_for_local_fallback(tm
             browsers_path=_make_fake_browsers_dir(tmp_path),
             playwright_factory=lambda: _FakeSyncPlaywrightCM([]),
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["success", "rollback", "terminal", "executed"])
+async def test_web_fallback_transfers_ownership_once(web_dispatch_env, monkeypatch, scenario):
+    from app.services import execution_dispatch
+    from app.services import execution_routing
+
+    monkeypatch.setattr(execution_routing, "enqueue_case_run", lambda *_a, **_kw: pytest.fail("direct publish"))
+    sessions = web_dispatch_env["sessions"]
+    async with AsyncClient(transport=ASGITransport(app=web_dispatch_env["app"]), base_url="http://test") as client:
+        await _register_web_desktop(client)
+        cid = "win-web-regression"
+        response = await client.post(
+            f"/api/v1/cases/{web_dispatch_env['web_case'].id}/run",
+            json={"client_id": cid, "execution_target": "auto", "extra_vars": {"marker": "private-variable"}},
+        )
+        response.raise_for_status()
+        rid = response.json()["id"]
+        result = await client.post(
+            "/api/v1/client-dispatch/claim", json={"client_id": cid, "supported_job_types": ["web_case_run"]}
+        )
+        result.raise_for_status()
+        job = result.json()
+        jid = job["id"]
+        url = f"/api/v1/client-dispatch/{jid}/fallback-server"
+        lease = {"client_id": cid, "lease_token": job["lease_token"]}
+        payload = {**lease, "reason": "browser offline"}
+        if scenario == "terminal":
+            async with sessions.begin() as db:
+                (await db.get(TestRun, rid)).status = RunStatus.error
+            assert (await client.post(url, json=payload)).status_code == 409
+        elif scenario == "executed":
+            step = {"step_index": 0, "name": "already executed", "status": "passed"}
+            saved_step = await client.post(
+                f"/api/v1/client-runs/{rid}/steps",
+                json={"client_id": cid, "idempotency_key": "first-step", "steps": [step]},
+            )
+            saved_step.raise_for_status()
+            assert (await client.post(url, json=payload)).status_code == 409
+        elif scenario == "rollback":
+
+            def fail(*args, **kwargs):
+                raise RuntimeError("intent failed")
+
+            monkeypatch.setattr(execution_dispatch, "record_dispatch", fail)
+            with pytest.raises(RuntimeError, match="intent failed"):
+                await client.post(url, json=payload)
+        else:
+            result = await client.post(url, json=payload)
+            result.raise_for_status()
+            assert result.json()["fallback_status"] == "requeued_to_server"
+            assert (await client.post(url, json=payload)).status_code == 409
+            finish = {**lease, "dispatch_job_id": jid, "idempotency_key": "late-client", "status": "passed"}
+            assert (await client.post(f"/api/v1/client-runs/{rid}/finish", json=finish)).status_code == 409
+            steps = {
+                "client_id": cid,
+                "idempotency_key": "late-steps",
+                "steps": [{"step_index": 0, "name": "late", "status": "passed"}],
+            }
+            assert (await client.post(f"/api/v1/client-runs/{rid}/steps", json=steps)).status_code == 409
+            assert (await client.post(f"/api/v1/client-dispatch/{jid}/progress", json=lease)).status_code == 409
+    async with sessions() as db:
+        run = await db.get(TestRun, rid)
+        saved = await db.get(ClientDispatchJob, jid)
+        intents = (await db.scalars(select(ExecutionDispatch).where(ExecutionDispatch.run_id == rid))).all()
+        if scenario == "success":
+            assert len(intents) == 1
+            assert intents[0].run_identity == run.identity_token and intents[0].task_name == "run_test_case"
+            assert "private-variable" not in intents[0].args_ciphertext
+            assert saved.status == "cancelled" and run.status == RunStatus.pending
+            assert run.result_summary["execution_target"] == "server"
+            assert not await db.scalar(select(StepResult.id).where(StepResult.run_id == rid))
+        else:
+            assert not intents and saved.status == "claimed" and run.result_summary["execution_target"] == "client"
+            assert run.status == (RunStatus.error if scenario == "terminal" else RunStatus.running)
+            if scenario == "executed":
+                assert await db.scalar(select(StepResult.name).where(StepResult.run_id == rid)) == "already executed"
+
+
+@pytest.mark.asyncio
+async def test_web_desktop_stop_then_finish_and_scrubs_terminal_payload(web_dispatch_env):
+    sessions = web_dispatch_env["sessions"]
+    async with AsyncClient(transport=ASGITransport(app=web_dispatch_env["app"]), base_url="http://test") as client:
+        await _register_web_desktop(client)
+        cid = "win-web-regression"
+        resp = await client.post(
+            f"/api/v1/cases/{web_dispatch_env['web_case'].id}/run",
+            json={"client_id": cid, "execution_target": "auto", "extra_vars": {"secret_token": "top-secret"}},
+        )
+        resp.raise_for_status()
+        rid = resp.json()["id"]
+
+        claim = await client.post(
+            "/api/v1/client-dispatch/claim", json={"client_id": cid, "supported_job_types": ["web_case_run"]}
+        )
+        claim.raise_for_status()
+        job = claim.json()
+        assert job["payload"]["extra_vars"]["secret_token"] == "top-secret"
+        assert "_sealed_context" not in job["payload"]
+        async with sessions() as db:
+            stored = (await db.get(ClientDispatchJob, job["id"])).payload_json
+            assert "_sealed_context" in stored and "top-secret" not in str(stored)
+
+        stop_resp = await client.post(f"/api/v1/runs/{rid}/stop")
+        stop_resp.raise_for_status()
+
+        finish_resp = await client.post(
+            f"/api/v1/client-runs/{rid}/finish",
+            json={
+                "client_id": cid,
+                "dispatch_job_id": job["id"],
+                "lease_token": job["lease_token"],
+                "idempotency_key": "finish-after-stop",
+                "status": "failed",
+            },
+        )
+        finish_resp.raise_for_status()
+        assert finish_resp.json()["status"] == "cancelled"
+
+        # 已终结的取消任务不得再次通过 fallback 篡改，且 cancel 响应不含明文敏感变量。
+        fb_resp = await client.post(
+            f"/api/v1/client-dispatch/{job['id']}/fallback-server",
+            json={"client_id": cid, "lease_token": job["lease_token"], "reason": "late fallback"},
+        )
+        assert fb_resp.status_code == 409
+
+        cancel_resp = await client.post(f"/api/v1/client-dispatch/{job['id']}/cancel")
+        cancel_resp.raise_for_status()
+        assert "extra_vars" not in cancel_resp.json()["payload"]
+
+    async with sessions() as db:
+        saved_job = await db.get(ClientDispatchJob, job["id"])
+        assert saved_job.status == "cancelled"
+        assert "extra_vars" not in (saved_job.payload_json or {})
+
+
+@pytest.mark.parametrize("kind", ["ios_case_run", "case_run"])
+def test_mobile_job_omits_api_credentials_and_seals_variables(kind):
+    from app.services.desktop_common import open_job_payload, scrub_job_payload_secrets, seal_job_payload
+
+    raw = {
+        "extra_vars": {
+            "token": "private-value",
+            "_env_auth_headers": {"Authorization": "secret"},
+            "_env_auth_cookies": {"sid": "session"},
+        }
+    }
+    sealed = seal_job_payload(raw, kind)
+    assert "private-value" not in str(sealed)
+    assert open_job_payload(ClientDispatchJob(payload_json=sealed)) == {"extra_vars": {"token": "private-value"}}
+    assert scrub_job_payload_secrets(sealed) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["expired", "wrong_project", "wrong_job", "wrong_client", "server"])
+async def test_desktop_claim_and_expiry_only_update_bound_run(web_dispatch_env, scenario):
+    from datetime import timedelta
+    from app.services.desktop_devices import reconcile_desktop_clients_and_jobs
+
+    sessions = web_dispatch_env["sessions"]
+    async with AsyncClient(transport=ASGITransport(app=web_dispatch_env["app"]), base_url="http://test") as client:
+        await _register_web_desktop(client)
+        cid = "win-web-regression"
+        resp = await client.post(
+            f"/api/v1/cases/{web_dispatch_env['web_case'].id}/run", json={"client_id": cid, "execution_target": "auto"}
+        )
+        resp.raise_for_status()
+        rid = resp.json()["id"]
+        forged = await client.post(
+            "/api/v1/client-dispatch/jobs",
+            json={
+                "job_type": "web_case_run",
+                "client_id": cid,
+                "target_run_id": rid,
+                "project_id": web_dispatch_env["project"].id,
+                "payload": {},
+            },
+        )
+        assert forged.status_code == 409
+        async with sessions() as db:
+            run = await db.get(TestRun, rid)
+            job = await db.get(ClientDispatchJob, run.result_summary["dispatch_job_id"])
+            if scenario == "wrong_project":
+                job.project_id += 1
+            if scenario == "wrong_job":
+                run.result_summary = {**run.result_summary, "dispatch_job_id": job.id + 1}
+            if scenario == "wrong_client":
+                run.result_summary = {**run.result_summary, "client_id": "another"}
+            if scenario == "server":
+                run.result_summary = {**run.result_summary, "execution_target": "server"}
+            await db.commit()
+        claim = await client.post("/api/v1/client-dispatch/claim", json={"client_id": cid})
+        claim.raise_for_status()
+        async with sessions() as db:
+            run = await db.get(TestRun, rid)
+            if scenario != "expired":
+                assert claim.json() is None and run.status == RunStatus.pending
+                return
+            assert run.status == RunStatus.running
+            stats = await reconcile_desktop_clients_and_jobs(db, now=datetime.now(timezone.utc) + timedelta(hours=1))
+            assert stats["expired_jobs"] == 1
+            await db.refresh(run)
+            assert run.status == RunStatus.error and "expired" in run.error_message

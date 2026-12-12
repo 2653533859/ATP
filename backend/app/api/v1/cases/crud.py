@@ -377,6 +377,7 @@ async def update_case(
     elif case.review_status == "approved":
         _cases._reset_review_after_edit(case)
     await db.commit()
+    await _cases.invalidate_stats_cache()
     return await _cases._get_case_detail_or_404(db, case_id)
 
 

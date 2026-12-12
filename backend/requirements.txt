@@ -12,6 +12,8 @@ passlib[bcrypt]==1.7.4
 python-multipart==0.0.32
 pydantic-settings==2.6.1
 celery[redis]==5.4.0
+# Celery 5.4 使用 redis-py 5.x。Kombu 5.7 的 Redis 传输层无法加载这一版本。
+kombu[redis]==5.6.2
 redis==5.2.0
 httpx==0.28.0
 pywebview>=5.4,<7; sys_platform == "win32"

@@ -1,8 +1,7 @@
-"""Transactional suite intents and bounded, non-replaying publication.
+"""Transactional case, suite and plan intents and bounded, non-replaying publication.
 
 Only never-attempted intents are claimed. Broker exceptions and expired claims
-are uncertain, not automatically retried. Local queue insertion and submission
-are one SQLite transaction. Execution-side reconciliation belongs to N1.4/5.
+are uncertain, not automatically retried.
 """
 
 from __future__ import annotations
@@ -22,7 +21,10 @@ from sqlalchemy.orm import Session
 
 from app.core.encryption import decrypt, encrypt
 from app.models.execution_dispatch import ExecutionDispatch
-from app.models.suite import SuiteRun, SuiteRunStatus, TestSuite
+from app.models.case import TestCase, TestRun
+from app.models.project import Module
+from app.models.plan import PlanRun, TestPlan
+from app.models.suite import SuiteRun, TestSuite
 
 logger = logging.getLogger(__name__)
 _stop = Event()
@@ -41,19 +43,52 @@ def _session() -> Session:
     return sync_session_factory()
 
 
+def delivery_target(task_name: str) -> tuple[Any, Any]:
+    """返回执行模型及其项目归属查询，发布和消费共用同一映射。"""
+    if task_name == "run_test_suite":
+        return SuiteRun, select(SuiteRun.id).join(TestSuite, TestSuite.id == SuiteRun.suite_id)
+    if task_name == "run_test_plan":
+        return PlanRun, select(PlanRun.id).join(TestPlan, TestPlan.id == PlanRun.plan_id)
+    if task_name == "run_test_case":
+        return TestRun, select(TestRun.id).join(TestCase, TestCase.id == TestRun.case_id).join(
+            Module, Module.id == TestCase.module_id
+        )
+    raise _DispatchRejected("UNSUPPORTED_TASK")
+
+
+def owned_run_query(task_name: str, project_id: int) -> Any:
+    _, query = delivery_target(task_name)
+    owner: Any = {"run_test_suite": TestSuite, "run_test_plan": TestPlan, "run_test_case": Module}[task_name]
+    return query.where(owner.project_id == project_id)
+
+
 def record_suite_dispatch(
     db: AsyncSession, *, run: SuiteRun, project_id: int, extra_vars: dict, queue: str
 ) -> ExecutionDispatch:
+    return record_dispatch(
+        db, run=run, task_name="run_test_suite", project_id=project_id, extra_vars=extra_vars, queue=queue
+    )
+
+
+def record_dispatch(
+    db: AsyncSession,
+    *,
+    run: SuiteRun | PlanRun | TestRun,
+    task_name: str,
+    project_id: int,
+    extra_vars: dict,
+    queue: str,
+) -> ExecutionDispatch:
     """Add to the caller's transaction; never commit or publish here."""
-    if not run.id or not run.identity_token or run.status != SuiteRunStatus.pending:
-        raise ValueError("dispatch requires a flushed pending suite run")
+    if not run.id or not run.identity_token or run.status != "pending":
+        raise ValueError("dispatch requires a flushed pending run")
     if not queue or len(queue) > 128:
         raise ValueError("invalid execution queue configuration")
     intent = ExecutionDispatch(
         project_id=project_id,
         run_id=run.id,
         run_identity=run.identity_token,
-        task_name="run_test_suite",
+        task_name=task_name,
         queue=queue,
         mode=_mode(),
         args_ciphertext=encrypt(json.dumps([run.id, extra_vars, run.trace_id], ensure_ascii=False)),
@@ -62,10 +97,25 @@ def record_suite_dispatch(
     return intent
 
 
-async def get_suite_dispatch(db: AsyncSession, run: SuiteRun) -> ExecutionDispatch | None:
+async def stage_execution(
+    db: AsyncSession,
+    *,
+    task_name: str,
+    run: TestRun | PlanRun | SuiteRun,
+    project_id: int,
+    extra_vars: dict,
+    queue: str,
+) -> None:
+    """将运行与加密投递意图放入调用方的同一事务。"""
+    db.add(run)
+    await db.flush()
+    record_dispatch(db, task_name=task_name, run=run, project_id=project_id, extra_vars=extra_vars, queue=queue)
+
+
+async def get_suite_dispatch(db: AsyncSession, run: SuiteRun | PlanRun) -> ExecutionDispatch | None:
     return await db.scalar(
         select(ExecutionDispatch).where(
-            ExecutionDispatch.task_name == "run_test_suite",
+            ExecutionDispatch.task_name == ("run_test_plan" if isinstance(run, PlanRun) else "run_test_suite"),
             ExecutionDispatch.run_id == run.id,
             ExecutionDispatch.run_identity == run.identity_token,
         )
@@ -90,19 +140,17 @@ class _Publication:
 
 
 def _prepare(db: Session, intent: ExecutionDispatch) -> tuple[Any, ...]:
-    if intent.task_name != "run_test_suite":
-        raise _DispatchRejected("UNSUPPORTED_TASK")
+    model, _ = delivery_target(intent.task_name)
     if not intent.queue or len(intent.queue) > 128:
         raise _DispatchRejected("INVALID_QUEUE")
-    run = db.get(SuiteRun, intent.run_id)
+    run = db.get(model, intent.run_id)
     if run is None:
         raise _DispatchRejected("RESOURCE_MISSING", "skipped")
     if not intent.run_identity or run.identity_token != intent.run_identity:
         raise _DispatchRejected("RESOURCE_CHANGED")
-    suite = db.get(TestSuite, run.suite_id)
-    if suite is None or suite.project_id != intent.project_id:
+    if db.scalar(owned_run_query(intent.task_name, intent.project_id).where(model.id == run.id)) is None:
         raise _DispatchRejected("PROJECT_CHANGED")
-    if run.status != SuiteRunStatus.pending:
+    if run.status != "pending":
         raise _DispatchRejected("RUN_NOT_PENDING", "skipped")
     try:
         args = json.loads(decrypt(intent.args_ciphertext))
@@ -189,8 +237,7 @@ def process_next_dispatch() -> bool:
             args=publication.args,
             queue=publication.queue,
             task_id=publication.id,
-            # Preserve the existing 3-argument Worker contract. N1.4 can use
-            # these headers for identity-aware acceptance without changing args.
+            # Preserve the existing three positional arguments for older consumers.
             headers={"atp_dispatch_id": publication.id, "atp_run_identity": publication.run_identity},
             retry=False,
         )
@@ -198,7 +245,7 @@ def process_next_dispatch() -> bool:
         with _session() as db:
             _outcome(db, publication.id, publication.claim_token, "uncertain", "BROKER_RESULT_UNKNOWN")
             db.commit()
-        logger.warning("Suite dispatch %s requires broker/result verification", publication.id)
+        logger.warning("Execution dispatch %s requires broker/result verification", publication.id)
     else:
         with _session() as db:
             _outcome(db, publication.id, publication.claim_token, "submitted")
@@ -258,6 +305,7 @@ def start_dispatcher() -> None:
 
         db.execute(select(GroupRunChild.id).limit(0))
         db.execute(select(SuiteRun.cancel_requested_at).limit(0))
+        db.execute(select(TestRun.identity_token).limit(0))
         db.execute(select(PlanRun.cancel_requested_at, PlanRun.identity_token).limit(0))
     _stop.clear()
     _wake.clear()

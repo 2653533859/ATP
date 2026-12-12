@@ -115,6 +115,9 @@ def _stub_group_execution_contracts(monkeypatch):
 
     monkeypatch.setattr(tasks, "is_group_cancelled", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(group_execution, "record_child", _noop_record_child)
+    monkeypatch.setattr(
+        suite_delivery, "accept_delivery", lambda name, *_: _PLAN_RUN_IDENTITY if name == "run_test_plan" else None
+    )
     monkeypatch.setattr(suite_delivery, "accept_suite_delivery", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         sys.modules["app.core.database"], "sync_session_factory", lambda: _IdentitySession(), raising=False
@@ -183,6 +186,12 @@ class _FakeDB:
         return None
 
     async def execute(self, _query):
+        if getattr(_query, "is_update", False) and _query.table.name == "test_runs":
+            from app.models.case import RunStatus
+
+            for (model, _), row in self.objects.items():
+                if model == "TestRun" and row.status == RunStatus.pending:
+                    row.status = RunStatus.running
         self.executed.append(_query)
         rows = self.execute_rows.pop(0) if self.execute_rows else []
         return _FakeResult(rows)
@@ -227,11 +236,10 @@ def _install_exports(monkeypatch, html="<html>report</html>"):
 
     monkeypatch.setitem(
         sys.modules,
-        "app.api.v1.exports",
+        "app.services.group_reports",
         types.SimpleNamespace(
-            _build_suite_run_report_html=_build_suite_run_report_html,
-            _build_plan_run_report_html=_build_plan_run_report_html,
-            _extract_minio_object=lambda url: None,
+            build_suite_run_report_html=_build_suite_run_report_html,
+            build_plan_run_report_html=_build_plan_run_report_html,
         ),
     )
 
@@ -357,6 +365,38 @@ def test_mark_flaky_case_results_returns_early_without_case_ids():
 # ── run_test_case ───────────────────────────────────────────
 
 
+@pytest.mark.parametrize("status", ["error", "failed", "passed", "skipped", "running", "cancelled"])
+def test_late_delivery_keeps_existing_case_state(monkeypatch, status):
+    from app.models.case import RunStatus
+    from unittest.mock import AsyncMock
+
+    run = _Obj(id=1, case_id=10, status=RunStatus(status), error_message="original")
+    db = _FakeDB({("TestRun", 1): run, ("TestCase", 10): _Obj(id=10)})
+    _install_session(monkeypatch, db)
+    dispatch = AsyncMock()
+    monkeypatch.setattr(tasks, "dispatch_case", dispatch)
+    tasks.run_test_case(None, 1, {})
+    dispatch.assert_not_awaited()
+    assert run.status.value == status and run.error_message == "original"
+    assert db.commits == 0
+
+
+def test_case_claim_lost_to_pending_cleanup(monkeypatch):
+    from app.models.case import RunStatus
+    from unittest.mock import AsyncMock
+
+    run = _Obj(id=1, case_id=10, status=RunStatus.pending)
+    db = _FakeDB({("TestRun", 1): run})
+    db.execute = AsyncMock(return_value=_Obj(rowcount=0))
+    db.rollback = AsyncMock()
+    _install_session(monkeypatch, db)
+    dispatch = AsyncMock()
+    monkeypatch.setattr(tasks, "dispatch_case", dispatch)
+    tasks.run_test_case(None, 1, {})
+    dispatch.assert_not_awaited()
+    db.rollback.assert_awaited_once()
+
+
 def test_run_test_case_returns_when_run_missing(monkeypatch):
     db = _FakeDB()
     _install_session(monkeypatch, db)
@@ -366,11 +406,32 @@ def test_run_test_case_returns_when_run_missing(monkeypatch):
     assert db.commits == 0
 
 
+def _ready_case(**kwargs):
+    return _Obj(id=10, status="active", review_status="approved", automation_status="auto", **kwargs)
+
+
+def test_case_approval_revoked_while_queued(monkeypatch):
+    from app.models.case import RunStatus
+    from unittest.mock import AsyncMock
+
+    run = _Obj(id=1, case_id=10, status=RunStatus.pending)
+    case = _ready_case(dataset_id=77)
+    case.review_status = "rejected"
+    db = _FakeDB({("TestRun", 1): run, ("TestCase", 10): case})
+    _install_session(monkeypatch, db)
+    execute = AsyncMock()
+    monkeypatch.setattr(tasks, "_execute_parameterized", execute)
+    _publish_recorder(monkeypatch)
+    tasks.run_test_case(None, 1, {})
+    execute.assert_not_awaited()
+    assert run.status == RunStatus.error and "审核" in run.error_message
+
+
 def test_run_test_case_happy_path_publishes_running_event(monkeypatch):
     from app.models.case import RunStatus, TestCase, TestRun
 
     run = _Obj(id=1, case_id=10, trace_id=None, parent_run_id=None, status=RunStatus.pending)
-    case = _Obj(id=10, dataset_id=None)
+    case = _ready_case(dataset_id=None)
     db = _FakeDB({("TestRun", 1): run, ("TestCase", 10): case})
     _install_session(monkeypatch, db)
     events = _publish_recorder(monkeypatch)
@@ -398,7 +459,7 @@ def test_run_test_case_honors_cancel_before_dispatch(monkeypatch, case_type, con
     from app.services import web_run_control
 
     run = _Obj(id=5, case_id=10, trace_id="t", parent_run_id=None, status=RunStatus.pending, error_message=None)
-    case = _Obj(id=10, dataset_id=None, case_type=CaseType(case_type), config=config)
+    case = _ready_case(dataset_id=None, case_type=CaseType(case_type), config=config)
     db = _FakeDB({("TestRun", 5): run, ("TestCase", 10): case})
     _install_session(monkeypatch, db)
     events = _publish_recorder(monkeypatch)
@@ -422,7 +483,7 @@ def test_run_test_case_publishes_error_when_dispatch_reports_failure(monkeypatch
     from app.models.case import RunStatus
 
     run = _Obj(id=2, case_id=10, trace_id="t", parent_run_id=None, status=RunStatus.pending)
-    db = _FakeDB({("TestRun", 2): run, ("TestCase", 10): _Obj(id=10, dataset_id=None)})
+    db = _FakeDB({("TestRun", 2): run, ("TestCase", 10): _ready_case(dataset_id=None)})
     _install_session(monkeypatch, db)
     events = _publish_recorder(monkeypatch)
 
@@ -441,7 +502,7 @@ def test_run_test_case_marks_error_when_dispatch_raises(monkeypatch):
     from app.models.case import RunStatus
 
     run = _Obj(id=3, case_id=10, trace_id="t", parent_run_id=None, status=RunStatus.pending)
-    db = _FakeDB({("TestRun", 3): run, ("TestCase", 10): _Obj(id=10, dataset_id=None)})
+    db = _FakeDB({("TestRun", 3): run, ("TestCase", 10): _ready_case(dataset_id=None)})
     _install_session(monkeypatch, db)
     events = _publish_recorder(monkeypatch)
 
@@ -460,7 +521,7 @@ def test_run_test_case_routes_dataset_bound_parent_to_parameterized(monkeypatch)
     from app.models.case import RunStatus
 
     run = _Obj(id=4, case_id=10, trace_id="t", parent_run_id=None, status=RunStatus.pending)
-    case = _Obj(id=10, dataset_id=77)
+    case = _ready_case(dataset_id=77)
     db = _FakeDB({("TestRun", 4): run, ("TestCase", 10): case})
     _install_session(monkeypatch, db)
     routed = []
@@ -473,14 +534,14 @@ def test_run_test_case_routes_dataset_bound_parent_to_parameterized(monkeypatch)
     tasks.run_test_case(None, 4, {})
 
     assert routed == [(4, 77)]
-    assert run.status is RunStatus.pending  # 主流程未接管状态
+    assert run.status is RunStatus.running  # 参数化父任务同样需要先领取
 
 
 def test_run_test_case_marks_error_and_completes_when_parameterized_raises(monkeypatch):
     from app.models.case import RunStatus
 
     run = _Obj(id=40, case_id=10, trace_id="t-param", parent_run_id=None, status=RunStatus.pending)
-    case = _Obj(id=10, dataset_id=77)
+    case = _ready_case(dataset_id=77)
     db = _FakeDB({("TestRun", 40): run, ("TestCase", 10): case})
     _install_session(monkeypatch, db)
     events = _publish_recorder(monkeypatch)
@@ -730,7 +791,7 @@ def test_run_test_plan_marks_error_when_plan_missing(monkeypatch):
     assert plan_run.error_message == "测试计划不存在"
 
 
-def test_run_test_plan_sequential_success_updates_schedule_and_notifies(monkeypatch):
+def test_run_test_plan_sequential_success_preserves_schedule_and_notifies(monkeypatch):
     PlanRunStatus = _plan_models()
     plan_run = _plan_run_stub()
     plan = _plan_stub(schedule_type=types.SimpleNamespace(value="cron"), cron_expression="*/5 * * * *")
@@ -744,12 +805,15 @@ def test_run_test_plan_sequential_success_updates_schedule_and_notifies(monkeypa
 
     monkeypatch.setattr(tasks, "_execute_plan_suite", fake_plan_suite)
 
+    outcomes = []
+    monkeypatch.setattr(tasks, "_record_run_outcome", lambda *args: outcomes.append(args))
     tasks.run_test_plan(None, 60, {})
 
+    assert outcomes == [("plan", PlanRunStatus.passed)]
     assert plan_run.status is PlanRunStatus.passed
     assert [r["status"] for r in plan_run.suite_run_ids] == ["passed", "passed"]
     assert plan_run.result_summary["passed"] == 2
-    assert plan.last_run_at is not None and plan.next_run_at is not None
+    assert plan.last_run_at is not None and plan.next_run_at is None
     assert notifications[0]["payload"]["entity_type"] == "plan"
 
 
@@ -771,6 +835,7 @@ def test_run_test_plan_fast_fail_marks_remaining_suites_skipped(monkeypatch):
     assert plan_run.status is PlanRunStatus.failed
     statuses = {r["suite_id"]: r["status"] for r in plan_run.suite_run_ids}
     assert statuses == {1: "failed", 2: "skipped"}
+    assert plan_run.result_summary["total"] == 2 and plan_run.result_summary["skipped"] == 1
 
 
 def test_run_test_plan_parallel_mode_executes_all_batches(monkeypatch):
@@ -844,60 +909,15 @@ def test_run_test_plan_swallows_notification_failures(monkeypatch):
 # ── check_cron_plans ────────────────────────────────────────
 
 
-def test_check_cron_plans_triggers_due_plan_and_advances_schedule(monkeypatch):
-    plan = _plan_stub(cron_expression="*/5 * * * *", next_run_at=None, is_enabled=True)
-    db = _FakeDB(execute_rows=[[plan]])
-    _install_session(monkeypatch, db)
-    delayed = []
-    monkeypatch.setattr(tasks.run_test_plan, "delay", lambda *args: delayed.append(args), raising=False)
+def test_check_cron_plans_delegates_to_transactional_scanner(monkeypatch):
+    called = []
 
+    async def scan(factory):
+        called.append(factory)
+
+    monkeypatch.setattr("app.services.plan_schedule.scan_due_plans", scan)
     tasks.check_cron_plans()
-
-    assert len(delayed) == 1
-    cron_query = str(db.executed[0])
-    assert "JOIN projects" in cron_query and "projects.status" in cron_query
-    plan_run = db.added[0]
-    assert plan_run.trigger_type.value == "cron"
-    assert plan.next_run_at is not None and plan.is_enabled is True
-
-
-def test_check_cron_plans_skips_plans_without_suites(monkeypatch):
-    plan = _plan_stub(suite_ids=[], cron_expression="*/5 * * * *")
-    db = _FakeDB(execute_rows=[[plan]])
-    _install_session(monkeypatch, db)
-    delayed = []
-    monkeypatch.setattr(tasks.run_test_plan, "delay", lambda *args: delayed.append(args), raising=False)
-
-    tasks.check_cron_plans()
-
-    assert delayed == [] and db.added == []
-
-
-def test_check_cron_plans_disables_plan_with_invalid_cron(monkeypatch):
-    plan = _plan_stub(cron_expression="not a cron", is_enabled=True)
-    db = _FakeDB(execute_rows=[[plan]])
-    _install_session(monkeypatch, db)
-    delayed = []
-    monkeypatch.setattr(tasks.run_test_plan, "delay", lambda *args: delayed.append(args), raising=False)
-
-    tasks.check_cron_plans()
-
-    assert plan.is_enabled is False
-    assert len(delayed) == 1  # 计划仍按本次到期触发，只是不再排下一次
-
-
-def test_check_cron_plans_merges_environment_variables(monkeypatch):
-    env = _Obj(id=8)
-    plan = _plan_stub(cron_expression="*/5 * * * *", env_id=8)
-    db = _FakeDB(objects={("Environment", 8): env}, execute_rows=[[plan], [_Obj(id=1, key="k")]])
-    _install_session(monkeypatch, db)
-    delayed = []
-    monkeypatch.setattr(tasks.run_test_plan, "delay", lambda *args: delayed.append(args), raising=False)
-    monkeypatch.setattr(tasks, "decrypt_env_vars", lambda _values: {"BASE_URL": "https://staging"})
-
-    tasks.check_cron_plans()
-
-    assert delayed[0][1] == {"BASE_URL": "https://staging"}
+    assert len(called) == 1
 
 
 # ── check_dashboard_alerts ──────────────────────────────────
@@ -931,3 +951,47 @@ def test_check_dashboard_alerts_reports_error_shape_on_failure(monkeypatch):
     )
 
     assert tasks.check_dashboard_alerts() == {"error": True}
+
+
+def test_run_test_case_allows_android_agent_replay_with_draft_case(monkeypatch):
+    from app.models.case import CaseStatus, RunStatus
+
+    case = _Obj(
+        id=10,
+        case_type=_Obj(value="android"),
+        status=CaseStatus.draft,
+        review_status="pending",
+        automation_status="auto",
+        dataset_id=None,
+        config={},
+    )
+    run = _Obj(
+        id=1,
+        case_id=10,
+        identity_token=None,
+        trace_id="trace-replay",
+        status=RunStatus.pending,
+        parent_run_id=None,
+    )
+
+    class _ReplayDB(_FakeDB):
+        async def scalar(self, _query):
+            return 77
+
+    db = _ReplayDB({("TestRun", 1): run, ("TestCase", 10): case})
+    _install_session(monkeypatch, db)
+    dispatched = []
+
+    async def fake_dispatch(_db, run_obj, _case, _extra_vars):
+        dispatched.append(run_obj.id)
+        run_obj.status = RunStatus.passed
+        return False
+
+    _publish_recorder(monkeypatch)
+    monkeypatch.setattr(tasks, "dispatch_case", fake_dispatch)
+    monkeypatch.setattr(tasks, "_record_run_outcome", lambda *_a, **_kw: None)
+
+    tasks.run_test_case(None, 1, {})
+
+    assert dispatched == [1]
+    assert run.status is RunStatus.passed

@@ -174,7 +174,7 @@ def test_get_overview_uses_selected_days_for_run_metrics(monkeypatch):
 
     db = _FakeDB(
         results=[
-            _FakeExecuteResult(scalar_value=12),
+            _FakeExecuteResult(one_value=(12, 4)),
             _FakeExecuteResult(one_value=(8, 6)),
             _FakeExecuteResult(scalar_value=3),
         ]
@@ -182,12 +182,40 @@ def test_get_overview_uses_selected_days_for_run_metrics(monkeypatch):
 
     result = asyncio.run(statistics.get_overview(project_id=None, days=30, db=db, _=None))
 
+    assert result.pending_reviews == 4
     assert result.total_cases == 12
     assert result.total_runs == 8
     assert result.pass_rate == 75.0
     assert result.recent_runs_7d == 3
     assert len(db.statements) == 3
     assert since_calls == [30, 7]
+
+
+def test_overview_filters_every_query_and_cache_key_by_case_type(monkeypatch):
+    from app.models.bootstrap import load_all_models
+
+    load_all_models()
+    keys = []
+
+    async def read(key):
+        keys.append(key)
+
+    async def write(*a, **kw):
+        pass
+
+    monkeypatch.setattr(statistics, "get_json_cache", read)
+    monkeypatch.setattr(statistics, "set_json_cache", write)
+    for kind in (statistics.CaseType.api, statistics.CaseType.web):
+        db = _FakeDB(
+            [
+                _FakeExecuteResult(one_value=(12, 4)),
+                _FakeExecuteResult(one_value=(8, 6)),
+                _FakeExecuteResult(scalar_value=3),
+            ]
+        )
+        asyncio.run(statistics.get_overview(project_id=1, days=7, case_type=kind, db=db, _=None))
+        assert all("test_cases.case_type" in str(stmt) and "modules.project_id" in str(stmt) for stmt in db.statements)
+    assert len(set(keys)) == 2
 
 
 def test_get_overview_survives_cache_read_failure(monkeypatch):
@@ -203,7 +231,7 @@ def test_get_overview_survives_cache_read_failure(monkeypatch):
 
     db = _FakeDB(
         results=[
-            _FakeExecuteResult(scalar_value=12),
+            _FakeExecuteResult(one_value=(12, 4)),
             _FakeExecuteResult(one_value=(8, 6)),
             _FakeExecuteResult(scalar_value=3),
         ]
@@ -241,7 +269,7 @@ def test_get_overview_survives_cache_write_failure(monkeypatch):
 
     db = _FakeDB(
         results=[
-            _FakeExecuteResult(scalar_value=12),
+            _FakeExecuteResult(one_value=(12, 4)),
             _FakeExecuteResult(one_value=(8, 6)),
             _FakeExecuteResult(scalar_value=3),
         ]
@@ -510,7 +538,7 @@ def test_set_json_cache_called_exactly_once_per_request(monkeypatch):
 
     db = _FakeDB(
         results=[
-            _FakeExecuteResult(scalar_value=12),
+            _FakeExecuteResult(one_value=(12, 4)),
             _FakeExecuteResult(one_value=(8, 6)),
             _FakeExecuteResult(scalar_value=3),
         ]

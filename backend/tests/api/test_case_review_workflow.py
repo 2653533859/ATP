@@ -103,7 +103,13 @@ def test_approve_case_activates_pending_case(monkeypatch):
     load_all_models()
     case_obj = _case(CaseStatus.draft, "pending")
     db = _WorkflowDB(case_obj)
+    invalidated = []
     monkeypatch.setattr(cases, "_get_case_detail_or_404", lambda *_args, **_kwargs: asyncio.sleep(0, result=case_obj))
+
+    async def fake_invalidate():
+        invalidated.append(True)
+
+    monkeypatch.setattr(cases, "invalidate_stats_cache", fake_invalidate)
 
     result = asyncio.run(
         cases.approve_case(
@@ -117,6 +123,7 @@ def test_approve_case_activates_pending_case(monkeypatch):
     assert result.status == CaseStatus.active
     assert result.review_status == "approved"
     assert result.reviewed_by == 7
+    assert invalidated == [True]
 
 
 def test_reject_case_returns_to_draft(monkeypatch):

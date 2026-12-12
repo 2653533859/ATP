@@ -3,6 +3,7 @@ from pydantic import BaseModel
 
 class OverviewOut(BaseModel):
     total_cases: int
+    pending_reviews: int = 0
     total_runs: int
     pass_rate: float
     recent_runs_7d: int

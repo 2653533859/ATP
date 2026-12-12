@@ -137,6 +137,9 @@ class _TriggerRunDB(_SnapshotDB):
     async def refresh(self, _obj):
         return None
 
+    async def flush(self):
+        self.added[0].id = 21
+
     async def commit(self):
         if self.added:
             self.added[0].id = 21
@@ -331,15 +334,11 @@ def test_trigger_run_returns_serialized_schema(monkeypatch):
 
     monkeypatch.setattr(cases, "get_trace_id", lambda: "trace-case-21")
 
-    monkeypatch.setattr(
-        cases,
-        "run_test_case",
-        types.SimpleNamespace(
-            delay=lambda run_id, extra_vars, trace_id: delayed.update(
-                run_id=run_id, extra_vars=extra_vars, trace_id=trace_id
-            )
-        ),
-    )
+    def record(db, *, run, task_name, extra_vars, **kw):
+        assert task_name == "run_test_case"
+        delayed.update(run_id=run.id, extra_vars=extra_vars, trace_id=run.trace_id)
+
+    monkeypatch.setattr("app.services.execution_dispatch.record_dispatch", record)
 
     result = asyncio.run(
         cases.trigger_run(

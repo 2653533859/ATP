@@ -1,4 +1,5 @@
 import enum
+from uuid import uuid4
 from datetime import datetime
 
 from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
@@ -78,11 +79,9 @@ class TestCase(Base, TimestampMixin):
 
     @property
     def is_ready_for_execution(self) -> bool:
-        return (
-            self.status == CaseStatus.active
-            and self.review_status == "approved"
-            and self.automation_status in {"auto", "semi_auto"}
-        )
+        from app.core.case_readiness import execution_block_reason
+
+        return execution_block_reason(self) is None
 
     @property
     def ai_generated(self) -> bool:
@@ -139,6 +138,8 @@ class CaseStep(Base, TimestampMixin):
 
 class TestRun(Base, TimestampMixin):
     __tablename__ = "test_runs"
+    # 旧记录不回填，不能为历史消息推断执行身份。
+    identity_token: Mapped[str | None] = mapped_column(String(32), default=lambda: uuid4().hex, nullable=True)
     __table_args__ = (
         Index("ix_test_runs_created_at", "created_at"),
         Index("ix_test_runs_case_id_status_created_at", "case_id", "status", "created_at"),

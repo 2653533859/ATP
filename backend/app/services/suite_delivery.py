@@ -1,4 +1,4 @@
-"""Accept a suite message once, before entering the existing execution lease.
+"""Accept an execution message once, before entering the existing execution lease.
 
 Acceptance is permanent: a crash after accepting is a reconciliation case,
 never permission to execute the same intent again.
@@ -14,8 +14,7 @@ from uuid import uuid4
 from sqlalchemy import select, update
 
 from app.models.execution_dispatch import ExecutionDispatch
-from app.models.suite import SuiteRun, SuiteRunStatus, TestSuite
-from app.services.execution_dispatch import _DispatchRejected, _prepare
+from app.services.execution_dispatch import _DispatchRejected, _prepare, delivery_target, owned_run_query
 
 
 # 执行端拒绝投递时返回的固定结果；本地队列据此把队列行标记为 skipped。
@@ -27,7 +26,11 @@ class SuiteDeliveryRejected(RuntimeError):
     """A delivery cannot safely start; its run is left untouched."""
 
 
-def accept_suite_delivery(task: Any, run_id: int, extra_vars: dict, trace_id: str | None) -> str:
+def accept_suite_delivery(task: Any, run_id: int, extra_vars: dict, trace_id: str | None) -> str | None:
+    return accept_delivery("run_test_suite", task, run_id, extra_vars, trace_id)
+
+
+def accept_delivery(task_name: str, task: Any, run_id: int, extra_vars: dict, trace_id: str | None) -> str | None:
     """Return the current UUID only after an atomic, durable acceptance."""
     from app.core.database import sync_session_factory
 
@@ -38,13 +41,14 @@ def accept_suite_delivery(task: Any, run_id: int, extra_vars: dict, trace_id: st
     dispatch_id = headers.get("atp_dispatch_id")
     identity = headers.get("atp_run_identity")
     with sync_session_factory() as db:
-        run = db.get(SuiteRun, run_id)
-        if run is None or run.status != SuiteRunStatus.pending:
+        model, _ = delivery_target(task_name)
+        run = db.get(model, run_id)
+        if run is None or run.status != "pending":
             raise SuiteDeliveryRejected("RUN_NOT_PENDING")
         if dispatch_id is None and identity is None:
             existing_intent_id = db.scalar(
                 select(ExecutionDispatch.id).where(
-                    ExecutionDispatch.task_name == "run_test_suite",
+                    ExecutionDispatch.task_name == task_name,
                     ExecutionDispatch.run_identity == run.identity_token,
                 )
             )
@@ -63,6 +67,7 @@ def accept_suite_delivery(task: Any, run_id: int, extra_vars: dict, trace_id: st
         intent = db.get(ExecutionDispatch, dispatch_id)
         if (
             intent is None
+            or intent.task_name != task_name
             or intent.mode != "server"
             or intent.run_id != run_id
             or intent.run_identity != identity
@@ -77,14 +82,8 @@ def accept_suite_delivery(task: Any, run_id: int, extra_vars: dict, trace_id: st
         if json.dumps(expected, sort_keys=True) != json.dumps([run_id, extra_vars, trace_id], sort_keys=True):
             raise SuiteDeliveryRejected("DELIVERY_PAYLOAD_MISMATCH")
         current_run = (
-            select(SuiteRun.id)
-            .join(TestSuite, TestSuite.id == SuiteRun.suite_id)
-            .where(
-                SuiteRun.id == run_id,
-                SuiteRun.identity_token == identity,
-                SuiteRun.status == SuiteRunStatus.pending,
-                TestSuite.project_id == intent.project_id,
-            )
+            owned_run_query(task_name, intent.project_id)
+            .where(model.id == run_id, model.identity_token == identity, model.status == "pending")
             .exists()
         )
         now = datetime.now(timezone.utc)

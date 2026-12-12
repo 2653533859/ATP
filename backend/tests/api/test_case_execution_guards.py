@@ -101,10 +101,15 @@ class _TriggerRunDB:
     async def get(self, model, _pk):
         if getattr(model, "__name__", "") == "TestCase":
             return self.case_obj
+        if model.__name__ == "Module":
+            return types.SimpleNamespace(project_id=7)
         return None
 
     def add(self, obj):
         self.added.append(obj)
+
+    async def flush(self):
+        self.added[0].id = 21
 
     async def commit(self):
         if self.added:
@@ -176,15 +181,11 @@ def test_trigger_run_accepts_ready_case_and_dispatches_worker(monkeypatch):
         lambda: "trace-case-21",
     )
 
-    monkeypatch.setattr(
-        cases,
-        "run_test_case",
-        types.SimpleNamespace(
-            delay=lambda run_id, extra_vars, trace_id: delayed.update(
-                run_id=run_id, extra_vars=extra_vars, trace_id=trace_id
-            )
-        ),
-    )
+    def record(db, *, run, task_name, extra_vars, **kw):
+        assert task_name == "run_test_case"
+        delayed.update(run_id=run.id, extra_vars=extra_vars, trace_id=run.trace_id)
+
+    monkeypatch.setattr("app.services.execution_dispatch.record_dispatch", record)
 
     result = asyncio.run(
         cases.trigger_run(
@@ -202,7 +203,6 @@ def test_trigger_run_accepts_ready_case_and_dispatches_worker(monkeypatch):
 
 
 def test_trigger_run_merges_global_project_env_and_extra_vars(monkeypatch):
-    from app.api.v1.cases import runs as case_runs
     from app.core.encryption import encrypt
     from app.models.environment import Environment
     from app.models.global_variable import GlobalVariable, ScopeType
@@ -260,17 +260,14 @@ def test_trigger_run_merges_global_project_env_and_extra_vars(monkeypatch):
 
     db = _VarTriggerDB(case_obj=_case(CaseStatus.active, "approved", "auto"), loaded_run=loaded_run)
     delayed = {}
-    monkeypatch.setattr(case_runs, "load_environment_variables_map", fake_env_vars)
+    monkeypatch.setattr("app.services.execution_context.load_environment_variables_map", fake_env_vars)
     monkeypatch.setattr(cases, "get_trace_id", lambda: "trace-case-22")
-    monkeypatch.setattr(
-        cases,
-        "run_test_case",
-        types.SimpleNamespace(
-            delay=lambda run_id, extra_vars, trace_id: delayed.update(
-                run_id=run_id, extra_vars=extra_vars, trace_id=trace_id
-            )
-        ),
-    )
+
+    def record(db, *, run, task_name, extra_vars, **kw):
+        assert task_name == "run_test_case"
+        delayed.update(run_id=run.id, extra_vars=extra_vars, trace_id=run.trace_id)
+
+    monkeypatch.setattr("app.services.execution_dispatch.record_dispatch", record)
 
     asyncio.run(
         cases.trigger_run(

@@ -90,7 +90,7 @@ async def execution_state(
     owner_model: Any = TestSuite if kind == "suite" else TestPlan
     owner_id = run.suite_id if kind == "suite" else run.plan_id
     project_id = await db.scalar(select(owner_model.project_id).where(owner_model.id == owner_id))
-    dispatch = await get_suite_dispatch(db, run) if kind == "suite" else None
+    dispatch = await get_suite_dispatch(db, run)
     now = datetime.now(timezone.utc)
     lease = await db.scalar(
         select(ExecutionRunLease).where(

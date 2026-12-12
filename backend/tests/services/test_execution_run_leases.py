@@ -338,6 +338,59 @@ def test_reconcile_abandoned_android_case_releases_its_device_lease():
     assert device.status == DeviceStatus.online
 
 
+def test_case_recovery_uses_atomic_update_and_skips_terminal_or_mismatched_identity(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models.base import Base
+    from app.models.project import Module, Project
+    from app.models.user import User, UserRole
+    from app.services.execution_run_leases import _recover_run
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'lease_atomic.db'}")
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+
+    with session_factory() as session:
+        user = User(username="u1", email="u1@example.com", hashed_password="x", role=UserRole.engineer, is_active=True)
+        session.add(user)
+        session.flush()
+        proj = Project(name="P", owner_id=user.id)
+        session.add(proj)
+        session.flush()
+        mod = Module(name="M", project_id=proj.id)
+        session.add(mod)
+        session.flush()
+        case = TestCase(
+            name="C",
+            case_code="C-1",
+            summary="s",
+            case_type=CaseType.api,
+            module_id=mod.id,
+            creator_id=user.id,
+        )
+        session.add(case)
+        session.flush()
+        passed_run = TestRun(
+            case_id=case.id, triggered_by=user.id, status=CaseRunStatus.passed, identity_token="tok-pass"
+        )
+        active_run = TestRun(
+            case_id=case.id, triggered_by=user.id, status=CaseRunStatus.running, identity_token="tok-live"
+        )
+        session.add_all([passed_run, active_run])
+        session.commit()
+
+        assert _recover_run(session, "case", passed_run.id, run_identity="tok-pass") is False
+        assert _recover_run(session, "case", active_run.id, run_identity="tok-stale") is False
+        assert _recover_run(session, "case", active_run.id, run_identity="tok-live") is True
+        session.commit()
+
+        session.refresh(passed_run)
+        session.refresh(active_run)
+        assert passed_run.status == CaseRunStatus.passed
+        assert active_run.status == CaseRunStatus.error
+
+
 def test_guard_caps_heartbeat_interval_below_the_expiry_window(monkeypatch):
     monkeypatch.setattr("app.services.execution_run_leases.settings.EXECUTION_RUN_LEASE_TTL_SECONDS", 30)
     monkeypatch.setattr("app.services.execution_run_leases.settings.EXECUTION_RUN_LEASE_HEARTBEAT_SECONDS", 1200)
@@ -379,3 +432,59 @@ def test_guard_fences_a_late_worker_when_its_lease_was_already_recovered(monkeyp
 
     assert recovered == [(session, "performance", 41, True)]
     assert session.commits == 1
+
+
+@pytest.mark.parametrize("scenario", ["owned", "expired", "reconciled", "replaced", "cancelled", "wrong_token"])
+def test_worker_cannot_commit_late_success(tmp_path, scenario):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.base import Base
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'fence.db'}")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    guard = ExecutionRunLeaseGuard("case", 1, run_identity="original")
+    now = datetime.now(timezone.utc)
+    with sessions() as worker:
+        run = TestRun(id=1, case_id=1, triggered_by=1, status=CaseRunStatus.running, identity_token="original")
+        worker.add(run)
+        worker.commit()
+        acquire_execution_run_lease(
+            worker,
+            task_type="case",
+            run_id=1,
+            lease_token=guard.lease_token,
+            worker_id="worker",
+            celery_task_id=None,
+            ttl_seconds=60,
+            run_identity="original",
+            now=now,
+        )
+        guard.protect_case_writes(worker)
+        with sessions() as other:
+            lease = other.get(ExecutionRunLease, 1)
+            current = other.get(TestRun, 1)
+            if scenario == "expired":
+                lease.expires_at = now - timedelta(seconds=1)
+            elif scenario == "reconciled":
+                reconcile_expired_execution_run_leases(other, now=now + timedelta(minutes=5))
+            elif scenario == "replaced":
+                current.identity_token = "replacement"
+            elif scenario == "cancelled":
+                current.status = CaseRunStatus.cancelled
+            elif scenario == "wrong_token":
+                lease.lease_token = "other-owner"
+            other.commit()
+        run.status = CaseRunStatus.passed
+        if scenario == "owned":
+            worker.commit()
+        else:
+            with pytest.raises(ExecutionLeaseConflict):
+                worker.commit()
+            worker.rollback()
+        worker.refresh(run)
+        assert run.status == {
+            "owned": CaseRunStatus.passed,
+            "reconciled": CaseRunStatus.error,
+            "cancelled": CaseRunStatus.cancelled,
+        }.get(scenario, CaseRunStatus.running)

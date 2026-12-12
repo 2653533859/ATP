@@ -75,6 +75,9 @@ class _FakeCase:
         self.id = case_id
         self.name = name
         self.case_type = case_type
+        self.status = "active"
+        self.review_status = "approved"
+        self.automation_status = "auto"
 
 
 class _FakeDB:
@@ -506,7 +509,7 @@ def test_suite_orchestrator_propagates_child_case_failure_reason_to_suite_run():
         case_ids=[{"case_id": 1, "sort": 0}],
         config={"execution_mode": "sequential", "fail_strategy": "continue"},
     )
-    db = _FakeDB({1: types.SimpleNamespace(id=1, name="登录接口", case_type="api", timeout=30, config={})})
+    db = _FakeDB({1: _FakeCase(1, "登录接口", "api")})
 
     async def fake_execute_case(_db, _suite_run, case, _extra_vars, **_kwargs):
         return {
@@ -534,3 +537,50 @@ def test_suite_orchestrator_propagates_child_case_failure_reason_to_suite_run():
 
     assert suite_run.error_message == "登录接口: URL 缺少变量配置"
     assert suite_run.case_run_ids[0]["error"] == "URL 缺少变量配置"
+
+
+@pytest.mark.parametrize(
+    "field,value", [("status", "deprecated"), ("review_status", "rejected"), ("automation_status", "manual")]
+)
+def test_suite_checks_current_case_eligibility(field, value):
+    from app.services.suite_orchestrator import execute_suite_cases
+    from unittest.mock import AsyncMock
+
+    case = _FakeCase(1, "case", "api")
+    setattr(case, field, value)
+    run = _FakeSuiteRun()
+    execute = AsyncMock()
+    asyncio.run(
+        execute_suite_cases(
+            _FakeDB({1: case}),
+            run,
+            _FakeSuite([{"case_id": 1}], {}),
+            {},
+            execute_case_fn=execute,
+            mark_flaky_fn=AsyncMock(),
+            is_cancelled_fn=lambda *args: False,
+        )
+    )
+    execute.assert_not_awaited()
+    assert run.status == "failed"
+    assert run.case_run_ids[0]["status"] == "error" and run.case_run_ids[0]["run_id"] is None
+
+
+@pytest.mark.parametrize("items", [[], [{"case_id": 1}]])
+def test_suite_never_passes_without_executed_cases(items):
+    from app.services.suite_orchestrator import execute_suite_cases
+    from unittest.mock import AsyncMock
+
+    run = _FakeSuiteRun()
+    asyncio.run(
+        execute_suite_cases(
+            _FakeDB({1: _FakeCase(1, "case")}),
+            run,
+            _FakeSuite(items, {}),
+            {},
+            execute_case_fn=AsyncMock(return_value={"case_id": 1, "status": "skipped"}),
+            mark_flaky_fn=AsyncMock(),
+            is_cancelled_fn=lambda *args: False,
+        )
+    )
+    assert run.status == "error" and run.error_message

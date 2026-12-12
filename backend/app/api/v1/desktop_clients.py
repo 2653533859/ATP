@@ -98,7 +98,8 @@ def _translate_service_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
 
-def _serialize_job(job: ClientDispatchJob) -> ClientDispatchJobOut:
+def _serialize_job(job: ClientDispatchJob, *, include_secrets: bool = False) -> ClientDispatchJobOut:
+    payload = svc.open_job_payload(job) if include_secrets else svc.scrub_job_payload_secrets(job.payload_json)
     return ClientDispatchJobOut(
         id=job.id,
         job_type=job.job_type,
@@ -111,7 +112,7 @@ def _serialize_job(job: ClientDispatchJob) -> ClientDispatchJobOut:
         cancel_requested=job.cancel_requested,
         lease_token=job.lease_token,
         lease_expires_at=job.lease_expires_at,
-        payload=dict(job.payload_json or {}),
+        payload=payload,
         progress=dict(job.progress_json or {}),
         result=dict(job.result_json or {}),
         error_message=job.error_message,
@@ -258,7 +259,7 @@ async def claim_dispatch_job(
         job = await svc.claim_next_dispatch_job(
             db, current_user, body.client_id, supported_job_types=body.supported_job_types
         )
-        return _serialize_job(job) if job is not None else None
+        return _serialize_job(job, include_secrets=True) if job is not None else None
     except (svc.ClientPermissionError, svc.ClientNotFoundError, svc.ClientConflictError) as exc:
         raise _translate_service_error(exc) from exc
 

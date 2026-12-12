@@ -7,7 +7,6 @@ from app.worker.celery_app import celery_app
 from app.worker.case_dispatch import dispatch_case
 from app.models.bootstrap import load_all_models
 from app.core.redis_client import publish_run_event, delete_json_cache_pattern
-from app.core.encryption import decrypt_env_vars
 from app.core.tracing import (
     attach_app_trace_id_to_current_span,
     generate_trace_id,
@@ -114,6 +113,13 @@ def run_test_case(self, run_id: int, extra_vars: dict, trace_id: str | None = No
     """
     from app.core.database import AsyncSessionLocal
     from app.models.case import TestRun, TestCase, RunStatus
+    from app.services.suite_delivery import accept_delivery, SuiteDeliveryRejected
+
+    try:
+        run_identity = accept_delivery("run_test_case", self, run_id, extra_vars, trace_id)
+    except SuiteDeliveryRejected as exc:
+        logger.warning("Skipped case delivery %s: %s", run_id, exc)
+        return
 
     async def _execute():
         token = set_trace_id(trace_id or generate_trace_id())
@@ -125,9 +131,32 @@ def run_test_case(self, run_id: int, extra_vars: dict, trace_id: str | None = No
                     logger.error(f"Run {run_id} not found")
                     return
 
+                if run.status != RunStatus.pending:
+                    return
+
+                from sqlalchemy import select, update
+                from app.core.case_readiness import execution_block_reason
+
+                # 租约阻止重复消费，条件更新同时防止排队清理或取消先一步完成。
+                claimed = await db.execute(
+                    update(TestRun)
+                    .where(
+                        TestRun.id == run_id,
+                        TestRun.identity_token == run_identity,
+                        TestRun.status == RunStatus.pending,
+                    )
+                    .values(status=RunStatus.running)
+                    .execution_options(synchronize_session=False)
+                )
+                if claimed.rowcount != 1:
+                    await db.rollback()
+                    return
                 if not run.trace_id:
                     run.trace_id = trace_id or generate_trace_id()
-                    await db.commit()
+                await db.commit()
+                await db.refresh(run)
+                if guard is not None:
+                    guard.protect_case_writes(db.sync_session)
 
                 from app.services.web_run_control import clear_cancel_request, is_cancel_requested
 
@@ -150,13 +179,35 @@ def run_test_case(self, run_id: int, extra_vars: dict, trace_id: str | None = No
                     return
 
                 try:
+                    if reason := execution_block_reason(case):
+                        is_agent_replay = False
+                        if case is not None and hasattr(db, "scalar"):
+                            from app.models.android_agent import AndroidAgentReplay
+
+                            is_agent_replay = (
+                                await db.scalar(
+                                    select(AndroidAgentReplay.id)
+                                    .where(
+                                        AndroidAgentReplay.run_id == run_id,
+                                        AndroidAgentReplay.case_id == run.case_id,
+                                    )
+                                    .limit(1)
+                                )
+                                is not None
+                            )
+                        if not is_agent_replay:
+                            run.status = RunStatus.error
+                            run.error_message = reason
+                            await db.commit()
+                            _record_run_outcome("case", run.status)
+                            await _safe_publish_run_event(
+                                run_id, {"type": "completed", "run_id": run_id, "status": "error"}
+                            )
+                            return
                     # ── P3.B 参数化分支 ──────────────────────────
                     if case is not None and case.dataset_id is not None and run.parent_run_id is None:
                         await _execute_parameterized(db, run, case, extra_vars)
                         return
-
-                    run.status = RunStatus.running
-                    await db.commit()
 
                     # 通知前端开始执行（发布失败不影响执行状态）
                     await _safe_publish_run_event(run_id, {"type": "run_status", "run_id": run_id, "status": "running"})
@@ -173,6 +224,8 @@ def run_test_case(self, run_id: int, extra_vars: dict, trace_id: str | None = No
                                 "status": "error",
                             },
                         )
+                except ExecutionLeaseConflict:
+                    raise
                 except Exception as e:
                     logger.exception(f"Run {run_id} failed with error: {e}")
                     run.status = RunStatus.error
@@ -193,7 +246,7 @@ def run_test_case(self, run_id: int, extra_vars: dict, trace_id: str | None = No
             reset_trace_id(token)
 
     try:
-        with execution_run_lease("case", run_id, self):
+        with execution_run_lease("case", run_id, self, run_identity=run_identity) as guard:
             run_async(_execute())
     except ExecutionLeaseConflict as exc:
         logger.warning("Skipped duplicate case run delivery %s: %s", run_id, exc)
@@ -548,9 +601,9 @@ def run_test_suite(self, suite_run_id: int, extra_vars: dict, trace_id: str | No
                     report_html = None
                     if await email_html_report_enabled(db, suite.project_id):
                         try:
-                            from app.api.v1.exports import _build_suite_run_report_html
+                            from app.services.group_reports import build_suite_run_report_html
 
-                            report_html = await _build_suite_run_report_html(db, suite_run)
+                            report_html = await build_suite_run_report_html(db, suite_run)
                         except Exception as exc:
                             logger.warning(f"Suite report HTML build failed: {exc}")
                     await send_notifications(
@@ -592,14 +645,13 @@ def run_test_plan(self, plan_run_id: int, extra_vars: dict, trace_id: str | None
     from app.models.plan import TestPlan, PlanRun, PlanRunStatus
     from app.models.suite import SuiteRun
     from datetime import datetime, timezone
-    from sqlalchemy import select, update
-    from app.core.database import sync_session_factory
+    from sqlalchemy import update
+    from app.services.suite_delivery import accept_delivery, SuiteDeliveryRejected
 
-    with sync_session_factory() as session:
-        run_identity = session.scalar(
-            select(PlanRun.identity_token).where(PlanRun.id == plan_run_id, PlanRun.status == PlanRunStatus.pending)
-        )
-    if run_identity is None:
+    try:
+        run_identity = accept_delivery("run_test_plan", self, plan_run_id, extra_vars, trace_id)
+    except SuiteDeliveryRejected as exc:
+        logger.warning("Skipped plan delivery %s: %s", plan_run_id, exc)
         return
 
     async def _execute():
@@ -669,7 +721,7 @@ def run_test_plan(self, plan_run_id: int, extra_vars: dict, trace_id: str | None
                         )
                         from app.core.minio_client import read_bytes
                         from app.core.encryption import decrypt_config
-                        from app.api.v1.exports import _extract_minio_object
+                        from app.core.object_refs import extract_object_name
 
                         bug_trackers_result = await db.execute(
                             select(BugTracker).where(
@@ -732,7 +784,7 @@ def run_test_plan(self, plan_run_id: int, extra_vars: dict, trace_id: str | None
                                     first_step = step_result_query.scalars().first()
                                     screenshot_url = first_step.screenshot_url if first_step else None
                                     if screenshot_url:
-                                        object_name = _extract_minio_object(screenshot_url)
+                                        object_name = extract_object_name(screenshot_url)
                                         if object_name:
                                             try:
                                                 attachment_uploaded = await upload_attachment(
@@ -777,16 +829,7 @@ def run_test_plan(self, plan_run_id: int, extra_vars: dict, trace_id: str | None
                         plan_run.result_summary = {**counts, **plan_config, "auto_bugs_error": str(e)[:500]}
 
                 plan.last_run_at = datetime.now(timezone.utc)
-                if plan.schedule_type.value == "cron" and plan.cron_expression:
-                    try:
-                        from croniter import croniter
-
-                        cron = croniter(plan.cron_expression, datetime.now(timezone.utc))
-                        plan.next_run_at = cron.get_next(datetime)
-                    except Exception:
-                        pass
                 await db.commit()
-                _record_run_outcome("plan", plan_run.status)
 
                 # 发送通知
                 try:
@@ -798,9 +841,9 @@ def run_test_plan(self, plan_run_id: int, extra_vars: dict, trace_id: str | None
                     report_html = None
                     if await email_html_report_enabled(db, plan.project_id):
                         try:
-                            from app.api.v1.exports import _build_plan_run_report_html
+                            from app.services.group_reports import build_plan_run_report_html
 
-                            report_html = await _build_plan_run_report_html(db, plan_run)
+                            report_html = await build_plan_run_report_html(db, plan_run)
                         except Exception as exc:
                             logger.warning(f"Plan report HTML build failed: {exc}")
                     await send_notifications(
@@ -872,69 +915,9 @@ async def _execute_plan_suite(
 def check_cron_plans():
     """每分钟检查启用的 Cron 计划，到期则触发执行"""
     from app.core.database import AsyncSessionLocal
-    from app.models.plan import TestPlan, PlanRun, PlanRunStatus, ScheduleType, TriggerType
-    from app.models.project import Project
-    from sqlalchemy import select
-    from datetime import datetime, timezone
+    from app.services.plan_schedule import scan_due_plans
 
-    async def _check():
-        async with AsyncSessionLocal() as db:
-            now = datetime.now(timezone.utc)
-            q = (
-                select(TestPlan)
-                .join(Project, Project.id == TestPlan.project_id)
-                .where(
-                    Project.status == "active",
-                    TestPlan.schedule_type == ScheduleType.cron,
-                    TestPlan.is_enabled == True,  # noqa: E712
-                    TestPlan.cron_expression.isnot(None),
-                    TestPlan.next_run_at.isnot(None),
-                    TestPlan.next_run_at <= now,
-                )
-            )
-            result = await db.execute(q)
-            plans = result.scalars().all()
-
-            for plan in plans:
-                if not plan.suite_ids:
-                    continue
-
-                merged_vars: dict = {}
-                if plan.env_id:
-                    from app.models.environment import Environment, EnvVariable
-
-                    env = await db.get(Environment, plan.env_id)
-                    if env:
-                        ev_result = await db.execute(select(EnvVariable).where(EnvVariable.env_id == env.id))
-                        merged_vars = decrypt_env_vars(ev_result.scalars().all())
-
-                plan_run = PlanRun(
-                    plan_id=plan.id,
-                    triggered_by=None,
-                    trace_id=generate_trace_id(),
-                    trigger_type=TriggerType.cron,
-                    status=PlanRunStatus.pending,
-                )
-                db.add(plan_run)
-                await db.commit()
-                await db.refresh(plan_run)
-
-                try:
-                    from croniter import croniter
-
-                    cron = croniter(plan.cron_expression, now)
-                    plan.next_run_at = cron.get_next(datetime)
-                except Exception:
-                    plan.is_enabled = False
-                await db.commit()
-
-                from app.services.execution_routing import enqueue_task, resolve_plan_execution_queue
-
-                queue = await resolve_plan_execution_queue(db, plan)
-                enqueue_task(run_test_plan, (plan_run.id, merged_vars, plan_run.trace_id), queue)
-                logger.info(f"Cron triggered plan {plan.id} -> PlanRun {plan_run.id}")
-
-    run_async(_check())
+    run_async(scan_due_plans(AsyncSessionLocal))
 
 
 @celery_app.task(name="check_dashboard_alerts")

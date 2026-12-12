@@ -156,7 +156,7 @@ def _apply_suite_run_project_filter(stmt, project_id: int | None, user: User):
 # ── 总览 ────────────────────────────────────────────────
 @router.get("/statistics/overview", response_model=OverviewOut)
 @cached_json(
-    key_builder=_build_stats_cache_key("overview", "project_id", "days"),
+    key_builder=_build_stats_cache_key("overview", "project_id", "days", "case_type"),
     serializer=_serialize_model,
     deserializer=_deserialize_model(OverviewOut),
     read_cache=_safe_get_stats_cache,
@@ -167,14 +167,19 @@ async def get_overview(
     days: int = Query(30, ge=1, le=365),
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
+    case_type: CaseType | None = None,
 ):
     case_q = scope_to_visible_projects(
-        select(func.count(TestCase.id)).join(Module, TestCase.module_id == Module.id),
+        select(func.count(TestCase.id), func.sum(sql_case((TestCase.review_status == "pending", 1), else_=0))).join(
+            Module, TestCase.module_id == Module.id
+        ),
         Module.project_id,
         _,
         project_id,
     )
-    total_cases = (await db.execute(case_q)).scalar() or 0
+    if case_type is not None:
+        case_q = case_q.where(TestCase.case_type == case_type)
+    total_cases, pending_reviews = (await db.execute(case_q)).one()
 
     since = _since(days)
 
@@ -182,7 +187,7 @@ async def get_overview(
         func.count(TestRun.id),
         func.sum(sql_case((TestRun.status == RunStatus.passed, 1), else_=0)),
     ).where(TestRun.status.in_(_FINISHED), TestRun.created_at >= since)
-    run_q = _apply_project_filter(run_q, project_id, _)
+    run_q = _apply_run_filters(run_q, project_id, case_type, _)
     row = (await db.execute(run_q)).one()
     total_runs = row[0] or 0
     total_passed = row[1] or 0
@@ -192,11 +197,12 @@ async def get_overview(
         TestRun.status.in_(_FINISHED),
         TestRun.created_at >= _since(7),
     )
-    recent_q = _apply_project_filter(recent_q, project_id, _)
+    recent_q = _apply_run_filters(recent_q, project_id, case_type, _)
     recent_runs_7d = (await db.execute(recent_q)).scalar() or 0
 
     return OverviewOut(
-        total_cases=total_cases,
+        total_cases=total_cases or 0,
+        pending_reviews=pending_reviews or 0,
         total_runs=total_runs,
         pass_rate=pass_rate,
         recent_runs_7d=recent_runs_7d,

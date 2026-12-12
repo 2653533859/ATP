@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import logging
+from datetime import datetime, timezone
 
 import redis
 from sqlalchemy import select, update
@@ -13,8 +13,18 @@ from app.core.encryption import decrypt
 from app.models.bootstrap import load_all_models
 from app.models.performance import PerformanceRun
 from app.models.performance_node import PerformanceNode
+from app.services.execution_run_leases import ExecutionLeaseConflict, execution_run_lease
 from app.services.performance_control import clear_cancel_request, create_control_client, is_cancel_requested
-from app.services.performance_options import ENVIRONMENT_SNAPSHOT_KEY
+from app.services.performance_dataset import (
+    load_dataset_rows,
+    serialize_dataset_rows,
+)
+from app.services.performance_executor import (
+    configured_performance_executors,
+    node_supports_executor,
+    run_performance_executor,
+)
+from app.services.performance_metric_boundary import build_metric_boundary
 from app.services.performance_node import (
     PerformanceNodeConstraintError,
     effective_node_status,
@@ -26,21 +36,9 @@ from app.services.performance_node import (
     worker_node_name,
     worker_node_queue,
 )
-from app.services.performance_executor import (
-    configured_performance_executors,
-    node_supports_executor,
-    run_performance_executor,
-)
-from app.services.performance_sharding import aggregate_performance_summaries
 from app.services.performance_notifications import build_performance_notification_summary
-from app.services.performance_metric_boundary import build_metric_boundary
-from app.services.execution_run_leases import ExecutionLeaseConflict, execution_run_lease
-from app.services.performance_dataset import (
-    PerformanceDatasetBindingError,
-    load_dataset_rows,
-    resolve_dataset_binding,
-    serialize_dataset_rows,
-)
+from app.services.performance_options import ENVIRONMENT_SNAPSHOT_KEY
+from app.services.performance_sharding import aggregate_performance_summaries
 from app.worker.async_runner import run_async
 from app.worker.celery_app import celery_app
 
@@ -238,8 +236,8 @@ async def _aggregate_sharded_run(db, parent_run_id: int) -> None:
 def run_performance_test(self, run_id: int):
     from app.core.database import AsyncSessionLocal
     from app.models.performance import PerformanceMetricSample, PerformanceRun, PerformanceRunStatus, PerformanceTest
-    from app.services.performance_metrics import PerformanceResourceSampler
     from app.services.performance import PerformanceRunCancelled
+    from app.services.performance_metrics import PerformanceResourceSampler
     from app.services.performance_target_metrics import build_target_metric_sampler
 
     async def _execute():
@@ -565,12 +563,13 @@ def heartbeat_performance_node(self):
 def check_performance_schedules():
     """每分钟触发到期的压测计划，并防止同一压测重复并发执行。"""
     from app.core.database import AsyncSessionLocal
-    from app.core.encryption import decrypt_env_vars
-    from app.models.environment import EnvVariable
     from app.models.performance import PerformanceRun, PerformanceRunStatus, PerformanceTest
-    from app.api.v1.performance import _validate_performance_options
-    from app.services.performance_runtime import build_options_snapshot
     from app.services.performance_schedule import next_schedule_time
+    from app.services.performance_validation import (
+        PerformanceValidationError,
+        prepare_performance_run,
+        resolve_performance_node,
+    )
 
     async def _check():
         async with AsyncSessionLocal() as db:
@@ -609,73 +608,18 @@ def check_performance_schedules():
                     await db.commit()
                     continue
 
-                environment_values: dict = {}
-                secret_keys: set[str] = set()
-                if test.schedule_environment_id is not None:
-                    environment_result = await db.execute(
-                        select(EnvVariable).where(EnvVariable.env_id == test.schedule_environment_id)
-                    )
-                    variables = environment_result.scalars().all()
-                    environment_values = decrypt_env_vars(variables)
-                    secret_keys = {variable.key for variable in variables if variable.is_secret}
-
-                options_snapshot, runtime_options = build_options_snapshot(
-                    test.default_options,
-                    test.schedule_options,
-                    environment_values,
-                    secret_keys,
-                )
-                dataset_binding = None
-                validation_options = runtime_options
-                if getattr(test, "dataset_id", None) is not None:
-                    try:
-                        dataset_binding = await resolve_dataset_binding(db, test.dataset_id, test.project_id)
-                        dataset_rows = await load_dataset_rows(db, dataset_binding[0], dataset_binding[1])
-                        validation_options = dict(runtime_options)
-                        validation_env = dict(runtime_options.get("env") or {})
-                        validation_env["ATP_DATASET_JSON"] = serialize_dataset_rows(dataset_rows)
-                        validation_options["env"] = validation_env
-                    except PerformanceDatasetBindingError as exc:
-                        logger.error("Scheduled performance test %s has invalid dataset: %s", test.id, exc)
-                        test.next_run_at = next_schedule_time(test.cron_expression, test.schedule_timezone, now)
-                        await db.commit()
-                        continue
-                executor = getattr(test, "executor", "k6")
                 try:
-                    _validate_performance_options(validation_options, executor)
-                except Exception as exc:
-                    logger.error("Scheduled performance test %s has invalid runtime options: %s", test.id, exc)
+                    options_snapshot, validation_options, dataset_binding = await prepare_performance_run(
+                        db, test, test.schedule_environment_id, test.schedule_options
+                    )
+                    node = await resolve_performance_node(
+                        db, test.schedule_node_id, validation_options, getattr(test, "executor", "k6")
+                    )
+                except PerformanceValidationError as exc:
+                    logger.warning("Scheduled performance test %s failed validation (%s)", test.id, exc.status_code)
                     test.next_run_at = next_schedule_time(test.cron_expression, test.schedule_timezone, now)
                     await db.commit()
                     continue
-                node = None
-                if test.schedule_node_id is not None:
-                    # Keep the scheduled node locked through the run insert and
-                    # commit so concurrent beat/API dispatch cannot oversell
-                    # its max_concurrency capacity.
-                    node = await db.get(PerformanceNode, test.schedule_node_id, with_for_update=True)
-                    if node is None or effective_node_status(node) != "online":
-                        logger.warning("Scheduled performance test %s has no available node", test.id)
-                        test.next_run_at = next_schedule_time(test.cron_expression, test.schedule_timezone, now)
-                        await db.commit()
-                        continue
-                    if not node_supports_executor(node, executor):
-                        logger.warning("Scheduled performance test %s node does not support %s", test.id, executor)
-                        test.next_run_at = next_schedule_time(test.cron_expression, test.schedule_timezone, now)
-                        await db.commit()
-                        continue
-                    try:
-                        validate_node_options(validation_options, node, executor=test.executor)
-                    except PerformanceNodeConstraintError as exc:
-                        logger.error("Scheduled performance test %s violates node constraints: %s", test.id, exc)
-                        test.next_run_at = next_schedule_time(test.cron_expression, test.schedule_timezone, now)
-                        await db.commit()
-                        continue
-                    if not await node_has_capacity(db, node):
-                        logger.warning("Scheduled performance test %s has a full node", test.id)
-                        test.next_run_at = next_schedule_time(test.cron_expression, test.schedule_timezone, now)
-                        await db.commit()
-                        continue
                 run = PerformanceRun(
                     performance_test_id=test.id,
                     project_id=test.project_id,

@@ -68,6 +68,9 @@ class _FakeDB:
     def add(self, _):
         return None
 
+    async def flush(self):
+        return None
+
     async def commit(self):
         return None
 
@@ -77,21 +80,14 @@ class _FakeDB:
 
 def test_manual_plan_run_persists_and_dispatches_trace_id(monkeypatch):
     delayed = {}
-    plans.PlanRun = _FakePlanRun
+    monkeypatch.setattr(plans, "PlanRun", _FakePlanRun)
     monkeypatch.setattr(plans, "get_trace_id", lambda: "trace-plan-1")
-    monkeypatch.setitem(
-        sys.modules,
-        "app.worker.tasks",
-        types.SimpleNamespace(
-            run_test_plan=types.SimpleNamespace(
-                delay=lambda run_id, extra_vars, trace_id: delayed.update(
-                    run_id=run_id,
-                    extra_vars=extra_vars,
-                    trace_id=trace_id,
-                )
-            )
-        ),
-    )
+
+    def record(db, *, run, task_name, extra_vars, **kw):
+        assert task_name == "run_test_plan"
+        delayed.update(run_id=run.id, extra_vars=extra_vars, trace_id=run.trace_id)
+
+    monkeypatch.setattr("app.services.execution_dispatch.record_dispatch", record)
 
     db = _FakeDB(env_obj=None)
     body = PlanRunTrigger(extra_vars={"commit": "abc"})

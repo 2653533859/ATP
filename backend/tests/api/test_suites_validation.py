@@ -538,7 +538,9 @@ def test_trigger_suite_run_env_404(monkeypatch):
 def test_trigger_suite_run_merges_env_vars_with_extra_priority(monkeypatch):
     load_all_models()
     delayed = _wire_dispatch(monkeypatch)
-    monkeypatch.setattr(suites, "decrypt_env_vars", lambda rows: {"HOST": "env-host", "TOKEN": "env-token"})
+    monkeypatch.setattr(
+        "app.services.variable_loader.decrypt_env_vars", lambda rows: {"HOST": "env-host", "TOKEN": "env-token"}
+    )
     suite = _FakeSuiteRun(id=33, case_ids=[{"case_id": 1, "sort": 0}], project_id=1)
     env = types.SimpleNamespace(id=77, name="staging", project_id=1)
     db = _FakeDB(suite=suite, env=env, cases=[])
@@ -572,7 +574,7 @@ def test_trigger_suite_run_rejects_environment_from_another_project(monkeypatch)
             )
         )
 
-    assert exc.value.status_code == 400 and "不属于套件所在项目" in exc.value.detail
+    assert exc.value.status_code == 400 and "不属于当前项目" in exc.value.detail
 
 
 def test_list_and_get_suite_runs():

@@ -77,6 +77,9 @@ class _FakeDB:
             obj.id = 700
         self.added.append(obj)
 
+    async def flush(self):
+        self.added[0].identity_token = "plan-id"
+
     async def delete(self, obj):
         self.deleted.append(obj)
 
@@ -99,14 +102,14 @@ def _now():
 def stubs(monkeypatch):
     monkeypatch.setattr(pl, "assert_project_access", _noop_async)
     monkeypatch.setattr(pl, "get_trace_id", lambda: None)
-    monkeypatch.setattr(pl, "decrypt_env_vars", lambda rows: {"BASE": "x"})
-    # Celery run_test_plan.delay 边界
+    monkeypatch.setattr("app.services.variable_loader.decrypt_env_vars", lambda rows: {"BASE": "x"})
     delayed = []
-    monkeypatch.setitem(
-        sys.modules,
-        "app.worker.tasks",
-        types.SimpleNamespace(run_test_plan=types.SimpleNamespace(delay=lambda *a: delayed.append(a))),
-    )
+
+    def record(db, *, task_name, run, extra_vars, **kw):
+        assert task_name == "run_test_plan"
+        delayed.append((run.id, extra_vars, run.trace_id))
+
+    monkeypatch.setattr("app.services.execution_dispatch.record_dispatch", record)
     return {"delayed": delayed}
 
 
@@ -208,6 +211,36 @@ def test_update_plan_clears_next_run_when_not_cron():
     assert plan.next_run_at is None
 
 
+def test_update_plan_clear_environment_preserves_omitted_fields_and_due_time():
+    plan = _Obj(
+        id=1,
+        project_id=5,
+        schedule_type=ScheduleType.cron,
+        cron_expression="* * * * *",
+        next_run_at=_now(),
+        env_id=3,
+        is_enabled=True,
+    )
+    db = _FakeDB({("TestPlan", 1): plan})
+    asyncio.run(pl.update_plan(1, TestPlanUpdate(name="new", schedule_type=ScheduleType.cron), db=db, user=_user()))
+    assert plan.env_id == 3 and plan.next_run_at == _now()
+    asyncio.run(pl.update_plan(1, TestPlanUpdate(env_id=None), db=db, user=_user()))
+    assert plan.env_id is None and plan.next_run_at == _now()
+
+
+@pytest.mark.parametrize("expr", [None, "bad cron", "0 9 31 2 *"])
+def test_invalid_cron_cannot_be_enabled(expr):
+    plan = _Obj(id=1, project_id=5, schedule_type=ScheduleType.manual)
+    db = _FakeDB({("TestPlan", 1): plan})
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            pl.update_plan(
+                1, TestPlanUpdate(schedule_type=ScheduleType.cron, cron_expression=expr), db=db, user=_user()
+            )
+        )
+    assert exc.value.status_code == 422 and db.commits == 0
+
+
 def test_update_plan_404():
     with pytest.raises(HTTPException) as exc:
         asyncio.run(pl.update_plan(plan_id=404, body=TestPlanUpdate(name="x"), db=_FakeDB(), user=_user()))
@@ -221,7 +254,7 @@ def test_trigger_plan_run_enqueues_with_env_vars(stubs):
     plan = _Obj(id=1, project_id=5, suite_ids=[{"suite_id": 1}], env_id=3)
     db = _FakeDB(
         {("TestPlan", 1): plan, ("Environment", 3): _Obj(id=3, project_id=5)},
-        execute_results=[_FakeResult(rows=[_Obj(id=1, key="k")])],
+        execute_results=[_FakeResult(), _FakeResult(rows=[_Obj(id=1, key="k")])],
     )
 
     run = asyncio.run(
@@ -232,6 +265,30 @@ def test_trigger_plan_run_enqueues_with_env_vars(stubs):
     assert len(stubs["delayed"]) == 1
     # env 变量 + extra_vars 合并传入
     assert stubs["delayed"][0][1] == {"BASE": "x", "X": "1"}
+
+
+def test_plan_login_and_overrides_are_resolved_before_staging(monkeypatch, stubs):
+    plan = _Obj(id=1, project_id=5, suite_ids=[{"suite_id": 1}], env_id=3)
+    env = _Obj(id=3, name="qa", project_id=5, auth_config={"enabled": True})
+    db = _FakeDB({("TestPlan", 1): plan, ("Environment", 3): env})
+
+    async def resolve(session, environment, variables):
+        assert session is db and environment is env and not db.added
+        assert variables["BASE"] == "x"
+        await session.commit()
+        return _Obj(
+            variables={"BASE": "login", "token": "login"}, headers={"X-Auth": "session"}, cookies={"id": "cookie"}
+        )
+
+    monkeypatch.setattr("app.services.env_auth.resolve_environment_auth_context", resolve)
+    body = PlanRunTrigger(extra_vars={"BASE": "override", "_env_auth_headers": {"X-Auth": "old"}})
+    asyncio.run(pl.trigger_plan_run(1, body, db=db, current_user=_user()))
+    assert stubs["delayed"][0][1] == {
+        "BASE": "override",
+        "token": "login",
+        "_env_auth_headers": {"X-Auth": "session"},
+        "_env_auth_cookies": {"id": "cookie"},
+    }
 
 
 def test_trigger_plan_run_rejects_environment_from_another_project(stubs):
@@ -248,7 +305,7 @@ def test_trigger_plan_run_rejects_environment_from_another_project(stubs):
             )
         )
 
-    assert exc.value.status_code == 400 and "不属于计划所在项目" in exc.value.detail
+    assert exc.value.status_code == 400 and "不属于当前项目" in exc.value.detail
 
 
 def test_trigger_plan_run_rejects_empty_and_404(stubs):
@@ -264,6 +321,44 @@ def test_trigger_plan_run_rejects_empty_and_404(stubs):
             )
         )
     assert exc.value.status_code == 400 and "没有测试套件" in exc.value.detail
+
+
+def test_update_plan_allows_disabling_and_editing_invalid_cron_plan():
+    plan = _Obj(
+        id=1,
+        project_id=5,
+        name="Broken Cron",
+        schedule_type=ScheduleType.cron,
+        cron_expression="bad cron",
+        is_enabled=False,
+        next_run_at=None,
+        suite_ids=[{"suite_id": 1, "sort": 0}],
+    )
+    db = _FakeDB({("TestPlan", 1): plan})
+
+    updated = asyncio.run(
+        pl.update_plan(1, TestPlanUpdate(name="Renamed Broken Cron", is_enabled=False), db=db, user=_user())
+    )
+    assert updated.name == "Renamed Broken Cron"
+    assert updated.is_enabled is False
+    assert updated.next_run_at is None
+    assert db.commits == 1
+
+    # 禁用一个正常 Cron 计划时不重算 next_run_at
+    valid_cron = _Obj(
+        id=2,
+        project_id=5,
+        name="Valid Cron",
+        schedule_type=ScheduleType.cron,
+        cron_expression="*/15 * * * *",
+        is_enabled=True,
+        next_run_at=datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc),
+        suite_ids=[{"suite_id": 1, "sort": 0}],
+    )
+    db2 = _FakeDB({("TestPlan", 2): valid_cron})
+    updated2 = asyncio.run(pl.update_plan(2, TestPlanUpdate(is_enabled=False), db=db2, user=_user()))
+    assert updated2.is_enabled is False
+    assert updated2.next_run_at == datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
 
 
 # ── webhook trigger：secret 认证阶梯 ────────────────────────

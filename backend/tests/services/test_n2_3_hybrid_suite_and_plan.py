@@ -142,8 +142,24 @@ async def test_suite_fast_fail_strategy_stops_remaining_cases():
         created_at=now,
     )
 
-    case_1 = TestCase(id=201, name="必定失败用例", case_type=CaseType.api, status=CaseStatus.active, config={})
-    case_2 = TestCase(id=202, name="后续用例", case_type=CaseType.web, status=CaseStatus.active, config={})
+    case_1 = TestCase(
+        id=201,
+        name="必定失败用例",
+        case_type=CaseType.api,
+        status=CaseStatus.active,
+        review_status="approved",
+        automation_status="auto",
+        config={},
+    )
+    case_2 = TestCase(
+        id=202,
+        name="后续用例",
+        case_type=CaseType.web,
+        status=CaseStatus.active,
+        review_status="approved",
+        automation_status="auto",
+        config={},
+    )
     cases_db = {201: case_1, 202: case_2}
 
     class FakeDB:
@@ -263,8 +279,24 @@ async def test_cancellation_converges_immediately_without_deadlock():
         created_at=now,
     )
 
-    case_1 = TestCase(id=301, name="用例1", case_type=CaseType.api, status=CaseStatus.active, config={})
-    case_2 = TestCase(id=302, name="用例2", case_type=CaseType.api, status=CaseStatus.active, config={})
+    case_1 = TestCase(
+        id=301,
+        name="用例1",
+        case_type=CaseType.api,
+        status=CaseStatus.active,
+        review_status="approved",
+        automation_status="auto",
+        config={},
+    )
+    case_2 = TestCase(
+        id=302,
+        name="用例2",
+        case_type=CaseType.api,
+        status=CaseStatus.active,
+        review_status="approved",
+        automation_status="auto",
+        config={},
+    )
     cases_db = {301: case_1, 302: case_2}
 
     class FakeDB:
