@@ -109,7 +109,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   userRole.value = 'admin'
   projectList.mockResolvedValue([{ id: 10, name: 'Core' }])
-  statisticsOverview.mockResolvedValue({ total_cases: 4, total_runs: 8, pass_rate: 75, recent_runs_7d: 3 })
+  statisticsOverview.mockResolvedValue({ total_cases: 4, pending_reviews: 12, total_runs: 8, pass_rate: 75, recent_runs_7d: 3 })
   statisticsPassRateTrend.mockResolvedValue([{ date: '2026-07-11', total: 5, passed: 4, rate: 80 }])
   storageAlert.mockResolvedValue({ alert: null })
   dashboardAlertEvents.mockResolvedValue([])
@@ -138,6 +138,20 @@ describe('DashboardView mount', () => {
     expect(runList).toHaveBeenCalledWith({ page: 1, page_size: 5 })
     expect(wrapper.text()).toContain('8')
     expect(wrapper.text()).toContain('75.0')
+  })
+
+  it('scopes pending review counts, overview and recent runs to the same project and type', async () => {
+    const wrapper = mountDashboard()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.dashboardScope = 'project'
+    vm.projectId = 10
+    vm.caseType = 'web'
+    await flushPromises()
+    expect(statisticsOverview).toHaveBeenLastCalledWith({ project_id: 10, case_type: 'web', days: 30 })
+    expect(runList).toHaveBeenLastCalledWith({ project_id: 10, case_type: 'web', page: 1, page_size: 5 })
+    expect(caseList).not.toHaveBeenCalled()
+    expect(vm.workbench.pendingReviews).toBe(12)
   })
 
   it('navigates to runs from the workbench card', async () => {
@@ -196,6 +210,17 @@ describe('DashboardView workbench verdict', () => {
 })
 
 describe('DashboardView service status', () => {
+  it.each([[toolboxOverview], [dashboardAlertEvents], [statisticsOverview]])('does not infer health from an unavailable source', async (request) => {
+    request.mockRejectedValue(new Error('offline'))
+    const wrapper = mountDashboard()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.dashboardScope = 'project'
+    vm.projectId = 10
+    await flushPromises()
+    expect(vm.workbenchVerdict.text).toBe('dashboard.workbench.verdict_unavailable')
+  })
+
   it('sorts unhealthy services first and keeps every check visible', async () => {
     toolboxOverview.mockResolvedValue({
       status: 'degraded',

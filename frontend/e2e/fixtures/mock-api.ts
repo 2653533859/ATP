@@ -40,6 +40,9 @@ export async function installCommonMocks(page: Page) {
   await page.route('**/api/v1/runtime', (route) =>
     route.fulfill({ json: { mode: 'server', database: 'postgresql', storage: 'minio', execution: 'celery' } }),
   )
+  await page.route('**/api/v1/client/info', route =>
+    route.fulfill({ json: { is_client: false } }),
+  )
   // auth
   let authenticated = false
   await page.route('**/api/v1/auth/login', (route) => {

@@ -259,6 +259,7 @@ export const completedRun = {
 
 export const overviewStats = {
   total_cases: 12,
+  pending_reviews: 7,
   total_runs: 99,
   pass_rate: 0.875,
   recent_runs_7d: 21,

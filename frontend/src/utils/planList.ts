@@ -44,7 +44,7 @@ export interface PlanFormValues {
   cron_expression: string
   is_enabled: boolean
   auto_create_bugs: boolean
-  env_id: number | null
+  env_id?: number | null
   config: Record<string, unknown>
 }
 
@@ -68,7 +68,7 @@ export function buildPlanMutationPayload(form: PlanFormValues, suiteIds: number[
     cron_expression: form.schedule_type === 'cron' ? form.cron_expression : null,
     is_enabled: form.is_enabled,
     auto_create_bugs: form.auto_create_bugs,
-    env_id: form.env_id,
+    env_id: form.env_id ?? null,
     config: { ...form.config },
   }
 }

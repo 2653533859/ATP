@@ -37,6 +37,7 @@ describe('plan list utilities', () => {
       config: { execution_mode: 'parallel' },
     }
 
+    expect(buildPlanMutationPayload({ ...base, env_id: undefined }, [7])).toHaveProperty("env_id", null)
     expect(buildPlanMutationPayload(base, [7, 3])).toEqual({
       name: 'Nightly',
       description: null,

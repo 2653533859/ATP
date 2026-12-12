@@ -1298,6 +1298,7 @@ async function applyRouteSelection(useDefaultProject = false) {
   selectedProjectId.value = nextProjectId
   keyword.value = routeKeyword ?? ''
   filterReviewStatus.value = routeReviewStatus
+  filterType.value = caseTypeOptions.value.find(option => option.value === route.query.case_type)?.value
   pendingAiGeneration.value = routeAIGenerate
     ? { datasetId: routeAIDatasetId, datasetVersion: routeAIDatasetVersion, mockRuleIds: routeAIMockRuleIds }
     : null
@@ -1769,7 +1770,7 @@ function handleHistoryRolled() {
 }
 
 watch(
-  () => [route.params.projectId, route.query.project_id, route.query.module_id, route.query.keyword, route.query.review_status].join('|'),
+  () => [route.params.projectId, route.query.project_id, route.query.module_id, route.query.keyword, route.query.review_status, route.query.case_type].join('|'),
   () => {
     void applyRouteSelection(false)
   },

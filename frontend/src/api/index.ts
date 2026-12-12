@@ -1305,8 +1305,8 @@ export const notificationApi = {
 }
 
 export const statisticsApi = {
-  overview: (params?: { project_id?: number; days?: number }) =>
-    http.get<unknown, { total_cases: number; total_runs: number; pass_rate: number; recent_runs_7d: number }>(
+  overview: (params?: { project_id?: number; days?: number; case_type?: CaseType }) =>
+    http.get<unknown, { total_cases: number; pending_reviews: number; total_runs: number; pass_rate: number; recent_runs_7d: number }>(
       '/statistics/overview', { params },
     ),
   passRateTrend: (params?: { project_id?: number; days?: number; case_type?: string; aggregate?: 'daily' | 'weekly' }) =>

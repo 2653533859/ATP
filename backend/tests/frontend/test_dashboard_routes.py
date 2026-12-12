@@ -63,7 +63,8 @@ def test_dashboard_has_workbench_shortcuts():
     assert "workbench.todayFailed" in content
     assert "workbench.pendingReviews" in content
     assert "recentRuns.length" in content
-    assert "caseApi.list" in content
+    assert "caseApi.list" not in content
+    assert "workbench.pendingReviews = data.pending_reviews" in content
     assert "runApi.list" in content
     assert "goToPendingReviews" in content
 

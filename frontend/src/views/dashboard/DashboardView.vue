@@ -45,6 +45,7 @@
           :options="projectOptions"
         />
         <a-select
+          data-testid="dashboard-case-type"
           v-model:value="caseType"
           size="small"
           :placeholder="t('dashboard.all_types')"
@@ -106,7 +107,7 @@
           <button class="workbench-card" type="button" @click="goToPendingReviews">
             <span class="workbench-card-icon workbench-card-icon-warning"><FileSearchOutlined /></span>
             <span class="workbench-card-body">
-              <span class="workbench-card-value">{{ workbench.pendingReviews }}</span>
+              <span class="workbench-card-value">{{ overviewLoadFailed ? '—' : workbench.pendingReviews }}</span>
               <span class="workbench-card-label">{{ t('dashboard.workbench.pending_reviews') }}</span>
             </span>
           </button>
@@ -117,7 +118,7 @@
               <AlertOutlined />
             </span>
             <span class="workbench-card-body">
-              <span class="workbench-card-value">{{ workbench.alertCount }}</span>
+              <span class="workbench-card-value">{{ alertsLoadFailed || !canSeeServices || !effectiveProjectId ? '—' : workbench.alertCount }}</span>
               <span class="workbench-card-label">{{ t('dashboard.workbench.active_alerts') }}</span>
             </span>
           </button>
@@ -310,7 +311,7 @@ import VChart from 'vue-echarts'
 import { DashboardOutlined, DownloadOutlined, SettingOutlined, ProfileOutlined, PlayCircleOutlined, CheckCircleOutlined, ThunderboltOutlined, ClockCircleOutlined, ExclamationCircleOutlined, FileSearchOutlined, AlertOutlined } from '@ant-design/icons-vue'
 import LazyChartCard from '@/components/dashboard/LazyChartCard.vue'
 import { useChartTheme } from '@/utils/chartTheme'
-import { caseApi, dashboardAlertApi, projectApi, remoteToolboxApi, runApi, statisticsApi, storageApi, userSettingsApi, type DashboardAlertEventItem, type RemoteToolboxCheckItem, type RunDetailItem, type StatisticsAggregateTrendItem, type StatisticsCaseTypeDistributionItem, type StatisticsExecutorTopItem, type StatisticsTriggerTypeStatItem, type StorageAlertPayload } from '@/api'
+import { dashboardAlertApi, projectApi, remoteToolboxApi, runApi, statisticsApi, storageApi, userSettingsApi, type DashboardAlertEventItem, type RemoteToolboxCheckItem, type RunDetailItem, type StatisticsAggregateTrendItem, type StatisticsCaseTypeDistributionItem, type StatisticsExecutorTopItem, type StatisticsTriggerTypeStatItem, type StorageAlertPayload } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { hasAnyRole } from '@/utils/permissions'
 import { supportsFeature } from '@/runtimeMode'
@@ -468,6 +469,8 @@ const workbenchUpdatedAt = ref('')
 // 加载失败时 resetWorkbench() 会把计数归零，若不单独标记，结论会显示「一切正常」——
 // 那是假报平安。这个标记让结论退化成「数据不可用」而不是宣称没有失败。
 const workbenchLoadFailed = ref(false)
+const overviewLoadFailed = ref(false)
+const alertsLoadFailed = ref(false)
 // 服务状态复用远程工具箱的 /remote-toolbox/overview，不新增后端接口。
 // 该端点是 require_engineer，tester/viewer 会拿到 403，因此按角色先行拦下，
 // 并且请求失败时只置空、不弹错误——首页不该因为诊断接口不可用而报错。
@@ -542,7 +545,6 @@ function createEmptyOverview(): OverviewData {
 function resetWorkbench() {
   workbench.todayRuns = 0
   workbench.todayFailed = 0
-  workbench.pendingReviews = 0
   workbench.alertCount = dashboardAlertEvents.value.length
 }
 
@@ -778,6 +780,7 @@ function goToPendingReviews() {
     name: 'cases',
     query: {
       review_status: 'pending',
+      ...(caseType.value ? { case_type: caseType.value } : {}),
       ...(effectiveProjectId.value ? { project_id: String(effectiveProjectId.value) } : {}),
     },
   })
@@ -1146,19 +1149,23 @@ const canSeeServices = computed(() => hasAnyRole(auth.user?.role, ['admin', 'eng
 
 const degradedServiceCount = computed(() => serviceChecks.value.filter(check => check.status !== 'ok').length)
 
-// 先给结论再给数据。优先级：今日失败要立刻处理 > 活跃告警待确认 > 服务未就绪只是风险。
+// 历史事件只供查看，不能据此判定当前仍有故障。
 const workbenchVerdict = computed(() => {
-  if (workbenchLoadFailed.value) {
+  if (workbenchLoadFailed.value || workbenchLoading.value || loading.value) {
     return { tone: 'warning', text: t('dashboard.workbench.verdict_unavailable') }
   }
   if (workbench.todayFailed > 0) {
     return { tone: 'error', text: t('dashboard.workbench.verdict_failed', { count: workbench.todayFailed }) }
   }
-  if (workbench.alertCount > 0) {
-    return { tone: 'warning', text: t('dashboard.workbench.verdict_alerts', { count: workbench.alertCount }) }
+  if (overviewLoadFailed.value || alertsLoadFailed.value ||
+    (canSeeServices.value && (servicesLoading.value || !serviceOverviewStatus.value))) {
+    return { tone: 'warning', text: t('dashboard.workbench.verdict_unavailable') }
   }
   if (degradedServiceCount.value > 0) {
     return { tone: 'warning', text: t('dashboard.workbench.verdict_services', { count: degradedServiceCount.value }) }
+  }
+  if (canSeeServices.value && serviceOverviewStatus.value !== 'ok') {
+    return { tone: 'warning', text: t('dashboard.workbench.verdict_unavailable') }
   }
   return { tone: 'ok', text: t('dashboard.workbench.verdict_ok') }
 })
@@ -1195,19 +1202,14 @@ async function loadWorkbench(generation = loadGeneration) {
   workbenchLoadFailed.value = false
   try {
     const params = currentTrendParams()
-    const [trend, pendingCases, runs] = await Promise.all([
+    const [trend, runs] = await Promise.all([
       statisticsApi.passRateTrend({ ...params, days: Math.min(params.days, 7), aggregate: 'daily' }),
-      caseApi.list({
-        project_id: effectiveProjectId.value,
-        review_status: 'pending',
-      }),
-      runApi.list({ page: 1, page_size: 5 }),
+      runApi.list({ page: 1, page_size: 5, project_id: params.project_id, case_type: params.case_type }),
     ])
     if (!isCurrentLoad(generation)) return
     const today = trend.find(item => isToday(item.date))
     workbench.todayRuns = today?.total ?? 0
     workbench.todayFailed = today ? Math.max(today.total - today.passed, 0) : 0
-    workbench.pendingReviews = pendingCases.length
     workbench.alertCount = dashboardAlertEvents.value.length
     recentRuns.value = runs.items
     workbenchUpdatedAt.value = new Date().toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
@@ -1246,8 +1248,10 @@ async function refreshLoadedCharts(generation = loadGeneration) {
 async function loadOverview(generation = loadGeneration) {
   const params = currentDashboardParams()
   try {
-    const data = await statisticsApi.overview({ project_id: params.project_id, days: params.days })
+    const data = await statisticsApi.overview(params)
     if (!isCurrentLoad(generation)) return
+    overviewLoadFailed.value = false
+    workbench.pendingReviews = data.pending_reviews
     Object.assign(overview, data)
   } catch {
     if (!isCurrentLoad(generation)) return
@@ -1260,6 +1264,7 @@ async function loadOverview(generation = loadGeneration) {
       })
       return
     }
+    overviewLoadFailed.value = true
     resetOverview()
   }
 }
@@ -1403,7 +1408,10 @@ onMounted(() => {
   void loadFirstScreen()
   void loadStorageAlert()
   void loadServices()
-  void loadDashboardAlerts().then(() => loadWorkbench())
+  const generation = loadGeneration
+  void loadDashboardAlerts(generation).then(() => {
+    if (isCurrentLoad(generation)) void loadWorkbench(generation)
+  })
 })
 
 async function loadStorageAlert() {
@@ -1416,7 +1424,8 @@ async function loadStorageAlert() {
 }
 
 async function loadDashboardAlerts(generation = loadGeneration) {
-  if (dashboardScope.value !== 'project' || !projectId.value) {
+  alertsLoadFailed.value = false
+  if (!canSeeServices.value || dashboardScope.value !== 'project' || !projectId.value) {
     if (!isCurrentLoad(generation)) return
     dashboardAlertEvents.value = []
     workbench.alertCount = 0
@@ -1432,6 +1441,7 @@ async function loadDashboardAlerts(generation = loadGeneration) {
     workbench.alertCount = dashboardAlertEvents.value.length
   } catch {
     if (!isCurrentLoad(generation)) return
+    alertsLoadFailed.value = true
     dashboardAlertEvents.value = []
     workbench.alertCount = 0
   }
