@@ -3643,13 +3643,12 @@ defineExpose({
   white-space: pre-wrap;
 }
 .scenario-orchestrator {
+  container: scenario / inline-size;
   display: flex;
   flex-direction: column;
   background: var(--c-bg-elevated);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-  min-height: 700px;
+  min-width: 0;
+  min-height: 580px;
 }
 
 /* 顶部场景控制栏 */
@@ -3704,6 +3703,7 @@ defineExpose({
 
 .scenario-header-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -4331,12 +4331,9 @@ defineExpose({
   color: var(--c-text-tertiary);
 }
 
-@media (min-width: 1360px) {
-  .scenario-orchestrator {
-    height: 100%;
-    min-height: 0;
-  }
+@container scenario (min-width: 1060px) {
   .scenario-workspace {
+    max-height: max(580px, 66dvh);
     grid-template-columns: 224px minmax(0, 1.15fr) minmax(320px, 0.95fr);
     min-height: 0;
     overflow: hidden;
@@ -4350,7 +4347,7 @@ defineExpose({
   }
 }
 
-@media (max-width: 1359px) {
+@container scenario (max-width: 1059px) {
   .scenario-workspace {
     grid-template-columns: 205px minmax(0, 1fr);
   }
@@ -4358,5 +4355,10 @@ defineExpose({
     grid-column: 1 / -1;
     border-top: 1px solid var(--c-border);
   }
+}
+@container scenario (max-width: 720px) {
+  .scenario-workspace { grid-template-columns: minmax(0, 1fr); }
+  .scenario-header-left { flex-basis: 100%; }
+  .steps-flow-pane, .step-inspector-pane, .step-response-pane { overflow: auto; }
 }
 </style>

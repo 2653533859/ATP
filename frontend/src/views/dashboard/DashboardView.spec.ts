@@ -154,6 +154,37 @@ describe('DashboardView mount', () => {
     expect(vm.workbench.pendingReviews).toBe(12)
   })
 
+  it('opens the matching run from a table row, including zero-duration runs', async () => {
+    runList.mockResolvedValue({ items: [
+      { id: 101, case_id: 23, case_name: 'Check inventory', status: 'passed', duration_ms: 0 },
+      { id: 102, case_id: 24, status: 'cancelled', duration_ms: null },
+    ] })
+    const wrapper = mountDashboard()
+    await flushPromises()
+
+    const rows = wrapper.findAll('.runs-table tbody tr')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].find('.run-link').text()).toBe('Check inventory')
+    expect(rows[0].find('.run-duration').text()).toBe('0 ms')
+    expect(rows[1].find('.run-link').text()).toBe('#24')
+    expect(rows[1].find('.run-status').text()).toBe('cancelled')
+    await rows[1].find('button').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({ name: 'run-detail', params: { runId: '102' } })
+  })
+
+  it('distinguishes a zero pass rate from unavailable data', async () => {
+    statisticsOverview.mockResolvedValue({ total_cases: 5, pending_reviews: 0, total_runs: 4, pass_rate: 0, recent_runs_7d: 4 })
+    const wrapper = mountDashboard()
+    await flushPromises()
+    expect(wrapper.findAll('.workbench-card-value')[3].text()).toBe('0.0%')
+
+    statisticsOverview.mockRejectedValue(new Error('offline'))
+    const unavailable = mountDashboard()
+    await flushPromises()
+    expect(unavailable.findAll('.workbench-card-value')[3].text()).toBe('—')
+    expect(unavailable.find('.workbench-verdict-warning').exists()).toBe(true)
+  })
+
   it('navigates to runs from the workbench card', async () => {
     const wrapper = mountDashboard()
     await flushPromises()

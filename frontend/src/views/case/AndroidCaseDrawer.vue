@@ -2,19 +2,37 @@
   <a-drawer
     :open="open"
     :title="isEdit ? t('case.drawer.android.edit_title') : t('case.drawer.android.new_title')"
-    width="960"
+    :width="fullScreen ? '100vw' : 'min(1120px, 100vw)'"
+    :body-style="{ padding: '0' }"
+    root-class-name="case-studio"
+    :mask-closable="false"
     :destroy-on-close="true"
     @close="handleClose"
   >
-    <a-form :model="form" layout="vertical" ref="formRef" class="case-drawer-form">
-      <div class="drawer-core-panel">
-        <a-row :gutter="12">
-          <a-col :span="10">
+    <template #extra>
+      <a-button type="text" data-testid="studio-expand" @click="fullScreen = !fullScreen">
+        {{ t(fullScreen ? 'case.studio.normal' : 'case.studio.fullscreen') }}
+      </a-button>
+    </template>
+    <a-form :model="form" layout="vertical" ref="formRef" class="case-drawer-form studio-form">
+      <section v-if="pendingDraft" class="studio-recovery" role="status">
+        <span>{{ t('case.editing.recover') }} {{ t('case.editing.last', { time: new Date(pendingDraft.updated).toLocaleString() }) }}
+          <small v-if="pendingDraft.filtered">{{ t('case.editing.filtered') }}</small>
+        </span>
+        <a-button size="small" type="primary" data-testid="recover-editor" @click="recovery.restore">{{ t('case.editing.restore') }}</a-button>
+        <a-button size="small" @click="recovery.discard">{{ t('case.editing.discard') }}</a-button>
+      </section>
+      <div v-else-if="editMode === 'lowcode'" class="studio-cache-note" role="status">
+        <span v-if="draftNote" data-testid="draft-status">{{ draftNote }}</span>
+      </div>
+      <div class="drawer-core-panel" :inert="!!pendingDraft">
+        <a-row :gutter="12" class="case-identity">
+          <a-col :span="16">
             <a-form-item :label="t('case.drawer.case_name')" name="name" :rules="[{ required: true, message: t('case.drawer.msg.name_required') }]">
               <a-input v-model:value="form.name" :placeholder="t('case.drawer.case_name')" />
             </a-form-item>
           </a-col>
-          <a-col :span="6">
+          <a-col :span="8">
             <a-form-item :label="t('case.detail.module')">
               <a-select
                 v-model:value="targetModuleId"
@@ -25,33 +43,14 @@
               />
             </a-form-item>
           </a-col>
-          <a-col :span="4">
-            <a-form-item :label="t('case.filters.priority')">
-              <a-select v-model:value="form.priority">
-                <a-select-option value="P0">P0</a-select-option>
-                <a-select-option value="P1">P1</a-select-option>
-                <a-select-option value="P2">P2</a-select-option>
-                <a-select-option value="P3">P3</a-select-option>
-              </a-select>
-            </a-form-item>
-          </a-col>
-          <a-col :span="4">
-            <a-form-item :label="t('case.drawer.case_level')">
-              <a-select v-model:value="form.case_level">
-                <a-select-option value="smoke">{{ t('case.levels.smoke') }}</a-select-option>
-                <a-select-option value="core">{{ t('case.levels.core') }}</a-select-option>
-                <a-select-option value="regression">{{ t('case.levels.regression') }}</a-select-option>
-                <a-select-option value="extended">{{ t('case.levels.extended') }}</a-select-option>
-              </a-select>
-            </a-form-item>
-          </a-col>
         </a-row>
 
-        <a-row :gutter="12">
+        <a-row :gutter="12" class="case-target">
           <a-col :span="10">
             <a-form-item :label="t('case.drawer.android.target_device')">
               <a-select
                 :value="selectedDeviceOptionValue"
+                :disabled="debugActive"
                 :placeholder="t('case.drawer.android.select_device')"
                 allow-clear
                 style="width: 100%"
@@ -96,46 +95,37 @@
         </a-row>
       </div>
 
-      <a-tabs v-model:activeKey="activeTab" class="drawer-tabs">
+      <a-tabs v-model:activeKey="activeTab" class="drawer-tabs" :inert="!!pendingDraft">
+        <template #rightExtra>
+          <a-dropdown v-if="editMode === 'lowcode'" :trigger="['click']">
+            <a-button type="text" data-testid="studio-tools">{{ t('case.studio.tools') }} ▾</a-button>
+            <template #overlay>
+              <a-menu>
+                  <a-menu-item v-if="resolvedProjectId" key="ai" class="ai-steps-btn" @click="aiStepsModalOpen = true">
+                    {{ t('case.drawer.android.ai_steps_btn') }}
+                  </a-menu-item>
+                  <a-menu-item key="script" :disabled="!lowcodeSteps.length" @click="openGeneratedScriptPreview">
+                    <CodeOutlined /> {{ t('case.drawer.generate_script') }}
+                  </a-menu-item>
+                  <a-menu-item v-if="localCaseId && lowcodeSteps.length" key="ios" class="ios-autofill-btn" @click="openIosAutofillModal">
+                    {{ t('case.drawer.android.ios_autofill_btn') }}
+                  </a-menu-item>
+                  <a-menu-item v-if="localCaseId && lowcodeSteps.length" key="export" :disabled="exportingAutojs" @click="handleExportAutojs">
+                    {{ t('case.drawer.android.export_autojs_btn') }}
+                  </a-menu-item>
+              </a-menu>
+            </template>
+          </a-dropdown>
+        </template>
         <a-tab-pane key="automation" force-render>
           <template #tab>
             <span>
               {{ t('case.drawer.automation_content') }}
-              <a-badge v-if="editMode === 'lowcode' && lowcodeSteps.length" :count="lowcodeSteps.length" :offset="[6, -2]" />
+              <span v-if="editMode === 'lowcode'" class="step-total">{{ lowcodeSteps.length }}</span>
             </span>
           </template>
 
           <template v-if="editMode === 'lowcode'">
-            <div class="android-script-toolbar">
-              <a-space wrap>
-                <a-button v-if="resolvedProjectId" size="small" @click="historyDrawerOpen = true">
-                  <HistoryOutlined /> {{ t('recording_history.import_button') }}
-                </a-button>
-                <a-button v-if="resolvedProjectId" size="small" class="ai-steps-btn" @click="aiStepsModalOpen = true">
-                  {{ t('case.drawer.android.ai_steps_btn') }}
-                </a-button>
-                <a-button
-                  v-if="localCaseId && lowcodeSteps.length"
-                  size="small"
-                  class="ios-autofill-btn"
-                  @click="openIosAutofillModal"
-                >
-                  {{ t('case.drawer.android.ios_autofill_btn') }}
-                </a-button>
-                <a-button size="small" :disabled="!lowcodeSteps.length" @click="openGeneratedScriptPreview">
-                  <CodeOutlined /> {{ t('case.drawer.generate_script') }}
-                </a-button>
-                <a-button
-                  v-if="localCaseId && lowcodeSteps.length"
-                  size="small"
-                  :loading="exportingAutojs"
-                  @click="handleExportAutojs"
-                >
-                  {{ t('case.drawer.android.export_autojs_btn') }}
-                </a-button>
-              </a-space>
-              <span class="toolbar-hint">{{ t('case.drawer.android.generate_script_hint') }}</span>
-            </div>
             <a-alert
               v-if="selectedDeviceId && editorLeaseLoading"
               :message="t('case.android_editor.lease_acquiring')"
@@ -151,15 +141,34 @@
               style="margin-bottom: 12px"
             />
             <AndroidStepEditor
+              ref="stepEditor"
+              studio
               v-model="lowcodeSteps"
-              :device-id="selectedDeviceId"
+              :device-id="editorLease?.device_id === selectedDeviceId && editorLease.lease_token ? selectedDeviceId : null"
               :project-id="resolvedProjectId"
               :lease-token="editorLease?.lease_token"
               :apk-options="apks"
               :strict-replay="cfg.strict_replay"
               @visual-recorded="handleVisualRecorded"
-              @open-ai-steps="aiStepsModalOpen = true"
-            />
+              @debug-change="debugActive = $event"
+            >
+              <template #actions>
+                <a-button v-if="resolvedProjectId" @click="historyDrawerOpen = true">
+                  <HistoryOutlined /> {{ t('recording_history.import_button') }}
+                </a-button>
+              </template>
+            </AndroidStepEditor>
+            <div v-if="!selectedDeviceId" class="studio-note">
+              <a-button
+                v-if="suggestedDevice && !cfg.device_serial"
+                type="link"
+                size="small"
+                @click="handleTargetDeviceChange('id:' + suggestedDevice.id)"
+              >
+                {{ t('case.studio.choose_device') }} · {{ suggestedDevice.name || suggestedDevice.model || suggestedDevice.serial }}
+              </a-button>
+              {{ t('case.studio.offline') }}
+            </div>
           </template>
 
           <template v-else>
@@ -208,7 +217,91 @@
           </template>
         </a-tab-pane>
 
-        <a-tab-pane key="details" :tab="`${t('case.detail.basic_info')}与${t('case.detail.standard_steps')}`" force-render>
+        <a-tab-pane key="strategy" :tab="t('case.studio.strategy')" force-render>
+          <div class="switch-card-grid">
+            <div class="switch-card">
+              <div class="switch-card-head">
+                <span class="switch-card-title">{{ t('case.drawer.android.record_video') }}</span>
+                <a-switch v-model:checked="cfg.record_video" size="small" />
+              </div>
+              <div class="switch-card-desc">{{ t('case.drawer.android.record_video_hint') }}</div>
+            </div>
+
+            <div v-if="editMode === 'lowcode'" class="switch-card">
+              <div class="switch-card-head">
+                <span class="switch-card-title">{{ t('case.drawer.android.strict_replay') }}</span>
+                <a-switch v-model:checked="cfg.strict_replay" size="small" data-testid="android-strict-replay" />
+              </div>
+              <div class="switch-card-desc">{{ t('case.drawer.android.strict_replay_hint') }}</div>
+            </div>
+
+            <div class="switch-card">
+              <div class="switch-card-head">
+                <span class="switch-card-title">{{ t('case.drawer.android.device_matrix') }}</span>
+                <a-switch v-model:checked="deviceMatrixEnabled" size="small" />
+              </div>
+              <div class="switch-card-desc">{{ t('case.drawer.android.device_matrix_hint') }}</div>
+            </div>
+          </div>
+
+          <div v-if="deviceMatrixEnabled" class="device-matrix-card">
+            <a-form-item :label="t('case.drawer.android.device_group')">
+              <a-select v-model:value="cfg.device_group_id" allow-clear :placeholder="t('case.drawer.android.device_group_placeholder')" @change="applyDeviceGroup">
+                <a-select-option v-for="group in deviceGroups" :key="group.id" :value="group.id">
+                  {{ group.name }}（{{ group.devices.length }}）
+                </a-select-option>
+              </a-select>
+            </a-form-item>
+            <div class="device-matrix">
+              <a-space v-for="(variant, index) in cfg.device_matrix" :key="index" style="display: flex; margin-bottom: 8px">
+                <a-select v-model:value="variant.serial" :placeholder="t('case.drawer.android.select_device')" style="min-width: 360px">
+                  <a-select-option v-for="device in devices" :key="device.serial" :value="device.serial">
+                    {{ device.brand }} {{ device.model }} · Android {{ device.os_version || '-' }} ({{ device.serial }})
+                  </a-select-option>
+                </a-select>
+                <a-button danger @click="removeDeviceVariant(index)">{{ t('common.delete') }}</a-button>
+              </a-space>
+              <a-button size="small" @click="addDeviceVariant">{{ t('case.drawer.android.device_matrix_add') }}</a-button>
+            </div>
+          </div>
+
+          <a-row :gutter="16" style="margin-top: 12px">
+            <a-col :span="8">
+              <a-form-item :label="t('case.drawer.timeout_seconds')">
+                <a-input-number v-model:value="cfg.timeout" :min="10" :max="600" style="width: 100%" />
+              </a-form-item>
+            </a-col>
+          </a-row>
+
+          <CaseDatasetBinding
+            v-model="datasetBinding"
+            :project-id="projectId"
+          />
+        </a-tab-pane>
+
+        <a-tab-pane key="details" :tab="t('case.studio.properties')" force-render>
+          <a-row :gutter="12">
+            <a-col :span="12">
+              <a-form-item :label="t('case.filters.priority')">
+                <a-select v-model:value="form.priority">
+                  <a-select-option value="P0">P0</a-select-option>
+                  <a-select-option value="P1">P1</a-select-option>
+                  <a-select-option value="P2">P2</a-select-option>
+                  <a-select-option value="P3">P3</a-select-option>
+                </a-select>
+              </a-form-item>
+            </a-col>
+            <a-col :span="12">
+              <a-form-item :label="t('case.drawer.case_level')">
+                <a-select v-model:value="form.case_level">
+                  <a-select-option value="smoke">{{ t('case.levels.smoke') }}</a-select-option>
+                  <a-select-option value="core">{{ t('case.levels.core') }}</a-select-option>
+                  <a-select-option value="regression">{{ t('case.levels.regression') }}</a-select-option>
+                  <a-select-option value="extended">{{ t('case.levels.extended') }}</a-select-option>
+                </a-select>
+              </a-form-item>
+            </a-col>
+          </a-row>
           <a-row :gutter="16">
             <a-col :span="16">
               <a-form-item :label="t('case.detail.tags')">
@@ -275,68 +368,6 @@
           <CaseStepEditor
             :model-value="managementSteps"
             @update:modelValue="handleManagementStepsUpdate"
-          />
-        </a-tab-pane>
-
-        <a-tab-pane key="strategy" :tab="`${t('case.detail.execution_config')}与高级`" force-render>
-          <div class="switch-card-grid">
-            <div class="switch-card">
-              <div class="switch-card-head">
-                <span class="switch-card-title">{{ t('case.drawer.android.record_video') }}</span>
-                <a-switch v-model:checked="cfg.record_video" size="small" />
-              </div>
-              <div class="switch-card-desc">{{ t('case.drawer.android.record_video_hint') }}</div>
-            </div>
-
-            <div v-if="editMode === 'lowcode'" class="switch-card">
-              <div class="switch-card-head">
-                <span class="switch-card-title">{{ t('case.drawer.android.strict_replay') }}</span>
-                <a-switch v-model:checked="cfg.strict_replay" size="small" data-testid="android-strict-replay" />
-              </div>
-              <div class="switch-card-desc">{{ t('case.drawer.android.strict_replay_hint') }}</div>
-            </div>
-
-            <div class="switch-card">
-              <div class="switch-card-head">
-                <span class="switch-card-title">{{ t('case.drawer.android.device_matrix') }}</span>
-                <a-switch v-model:checked="deviceMatrixEnabled" size="small" />
-              </div>
-              <div class="switch-card-desc">{{ t('case.drawer.android.device_matrix_hint') }}</div>
-            </div>
-          </div>
-
-          <div v-if="deviceMatrixEnabled" class="device-matrix-card">
-            <a-form-item :label="t('case.drawer.android.device_group')">
-              <a-select v-model:value="cfg.device_group_id" allow-clear :placeholder="t('case.drawer.android.device_group_placeholder')" @change="applyDeviceGroup">
-                <a-select-option v-for="group in deviceGroups" :key="group.id" :value="group.id">
-                  {{ group.name }}（{{ group.devices.length }}）
-                </a-select-option>
-              </a-select>
-            </a-form-item>
-            <div class="device-matrix">
-              <a-space v-for="(variant, index) in cfg.device_matrix" :key="index" style="display: flex; margin-bottom: 8px">
-                <a-select v-model:value="variant.serial" :placeholder="t('case.drawer.android.select_device')" style="min-width: 360px">
-                  <a-select-option v-for="device in devices" :key="device.serial" :value="device.serial">
-                    {{ device.brand }} {{ device.model }} · Android {{ device.os_version || '-' }} ({{ device.serial }})
-                  </a-select-option>
-                </a-select>
-                <a-button danger @click="removeDeviceVariant(index)">{{ t('common.delete') }}</a-button>
-              </a-space>
-              <a-button size="small" @click="addDeviceVariant">{{ t('case.drawer.android.device_matrix_add') }}</a-button>
-            </div>
-          </div>
-
-          <a-row :gutter="16" style="margin-top: 12px">
-            <a-col :span="8">
-              <a-form-item :label="t('case.drawer.timeout_seconds')">
-                <a-input-number v-model:value="cfg.timeout" :min="10" :max="600" style="width: 100%" />
-              </a-form-item>
-            </a-col>
-          </a-row>
-
-          <CaseDatasetBinding
-            v-model="datasetBinding"
-            :project-id="projectId"
           />
         </a-tab-pane>
       </a-tabs>
@@ -505,12 +536,20 @@
     </a-modal>
 
     <template #footer>
-      <a-space style="float: right">
+      <a-space class="studio-footer" wrap>
         <a-button :loading="prechecking" @click="handlePrecheck">
           {{ t('case.drawer.android.precheck_btn') }}
         </a-button>
-        <a-button @click="handleClose">{{ t('common.cancel') }}</a-button>
-        <a-button type="primary" :loading="saving" @click="handleSave">
+        <a-button :loading="closing" @click="handleClose">
+          {{ t(canStashSteps ? 'case.studio.stash' : 'common.cancel') }}
+        </a-button>
+        <a-button
+          v-if="allowRun && editMode === 'lowcode' && !deviceMatrixEnabled && selectedDeviceId"
+          :disabled="!!pendingDraft || !editorLease || closing || saving || debugActive"
+          data-testid="studio-save-run"
+          @click="handleSave(true)"
+        >{{ t('case.studio.save_run') }}</a-button>
+        <a-button type="primary" :disabled="!!pendingDraft || closing || debugActive" :loading="saving" @click="handleSave()">
           {{ localCaseId ? t('case.drawer.save_config') : t('case.drawer.create_case') }}
         </a-button>
       </a-space>
@@ -519,7 +558,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import './case-studio.css'
+import { useStepRecovery } from './useStepRecovery'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
@@ -535,7 +576,7 @@ import RecordingHistoryDrawer from '@/components/common/RecordingHistoryDrawer.v
 import MonacoEditor from '@/components/common/MonacoEditor.vue'
 import GeneratedScriptModal from '@/components/common/GeneratedScriptModal.vue'
 import { generateAndroidPythonScript } from '@/utils/pythonScriptGenerator'
-import { clearLocalRecordingDraft, saveLocalRecordingDraft } from '@/utils/recordingDraft'
+import { clearLocalRecordingDraft, loadLocalRecordingDraft, saveLocalRecordingDraft } from '@/utils/recordingDraft'
 import { extractApiError } from '@/utils/apiError'
 import CaseDatasetBinding from '@/components/common/CaseDatasetBinding.vue'
 import {
@@ -564,6 +605,10 @@ const AI_STEP_EXAMPLES = [
 
 const route = useRoute()
 const { t } = useI18n()
+const debugActive = ref(false)
+const fullScreen = ref(false)
+const closing = ref(false)
+const stepEditor = ref<{ selectStep: (index: number) => void }>()
 const auth = getActivePinia() ? useAuthStore() : null
 
 const props = defineProps<{
@@ -572,13 +617,19 @@ const props = defineProps<{
   projectId?: number | null
   editCase?: { id: number } | null
   initialSteps?: AndroidRecordedStepDraft[] | null
+  initialName?: string
+  allowRun?: boolean
   initialDeviceSerial?: string | null
+  suggestedDevice?: { id: number; serial: string; name?: string | null; model?: string | null } | null
   recordingRecordId?: number | null
   externalLeaseToken?: string | null
   externalLeaseDeviceId?: number | null
 }>()
 
-const emit = defineEmits<{ close: []; saved: [caseId?: number] }>()
+const emit = defineEmits<{
+  close: []
+  saved: [caseId?: number, runTarget?: { deviceId: number; projectId: number }]
+}>()
 
 const resolvedProjectId = computed(() => {
   const raw = Number(props.projectId || route.params.projectId || route.params.id || route.query.project_id || 0)
@@ -729,6 +780,8 @@ function resolveDatasetStrategy(value: unknown): DatasetExecutionStrategy {
 const activeTab = ref<'automation' | 'details' | 'strategy'>('automation')
 
 function resetDrawerState() {
+  debugActive.value = false
+  fullScreen.value = false
   activeTab.value = 'automation'
   isEdit.value = false
   localCaseId.value = null
@@ -816,6 +869,7 @@ async function loadProjectModules() {
     projectModules.value = Array.isArray(tree) ? tree : []
     if (!targetModuleId.value) {
       targetModuleId.value = props.moduleId ?? moduleSelectOptions.value[0]?.value
+      recovery.defaultModule(targetModuleId.value)
     }
   } catch {
     projectModules.value = []
@@ -910,8 +964,10 @@ async function heartbeatEditorLease() {
   if (!ownsEditorLease.value || !current?.lease_token) return
   try {
     const refreshed = await deviceApi.heartbeatLease(current.device_id, current.lease_token, 120)
+    if (editorLease.value !== current) return
     editorLease.value = { ...refreshed, lease_token: current.lease_token }
   } catch {
+    if (editorLease.value !== current) return
     stopEditorLeaseHeartbeat()
     ownsEditorLease.value = false
     editorLease.value = null
@@ -963,9 +1019,10 @@ async function syncEditorLease(deviceId: number | null) {
 
 function persistLocalAndroidDraft() {
   if (!resolvedProjectId.value || !lowcodeSteps.value.length) return
-  saveLocalRecordingDraft({
+  return saveLocalRecordingDraft({
     kind: 'android',
     projectId: resolvedProjectId.value,
+    moduleId: targetModuleId.value ?? props.moduleId,
     recordId: activeRecordingRecordId.value,
     title: form.name.trim() || undefined,
     deviceSerial: cfg.device_serial ?? null,
@@ -977,13 +1034,16 @@ function persistLocalAndroidDraft() {
   }, auth?.user?.id)
 }
 
+const canStashSteps = computed(() =>
+  editMode.value === 'lowcode' && lowcodeSteps.value.length > 0 &&
+  (hasVisualRecordingActivity.value || (!isEdit.value && JSON.stringify(lowcodeSteps.value) !== initialStepSignature.value)),
+)
+
 async function persistDraftBeforeClose(): Promise<boolean> {
   if (!resolvedProjectId.value || editMode.value !== 'lowcode' || !lowcodeSteps.value.length) return false
-  const stepsChanged = JSON.stringify(lowcodeSteps.value) !== initialStepSignature.value
-  const shouldPersist = hasVisualRecordingActivity.value || (!isEdit.value && stepsChanged)
-  if (!shouldPersist) return false
+  if (!canStashSteps.value) return false
 
-  persistLocalAndroidDraft()
+  const local = persistLocalAndroidDraft()
   try {
     if (activeRecordingRecordId.value) {
       await recordingRecordApi.update(activeRecordingRecordId.value, {
@@ -1011,7 +1071,14 @@ async function persistDraftBeforeClose(): Promise<boolean> {
     }
     return true
   } catch {
-    return true
+    // 服务不可用时，确认本地副本确已落盘，避免提示已保存却丢失编辑。
+    if (!local || local.steps.length !== lowcodeSteps.value.length) return false
+    try {
+      const stored = loadLocalRecordingDraft(local.projectId, local.kind, auth?.user?.id)
+      return stored?.updatedAt === local.updatedAt
+    } catch {
+      return false
+    }
   }
 }
 
@@ -1060,18 +1127,50 @@ function handleImportHistoryRecord(record: RecordingRecordItem) {
 }
 
 async function handleClose() {
-  ++editorLeaseSeq
-  const savedDraft = await persistDraftBeforeClose()
-  if (savedDraft) {
-    message.info(t('recording_history.draft_saved_on_close', { count: lowcodeSteps.value.length }))
+  if (closing.value || saving.value) return
+  if (!canStashSteps.value && !recovery.leave()) return
+  recovery.flush()
+  closing.value = true
+  try {
+    const stashing = canStashSteps.value
+    const savedDraft = await persistDraftBeforeClose()
+    if (stashing && !savedDraft) {
+      message.error(t('case.editing.cannot_save'))
+      return
+    }
+    if (savedDraft) {
+      recovery.saved()
+      message.info(t('recording_history.draft_saved_on_close', { count: lowcodeSteps.value.length }))
+    }
+    ++editorLeaseSeq
+    await releaseEditorLease()
+    emit('close')
+  } finally {
+    closing.value = false
   }
-  await releaseEditorLease()
-  emit('close')
 }
+
+const recovery = useStepRecovery({
+  platform: 'android',
+  scope: () => ({
+    user: auth?.user?.id, project: resolvedProjectId.value,
+    id: props.editCase?.id, recording: props.recordingRecordId,
+  }),
+  active: () => props.open && editMode.value === 'lowcode',
+  content: () => ({ name: form.name, moduleId: targetModuleId.value, steps: lowcodeSteps.value }),
+  apply: snapshot => {
+    form.name = snapshot.name
+    targetModuleId.value = snapshot.moduleId ?? undefined
+    lowcodeSteps.value = snapshot.steps
+    activeTab.value = 'automation'
+  },
+})
+const { pending: pendingDraft, note: draftNote } = recovery
 
 watch(
   () => props.open,
   async (opened) => {
+    recovery.stop()
     if (!opened) {
       return
     }
@@ -1086,11 +1185,13 @@ watch(
       if (props.recordingRecordId) {
         activeRecordingRecordId.value = props.recordingRecordId
       }
+      form.name = props.initialName || ''
+      cfg.device_serial = props.initialDeviceSerial || undefined
       if (props.initialSteps?.length) {
         lowcodeSteps.value = props.initialSteps.map((step) => ({ ...step, params: { ...step.params } }))
-        cfg.device_serial = props.initialDeviceSerial || undefined
       }
       initialStepSignature.value = JSON.stringify(lowcodeSteps.value)
+      recovery.begin()
       return
     }
 
@@ -1147,6 +1248,7 @@ watch(
       lowcodeSteps.value = Array.isArray(config.steps) ? (config.steps as AndroidStepDef[]) : []
       initialStepSignature.value = JSON.stringify(lowcodeSteps.value)
       editMode.value = resolveEditMode(config)
+      recovery.begin(String(detail.updated_at || ''))
     } catch {
       if (seq !== initSeq.value || !props.open) {
         return
@@ -1161,6 +1263,7 @@ watch(
   [selectedDeviceId, () => props.open, editMode],
   ([deviceId, opened, mode]) => {
     if (!opened || mode !== 'lowcode' || !deviceId) {
+      debugActive.value = false
       ++editorLeaseSeq
       editorLeaseLoading.value = false
       void releaseEditorLease()
@@ -1243,6 +1346,7 @@ async function handleSaveScript() {
 
 function openGeneratedScriptPreview() {
   if (!lowcodeSteps.value.length) {
+    activeTab.value = 'automation'
     message.warning(t('case.drawer.android.msg.automation_step_required'))
     return
   }
@@ -1461,7 +1565,9 @@ async function markLinkedRecordingSaved(savedCaseId: number) {
   clearLocalRecordingDraft(resolvedProjectId.value, 'android', auth?.user?.id)
 }
 
-async function handleSave() {
+async function handleSave(runAfter = false) {
+  if (pendingDraft.value) return
+  if (closing.value || saving.value || debugActive.value) return
   try {
     await formRef.value?.validate()
   } catch {
@@ -1469,16 +1575,50 @@ async function handleSave() {
   }
 
   if (editMode.value === 'lowcode' && lowcodeSteps.value.length === 0) {
+    activeTab.value = 'automation'
     message.warning(t('case.drawer.android.msg.automation_step_required'))
     return
   }
 
+  if (editMode.value === 'lowcode') {
+    const missing = lowcodeSteps.value.findIndex(step =>
+      !step.disabled && step.action === 'assert_text' && !String(step.params?.text ?? '').trim(),
+    )
+    if (missing >= 0) {
+      activeTab.value = 'automation'
+      await nextTick()
+      stepEditor.value?.selectStep?.(missing)
+      message.warning(t('case.drawer.web.msg.assert_text_required', { index: missing + 1 }))
+      return
+    }
+  }
+
   if (managementSteps.value.length === 0) {
+    activeTab.value = 'details'
     message.warning(t('case.drawer.android.msg.standard_step_required'))
     return
   }
 
+  if (closing.value || saving.value || !props.open) return
+  const runTarget = runAfter && props.allowRun && !deviceMatrixEnabled.value && editMode.value === 'lowcode'
+    && resolvedProjectId.value && selectedDeviceId.value && editorLease.value?.device_id === selectedDeviceId.value
+    ? { deviceId: selectedDeviceId.value, projectId: resolvedProjectId.value }
+    : undefined
+  if (runAfter && !runTarget) {
+    message.warning(t('case.android_editor.lease_required'))
+    return
+  }
   saving.value = true
+  async function saved(caseId: number) {
+    recovery.saved()
+    ++editorLeaseSeq
+    await releaseEditorLease()
+    if (runTarget && props.open && !pendingGeneratedScript.value) {
+      emit('saved', caseId, runTarget)
+    } else {
+      emit('saved', caseId)
+    }
+  }
   try {
     const payload = {
       name: form.name,
@@ -1505,8 +1645,8 @@ async function handleSave() {
       })
       await markLinkedRecordingSaved(localCaseId.value)
       message.success(t('common.success'))
-      emit('saved', localCaseId.value)
-      await handleClose()
+      await saved(localCaseId.value)
+      emit('close')
       return
     }
 
@@ -1526,9 +1666,9 @@ async function handleSave() {
     }
     await markLinkedRecordingSaved(newCase.id)
     message.success(t('case.drawer.msg.case_created'))
-    emit('saved', newCase.id)
+    await saved(newCase.id)
     if (editMode.value === 'lowcode') {
-      await handleClose()
+      emit('close')
     }
   } catch (error) {
     message.error(String(error ?? t('case.drawer.msg.save_failed')))
@@ -1590,14 +1730,6 @@ onBeforeUnmount(() => {
 <style scoped>
 .muted {
   color: var(--c-text-tertiary);
-}
-
-.drawer-core-panel {
-  background: var(--c-bg-surface);
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  padding: 14px 16px 2px;
-  margin-bottom: 10px;
 }
 
 .case-drawer-form :deep(.ant-form-item) {
@@ -1664,19 +1796,6 @@ onBeforeUnmount(() => {
   margin-bottom: 12px;
 }
 
-.android-script-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  margin: 0 0 12px;
-}
-
-.toolbar-hint {
-  color: var(--c-text-tertiary);
-  font-size: 12px;
-}
 
 .script-toolbar {
   display: flex;

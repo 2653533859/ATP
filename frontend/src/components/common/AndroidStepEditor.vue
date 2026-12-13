@@ -1,150 +1,159 @@
 <template>
-  <div class="step-editor">
-    <div class="step-toolbar">
-      <a-button type="dashed" @click="addStep">
+  <div class="step-editor" :class="{ 'studio-editor': studio }" @keydown="workspace?.shortcut($event)">
+    <div v-if="steps.length || !split || deviceId" class="step-toolbar">
+      <slot name="actions" />
+      <a-button @click="addStep">
         <PlusOutlined /> {{ t('case.step_editor.add_step') }}
       </a-button>
-      <a-button type="dashed" class="add-assert-text-btn" @click="appendAssertion('assert_text')">
+      <a-button v-if="steps.length || !split" type="text" class="add-assert-text-btn" @click="appendAssertion('assert_text')">
         <CheckCircleOutlined /> {{ t('case.android_editor.add_assert_text') }}
       </a-button>
-      <a-button type="dashed" class="add-assert-element-btn" @click="appendAssertion('assert_element')">
+      <a-button v-if="steps.length || !split" type="text" class="add-assert-element-btn" @click="appendAssertion('assert_element')">
         <CheckCircleOutlined /> {{ t('case.android_editor.add_assert_element') }}
       </a-button>
-      <a-button v-if="props.projectId" size="small" type="primary" ghost data-test="open-ai-steps-btn" @click="emit('open-ai-steps')">
+      <a-button v-if="!studio && props.projectId" size="small" type="primary" ghost data-test="open-ai-steps-btn" @click="emit('open-ai-steps')">
         AI 生成步骤
       </a-button>
-      <a-button v-if="steps.length" size="small" data-test="toggle-collapse-all" @click="toggleCollapseAll">
+      <a-button v-if="!split && steps.length" size="small" data-test="toggle-collapse-all" @click="toggleCollapseAll">
         {{ allCollapsed ? '全部展开' : '全部折叠' }}
       </a-button>
-      <span style="color: var(--c-text-tertiary, #999); font-size: 12px; margin-left: 8px">
-        {{ t('case.lowcode_editor.drag_hint') }}
-      </span>
+      <a-button v-if="studio && steps.length" type="text" class="layout-switch" @click="stacked = !stacked">
+        {{ t(split ? 'case.studio.stacked' : 'case.studio.split') }}
+      </a-button>
+      <span v-else-if="!studio" class="drag-hint">{{ t('case.lowcode_editor.drag_hint') }}</span>
     </div>
 
     <!-- 常用动作快捷条（参考 AutoDroid GeneralStepsPanel） -->
-    <div class="quick-actions-strip" data-test="quick-actions-strip">
+    <div v-if="!split || steps.length" class="quick-actions-strip" data-test="quick-actions-strip">
       <span class="quick-strip-label">快捷插入:</span>
       <a-button v-for="qa in QUICK_ACTION_PRESETS" :key="qa.id" size="small" class="quick-strip-btn" @click="insertQuickAction(qa)">
         + {{ qa.label }}
       </a-button>
     </div>
 
-    <a-card size="small" class="visual-recorder" :title="t('case.android_editor.visual_title')">
-      <template #extra>
-        <a-space size="small" wrap>
-          <a-radio-group v-model:value="visualMode" size="small" :disabled="!props.deviceId || recordingAction">
-            <a-radio-button value="record">{{ t('case.android_editor.visual_mode_record') }}</a-radio-button>
-            <a-radio-button value="assert_text">{{ t('case.android_editor.visual_mode_assert_text') }}</a-radio-button>
-            <a-radio-button value="assert_element">{{ t('case.android_editor.visual_mode_assert_element') }}</a-radio-button>
-          </a-radio-group>
-          <label v-if="props.deviceId" class="hover-toggle-label">
-            <a-switch v-model:checked="hoverInspectEnabled" size="small" :loading="hierarchyLoading" @change="handleHoverInspectToggle" />
-            <span>{{ t('case.android_editor.hover_inspect') }}</span>
-          </label>
-          <a-button
-            size="small"
-            class="capture-screen-assert-btn"
-            :loading="capturingAnchors"
-            :disabled="!props.deviceId || recordingAction"
-            @click="captureScreenAssertions"
-          >
-            {{ t('case.android_editor.capture_screen_assert') }}
-          </a-button>
-          <a-button size="small" :loading="screenshotLoading" :disabled="!props.deviceId" @click="refreshScreenshot">
-            {{ t('case.android_editor.refresh_screen') }}
-          </a-button>
-          <a-button v-if="props.deviceId" size="small" data-test="open-transport-metrics-btn" @click="transportMetricsOpen = true">
-            链路诊断
-          </a-button>
-        </a-space>
-      </template>
-      <a-alert
-        v-if="!props.deviceId"
-        type="info"
-        show-icon
-        :message="t('case.android_editor.visual_no_device')"
-      />
-      <template v-else>
-        <div class="visual-hint">{{ activeVisualHint }}</div>
-        <div v-if="cropMode !== 'none'" class="crop-mode-banner">
-          <span>{{ cropMode === 'ocr' ? t('case.android_editor.crop_ocr_hint') : t('case.android_editor.crop_image_hint') }}</span>
-          <a-space size="small">
-            <a-button
-              v-if="cropMode === 'image' && cropBox"
-              size="small"
-              type="primary"
-              :loading="cropSubmitting"
-              @click="confirmInlineImageCrop"
-            >
-              {{ t('case.android_editor.crop_confirm') }}
-            </a-button>
-            <a-button size="small" @click="cancelInlineCrop">
-              {{ t('case.android_editor.crop_cancel') }}
-            </a-button>
-          </a-space>
-        </div>
-        <div
-          ref="screenCanvasRef"
-          class="screen-canvas"
-          :class="{ 'is-busy': recordingAction || cropSubmitting }"
-          @pointerdown="onScreenPointerDown"
-          @pointermove="onScreenPointerMove"
-          @pointerup="onScreenPointerUp"
-          @pointercancel="onScreenPointerCancel"
-          @pointerleave="hoveredNode = null"
-        >
-          <img
-            v-if="screenshotUrl"
-            ref="screenImageRef"
-            :src="screenshotUrl"
-            :alt="t('case.android_editor.visual_title')"
-            draggable="false"
-            @load="canvasLayoutTick += 1"
-          />
-          <a-empty v-else :description="t('case.android_editor.visual_empty')" />
-          <div v-if="hoverOverlayStyle" class="hover-node-overlay" :style="hoverOverlayStyle"></div>
-          <div v-if="cropOverlayStyle" class="crop-box-overlay" :style="cropOverlayStyle"></div>
-          <div v-if="matchPreviewOverlayStyle" class="match-preview-overlay" :style="matchPreviewOverlayStyle"></div>
-          <div v-if="matchPreviewDotStyle" class="match-preview-dot" :style="matchPreviewDotStyle"></div>
-          <div
-            v-if="quickImagePrompt"
-            class="quick-image-prompt"
-            :style="{ left: `${quickImagePrompt.left}px`, top: `${quickImagePrompt.top}px` }"
-            @pointerdown.stop
-            @pointerup.stop
-          >
-            <div class="quick-image-prompt-title">{{ t('case.android_editor.quick_image_title') }}</div>
-            <a-space size="small">
-              <a-button size="small" type="primary" @click.stop="beginQuickImageCropFromPrompt">
-                {{ t('case.android_editor.quick_image_convert') }}
+    <StepWorkspace
+      ref="workspace"
+      :studio="studio"
+      :busy="trialBusy || recordingAction || cropSubmitting"
+      :results="outlineResults"
+      :allocate-key="allocateStepKey"
+      :model-value="steps"
+      :actions="actionOptions"
+      :split="split"
+      :has-recorder="!studio || Boolean(deviceId)"
+      @reorder="reorder"
+      @add="addStep"
+      @duplicate="duplicateStep"
+    >
+      <template #start><slot v-if="!deviceId" name="actions" /></template>
+      <template #recorder>
+        <a-card size="small" class="visual-recorder" :title="t('case.android_editor.visual_title')">
+          <template #extra>
+            <a-space size="small" wrap>
+              <a-radio-group v-model:value="visualMode" size="small" :disabled="!props.deviceId || recordingAction">
+                <a-radio-button value="record">{{ t('case.android_editor.visual_mode_record') }}</a-radio-button>
+                <a-radio-button value="assert_text">{{ t('case.android_editor.visual_mode_assert_text') }}</a-radio-button>
+                <a-radio-button value="assert_element">{{ t('case.android_editor.visual_mode_assert_element') }}</a-radio-button>
+              </a-radio-group>
+              <label v-if="props.deviceId" class="hover-toggle-label">
+                <a-switch v-model:checked="hoverInspectEnabled" size="small" :loading="hierarchyLoading" @change="handleHoverInspectToggle" />
+                <span>{{ t('case.android_editor.hover_inspect') }}</span>
+              </label>
+              <a-button
+                size="small"
+                class="capture-screen-assert-btn"
+                :loading="capturingAnchors"
+                :disabled="!props.deviceId || recordingAction"
+                @click="captureScreenAssertions"
+              >
+                {{ t('case.android_editor.capture_screen_assert') }}
               </a-button>
-              <a-button size="small" @click.stop="confirmQuickCoordClick">
-                {{ t('case.android_editor.quick_image_keep_coord') }}
+              <a-button size="small" :loading="screenshotLoading" :disabled="!props.deviceId" @click="refreshScreenshot">
+                {{ t('case.android_editor.refresh_screen') }}
+              </a-button>
+              <a-button v-if="props.deviceId" size="small" data-test="open-transport-metrics-btn" @click="transportMetricsOpen = true">
+                链路诊断
               </a-button>
             </a-space>
-          </div>
-          <div v-if="recordingAction || cropSubmitting" class="recording-mask">
-            <a-spin :tip="t('case.android_editor.visual_operating')" />
-          </div>
-        </div>
-        <div v-if="hoveredNode && hoverInspectEnabled" class="hover-inspector-bar">
-          <span v-if="hoveredNode.text"><b>Text:</b> {{ hoveredNode.text }}</span>
-          <span v-if="hoveredNode.resourceId"><b>ID:</b> {{ hoveredNode.resourceId }}</span>
-          <span v-if="hoveredNode.contentDesc"><b>Desc:</b> {{ hoveredNode.contentDesc }}</span>
-          <span v-if="hoveredNode.className"><b>Class:</b> {{ hoveredNode.className }}</span>
-        </div>
+          </template>
+          <a-alert
+            v-if="!props.deviceId"
+            type="info"
+            show-icon
+            :message="t('case.android_editor.visual_no_device')"
+          />
+          <template v-else>
+            <div class="visual-hint">{{ activeVisualHint }}</div>
+            <div v-if="cropMode !== 'none'" class="crop-mode-banner">
+              <span>{{ cropMode === 'ocr' ? t('case.android_editor.crop_ocr_hint') : t('case.android_editor.crop_image_hint') }}</span>
+              <a-space size="small">
+                <a-button
+                  v-if="cropMode === 'image' && cropBox"
+                  size="small"
+                  type="primary"
+                  :loading="cropSubmitting"
+                  @click="confirmInlineImageCrop"
+                >
+                  {{ t('case.android_editor.crop_confirm') }}
+                </a-button>
+                <a-button size="small" @click="cancelInlineCrop">
+                  {{ t('case.android_editor.crop_cancel') }}
+                </a-button>
+              </a-space>
+            </div>
+            <div
+              ref="screenCanvasRef"
+              class="screen-canvas"
+              :class="{ 'is-busy': recordingAction || cropSubmitting }"
+              @pointerdown="onScreenPointerDown"
+              @pointermove="onScreenPointerMove"
+              @pointerup="onScreenPointerUp"
+              @pointercancel="onScreenPointerCancel"
+              @pointerleave="hoveredNode = null"
+            >
+              <img
+                v-if="screenshotUrl"
+                ref="screenImageRef"
+                :src="screenshotUrl"
+                :alt="t('case.android_editor.visual_title')"
+                draggable="false"
+                @load="canvasLayoutTick += 1"
+              />
+              <a-empty v-else :description="t('case.android_editor.visual_empty')" />
+              <div v-if="hoverOverlayStyle" class="hover-node-overlay" :style="hoverOverlayStyle"></div>
+              <div v-if="cropOverlayStyle" class="crop-box-overlay" :style="cropOverlayStyle"></div>
+              <div v-if="matchPreviewOverlayStyle" class="match-preview-overlay" :style="matchPreviewOverlayStyle"></div>
+              <div v-if="matchPreviewDotStyle" class="match-preview-dot" :style="matchPreviewDotStyle"></div>
+              <div
+                v-if="quickImagePrompt"
+                class="quick-image-prompt"
+                :style="{ left: `${quickImagePrompt.left}px`, top: `${quickImagePrompt.top}px` }"
+                @pointerdown.stop
+                @pointerup.stop
+              >
+                <div class="quick-image-prompt-title">{{ t('case.android_editor.quick_image_title') }}</div>
+                <a-space size="small">
+                  <a-button size="small" type="primary" @click.stop="beginQuickImageCropFromPrompt">
+                    {{ t('case.android_editor.quick_image_convert') }}
+                  </a-button>
+                  <a-button size="small" @click.stop="confirmQuickCoordClick">
+                    {{ t('case.android_editor.quick_image_keep_coord') }}
+                  </a-button>
+                </a-space>
+              </div>
+              <div v-if="recordingAction || cropSubmitting" class="recording-mask">
+                <a-spin :tip="t('case.android_editor.visual_operating')" />
+              </div>
+            </div>
+            <div v-if="hoveredNode && hoverInspectEnabled" class="hover-inspector-bar">
+              <span v-if="hoveredNode.text"><b>Text:</b> {{ hoveredNode.text }}</span>
+              <span v-if="hoveredNode.resourceId"><b>ID:</b> {{ hoveredNode.resourceId }}</span>
+              <span v-if="hoveredNode.contentDesc"><b>Desc:</b> {{ hoveredNode.contentDesc }}</span>
+              <span v-if="hoveredNode.className"><b>Class:</b> {{ hoveredNode.className }}</span>
+            </div>
+          </template>
+        </a-card>
       </template>
-    </a-card>
-
-    <a-empty v-if="steps.length === 0" :description="t('case.lowcode_editor.empty')" />
-
-    <draggable
-      v-else
-      v-model="steps"
-      item-key="_key"
-      handle=".drag-handle"
-      @end="emitUpdate"
-    >
       <template #item="{ element: step, index }">
         <a-card
           size="small"
@@ -154,9 +163,9 @@
         >
           <template #title>
             <div class="step-header">
-              <HolderOutlined class="drag-handle" />
-              <span class="step-index">#{{ index + 1 }}</span>
-              <a-tag v-if="isAssertionStep(step.action)" color="green" class="assertion-tag">
+              <HolderOutlined v-if="!split" class="drag-handle" />
+              <span v-if="!split" class="step-index">#{{ index + 1 }}</span>
+              <a-tag v-if="!split && isAssertionStep(step.action)" color="green" class="assertion-tag">
                 {{ t('case.android_editor.assertion_tag') }}
               </a-tag>
               <a-tag v-if="step.disabled" color="default" class="disabled-tag">已禁用</a-tag>
@@ -174,29 +183,6 @@
                 :options="actionOptions"
                 @change="() => onActionChange(step)"
               />
-              <a-select
-                :value="step.error_strategy || 'abort'"
-                size="small"
-                style="width: 92px"
-                :title="t('case.android_editor.error_strategy_title')"
-                @change="(val: unknown) => { step.error_strategy = String(val || 'abort') as 'abort' | 'continue' | 'ignore'; emitUpdate() }"
-              >
-                <a-select-option value="abort">{{ t('case.android_editor.error_strategy_abort') }}</a-select-option>
-                <a-select-option value="continue">{{ t('case.android_editor.error_strategy_continue') }}</a-select-option>
-                <a-select-option value="ignore">{{ t('case.android_editor.error_strategy_ignore') }}</a-select-option>
-              </a-select>
-              <a-select
-                :value="step.retry_count ?? 0"
-                size="small"
-                style="width: 78px"
-                :title="t('case.android_editor.retry_count_title')"
-                @change="(val: unknown) => { step.retry_count = Number(val ?? 0); emitUpdate() }"
-              >
-                <a-select-option :value="0">{{ t('case.android_editor.retry_count_none') }}</a-select-option>
-                <a-select-option :value="1">{{ t('case.android_editor.retry_count_n', { count: 1 }) }}</a-select-option>
-                <a-select-option :value="2">{{ t('case.android_editor.retry_count_n', { count: 2 }) }}</a-select-option>
-                <a-select-option :value="3">{{ t('case.android_editor.retry_count_n', { count: 3 }) }}</a-select-option>
-              </a-select>
               <a-dropdown :trigger="['click']">
                 <a-button type="link" size="small" class="insert-assert-btn">
                   <CheckCircleOutlined /> {{ t('case.android_editor.insert_assert') }}
@@ -213,6 +199,7 @@
                 type="link"
                 size="small"
                 class="run-single-step-btn"
+                :disabled="trialBusy || step.disabled || (studio && !leaseToken)"
                 :loading="executingStepKey === step._key"
                 @click="runSingleStep(step)"
               >
@@ -223,6 +210,7 @@
                 type="link"
                 size="small"
                 class="run-from-step-btn"
+                :disabled="trialBusy || (studio && !leaseToken)"
                 data-test="run-from-step-btn"
                 @click="runFromStep(index)"
               >
@@ -246,6 +234,7 @@
               <a-button
                 type="text"
                 size="small"
+                v-if="!split"
                 data-test="duplicate-step-btn"
                 title="复制步骤"
                 @click="duplicateStep(index)"
@@ -264,6 +253,7 @@
               <a-button
                 type="text"
                 size="small"
+                v-if="!split"
                 data-test="toggle-collapse-step-btn"
                 @click="toggleStepCollapse(step._key)"
               >
@@ -280,7 +270,7 @@
             </div>
           </template>
 
-          <div v-if="!isStepCollapsed(step._key)" class="step-body-content">
+          <div v-if="split || !isStepCollapsed(step._key)" class="step-body-content">
           <div v-if="['click', 'assert_element', 'wait_until'].includes(step.action)" class="composite-toggle-bar">
             <a-button
               size="small"
@@ -727,11 +717,40 @@
               <a-auto-complete v-model:value="step.params.package" :options="packageOptions" placeholder="com.example.app" @input="emitUpdate" @change="emitUpdate" />
             </a-form-item>
           </template>
+            <details class="step-policy">
+              <summary>
+                {{ t(`case.android_editor.error_strategy_${step.error_strategy || 'abort'}`) }} ·
+                {{ step.retry_count ? t('case.android_editor.retry_count_n', { count: step.retry_count }) : t('case.android_editor.retry_count_none') }}
+              </summary>
+              <a-select
+                :value="step.error_strategy || 'abort'"
+                size="small"
+                style="width: 135px"
+                :title="t('case.android_editor.error_strategy_title')"
+                @change="(val: unknown) => { step.error_strategy = String(val || 'abort') as 'abort' | 'continue' | 'ignore'; emitUpdate() }"
+              >
+                <a-select-option value="abort">{{ t('case.android_editor.error_strategy_abort') }}</a-select-option>
+                <a-select-option value="continue">{{ t('case.android_editor.error_strategy_continue') }}</a-select-option>
+                <a-select-option value="ignore">{{ t('case.android_editor.error_strategy_ignore') }}</a-select-option>
+              </a-select>
+              <a-select
+                :value="step.retry_count ?? 0"
+                size="small"
+                style="width: 125px"
+                :title="t('case.android_editor.retry_count_title')"
+                @change="(val: unknown) => { step.retry_count = Number(val ?? 0); emitUpdate() }"
+              >
+                <a-select-option :value="0">{{ t('case.android_editor.retry_count_none') }}</a-select-option>
+                <a-select-option :value="1">{{ t('case.android_editor.retry_count_n', { count: 1 }) }}</a-select-option>
+                <a-select-option :value="2">{{ t('case.android_editor.retry_count_n', { count: 2 }) }}</a-select-option>
+                <a-select-option :value="3">{{ t('case.android_editor.retry_count_n', { count: 3 }) }}</a-select-option>
+              </a-select>
+            </details>
           </div>
 
         </a-card>
       </template>
-    </draggable>
+    </StepWorkspace>
     <DeviceTransportMetricsModal
       v-if="props.deviceId"
       v-model:open="transportMetricsOpen"
@@ -745,7 +764,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { PlusOutlined, DeleteOutlined, HolderOutlined, CheckCircleOutlined, CopyOutlined } from '@ant-design/icons-vue'
-import draggable from 'vuedraggable'
+import StepWorkspace from './StepWorkspace.vue'
 import { useI18n } from 'vue-i18n'
 import { deviceApi, type AndroidUiHierarchyNode, type AndroidUiTarget, type AndroidUiTargetDiagnostic } from '@/api'
 import DeviceTransportMetricsModal from './DeviceTransportMetricsModal.vue'
@@ -795,6 +814,7 @@ interface StepDef {
 }
 
 const props = defineProps<{
+  studio?: boolean
   modelValue: ExternalStep[]
   deviceId?: number | null
   projectId?: number | null
@@ -810,12 +830,14 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: ExternalStep[]]
   'visual-recorded': []
+  'debug-change': [busy: boolean]
   'open-ai-steps': []
 }>()
 const { t } = useI18n()
 const strictReplay = computed(() => props.strictReplay === true)
 
 let keyCounter = 0
+function allocateStepKey() { return keyCounter++ }
 
 const actionOptions = computed(() => [
   { label: t('case.android_editor.actions.click'), value: 'click' },
@@ -956,6 +978,20 @@ function toExternal(items: StepDef[]): ExternalStep[] {
 }
 
 const steps = ref<StepDef[]>([])
+const workspace = ref<{ shortcut: (event: KeyboardEvent) => void; selectStep: (index: number, reveal: boolean) => void; showRecorder: () => void }>()
+const stacked = ref(false)
+const split = computed(() => Boolean(props.studio && !stacked.value))
+
+function reorder(items: StepDef[]) {
+  steps.value = items
+  emitUpdate()
+}
+
+function selectStep(index: number) {
+  if (steps.value[index]) collapsedStepKeys.value.delete(steps.value[index]._key)
+  workspace.value?.selectStep(index, true)
+}
+
 const transportMetricsOpen = ref(false)
 const collapsedStepKeys = ref<Set<number>>(new Set())
 const compositeModeKeys = ref<Set<number>>(new Set())
@@ -1135,7 +1171,24 @@ const matchPreviewResult = ref<{
 } | null>(null)
 
 const executingStepKey = ref<number | null>(null)
-const stepTrialResults = ref<Record<number, { success: boolean; label: string }>>({})
+const stepTrialResults = ref<Record<number, { success: boolean; label: string; skipped?: boolean }>>({})
+const trialBusy = computed(() => resumeRunning.value || executingStepKey.value !== null)
+const outlineResults = computed(() => {
+  const result: Record<number, { state: 'passed' | 'failed' | 'running' | 'skipped'; label: string }> = {}
+  for (const [key, item] of Object.entries(stepTrialResults.value)) {
+    result[Number(key)] = { state: item.skipped ? 'skipped' : item.success ? 'passed' : 'failed', label: item.label }
+  }
+  if (executingStepKey.value != null) result[executingStepKey.value] = { state: 'running', label: t('case.editing.running') }
+  return result
+})
+watch(trialBusy, busy => emit('debug-change', busy))
+let trialEpoch = 0
+watch([steps, () => props.deviceId, () => props.leaseToken], () => {
+  trialEpoch++
+  stepTrialResults.value = {}
+  if (resumeRunning.value) resumeRunAborted.value = true
+}, { deep: true })
+
 
 const visualHint = computed(() => {
   if (visualMode.value === 'assert_text') return t('case.android_editor.visual_hint_assert_text')
@@ -1427,6 +1480,7 @@ function startImageCropForStep(step: StepDef) {
   quickImagePrompt.value = null
   matchPreviewResult.value = null
   cropTargetStep.value = step
+  workspace.value?.showRecorder()
   cropBox.value = null
   cropMode.value = 'image'
   if (!screenshotUrl.value) {
@@ -1439,6 +1493,7 @@ function startOcrCropForStep(step: StepDef) {
   quickImagePrompt.value = null
   matchPreviewResult.value = null
   cropTargetStep.value = step
+  workspace.value?.showRecorder()
   cropBox.value = null
   cropMode.value = 'ocr'
   if (!screenshotUrl.value) {
@@ -1578,92 +1633,71 @@ async function previewImageMatchForStep(step: StepDef) {
 }
 
 async function runSingleStep(step: StepDef) {
-  if (!props.deviceId || typeof deviceApi.executeStep !== 'function') return
-  executingStepKey.value = step._key
-  try {
-    const res = await deviceApi.executeStep(
-      props.deviceId,
-      {
-        action: step.action,
-        params: step.params,
-        project_id: props.projectId ?? undefined,
-      },
-      props.leaseToken,
-    )
-    if (res.success) {
-      const extracted = res.data?.extracted_text
-      const label = extracted !== undefined
-        ? `${t('case.android_editor.run_step_ok', { ms: res.duration_ms })} · ${String(extracted)}`
-        : t('case.android_editor.run_step_ok', { ms: res.duration_ms })
-      stepTrialResults.value = { ...stepTrialResults.value, [step._key]: { success: true, label } }
-      message.success(label)
-      await refreshScreenshot()
-    } else {
-      const failLabel = t('case.android_editor.run_step_fail', { reason: res.error || 'failed' })
-      stepTrialResults.value = { ...stepTrialResults.value, [step._key]: { success: false, label: failLabel } }
-      message.warning(failLabel)
-    }
-  } catch (err: unknown) {
-    const failLabel = t('case.android_editor.run_step_fail', { reason: extractApiError(err, 'request_failed') })
-    stepTrialResults.value = { ...stepTrialResults.value, [step._key]: { success: false, label: failLabel } }
-    message.error(failLabel)
-  } finally {
-    executingStepKey.value = null
-  }
+  if (!step.disabled) await runTrial(steps.value.indexOf(step), false)
 }
 
 async function runFromStep(startIndex: number) {
-  if (!props.deviceId || typeof deviceApi.executeStep !== 'function' || resumeRunning.value) return
-  resumeRunning.value = true
+  await runTrial(startIndex, true)
+}
+
+async function runTrial(startIndex: number, fromHere: boolean) {
+  const deviceId = props.deviceId
+  const token = props.leaseToken
+  if (!deviceId || (props.studio && !token) || typeof deviceApi.executeStep !== 'function'
+    || trialBusy.value || recordingAction.value || cropSubmitting.value || startIndex < 0) return
+  const epoch = ++trialEpoch
+  const valid = () => !editorUnmounted && epoch === trialEpoch && props.deviceId === deviceId && props.leaseToken === token
+  const list = steps.value.slice(startIndex, fromHere ? undefined : startIndex + 1)
+  const prior = { ...stepTrialResults.value }
+  for (const step of list) delete prior[step._key]
+  stepTrialResults.value = prior
+  resumeRunning.value = fromHere
   resumeRunAborted.value = false
-  let executedCount = 0
+  let completed = 0
+  let firstFailure = -1
   try {
-    for (let idx = startIndex; idx < steps.value.length; idx++) {
-      if (resumeRunAborted.value) {
-        message.warning(`已终止续跑（已完成 ${executedCount} 步）`)
-        break
-      }
-      const step = steps.value[idx]
+    for (const [offset, step] of list.entries()) {
+      if (!valid() || resumeRunAborted.value) break
       if (step.disabled) {
-        stepTrialResults.value = { ...stepTrialResults.value, [step._key]: { success: true, label: '已禁用跳过' } }
+        stepTrialResults.value[step._key] = { success: true, skipped: true, label: t('case.editing.skipped') }
         continue
       }
       executingStepKey.value = step._key
+      let failure = ''
       try {
-        const res = await deviceApi.executeStep(
-          props.deviceId,
-          {
-            action: step.action,
-            params: step.params,
-            project_id: props.projectId ?? undefined,
-          },
-          props.leaseToken,
-        )
-        executedCount += 1
-        if (res.success) {
-          stepTrialResults.value = {
-            ...stepTrialResults.value,
-            [step._key]: { success: true, label: t('case.android_editor.run_step_ok', { ms: res.duration_ms }) },
-          }
+        const result = await deviceApi.executeStep(deviceId, {
+          action: step.action,
+          params: step.params,
+          project_id: props.projectId ?? undefined,
+        }, token)
+        if (!valid()) return
+        if (result.success) {
+          const extracted = result.data?.extracted_text
+          const label = t('case.android_editor.run_step_ok', { ms: result.duration_ms })
+          stepTrialResults.value[step._key] = { success: true, label: extracted === undefined ? label : label + ' · ' + String(extracted) }
+          completed++
         } else {
-          const failLabel = t('case.android_editor.run_step_fail', { reason: res.error || 'failed' })
-          stepTrialResults.value = { ...stepTrialResults.value, [step._key]: { success: false, label: failLabel } }
-          if ((step.error_strategy || 'abort') === 'abort') {
-            message.error(`第 #${idx + 1} 步执行失败，续跑中断: ${res.error || 'failed'}`)
-            break
-          }
+          failure = result.error || 'failed'
         }
-      } catch (err: unknown) {
-        const failLabel = t('case.android_editor.run_step_fail', { reason: extractApiError(err, 'request_failed') })
-        stepTrialResults.value = { ...stepTrialResults.value, [step._key]: { success: false, label: failLabel } }
-        if ((step.error_strategy || 'abort') === 'abort') {
-          message.error(`第 #${idx + 1} 步执行出错，续跑中断`)
-          break
+      } catch (err) {
+        if (!valid()) return
+        failure = extractApiError(err, 'request_failed') || 'request_failed'
+      }
+      if (failure) {
+        stepTrialResults.value[step._key] = {
+          success: false,
+          label: t('case.android_editor.run_step_fail', { reason: failure }),
         }
+        if (firstFailure < 0) firstFailure = startIndex + offset
+        if (!step.error_strategy || step.error_strategy === 'abort') break
       }
     }
-    if (!resumeRunAborted.value && executedCount > 0) {
-      message.success(`从第 #${startIndex + 1} 步续跑结束，共执行 ${executedCount} 步`)
+    if (!valid()) return
+    if (firstFailure >= 0) {
+      selectStep(firstFailure)
+      message.error(t('case.editing.fail', { n: firstFailure + 1 }))
+    } else if (!resumeRunAborted.value && completed) {
+      message.success(t('case.editing.completed', { n: completed }))
     }
     await refreshScreenshot()
   } finally {
@@ -1676,7 +1710,7 @@ async function runFromStep(startIndex: number) {
 let previousInlineCropBox: CropSelectionBox | null = null
 
 function onScreenPointerDown(event: PointerEvent) {
-  if (recordingAction.value || cropSubmitting.value) return
+  if (trialBusy.value || recordingAction.value || cropSubmitting.value) return
   quickImagePrompt.value = null
   ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
   const pt = eventToDevicePoint(event)
@@ -1750,7 +1784,7 @@ async function onScreenPointerUp(event: PointerEvent) {
   const start = dragStart.value
   const end = eventToDevicePoint(event)
   dragStart.value = null
-  if (!start || !end || !props.deviceId || recordingAction.value) return
+  if (!start || !end || !props.deviceId || trialBusy.value || recordingAction.value) return
 
   if (cropMode.value !== 'none') {
     cropDragging.value = false
@@ -1971,6 +2005,7 @@ onBeforeUnmount(() => {
 })
 
 defineExpose({
+  selectStep,
   devicePackages,
   packageOptions,
   loadDevicePackages,
@@ -1984,6 +2019,9 @@ defineExpose({
   font-size: 12px;
 }
 
+.step-policy { margin: 12px 0; color: var(--c-text-secondary); font-size: 13px; }
+.step-policy summary { cursor: pointer; padding-bottom: 8px; }
+.step-policy .ant-select { margin-right: 8px; }
 .step-editor {
   display: flex;
   flex-direction: column;
@@ -2105,12 +2143,13 @@ defineExpose({
 }
 .step-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 .drag-handle {
   cursor: grab;
-  color: #999;
+  color: var(--c-text-tertiary);
   font-size: 16px;
 }
 .drag-handle:active {
@@ -2118,7 +2157,7 @@ defineExpose({
 }
 .step-index {
   font-weight: 600;
-  color: #666;
+  color: var(--c-text-secondary);
   min-width: 28px;
 }
 .hover-toggle-label {

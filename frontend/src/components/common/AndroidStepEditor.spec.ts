@@ -17,6 +17,7 @@ const {
   executeStep,
   messageWarning,
   messageSuccess,
+  messageError,
 } = vi.hoisted(() => ({
   packages: vi.fn(),
   refreshPackages: vi.fn(),
@@ -30,13 +31,14 @@ const {
   executeStep: vi.fn(),
   messageWarning: vi.fn(),
   messageSuccess: vi.fn(),
+  messageError: vi.fn(),
 }))
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }))
 vi.mock('ant-design-vue', () => ({
-  message: { warning: messageWarning, success: messageSuccess, error: vi.fn() },
+  message: { warning: messageWarning, success: messageSuccess, error: messageError },
 }))
 vi.mock('@/api', () => ({
   deviceApi: {
@@ -488,6 +490,28 @@ describe('AndroidStepEditor package suggestions', () => {
     } finally {
       URL.createObjectURL = originalCreateObjectUrl
     }
+  })
+
+  it('reports the first failure once and never reports success after a failed run', async () => {
+    screenshot.mockResolvedValue(new Blob(['img'], { type: 'image/png' }))
+    executeStep.mockResolvedValueOnce({ success: false, error: 'not found' })
+    const wrapper = mount(AndroidStepEditor, {
+      props: {
+        modelValue: [
+          { action: 'click', name: '步骤1', params: { text: '登录' } },
+          { action: 'assert_text', name: '步骤2', params: { text: '欢迎' } },
+        ],
+        deviceId: 5, projectId: 1, leaseToken: 'lease-5',
+      },
+      global: { stubs: globalStubs },
+    })
+    await flushPromises()
+    await wrapper.get('[data-test="run-from-step-btn"]').trigger('click')
+    await flushPromises()
+    expect(executeStep).toHaveBeenCalledTimes(1)
+    expect(messageError).toHaveBeenCalledWith('case.editing.fail')
+    expect(messageSuccess).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('supports quick-action insert, duplicate, disable toggle, collapse, and runFromStep skipping disabled steps', async () => {

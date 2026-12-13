@@ -58,7 +58,6 @@ function mountRunDetail() {
         AInput: passthrough('AInput'),
         AModal: passthrough('AModal'),
         APopconfirm: defineComponent({ name: 'APopconfirm', emits: ['confirm'], setup: (_p, { slots, emit }) => () => h('div', { 'data-test': 'popconfirm', onClick: () => emit('confirm') }, slots.default?.()) }),
-        APageHeader: defineComponent({ name: 'APageHeader', emits: ['back'], setup: (_p, { slots, emit }) => () => h('header', [h('button', { 'data-test': 'back', onClick: () => emit('back') }, 'back'), slots.extra?.(), slots.default?.()]) }),
         ARow: passthrough('ARow'),
         ASelect: passthrough('ASelect'),
         ASpace: passthrough('ASpace'),
@@ -156,7 +155,7 @@ describe('RunDetail mount', () => {
     const wrapper = mountRunDetail()
     await flushPromises()
 
-    await wrapper.find('[data-test="back"]').trigger('click')
+    await wrapper.get('.view-heading [aria-label="common.back"]').trigger('click')
 
     expect(routerBack).toHaveBeenCalledOnce()
   })

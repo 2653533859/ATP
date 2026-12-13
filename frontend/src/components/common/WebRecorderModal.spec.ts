@@ -54,6 +54,8 @@ vi.mock('vue-i18n', () => ({
 vi.mock('ant-design-vue', () => ({
   message: {
     warning: messageWarning,
+    success: vi.fn(),
+    error: vi.fn(),
   },
 }))
 
@@ -97,6 +99,22 @@ describe('WebRecorderModal', () => {
     expect(vm.error).toBe('录制会话不存在')
     expect(wrapper.emitted('recorded')).toBeUndefined()
     expect(wrapper.emitted('close')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('inserts an assertion and ignores a shorter poll snapshot arriving later', async () => {
+    const wrapper = mountRecorder()
+    const vm = wrapper.vm as any
+    vm.recordingId = 'studio'
+    vm.status = 'recording'
+    vm.checkValue = '  已提交 '
+    const step = { action: 'assert_text', name: '已提交', params: { text: '已提交' } }
+    recordingInteract.mockResolvedValueOnce({ ok: true, snapshot: { id: 'studio', status: 'recording', steps: [step] } })
+    await vm.insertCheck()
+    expect(recordingInteract).toHaveBeenCalledWith('studio', 'insert_assertion', { kind: 'assert_text', value: '已提交' })
+    vm.applyRecordingResult({ id: 'studio', status: 'recording', steps: [] })
+    expect(vm.steps).toEqual([step])
+    expect(vm.checkValue).toBe('')
     wrapper.unmount()
   })
 

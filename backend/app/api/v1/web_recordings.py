@@ -425,6 +425,37 @@ class WebRecordingSession:
         params = params or {}
         act = str(action or "").strip().lower()
         try:
+            if act == "insert_assertion":
+                kind = params.get("kind")
+                value = params.get("value")
+                if kind not in ("assert_text", "assert_visible") or not isinstance(value, str):
+                    return {"ok": False, "error": "不支持的断言"}
+                value = value.strip()
+                if not value or len(value) > 1024 or self.status != "recording":
+                    return {"ok": False, "error": "请在录制期间填写有效的断言内容"}
+                field_name = "text" if kind == "assert_text" else "selector"
+                label = "断言文本" if field_name == "text" else "断言可见"
+                self._append_step(kind, f"{label} {value[:80]}", {field_name: value})
+                return {"ok": True}
+            if act == "trial_step":
+                step_action = params.get("action")
+                step_params = params.get("params")
+                if not isinstance(step_action, str) or not isinstance(step_params, dict):
+                    return {"ok": False, "error": "请提供有效的步骤和参数"}
+                if self.status != "recording" or self._replaying_prefix:
+                    return {"ok": False, "error": "当前浏览器尚未就绪"}
+                self._replaying_prefix = True
+                try:
+                    if step_action == "goto":
+                        url = str(step_params.get("url") or "").strip()
+                        validate_http_url_syntax(url)
+                    await self._replay_single_step(step_action, step_params)
+                except Exception:
+                    # Playwright 报错可能包含输入值，避免把表单内容写入日志或回传。
+                    return {"ok": False, "error": "试跑失败，请检查页面状态、定位符和步骤参数"}
+                finally:
+                    self._replaying_prefix = False
+                return {"ok": True}
             if act == "click":
                 x = float(params.get("x", 0))
                 y = float(params.get("y", 0))

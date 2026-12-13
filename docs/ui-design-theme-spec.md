@@ -1,96 +1,50 @@
-# ATP 自动化测试平台 UI 视觉与动效主题规范（暮光靛紫 · Dusk Indigo）
+# ATP 自动化测试平台 UI 视觉与动效主题规范（石墨灰 · Graphite）
 
-> 本文档在保留 [DESIGN.md](../.stitch/DESIGN.md) 工程克制基调（靛紫品牌主色、中性色阶、双主题一致、禁用纯黑 `#000000` 与装饰性 Emoji）的前提下，针对历史界面“偏灰偏沉、纯线框偏死板、路由与组件切换硬切不丝滑”的痛点，正式确立 **「暮光靛紫（Dusk Indigo）」** 作为全站统一视觉体系、主题 Token、动效编排与 Ant Design Vue 4 组件定制规范。后续所有前端视觉与交互改造均以本文档为唯一权威约束。
+## 1. 设计目标
 
----
+测试人员打开统计看板后，应能直接定位失败执行、待审批用例和最近执行记录。用排版和分隔线组织内容，保留项目、类型与时间范围选择。蓝色用于链接、主操作和数据曲线，红色用于失败与错误。状态同时提供文字，不能只靠颜色区分。
 
-## 1. 文档定位与设计目标
+- 页面主体与顶栏共用不透明背景。导航采用浅灰或炭灰底色，选中项通过中性背景和字重标记。
+- 首屏展示今日执行、今日失败、待审批和通过率。总用例数、筛选窗口内执行总数以及近 7 日执行放在最近执行表下方。
+- 最近执行按行对齐编号、用例、结果、耗时和时间。允许长用例名换行，窄屏每条记录分两行。保留详情键盘入口。
+- 图表保留自定义顺序、懒加载和导出。管理员和工程师可见服务区，测试员的图表使用完整宽度。数据不可用时用占位符和文字说明区分真实零值。
 
-- **设计语言**：**暮光靛紫（Dusk Indigo）** —— 通透极简的精密工程工作台美学。以纯净雾灰画布（`#f3f4f9`）与高通透半透明发际线边框托起纯白卡片表面，主色采用清澈通透的靛紫（`#5746d9` / 深色 `#a99aff`），配合克制的毛玻璃顶栏/浮层与统一物理弹簧动效，兼顾专业测试工具的高信息密度与轻盈高级感。
-- **核心改进目标**：
-  1. **消除硬切**：全站路由切换、Hub 子页签切换、懒加载等待、主题日夜切换、侧栏折叠均具备统一、连贯、可预测的微动效。
-  2. **打破线框死板感**：拉开画布与卡片之间的明度差，激活顶栏毛玻璃通透感，建立 4 级表面深度（Elevation）区分静态容器、可交互卡片与悬浮浮层。
-  3. **统一动效手感**：淘汰各页面零散的 `0.12s ease` / `0.16s ease` / `all 0.2s ease`，收拢到单一 Motion Token 体系。
-  4. **零破坏平滑演进**：不改动后端接口、数据结构与业务逻辑，主要通过全局样式、布局外壳、`ConfigProvider` 与主题 Store 驱动全站升级。
+### 核心业务页
 
----
+用例管理、执行记录、执行详情、测试报告和接口测试工作台共用 `.graphite-page` 与 `.view-heading`。页面在 `page-shell.css` 中统一定义数据表、状态圆点和指标栏，模块自己的筛选逻辑与布局留在对应视图。
 
-## 2. 色彩、表面层级与微深度（Surface & Elevation）
+- 用例管理按目录、分类和筛选分层。用例名称是首要入口，类型与请求方法放在第二行。未执行、稳定和不稳定三种情况分别显示。
+- 执行记录区分查询结果总量与当前页状态计数。执行详情在有错误时展示摘要和异常步骤，保留导出和排查操作。
+- 测试报告并列显示质量评分、执行量、覆盖率和通过率。趋势图旁保留评分依据，窄屏下将其移到图表下方。
+- API 工作台只保留一组模式切换按钮。请求和响应根据编辑区可用宽度并排或上下排列。切换模式时保留当前请求草稿。
+- 业务表格在窄屏内独立横向滚动，避免固定操作列遮住内容。宽度不超过 680px 的指标区每行显示两个指标。
 
-### 2.1 双主题颜色 Token（写入 `frontend/src/styles/theme.css`）
+### APP 与 Web UI 自动化
 
-#### 浅色主题（Light · 暮光靛紫 Dusk Indigo）
+- 工作台进入项目后，先展示用例及运行条件。列表用“用例已就绪”说明可执行内容已配置，设备可用性和录制服务状态单独显示。设备池按需展开，保留用户的展开偏好。
+- 两端的用例抽屉使用同一套步骤列表，默认分栏，可切换为连续编辑。窄屏按列表、参数的顺序排列。拖动或移动步骤时按内部键维持选择，新增和复制后定位到新步骤。
+- 新建低代码用例时，退出前可暂存已修改的步骤。设备离线不影响手动编辑。录制、脚本和执行设置继续由各端的编辑器管理。
+- 从工作台使用“保存并运行”时，Web 打开环境确认，Android 在释放编辑租约后检查原设备和新保存的用例。条件不满足时保留保存结果并提示原因，不自动改选目标。
 
-| Token | 色值 | 语义与用途 |
-| :--- | :--- | :--- |
-| `--c-primary` | `#5746d9` | 唯一品牌主色（靛紫） |
-| `--c-primary-hover` | `#4838c4` | 主按钮 / 主交互悬停态 |
-| `--c-primary-active` | `#392caa` | 主按钮按下态 |
-| `--c-primary-soft` | `rgba(87, 70, 217, 0.075)` | 选中项底色、轻胶囊标签、活跃页签背景 |
-| `--c-primary-ring` | `rgba(87, 70, 217, 0.16)` | 输入框/可聚焦控件键盘与焦点光环 |
-| `--c-primary-border-hover` | `rgba(87, 70, 217, 0.28)` | 可交互卡片悬停时主色边框高亮 |
-| `--c-bg-body` | `#f3f4f9` | 雾灰画布，与纯白卡片分层 |
-| `--c-bg-elevated` | `#ffffff` | 一级卡片、表格容器、抽屉、弹窗 |
-| `--c-bg-subtle` | `#f6f6fb` | 次级分组、悬停背景、未激活 Tab 背景、禁用态填充 |
-| `--c-bg-muted` | `#eceef6` | 按下/分隔槽背景、进度条轨道 |
-| `--c-table-head-bg` | `#f1f2f9` | 轻透表头底色（避免实心灰块压迫感） |
-| `--c-border` | `rgba(25, 28, 51, 0.105)` | 通透半透明 1px 轮廓分割线 |
-| `--c-border-subtle` | `rgba(25, 28, 51, 0.048)` | 内部次级发际线 |
-| `--c-border-strong` | `rgba(25, 28, 51, 0.14)` | 表单边框、悬停态强调边框 |
-| `--c-text` | `#191c33` | 一级正文、标题、KPI 数值 |
-| `--c-text-secondary` | `#505671` | 次级标签、表头、导航文案 |
-| `--c-text-tertiary` | `#686e86` | 辅助说明、时间戳、占位符（禁止低于 12px 弱对比灰） |
-| `--c-glass-bg` | `rgba(255, 255, 255, 0.84)` | 顶栏 `.app-header` 与悬浮条毛玻璃底色 |
-| `--c-glass-border` | `rgba(25, 28, 51, 0.07)` | 毛玻璃区域边框 |
-| `--c-sider-bg` | `#191b35` | 侧边栏表面底色 |
-| `--c-sider-border` | `rgba(215, 218, 255, 0.13)` | 侧边栏右分割线 |
-| `--c-bezel` | `#14161b` | 设备镜像外壳物理深色框（禁止使用 `#000000`） |
+## 2. 主题色与表面
 
-#### 深色主题（Dark · 深夜靛紫）
+基础变量由 [theme.css](../frontend/src/styles/theme.css) 定义，Ant Design Vue 在 [App.vue](../frontend/src/App.vue) 同步，图表由 [chartTheme.ts](../frontend/src/utils/chartTheme.ts) 注册。更新配色时需同时检查这三个入口。
 
-| Token | 色值 | 语义与用途 |
-| :--- | :--- | :--- |
-| `--c-primary` | `#a99aff` | 深色模式靛紫主色 |
-| `--c-primary-hover` | `#c3baff` | 悬停态提亮 |
-| `--c-primary-active` | `#9180fa` | 按下态 |
-| `--c-primary-soft` | `rgba(169, 154, 255, 0.13)` | 选中项底色、活跃页签背景 |
-| `--c-primary-ring` | `rgba(169, 154, 255, 0.24)` | 焦点光环 |
-| `--c-primary-border-hover` | `rgba(169, 154, 255, 0.42)` | 悬停态主色边框高亮 |
-| `--c-bg-body` | `#10111d` | 全局深色主画布（深蓝墨，非纯黑） |
-| `--c-bg-elevated` | `#191b2c` | 一级卡片、表格容器、弹窗表面 |
-| `--c-bg-subtle` | `#212438` | 次级槽、悬停/禁用背景 |
-| `--c-bg-muted` | `#2c2f47` | 分隔槽、进度条轨道 |
-| `--c-table-head-bg` | `rgba(255, 255, 255, 0.024)` | 轻透深色表头底色 |
-| `--c-border` | `rgba(255, 255, 255, 0.08)` | 通透 1px 轮廓线 |
-| `--c-border-subtle` | `rgba(255, 255, 255, 0.048)` | 内部次级发际线 |
-| `--c-border-strong` | `rgba(255, 255, 255, 0.15)` | 悬停态边框、默认输入轮廓 |
-| `--c-text` | `#f4f6fb` | 一级文字 |
-| `--c-text-secondary` | `#b6b9d1` | 次级文字 |
-| `--c-text-tertiary` | `#999fbc` | 辅助说明与占位符 |
-| `--c-glass-bg` | `rgba(25, 27, 44, 0.80)` | 深色顶栏与悬浮条毛玻璃底色 |
-| `--c-glass-border` | `rgba(255, 255, 255, 0.08)` | 深色毛玻璃边框 |
-| `--c-sider-bg` | `#101124` | 深色侧边栏表面底色 |
-| `--c-sider-border` | `rgba(215, 218, 255, 0.13)` | 深色侧边栏右分割线 |
+| 用途 | 浅色 | 深色 |
+| --- | --- | --- |
+| 画布与顶栏 | `#ffffff` | `#121416` |
+| 侧栏 | `#f7f8f9` | `#16191e` |
+| 选中菜单项 | `#e5e9ee` | `#303640` |
+| 正文 | `#181b21` | `#f1f3f6` |
+| 次要信息 | `#626b76` | `#a0aab7` |
+| 分隔线 | `#e2e5e9` | `#333940` |
+| 文本强调 | `#2857ad` | `#91b9ff` |
+| 白字实心主按钮 | `#2857ad` | `#305faa` |
+| 成功 | `#187553` | `#65c69b` |
+| 警告 | `#915406` | `#f8bc67` |
+| 错误 | `#bc3429` | `#ff8980` |
 
-#### 克制语义状态色（浅色 / 深色）
-
-| 语义 | Light | Dark | Soft Tint |
-| :--- | :--- | :--- | :--- |
-| Success（通过/在线） | `#08795e` | `#4ed7ad` | `rgba(8, 121, 94, 0.10)` / `rgba(78, 215, 173, 0.15)` |
-| Warning（忙碌/降级） | `#995507` | `#f8bc67` | `rgba(153, 85, 7, 0.10)` / `rgba(248, 188, 103, 0.15)` |
-| Error（失败/异常） | `#c13252` | `#ff8195` | `rgba(193, 50, 82, 0.10)` / `rgba(255, 129, 149, 0.15)` |
-| Info（进行中/WiFi） | `#096e96` | `#63ccf2` | `rgba(9, 110, 150, 0.10)` / `rgba(99, 204, 242, 0.15)` |
-
-### 2.2 四级表面深度（Elevation）契约
-
-| 层级 | 适用对象 | 表面与阴影规则 |
-| :--- | :--- | :--- |
-| **L0 画布层** | `.app-content` 全局工作区底色 | `--c-bg-body`，无边框、无阴影 |
-| **L1 静态面板层** | `.page-hero`、`.page-toolbar`、`.page-panel`、`.table-panel`、普通 `.ant-card` | `--c-bg-elevated` + `1px solid var(--c-border)` + 极轻环境托影 `--shadow-xs` |
-| **L2 可交互卡片层** | `.kpi-card`、`.stat-card`、可点击快捷/聚合卡片 | 静止同 L1；Hover 时边框变为 `var(--c-primary-border-hover)`、阴影升至 `--shadow-sm`、`transform: translateY(-2px)` |
-| **L3 悬浮与毛玻璃层** | `.app-header`、`Modal`、`Drawer`、命令面板、`Popover`、下拉浮层 | 顶栏采用 `--c-glass-bg` + `backdrop-filter: blur(12px) saturate(160%)`；浮层使用 `--shadow-lg` + `1px solid var(--c-border)`，弹窗遮罩带轻微 `backdrop-filter: blur(3px)` |
-
----
+深色模式的白字按钮使用独立的实心背景和悬停、按下色。表格与常驻面板使用分隔线，弹窗、抽屉、命令面板和下拉层可使用阴影。避免在面板内重复嵌套装饰性卡片。
 
 ## 3. 排版、间距与圆角规范
 
@@ -99,7 +53,7 @@
 - **正文字体（`--font-sans`）**：`'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif`（与 [App.vue](../frontend/src/App.vue) 的 AntD `fontFamily` 严格同步）。
 - **等宽字体（`--font-mono`）**：`'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace`。
 - **强约束**：
-  - 所有 KPI 数值、耗时（ms/s）、版本号、用例编号、设备序列号、时间戳、URL 必须使用 `var(--font-mono)` 并开启 `font-variant-numeric: tabular-nums`（`.tabular-nums`）。
+  - KPI 数值启用等宽数字。耗时（ms/s）、版本号、用例编号、设备序列号、时间戳、URL 必须使用 `var(--font-mono)` 并开启 `font-variant-numeric: tabular-nums`（`.tabular-nums`）。
   - **离线可用字体策略**：优先加载 `frontend/public/fonts/` 下的本地 `woff2` 字体资源，无外网访问时自动安全回退系统字体，禁止请求外部 CDN。
   - **最小字号底线**：全站正文字号不低于 `12px`（清理历史 `9px`/`10px`/`11px` 微小字号标签，如旧 `.brand-tag` / `.search-kbd` 统一保持可读比例）。
 
@@ -108,9 +62,9 @@
 - **间距变量**：`--space-1: 4px`、`--space-2: 8px`、`--space-3: 12px`、`--space-4: 16px`、`--space-5: 24px`、`--space-6: 32px`。
 - **圆角层级**：
   - `--radius-xs: 4px`：Tag、角标、内联微控件
-  - `--radius-sm: 6px`：小型按钮、表格内操作、侧栏菜单项
-  - `--radius-md: 8px`：标准按钮、输入框、选择器、默认卡片、Modal/Drawer 默认圆角（AntD `token.borderRadius: 8`）
-  - `--radius-lg: 12px`：页面主面板（`.page-panel` / `.table-panel`）、`.page-hero`、命令面板容器
+  - `--radius-sm: 5px`：小型按钮、表格内操作、侧栏菜单项
+  - `--radius-md: 6px`：标准按钮、输入框、选择器
+  - `--radius-lg: 8px`：页面主面板（`.page-panel` / `.table-panel`）、`.page-hero`、命令面板容器
   - `--radius-full: 9999px`：胶囊头像、状态点、徽标
 
 ---
@@ -152,13 +106,12 @@
    - 切换主题时优先检测 `document.startViewTransition`：以触发按钮坐标（或视口右上角）为圆心做 `320ms var(--ease-spring)` 圆形扩散动画（`clip-path: circle(...)`），从视觉上消除 AntD token 与 CSS 变量不同步导致的跳闪。
    - 若用户启用 `prefers-reduced-motion: reduce` 或浏览器不支持 `startViewTransition`，自动退化为直接切换。
 
-5. **侧栏折叠与菜单指示条（[MainLayout.vue](../frontend/src/layouts/MainLayout.vue)）**
+5. **侧栏折叠与菜单选中态（[MainLayout.vue](../frontend/src/layouts/MainLayout.vue)）**
    - 侧栏展开/收起采用统一的 `220ms var(--ease-spring)`；`.brand-text` 与 `.sider-footer` 使用平滑 `opacity` + `transform` 过渡替代生硬显隐跳变。
-   - 选中菜单项（`.ant-menu-item-selected`）增加左侧 `3px` 圆角主色指示条（`inset 3px 0 0 var(--c-primary)` 或伪元素滑出）。
+   - 选中菜单项使用 `--c-sider-active-bg` 配合 `--c-sider-text-active`，保留可见的键盘焦点。
 
 6. **高频微交互契约**
-   - **按钮触觉**：`.ant-btn:not(:disabled):active { transform: scale(0.98); }`，过渡时长 `var(--duration-fast)`。
-   - **交互卡片**：`.kpi-card` / `.stat-card` / `.aggregate-report-card` 悬停轻微上浮 `-2px` + `--shadow-sm`，内部 `.kpi-icon` 柔和放大 `scale(1.04)`。
+   - 主按钮用颜色区分悬停和按下状态，通用统计卡悬停只改变边框或底色。避免缩放图标和移动卡片。
    - **状态呼吸点**：`.live-dot` 与 `.status-dot-ready` 仅在活跃运行/在线状态启用克制的 `2.2s ease-in-out infinite` 透明度与微缩放呼吸动效，离线/报错状态保持静止。
    - **浮层遮罩**：全局 `.ant-modal-mask` 与 `.ant-drawer-mask` 添加轻量 `backdrop-filter: blur(3px)`，提升主次景深。
 
@@ -184,24 +137,9 @@
 
 在 [App.vue](../frontend/src/App.vue) 的 `ConfigProvider` 中统一收口基础 `token` 与 `components` 覆写，替代零散的 CSS `!important` 魔改：
 
-- **全局 `token`**：
-  - `colorPrimary`: `#5746d9`（light）/ `#a99aff`（dark）
-  - `colorBgLayout`: `#f3f4f9` / `#10111d`
-  - `colorBgContainer`: `#ffffff` / `#191b2c`
-  - `colorBgElevated`: `#ffffff` / `#22253b`
-  - `colorBorder`: `rgba(25, 28, 51, 0.09)` / `rgba(255, 255, 255, 0.08)`
-  - `colorBorderSecondary`: `rgba(25, 28, 51, 0.09)` / `rgba(255, 255, 255, 0.05)`
-  - `borderRadius`: `8`、`borderRadiusSM`: `6`、`borderRadiusLG`: `12`
-  - `motionDurationFast`: `'0.15s'`、`motionDurationMid`: `'0.22s'`、`motionDurationSlow`: `'0.30s'`
-- **组件级 `components` 定制要点（兼容 Ant Design Vue 4.2 类型契约）**：
-  - `Card`：`borderRadiusLG: 12`、`paddingLG: 18`
-  - `Table`：`borderRadius: 12`、`colorFillAlter` 同步 `--c-table-head-bg`、`controlItemBgHover` 同步柔和悬停底色
-  - `Modal` / `Drawer`：`borderRadiusLG: 12`、柔和边界与遮罩色
-  - `Tabs` / `Segmented`：统一 `colorPrimary` 与 `borderRadius: 8` 胶囊圆角
-  - `Button` / `Input` / `Select`：`borderRadius: 6`、`controlHeight: 32`
-  - `Menu`：`radiusItem: 6`、`radiusSubMenuItem: 6` 与选中主色高亮
-
----
+- 全局圆角依次为 4、6、8px，默认控件高度为 32px。侧栏菜单选中颜色与正文区的链接颜色分别管理。
+- Card、Table、Modal 和 Drawer 使用统一边框和表面色。表头使用 `--c-table-head-bg`，行悬停用轻量的中性底色。
+- 白字主按钮在深色模式下需检查默认、悬停和按下三种状态的对比度。
 
 ## 6. 工程约束与反模式清单
 
@@ -213,25 +151,17 @@
 
 ---
 
-## 7. 分阶段改造计划与验收标准
+## 7. 验收
 
-### 阶段一：主题底座与统一动效基础设施（优先落地）
-- **涉及文件**：`theme.css`、`App.vue`、`stores/theme.ts`、`router/index.ts`、`RouteProgressBar.vue`（新增）、`MainLayout.vue`、`TabbedHubLayout.vue`。
-- **完成标准**：
-  - 双主题色阶、4 级深度阴影、Motion Token 全部生效，顶栏呈现真实通透毛玻璃效果。
-  - 主路由、Hub 子页签（带滑动指示器）、主题切换、侧栏折叠均平滑过渡且无闪白/跳动。
-  - 异步路由加载超 80ms 自动出现顶部细进度条。
+检查明暗模式下的导航折叠、项目选择、看板指标、列表跳转、服务权限、图表排序和导出。至少覆盖窄屏与桌面布局，确认长名称和英文筛选项可读、无页面级横向滚动。
 
-### 阶段二：页面外壳、卡片质感与浮层统一升级
-- **涉及文件**：`page-shell.css`、`App.vue`（补全 AntD `components` 映射）、命令面板 `⌘K` 与常用通用组件（`ModuleTree.vue`、`BatchOperationBar.vue` 等）。
-- **完成标准**：
-  - `.page-hero`、`.page-toolbar`、`.kpi-card`、`.stat-card`、`.table-panel` 层次清晰，交互卡片具有跟手的微抬升与边框高亮反馈。
-  - `Modal` / `Drawer` / `Dropdown` / `Popover` 统一圆角、微阴影与半透明毛玻璃遮罩。
+### App 与 Web 用例编排
 
-### 阶段三：高频核心页面视觉与骨架屏打磨（按需推进）
-- **涉及页面**：`DashboardView.vue`、`CaseList.vue` 及四大工作台（接口 / App / Web UI / 性能压测）。
-- **完成标准**：
-  - 首次加载以轻量骨架屏替代突然跳变；列表与工作台交互状态（选中条、执行呼吸点、卡片切换）完全遵循本文档规范。
+- 分栏模式在左侧展示步骤顺序和试跑状态，右侧编辑选中步骤。窄屏改为上下布局。连续编辑可按顺序展开所有步骤。
+- 通过多选复制或删除步骤。撤销和重做仅针对本次打开抽屉后的步骤变更。焦点位于输入框时保留原生编辑快捷键。
+- 低代码编辑自动暂存名称、模块和最多 300 个步骤，范围为当前浏览器标签页。按账号、项目、平台、用例和录制记录隔离，七天后或用例版本变化后失效。输入值和敏感参数需重新填写。手动暂存到录制历史是独立操作。
+- Web 试跑使用独立浏览器会话，按顺序实际操作目标页面。相对地址需要完整的起始网址，未解析变量要先替换。开始新录制前先结束调试。录制时可以追加文本和元素可见断言。
+- Android 在设备租约有效后可录制、单步试跑或从选中步骤试跑。无设备时仍可编辑。验收需检查租约失效、失败定位、跳过禁用步骤和退出释放设备。
 
 ### 统一验收门禁
 1. `frontend` 目录执行 `npm run type-check`（`vue-tsc --noEmit`）通过。

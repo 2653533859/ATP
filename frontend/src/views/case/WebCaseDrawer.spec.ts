@@ -610,8 +610,7 @@ describe('WebCaseDrawer low-code flow', () => {
     await wrapper.get('[data-test="add-web-step"]').trigger('click')
     await flushPromises()
 
-    const cancelBtn = wrapper.findAll('button').find((b) => b.text().includes('common.cancel'))
-    await cancelBtn?.trigger('click')
+    await wrapper.findAll('button').find((b) => b.text() === 'case.studio.stash')!.trigger('click')
     await flushPromises()
 
     expect(caseCreate).not.toHaveBeenCalled()

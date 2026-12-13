@@ -2,16 +2,33 @@
   <a-drawer
     :open="open"
     :title="isEdit ? t('case.drawer.web.edit_title') : t('case.drawer.web.new_title')"
-    width="960"
+    :width="fullScreen ? '100vw' : 'min(1120px, 100vw)'"
+    :body-style="{ padding: '0' }"
+    root-class-name="case-studio"
     :destroy-on-close="true"
     :mask-closable="false"
     @close="handleClose"
   >
+    <template #extra>
+      <a-button type="text" data-testid="studio-expand" @click="fullScreen = !fullScreen">
+        {{ t(fullScreen ? 'case.studio.normal' : 'case.studio.fullscreen') }}
+      </a-button>
+    </template>
     <a-spin v-if="initializing" :spinning="true" />
-    <a-form v-else :model="form" layout="vertical" ref="formRef" class="case-drawer-form">
-      <div class="drawer-core-panel">
-        <a-row :gutter="12">
-          <a-col :span="!isEdit && (moduleTreeSelectData.length > 0 || !props.moduleId) ? 10 : 16">
+    <a-form v-else :model="form" layout="vertical" ref="formRef" class="case-drawer-form studio-form">
+      <section v-if="pendingDraft" class="studio-recovery" role="status">
+        <span>{{ t('case.editing.recover') }} {{ t('case.editing.last', { time: new Date(pendingDraft.updated).toLocaleString() }) }}
+          <small v-if="pendingDraft.filtered">{{ t('case.editing.filtered') }}</small>
+        </span>
+        <a-button size="small" type="primary" data-testid="recover-editor" @click="recovery.restore">{{ t('case.editing.restore') }}</a-button>
+        <a-button size="small" @click="recovery.discard">{{ t('case.editing.discard') }}</a-button>
+      </section>
+      <div v-else-if="editMode === 'lowcode'" class="studio-cache-note" role="status">
+        <span v-if="draftNote" data-testid="draft-status">{{ draftNote }}</span>
+      </div>
+      <div class="drawer-core-panel" :inert="!!pendingDraft">
+        <a-row :gutter="12" class="case-identity">
+          <a-col :span="!isEdit && (moduleTreeSelectData.length > 0 || !props.moduleId) ? 16 : 24">
             <a-form-item
               :label="t('case.drawer.case_name')"
               name="name"
@@ -20,7 +37,7 @@
               <a-input v-model:value="form.name" :placeholder="t('case.drawer.case_name')" />
             </a-form-item>
           </a-col>
-          <a-col v-if="!isEdit && (moduleTreeSelectData.length > 0 || !props.moduleId)" :span="6">
+          <a-col v-if="!isEdit && (moduleTreeSelectData.length > 0 || !props.moduleId)" :span="8">
             <a-form-item
               :label="t('case.detail.module')"
               name="moduleId"
@@ -36,30 +53,10 @@
               />
             </a-form-item>
           </a-col>
-          <a-col :span="4">
-            <a-form-item :label="t('case.filters.priority')">
-              <a-select v-model:value="form.priority">
-                <a-select-option value="P0">P0</a-select-option>
-                <a-select-option value="P1">P1</a-select-option>
-                <a-select-option value="P2">P2</a-select-option>
-                <a-select-option value="P3">P3</a-select-option>
-              </a-select>
-            </a-form-item>
-          </a-col>
-          <a-col :span="4">
-            <a-form-item :label="t('case.filters.level')">
-              <a-select v-model:value="form.case_level">
-                <a-select-option value="smoke">{{ t('case.levels.smoke') }}</a-select-option>
-                <a-select-option value="core">{{ t('case.levels.core') }}</a-select-option>
-                <a-select-option value="regression">{{ t('case.levels.regression') }}</a-select-option>
-                <a-select-option value="extended">{{ t('case.levels.extended') }}</a-select-option>
-              </a-select>
-            </a-form-item>
-          </a-col>
         </a-row>
 
-        <a-row :gutter="12">
-          <a-col :span="8">
+        <a-row :gutter="12" class="case-target">
+          <a-col :span="7">
             <a-form-item :label="t('case.drawer.edit_mode')">
               <a-radio-group v-model:value="editMode" button-style="solid" style="width: 100%">
                 <a-radio-button value="lowcode">{{ t('case.drawer.lowcode') }}</a-radio-button>
@@ -67,7 +64,7 @@
               </a-radio-group>
             </a-form-item>
           </a-col>
-          <a-col :span="8">
+          <a-col :span="7">
             <a-form-item>
               <template #label>
                 <span>{{ t('case.drawer.browser') }}</span>
@@ -82,55 +79,64 @@
               </a-select>
             </a-form-item>
           </a-col>
-          <a-col :span="8">
-            <a-form-item :label="t('case.drawer.headless')">
-              <div class="inline-switch-row">
-                <a-switch v-model:checked="cfg.headless" :checked-children="t('common.enabled')" :un-checked-children="t('common.disabled')" />
-                <span class="inline-switch-hint">{{ t('case.drawer.web.headless_hint') }}</span>
-              </div>
+          <a-col v-if="editMode === 'lowcode'" :span="10">
+            <a-form-item :label="t('case.studio.url')">
+              <a-input v-model:value="recordingStartUrl" placeholder="https://example.com/login" allow-clear />
             </a-form-item>
           </a-col>
         </a-row>
       </div>
 
-      <a-tabs v-model:activeKey="activeTab" class="drawer-tabs">
+      <a-tabs v-model:activeKey="activeTab" class="drawer-tabs" :inert="!!pendingDraft">
+        <template #rightExtra>
+          <a-dropdown v-if="editMode === 'lowcode'" :trigger="['click']">
+            <a-button type="text" data-testid="studio-tools">{{ t('case.studio.tools') }} ▾</a-button>
+            <template #overlay>
+              <a-menu>
+                  <a-menu-item key="assert" :disabled="!lowcodeSteps.length || suggestingWebAssertions" @click="openWebAssertionSuggest">
+                    <BulbOutlined /> {{ t('case.drawer.web.recorder.ai_assert_btn') }}
+                  </a-menu-item>
+                  <a-menu-item key="script" :disabled="!lowcodeSteps.length || scriptAssetsLoading" @click="openGeneratedScriptPreview">
+                    <CodeOutlined /> {{ t('case.drawer.generate_script') }}
+                  </a-menu-item>
+              </a-menu>
+            </template>
+          </a-dropdown>
+        </template>
         <a-tab-pane key="steps" force-render>
           <template #tab>
             <span>
               {{ t('case.drawer.test_content') }}
-              <a-badge v-if="editMode === 'lowcode' && lowcodeSteps.length" :count="lowcodeSteps.length" :offset="[6, -2]" />
+              <span v-if="editMode === 'lowcode'" class="step-total">{{ lowcodeSteps.length }}</span>
             </span>
           </template>
 
           <template v-if="editMode === 'lowcode'">
-            <div class="lowcode-toolbar">
-              <a-space wrap>
-                <a-button size="small" type="primary" ghost @click="recorderOpen = true">
-                  {{ t('case.drawer.web.record_steps') }}
+            <LowcodeStepEditor
+              ref="stepEditor"
+              v-model="lowcodeSteps"
+              studio
+              :project-id="projectId"
+              :trial-settings="recorderUnavailable ? undefined : {
+                start_url: recordingStartUrl || inferFirstTargetUrl() || '',
+                browser: cfg.browser === 'firefox' || cfg.browser === 'webkit' ? cfg.browser : 'chromium',
+                viewport_width: cfg.viewportWidth,
+                viewport_height: cfg.viewportHeight,
+                use_storage_state: useStorageStateEnabled ? useStorageStateName.trim() || 'default' : undefined,
+              }"
+              @debug-change="debugActive = $event"
+              @resume-recording="handleResumeRecording"
+            >
+              <template #actions>
+                <a-button :disabled="recorderUnavailable || debugActive" :type="lowcodeSteps.length ? 'default' : 'primary'" @click="recorderOpen = true">
+                  {{ t(lowcodeSteps.length ? 'case.studio.resume' : 'case.studio.record') }}
                 </a-button>
-                <a-button v-if="projectId" size="small" @click="historyDrawerOpen = true">
+                <a-button v-if="projectId" @click="historyDrawerOpen = true">
                   <HistoryOutlined /> {{ t('recording_history.import_button') }}
                 </a-button>
-                <a-button
-                  size="small"
-                  :disabled="!lowcodeSteps.length"
-                  :loading="suggestingWebAssertions"
-                  @click="openWebAssertionSuggest"
-                >
-                  <BulbOutlined /> {{ t('case.drawer.web.recorder.ai_assert_btn') }}
-                </a-button>
-                <a-button
-                  size="small"
-                  :disabled="!lowcodeSteps.length"
-                  :loading="scriptAssetsLoading"
-                  @click="openGeneratedScriptPreview"
-                >
-                  <CodeOutlined /> {{ t('case.drawer.generate_script') }}
-                </a-button>
-              </a-space>
-              <span class="toolbar-hint">{{ t('case.drawer.web.record_hint') }}</span>
-            </div>
-            <LowcodeStepEditor v-model="lowcodeSteps" :project-id="projectId" @resume-recording="handleResumeRecording" />
+              </template>
+            </LowcodeStepEditor>
+            <p v-if="recorderUnavailable" class="studio-note">{{ t('case.studio.recorder_offline') }}</p>
           </template>
 
           <template v-else>
@@ -194,8 +200,14 @@
           </template>
         </a-tab-pane>
 
-        <a-tab-pane key="strategy" tab="登录态与执行策略" force-render>
+        <a-tab-pane key="strategy" :tab="t('case.studio.strategy')" force-render>
           <div class="strategy-card">
+            <a-form-item :label="t('case.drawer.headless')">
+              <div class="inline-switch-row">
+                <a-switch v-model:checked="cfg.headless" :checked-children="t('common.enabled')" :un-checked-children="t('common.disabled')" />
+                <span class="inline-switch-hint">{{ t('case.drawer.web.headless_hint') }}</span>
+              </div>
+            </a-form-item>
             <a-row :gutter="16">
               <a-col :span="6">
                 <a-form-item :label="t('case.drawer.viewport_width')">
@@ -299,7 +311,29 @@
           />
         </a-tab-pane>
 
-        <a-tab-pane key="details" :tab="`${t('case.detail.basic_info')}与${t('case.detail.tags')}`" force-render>
+        <a-tab-pane key="details" :tab="t('case.studio.properties')" force-render>
+          <a-row :gutter="12">
+            <a-col :span="12">
+              <a-form-item :label="t('case.filters.priority')">
+                <a-select v-model:value="form.priority">
+                  <a-select-option value="P0">P0</a-select-option>
+                  <a-select-option value="P1">P1</a-select-option>
+                  <a-select-option value="P2">P2</a-select-option>
+                  <a-select-option value="P3">P3</a-select-option>
+                </a-select>
+              </a-form-item>
+            </a-col>
+            <a-col :span="12">
+              <a-form-item :label="t('case.filters.level')">
+                <a-select v-model:value="form.case_level">
+                  <a-select-option value="smoke">{{ t('case.levels.smoke') }}</a-select-option>
+                  <a-select-option value="core">{{ t('case.levels.core') }}</a-select-option>
+                  <a-select-option value="regression">{{ t('case.levels.regression') }}</a-select-option>
+                  <a-select-option value="extended">{{ t('case.levels.extended') }}</a-select-option>
+                </a-select>
+              </a-form-item>
+            </a-col>
+          </a-row>
           <a-form-item :label="t('case.detail.tags')">
             <a-select
               v-model:value="form.tags"
@@ -318,7 +352,8 @@
     <WebRecorderModal
       :open="recorderOpen"
       :project-id="projectId"
-      :initial-url="resumeStartUrl"
+      :initial-browser="cfg.browser === 'firefox' || cfg.browser === 'webkit' ? cfg.browser : 'chromium'"
+      :initial-url="resumeTargetIndex !== null ? resumeStartUrl : recordingStartUrl || inferFirstTargetUrl()"
       :replay-steps="resumeReplaySteps"
       :resume-target-index="resumeTargetIndex"
       :source="resumeTargetIndex !== null ? 'resume' : 'case_drawer'"
@@ -351,13 +386,24 @@
     />
 
     <template #footer>
-      <div style="display: flex; justify-content: space-between; align-items: center">
+      <div class="studio-footer">
         <a-checkbox v-model:checked="autoApproveChecked">
           {{ t('case.drawer.auto_approve_label') }}
         </a-checkbox>
         <a-space>
-          <a-button @click="handleClose">{{ t('common.cancel') }}</a-button>
-          <a-button type="primary" :disabled="initializing || scriptFilesSaving" :loading="saving" @click="handleSave">
+          <a-button v-if="editMode === 'lowcode'" :disabled="initializing || saving || closing" @click="checkCase">
+            {{ t('case.studio.check') }}
+          </a-button>
+          <a-button :loading="closing" @click="handleClose">
+            {{ t(canStashSteps ? 'case.studio.stash' : 'common.cancel') }}
+          </a-button>
+          <a-button
+            v-if="allowRun && editMode === 'lowcode' && !debugActive"
+            :disabled="!!pendingDraft || initializing || closing || saving || scriptFilesSaving"
+            data-testid="studio-save-run"
+            @click="handleSave(true)"
+          >{{ t('case.studio.save_run') }}</a-button>
+          <a-button type="primary" :disabled="!!pendingDraft || initializing || closing || scriptFilesSaving || debugActive" :loading="saving" @click="handleSave()">
             {{ isEdit ? t('case.drawer.save_config') : t('case.drawer.create_case') }}
           </a-button>
         </a-space>
@@ -367,7 +413,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, reactive, watch } from 'vue'
+import './case-studio.css'
+import { useStepRecovery } from './useStepRecovery'
+import { computed, nextTick, ref, reactive, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { CodeOutlined, HistoryOutlined, UploadOutlined, CheckCircleOutlined, BulbOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { getActivePinia } from 'pinia'
@@ -438,6 +486,9 @@ const props = defineProps<{
   projectId: number | null
   modules?: ModuleTreeItem[]
   editCase?: CaseSummaryItem | null
+  allowRun?: boolean
+  initialUrl?: string
+  recorderUnavailable?: boolean
   initialName?: string
   initialDescription?: string
   initialSteps?: LowcodeStep[]
@@ -451,9 +502,14 @@ type RecordingConsumption = { recordingRecordId: number | null; localDraftUpdate
 
 const emit = defineEmits<{
   close: []
-  saved: [caseId?: number, keepOpen?: boolean, consumption?: RecordingConsumption]
+  saved: [caseId?: number, keepOpen?: boolean, consumption?: RecordingConsumption, runProjectId?: number]
 }>()
 const { t } = useI18n()
+const debugActive = ref(false)
+const recordingStartUrl = ref('')
+const fullScreen = ref(false)
+const closing = ref(false)
+const stepEditor = ref<{ selectStep: (index: number) => void }>()
 
 const isEdit = ref(false)
 const initializing = ref(false)
@@ -528,6 +584,7 @@ async function loadDrawerModules(projectId: number | null, seq: number) {
       const validIds = flattenModuleIds(drawerModules.value)
       if (!form.moduleId || (validIds.length > 0 && !validIds.includes(form.moduleId))) {
         form.moduleId = resolveInitialModuleId(drawerModules.value)
+        recovery.defaultModule(form.moduleId)
       }
     }
   } catch {
@@ -618,6 +675,9 @@ function applyViewportPreset(width: number, height: number) {
 }
 
 function resetDrawerState() {
+  debugActive.value = false
+  recordingStartUrl.value = props.initialUrl || ''
+  fullScreen.value = false
   activeTab.value = 'steps'
   isEdit.value = false
   initializing.value = false
@@ -742,7 +802,25 @@ async function refreshStorageStates() {
   }
 }
 
+const recovery = useStepRecovery({
+  platform: 'web',
+  scope: () => ({
+    user: draftUserId, project: props.projectId,
+    id: props.editCase?.id, recording: props.recordingRecordId,
+  }),
+  active: () => props.open && editMode.value === 'lowcode',
+  content: () => ({ name: form.name, moduleId: form.moduleId, steps: lowcodeSteps.value }),
+  apply: snapshot => {
+    form.name = snapshot.name
+    form.moduleId = snapshot.moduleId ?? null
+    lowcodeSteps.value = snapshot.steps
+    activeTab.value = 'steps'
+  },
+})
+const { pending: pendingDraft, note: draftNote } = recovery
+
 watch(() => props.open, async (open) => {
+  recovery.stop()
   if (!open) return
   const seq = ++initSeq.value
   resetDrawerState()
@@ -754,6 +832,7 @@ watch(() => props.open, async (open) => {
     void loadDrawerModules(props.projectId, seq)
   }
   applyInitialDraft()
+  if (!props.editCase) recovery.begin()
 
   if (props.editCase) {
     isEdit.value = true
@@ -818,6 +897,7 @@ watch(() => props.open, async (open) => {
       saveStorageStateName.value = typeof c.save_storage_state === 'string' ? c.save_storage_state : 'default'
       useStorageStateEnabled.value = Boolean(c.use_storage_state)
       useStorageStateName.value = typeof c.use_storage_state === 'string' ? c.use_storage_state : 'default'
+      recovery.begin(String(detail.updated_at || ''))
       if (props.initialResumeStepIndex != null && editMode.value === 'lowcode') {
         handleResumeRecording(props.initialResumeStepIndex)
       }
@@ -838,6 +918,7 @@ watch(matrixEnabled, (enabled) => {
 })
 
 watch(editMode, async (mode) => {
+  debugActive.value = false
   if (!props.open) return
   if (mode === 'script') {
     if (!localCaseId.value) {
@@ -1065,15 +1146,19 @@ function persistLocalWebDraft() {
     })),
   }, draftUserId)
   if (draft) localDraftUpdatedAt.value = draft.updatedAt
+  return draft
 }
+
+const canStashSteps = computed(() =>
+  editMode.value === 'lowcode' && lowcodeSteps.value.length > 0 &&
+  (recordedInDrawer.value || (!isEdit.value && JSON.stringify(lowcodeSteps.value) !== initialStepSignature.value)),
+)
 
 async function persistDraftBeforeClose(): Promise<boolean> {
   if (!props.projectId || editMode.value !== 'lowcode' || !lowcodeSteps.value.length) return false
-  const stepsChanged = JSON.stringify(lowcodeSteps.value) !== initialStepSignature.value
-  const shouldPersist = recordedInDrawer.value || (!isEdit.value && stepsChanged)
-  if (!shouldPersist) return false
+  if (!canStashSteps.value) return false
 
-  persistLocalWebDraft()
+  const local = persistLocalWebDraft()
   try {
     if (activeRecordingRecordId.value) {
       await recordingRecordApi.update(activeRecordingRecordId.value, {
@@ -1102,17 +1187,37 @@ async function persistDraftBeforeClose(): Promise<boolean> {
     }
     return true
   } catch {
-    return true
+    // 服务不可用时，确认本地副本确已落盘，避免提示已保存却丢失编辑。
+    if (!local || local.steps.length !== lowcodeSteps.value.length) return false
+    try {
+      const stored = loadLocalRecordingDraft(local.projectId, local.kind, draftUserId)
+      return stored?.updatedAt === local.updatedAt
+    } catch {
+      return false
+    }
   }
 }
 
 async function handleClose() {
-  if (saving.value || scriptFilesSaving.value) return
-  const savedDraft = await persistDraftBeforeClose()
-  if (savedDraft) {
-    message.info(t('recording_history.draft_saved_on_close', { count: lowcodeSteps.value.length }))
+  if (closing.value || saving.value || scriptFilesSaving.value) return
+  if (!canStashSteps.value && !recovery.leave()) return
+  recovery.flush()
+  closing.value = true
+  try {
+    const stashing = canStashSteps.value
+    const savedDraft = await persistDraftBeforeClose()
+    if (stashing && !savedDraft) {
+      message.error(t('case.editing.cannot_save'))
+      return
+    }
+    if (savedDraft) {
+      recovery.saved()
+      message.info(t('recording_history.draft_saved_on_close', { count: lowcodeSteps.value.length }))
+    }
+    emit('close')
+  } finally {
+    closing.value = false
   }
-  emit('close')
 }
 
 function handleRecorderStopped(recording: WebRecordingItem) {
@@ -1287,30 +1392,56 @@ async function consumeLinkedRecording(savedCaseId: number): Promise<RecordingCon
   return { recordingRecordId, ...(updatedAt ? { localDraftUpdatedAt: updatedAt } : {}) }
 }
 
-async function handleSave() {
-  if (initializing.value || saving.value || scriptFilesSaving.value || (isEdit.value && !localCaseId.value)) return
-  try { await formRef.value?.validate() } catch { return }
-  if (saving.value || scriptFilesSaving.value || !props.open) return
+async function validateCase() {
+  try { await formRef.value?.validate() } catch { return false }
+  if (saving.value || scriptFilesSaving.value || !props.open) return false
 
   if (editMode.value === 'lowcode' && matrixEnabled.value && matrixVariants.value.length === 0) {
+    activeTab.value = 'strategy'
     message.warning(t('case.drawer.web.matrix_hint'))
-    return
+    return false
   }
 
   if (editMode.value === 'lowcode') {
     if (lowcodeSteps.value.length === 0) {
+      activeTab.value = 'steps'
       message.warning(t('case.drawer.web.msg.add_step_required'))
-      return
+      return false
     }
     const emptyAssertion = lowcodeSteps.value.findIndex(
       ({ action, params }) => action === 'assert_text' &&
         (typeof params?.text !== 'string' || !params.text.trim()),
     )
     if (emptyAssertion >= 0) {
+      activeTab.value = 'steps'
+      await nextTick()
+      stepEditor.value?.selectStep?.(emptyAssertion)
       message.warning(t('case.drawer.web.msg.assert_text_required', { index: emptyAssertion + 1 }))
-      return
+      return false
     }
   }
+
+  return true
+}
+
+async function checkCase() {
+  if (await validateCase()) message.success(t('case.studio.valid'))
+}
+
+async function handleSave(runAfter = false) {
+  if (pendingDraft.value || debugActive.value) return
+  if (closing.value) return
+  const runProjectId = runAfter && props.allowRun && editMode.value === 'lowcode' ? props.projectId : null
+  function saved(caseId: number, keepOpen: boolean, consumption?: RecordingConsumption) {
+    recovery.saved()
+    if (runProjectId && !keepOpen && !pendingGeneratedScript.value && props.open) {
+      emit('saved', caseId, false, consumption, runProjectId)
+    } else {
+      emit('saved', caseId, keepOpen, consumption)
+    }
+  }
+  if (initializing.value || saving.value || scriptFilesSaving.value || (isEdit.value && !localCaseId.value)) return
+  if (!await validateCase() || closing.value || saving.value || !props.open) return
 
   saving.value = true
   try {
@@ -1331,7 +1462,7 @@ async function handleSave() {
       const savedCaseId = localCaseId.value
       const consumption = await consumeLinkedRecording(savedCaseId)
       message.success(t('common.success'))
-      emit('saved', savedCaseId, false, consumption)
+      saved(savedCaseId, false, consumption)
       emit('close')
     } else {
       const targetModuleId = form.moduleId ?? props.moduleId
@@ -1369,7 +1500,7 @@ async function handleSave() {
       const consumption = await consumeLinkedRecording(newCase.id)
       message.success(t('case.drawer.msg.case_created'))
       const keepOpen = editMode.value !== 'lowcode'
-      emit('saved', newCase.id, keepOpen, consumption)
+      saved(newCase.id, keepOpen, consumption)
       if (!keepOpen) {
         emit('close')
       }
@@ -1383,14 +1514,6 @@ async function handleSave() {
 </script>
 
 <style scoped>
-.drawer-core-panel {
-  background: var(--c-bg-surface);
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  padding: 14px 16px 2px;
-  margin-bottom: 10px;
-}
-
 .case-drawer-form :deep(.ant-form-item) {
   margin-bottom: 12px;
 }
@@ -1470,18 +1593,6 @@ async function handleSave() {
   align-items: center;
   gap: 12px;
   margin-bottom: 10px;
-}
-.lowcode-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  margin-bottom: 10px;
-}
-.toolbar-hint {
-  color: var(--c-text-tertiary);
-  font-size: 12px;
 }
 .script-path-ok {
   color: #52c41a;

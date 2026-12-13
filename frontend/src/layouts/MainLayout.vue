@@ -125,7 +125,7 @@
       <!-- 顶栏 -->
       <a-layout-header class="app-header">
         <div class="header-left">
-          <a-button type="text" class="collapse-btn" @click="collapsed = !collapsed">
+          <a-button type="text" class="collapse-btn" :aria-label="t('layout.toggle_navigation')" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
             <MenuUnfoldOutlined v-if="collapsed" />
             <MenuFoldOutlined v-else />
           </a-button>
@@ -133,11 +133,10 @@
             <a-breadcrumb-item v-for="key in breadcrumbKeys" :key="key">{{ t(key) }}</a-breadcrumb-item>
           </a-breadcrumb>
           <a-dropdown>
-            <span class="project-context cursor-pointer" :class="{ 'project-context-disabled': projectOptionsLoading }">
-              <span class="context-dot"></span>
-              {{ globalProjectName }}
+            <button type="button" class="project-context cursor-pointer" :disabled="projectOptionsLoading">
+              <span class="project-name">{{ globalProjectName }}</span>
               <DownOutlined class="project-context-arrow" />
-            </span>
+            </button>
             <template #overlay>
               <a-menu @click="handleGlobalProjectSelect">
                 <a-menu-item v-for="project in projectOptions" :key="project.id">{{ project.name }}</a-menu-item>
@@ -152,7 +151,7 @@
           <button type="button" class="quick-search-trigger" @click="openQuickSearch">
             <SearchOutlined class="search-icon" />
             <span class="search-placeholder">{{ t('layout.quick_search.trigger') }}</span>
-            <span class="search-kbd">⌘ K</span>
+            <span class="search-kbd">{{ searchShortcut }}</span>
           </button>
         </div>
 
@@ -185,7 +184,7 @@
             </a-tag>
           </a-popover>
           <a-tooltip :title="t('layout.theme_toggle')">
-            <a-button type="text" class="icon-btn" @click="themeStore.toggle($event)">
+            <a-button type="text" class="icon-btn" :aria-label="t('layout.theme_toggle')" @click="themeStore.toggle($event)">
               <BulbFilled v-if="isDark" />
               <BulbOutlined v-else />
             </a-button>
@@ -198,14 +197,14 @@
             @change="onLocaleChange"
           />
           <a-dropdown placement="bottomRight">
-            <div class="user-chip">
+            <button type="button" class="user-chip">
               <a-avatar size="small" class="user-avatar">{{ userInitial }}</a-avatar>
-              <div class="user-details">
+              <span class="user-details">
                 <span class="user-name">{{ auth.user?.username }}</span>
-                <span class="user-role">{{ auth.user?.role || t('layout.role_engineer') }}</span>
-              </div>
+                <span v-if="auth.user?.username !== auth.user?.role" class="user-role">{{ auth.user?.role || t('layout.role_engineer') }}</span>
+              </span>
               <DownOutlined class="user-caret" />
-            </div>
+            </button>
             <template #overlay>
               <a-menu>
                 <a-menu-item key="account" @click="router.push('/account')">
@@ -428,6 +427,19 @@ const workbenchPolling = useVisiblePolling(
 )
 
 const collapsed = ref(false)
+let desktopCollapsed: boolean | undefined
+
+function syncSidebarWidth() {
+  if (typeof window.matchMedia !== 'function') return
+  const narrow = window.matchMedia('(max-width: 768px)').matches
+  if (narrow && desktopCollapsed === undefined) {
+    desktopCollapsed = collapsed.value
+    collapsed.value = true
+  } else if (!narrow && desktopCollapsed !== undefined) {
+    collapsed.value = desktopCollapsed
+    desktopCollapsed = undefined
+  }
+}
 
 const selectedKeys = computed(() => [getSelectedMenuKey(route.path)])
 const openKeys = ref<string[]>(getMenuOpenKeys(route.path))
@@ -635,9 +647,8 @@ onMounted(() => {
     workerStatusLoading.value = false
     return
   }
-  if (window.matchMedia('(max-width: 768px)').matches) {
-    collapsed.value = true
-  }
+  syncSidebarWidth()
+  window.addEventListener('resize', syncSidebarWidth)
   void refreshProjectOptions()
   void refreshWorkbenchSummary()
   void refreshWorkerStatus()
@@ -650,10 +661,12 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   workbenchPolling.stop()
+  window.removeEventListener('resize', syncSidebarWidth)
   window.removeEventListener('keydown', onGlobalKeydown)
 })
 
 const isDark = computed(() => themeStore.mode === 'dark')
+const searchShortcut = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
 const siderTheme = computed<'light' | 'dark'>(() => (themeStore.mode === 'dark' ? 'dark' : 'light'))
 const userInitial = computed(() => (auth.user?.username?.[0] ?? '?').toUpperCase())
 
@@ -848,13 +861,6 @@ function onLocaleChange(value: unknown) {
   color: var(--c-sider-accent);
   font-size: 17px;
 }
-.sider-footer {
-  --c-success: #4ed7ad;
-  --c-error: #ff8195;
-  --c-warning: #f8bc67;
-  --c-info: #63ccf2;
-}
-
 .menu-item-with-badge {
   display: inline-flex;
   align-items: center;
@@ -881,7 +887,7 @@ function onLocaleChange(value: unknown) {
 }
 .app-menu :deep(.ant-menu-submenu > .ant-menu-submenu-title) {
   color: var(--c-sider-text);
-  font-weight: 600;
+  font-weight: 500;
   font-size: 14px;
 }
 .app-menu :deep(.ant-menu-item) {
@@ -899,7 +905,7 @@ function onLocaleChange(value: unknown) {
   background-color: var(--c-sider-active-bg) !important;
   color: var(--c-sider-text-active) !important;
   font-weight: 600;
-  box-shadow: 0 3px 10px rgba(10, 9, 45, 0.2);
+  box-shadow: none;
 }
 
 /* 侧栏底部精简 Worker 状态条 */
@@ -911,8 +917,8 @@ function onLocaleChange(value: unknown) {
 }
 .worker-compact-bar {
   width: 100%;
-  border: 1px solid var(--c-sider-border);
-  background: var(--c-sider-hover);
+  border: 1px solid transparent;
+  background: transparent;
   border-radius: var(--radius-sm);
   padding: 8px 10px;
   display: flex;
@@ -928,7 +934,7 @@ function onLocaleChange(value: unknown) {
   transition: border-color 0.15s var(--ease-spring), background-color 0.15s var(--ease-spring);
 }
 .worker-compact-bar:hover {
-  border-color: var(--c-sider-accent);
+  border-color: var(--c-sider-border);
   background: var(--c-sider-hover);
 }
 .worker-popover-card {
@@ -975,7 +981,7 @@ function onLocaleChange(value: unknown) {
   font-size: 11px;
   font-weight: 500;
   padding: 1px 7px;
-  border-radius: var(--radius-full);
+  border-radius: var(--radius-xs);
   background: var(--c-success-soft);
   color: var(--c-success);
 }
@@ -1024,9 +1030,7 @@ function onLocaleChange(value: unknown) {
   align-items: center;
   justify-content: space-between;
   background: var(--c-header-bg);
-  backdrop-filter: blur(12px) saturate(160%);
-  -webkit-backdrop-filter: blur(12px) saturate(160%);
-  border-bottom: 1px solid var(--c-glass-border);
+  border-bottom: 1px solid var(--c-border);
   transition:
     background-color var(--duration-base) var(--ease-standard),
     border-color var(--duration-base) var(--ease-standard);
@@ -1040,26 +1044,38 @@ function onLocaleChange(value: unknown) {
   min-width: 0;
 }
 .header-breadcrumb :deep(.ant-breadcrumb-link) {
+  color: var(--c-text-secondary);
+  font-size: 13px;
+}
+.header-breadcrumb :deep(li:last-child .ant-breadcrumb-link) {
   color: var(--c-text);
-  font-size: 14px;
   font-weight: 600;
 }
 .project-context {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  color: var(--c-primary);
-  background: var(--c-primary-soft);
+  max-width: min(16vw, 220px);
+  min-width: 0;
+  padding: 0 10px;
+  height: 30px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--c-text-secondary);
+  background: transparent;
   border: 1px solid var(--c-border);
   border-radius: var(--radius-sm);
-  font-size: 12px;
-  line-height: 1.2;
-  font-weight: 600;
-  white-space: nowrap;
-  box-shadow: var(--shadow-xs);
 }
-.project-context-disabled {
+.project-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-context:hover {
+  background: var(--c-bg-subtle);
+}
+.project-context:disabled {
   cursor: progress;
   opacity: 0.65;
 }
@@ -1070,12 +1086,6 @@ function onLocaleChange(value: unknown) {
 }
 .prototype-data-alert {
   margin: 12px 16px 0;
-}
-.context-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 9999px;
-  background: var(--c-primary);
 }
 .collapse-btn {
   font-size: 16px;
@@ -1113,7 +1123,7 @@ function onLocaleChange(value: unknown) {
 .quick-search-trigger:hover {
   background: var(--c-bg-elevated);
   border-color: var(--c-primary-border-hover);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
 }
 .search-icon {
   font-size: 13px;
@@ -1121,7 +1131,7 @@ function onLocaleChange(value: unknown) {
   margin-right: 8px;
 }
 .search-placeholder {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--c-text-tertiary);
   flex: 1;
   overflow: hidden;
@@ -1138,7 +1148,7 @@ function onLocaleChange(value: unknown) {
   padding: 0 5px;
   font-size: 10px;
   line-height: 1;
-  font-family: monospace;
+  font-family: var(--font-sans);
   border-radius: 4px;
   background: transparent;
   border: 1px solid var(--c-border);
@@ -1164,9 +1174,10 @@ function onLocaleChange(value: unknown) {
   align-items: center;
   gap: 8px;
   padding: 4px 10px 4px 4px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--c-border);
-  background: var(--c-bg-elevated);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font: inherit;
+  background: transparent;
   cursor: pointer;
   transition:
     background-color var(--duration-fast) var(--ease-spring),
@@ -1174,11 +1185,11 @@ function onLocaleChange(value: unknown) {
 }
 .user-chip:hover {
   background: var(--c-bg-subtle);
-  border-color: var(--c-border-strong);
+  border-color: transparent;
 }
 .user-avatar {
-  background: var(--c-sider-active-bg);
-  color: var(--c-sider-text-active);
+  background: var(--c-text);
+  color: var(--c-bg-body);
   font-weight: 600;
   font-size: 12px;
 }
@@ -1189,7 +1200,7 @@ function onLocaleChange(value: unknown) {
   line-height: 1.25;
 }
 .user-name {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--c-text);
 }
@@ -1321,6 +1332,9 @@ function onLocaleChange(value: unknown) {
   text-align: right;
 }
 
+.project-context:focus-visible,
+.user-chip:focus-visible,
+.worker-compact-bar:focus-visible,
 .quick-search-trigger:focus-visible,
 .quick-search-esc:focus-visible,
 .quick-nav-item:focus-visible {
@@ -1328,6 +1342,14 @@ function onLocaleChange(value: unknown) {
   outline-offset: 2px;
 }
 
+@media (min-width: 769px) and (max-width: 1120px) {
+  .header-breadcrumb, .user-details, .search-kbd {
+    display: none;
+  }
+  .header-right {
+    gap: 4px;
+  }
+}
 @media (max-width: 768px) {
   .app-layout,
   .app-layout :deep(.ant-layout) {
@@ -1344,6 +1366,7 @@ function onLocaleChange(value: unknown) {
 
   .app-sider.ant-layout-sider-collapsed {
     transform: translateX(-100%);
+    box-shadow: none;
     min-width: 240px !important;
     width: 240px !important;
     flex: 0 0 240px !important;

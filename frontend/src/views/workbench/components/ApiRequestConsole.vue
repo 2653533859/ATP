@@ -246,7 +246,6 @@
           </a-tabs>
         </div>
         <div v-else-if="!errorText" class="response-empty">
-          <span class="response-empty-icon">↳</span>
           <strong>{{ t('api_workbench.console.empty_response_title') }}</strong>
         </div>
       </div>
@@ -779,17 +778,18 @@ async function requestConsoleAiSuggestions() {
 </script>
 
 <style scoped>
-.request-console { min-width: 0; display: flex; flex-direction: column; background: var(--c-bg-elevated); color: var(--c-text); }
-.console-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px 14px; border-bottom: 1px solid var(--c-border); }
-.request-identity { min-width: 0; }
+.request-console { container: console / inline-size; min-width: 0; display: flex; flex-direction: column; background: transparent; color: var(--c-text); }
+.console-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px 14px; border-bottom: 1px solid var(--c-border); }
+.request-identity { min-width: 0; overflow-wrap: anywhere; }
 .request-identity h2 { display: inline-block; margin: 0 9px 0 0; color: var(--c-text); font-size: 16px; font-weight: 600; }
 .request-code { color: var(--c-text-tertiary); font-size: 11px; font-family: 'JetBrains Mono', Consolas, monospace; }
-.heading-actions { display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
+.heading-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .request-line { display: flex; gap: 0; padding: 16px 20px; }
-.env-select { width: 175px; flex-shrink: 0; margin-right: 8px; }
+.env-select :deep(.ant-select-selector) { height: 38px !important; align-items: center; }
+.env-select { width: 142px; flex-shrink: 0; margin-right: 8px; }
 .env-url-hint { padding: 0 20px 10px; font-size: 11px; color: var(--c-text-tertiary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.env-auth-badge { color: #16a34a; font-weight: 500; }
-.method-select { width: 120px; flex-shrink: 0; }
+.env-auth-badge { color: var(--c-success); font-weight: 500; }
+.method-select { width: 104px; flex-shrink: 0; }
 .method-select :deep(.ant-select-selector) { height: 38px !important; align-items: center; border-radius: var(--radius-sm) 0 0 var(--radius-sm) !important; background: var(--c-bg-subtle) !important; color: var(--c-text) !important; border-color: var(--c-border) !important; font-family: 'JetBrains Mono', Consolas, monospace; font-weight: 600; }
 .url-input { min-width: 0; height: 38px; border-radius: 0; background: var(--c-bg-elevated); color: var(--c-text); border-color: var(--c-border); font-family: 'JetBrains Mono', Consolas, monospace; font-size: 13px; }
 .send-button { width: 100px; height: 38px; flex-shrink: 0; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font-weight: 600; }
@@ -825,9 +825,16 @@ async function requestConsoleAiSuggestions() {
 .path-suggestion :deep(.ant-btn) { flex-shrink: 0; }
 .response-content { padding: 0 20px 20px; }
 .response-code { min-height: 210px; max-height: 460px; margin: 0; padding: 14px 16px; overflow: auto; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-bg-subtle); color: var(--c-text); font: 12px/1.65 'JetBrains Mono', Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-.response-empty { min-height: 220px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; margin: 0 20px 20px; border: 1px dashed var(--c-border); border-radius: var(--radius-md); color: var(--c-text-tertiary); font-size: 12px; }
-.response-empty strong { color: var(--c-text); font-size: 13px; }
-.response-empty-icon { color: var(--c-primary); font: 36px/1 Georgia, serif; }
+.response-empty {
+  min-height: 180px;
+  display: grid;
+  place-items: center;
+  margin: 0 20px 20px;
+  background: var(--c-bg-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--c-text-secondary);
+}
+.response-empty strong { font-size: 13px; font-weight: 400; }
 .console-split-body {
   display: flex;
   flex-direction: column;
@@ -837,12 +844,7 @@ async function requestConsoleAiSuggestions() {
 .console-response-pane {
   min-width: 0;
 }
-@media (min-width: 1360px) {
-  .request-console {
-    height: 100%;
-    min-height: 0;
-    overflow: hidden;
-  }
+@container console (min-width: 840px) {
   .console-split-body {
     flex: 1;
     min-height: 0;
@@ -853,14 +855,14 @@ async function requestConsoleAiSuggestions() {
   }
   .console-request-pane,
   .console-response-pane {
-    height: 100%;
-    min-height: 0;
+    max-height: max(440px, 58dvh);
     overflow-y: auto;
   }
   .console-response-pane {
     border-left: 1px solid var(--c-border);
   }
   .response-divider {
+    padding-top: 0;
     border-top: 0;
   }
 }
@@ -923,8 +925,22 @@ async function requestConsoleAiSuggestions() {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-@media (max-width: 800px) { .console-heading, .response-divider { align-items: flex-start; flex-direction: column; } }
-@media (max-width: 560px) { .console-heading, .request-line, .request-section-heading, .request-tabs, .response-divider, .response-content { padding-left: 14px; padding-right: 14px; } .response-context { margin-left: 14px; margin-right: 14px; } .context-row { grid-template-columns: 1fr; gap: 2px; } .path-suggestion { align-items: stretch; flex-direction: column; } .request-line { flex-wrap: wrap; gap: 8px; } .method-select { width: 100px; } .url-input { flex: 1; border-radius: 0 7px 7px 0; } .send-button { width: 100%; border-radius: 7px; } .auth-grid { grid-template-columns: 1fr; } }
+@container console (max-width: 680px) {
+  .console-heading, .response-divider { align-items: flex-start; flex-direction: column; }
+  .request-line { flex-wrap: wrap; row-gap: 8px; }
+  .env-select { width: 100%; margin: 0; }
+  .url-input { flex: 1; }
+  .context-row { grid-template-columns: 1fr; gap: 2px; }
+  .path-suggestion { align-items: stretch; flex-direction: column; }
+  .auth-grid { grid-template-columns: 1fr; }
+}
+@container console (max-width: 480px) {
+  .console-heading, .request-line, .request-section-heading, .request-tabs,
+  .response-divider, .response-content { padding-inline: 0; }
+  .response-context, .response-empty { margin-inline: 0; }
+  .send-button { width: 100%; border-radius: var(--radius-sm); }
+  .method-select { width: 92px; }
+}
 .template-quick-btn {
   height: 38px;
   border-radius: 0;
@@ -932,7 +948,7 @@ async function requestConsoleAiSuggestions() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--c-primary, #1677ff);
-  background: var(--c-primary-soft, #f0f7ff);
+  color: var(--c-text-secondary);
+  background: var(--c-bg-subtle);
 }
 </style>

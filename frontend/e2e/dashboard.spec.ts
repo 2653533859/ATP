@@ -25,7 +25,7 @@ test('窄屏看板保留项目切换入口，指标卡分行且不重叠', async
   await page.setViewportSize({ width: 375, height: 812 })
   await loginAsAdmin(page)
   await expect(page.locator('.project-context')).toBeInViewport({ ratio: 1 })
-  const cards = page.locator('.kpi-card')
+  const cards = page.locator('.metrics .metric')
   await expect(cards).toHaveCount(4)
   await expect.poll(() => cards.evaluateAll(items =>
     items[2].getBoundingClientRect().top - items[0].getBoundingClientRect().bottom,
@@ -79,4 +79,58 @@ test('从看板进入待审列表时保留 Web 类型筛选', async ({ mockedPag
   })
   await page.locator('.workbench-card-value').nth(2).click()
   expect(new URL((await request).url()).searchParams.get('case_type')).toBe('web')
+})
+
+test('长用例名在窄屏换行，主题切换和执行详情入口可用', async ({ mockedPage: page }) => {
+  const name = '提交订单后重复通知校验 / ' + 'orderId'.repeat(12)
+  const run = { ...data.completedRun, case_name: name, status: 'cancelled' }
+  await page.route('**/api/v1/runs/' + run.id, route => route.fulfill({ json: run }))
+  await page.route('**/api/v1/runs/' + run.id + '/bug-link', route => route.fulfill({ json: null, status: 404 }))
+  await page.route('**/api/v1/bug-trackers**', route => route.fulfill({ json: [] }))
+  await page.route('**/api/v1/defects?**', route => route.fulfill({ json: { items: [], total: 0, page: 1, page_size: 20 } }))
+  await page.route('**/api/v1/runs?**', route => route.fulfill({
+    json: { items: [run], total: 1, page: 1, page_size: 5 },
+  }))
+  await page.setViewportSize({ width: 375, height: 812 })
+  await loginAsAdmin(page)
+  const row = page.locator('.runs-table tbody tr')
+  await expect(row.getByRole('button', { name })).toBeVisible()
+  await expect(row.locator('.run-status')).toHaveText(/^(已取消|Cancelled)$/)
+  await page.locator('.header-right .icon-btn').click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await expect(page.locator('[data-dashboard-chart="pass_rate_trend"] canvas')).toBeVisible()
+  await row.getByRole('button', { name }).click()
+  await expect(page).toHaveURL(new RegExp('/runs/' + run.id + '$'))
+  await expect(page.getByText(run.steps[0].name).first()).toBeVisible()
+})
+
+test('切换深浅主题后通过率曲线仍有数据', async ({ mockedPage: page }) => {
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await page.route('**/api/v1/statistics/pass-rate-trend**', route => {
+    const points = Array.from({ length: 30 }, (_, i) => ({
+      date: new Date(Date.now() - i * 86400000).toISOString().slice(0, 10),
+      total: 10, passed: 6, rate: 60,
+    }))
+    return route.fulfill({ json: points.reverse() })
+  })
+  await loginAsAdmin(page)
+  const canvas = page.locator('[data-dashboard-chart="pass_rate_trend"] canvas')
+  // 只采样绘图区中央，排除蓝色图例、刻度和灰色柱形。
+  const curvePixels = () => canvas.evaluate((node: HTMLCanvasElement) => {
+    const { width, height } = node
+    const pixels = node.getContext('2d')!.getImageData(width / 4, height / 3, width / 2, height / 3).data
+    let count = 0
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i + 3] > 100 && pixels[i + 2] - pixels[i] > 55) count++
+    }
+    return count
+  })
+  await expect.poll(curvePixels).toBeGreaterThan(80)
+  for (const mode of ['dark', 'light']) {
+    await page.locator('.header-right .icon-btn').click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', mode)
+    await expect.poll(curvePixels).toBeGreaterThan(80)
+  }
 })

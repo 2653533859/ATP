@@ -1,75 +1,30 @@
 <template>
-  <div class="page-shell app-workbench">
-    <header class="app-toolbar">
-      <div class="toolbar-left">
-        <div class="toolbar-identity">
-          <MobileOutlined class="toolbar-icon" />
-          <span class="toolbar-name">{{ t('app_workbench.title') }}</span>
-        </div>
-        <div class="toolbar-project">
-          <label class="sr-only">{{ t('app_workbench.project_label') }}</label>
-          <a-select
-            v-model:value="projectSelectId"
-            :options="projectOptions"
-            allow-clear
-            size="small"
-            class="project-select-dropdown"
-            :disabled="Boolean(lease)"
-            :placeholder="t('app_workbench.project_placeholder')"
-            @change="handleProjectChange"
-          />
-        </div>
-        <div class="toolbar-status">
-          <a-tooltip :title="isDesktopClient ? `当前桌面客户端已连接本机内置 ADB（在线 ${localDeviceCount} 台设备），点击查看或连接 WiFi 设备` : '点击管理执行节点或连接 WiFi 真机'">
-            <button
-              type="button"
-              class="worker-status-pill"
-              :class="{ active: hasLocalEngine || workers.length, offline: !hasLocalEngine && !workers.length }"
-              @click="openNodeModal"
-            >
-              <span class="live-dot" :class="{ muted: !hasLocalEngine && !workers.length }" />
-              <span v-if="isDesktopClient">内置 ADB 就绪 · {{ localDeviceCount }} 台</span>
-              <span v-else>{{ workers.length ? t('app_workbench.worker_online', { count: workers.length }) : t('app_workbench.worker_offline') }}</span>
-              <span class="pill-action-hint">接入 ↗</span>
-            </button>
-          </a-tooltip>
-        </div>
-      </div>
-
-      <div class="toolbar-right">
-        <div class="inline-telemetry-strip" aria-label="Android workspace summary">
-          <span class="telemetry-pill">{{ t('app_workbench.device_label_short') }} <b>{{ onlineDeviceCount }}/{{ devices.length }}</b></span>
-          <span class="telemetry-pill">{{ t('app_workbench.case_label_short') }} <b>{{ androidCases.length }}</b><small> ({{ t('app_workbench.ready_count', { count: readyAndroidCaseCount }) }})</small></span>
-          <span class="telemetry-pill">APK <b>{{ apks.length }}</b></span>
-          <span class="telemetry-pill" :class="{ 'is-active': activeRunCount > 0 }">{{ t('app_workbench.running') }} <b>{{ activeRunCount }}</b></span>
-        </div>
-        <a-button size="small" class="toolbar-btn" data-test="toggle-device-pool" @click="toggleDevicePool">
-          <MobileOutlined /> {{ devicePoolVisible ? t('app_workbench.collapse_device_pool') : t('app_workbench.expand_device_pool') }}
-        </a-button>
-        <a-button size="small" :loading="loading" class="toolbar-btn" @click="refreshAll">
+  <div class="graphite-page app-workbench">
+    <header class="view-heading">
+      <h1>{{ t('app_workbench.title') }}</h1>
+      <div class="view-actions">
+        <a-select
+          v-model:value="projectSelectId"
+          :options="projectOptions"
+          allow-clear
+          :aria-label="t('app_workbench.project_label')"
+          class="project-select-dropdown"
+          :disabled="Boolean(lease)"
+          :placeholder="t('app_workbench.project_placeholder')"
+          @change="handleProjectChange"
+        />
+        <a-button :loading="loading" @click="refreshAll">
           <ReloadOutlined /> {{ t('common.refresh') }}
         </a-button>
         <a-button
           v-if="selectedProjectId"
-          size="small"
-          class="toolbar-btn"
           @click="historyDrawerOpen = true"
         >
           <HistoryOutlined />
           {{ appDraftCount ? t('recording_history.open_button_with_count', { count: appDraftCount }) : t('recording_history.open_button') }}
         </a-button>
-        <a-button
-          v-if="selectedProjectId"
-          type="primary"
-          size="small"
-          class="toolbar-btn"
-          :disabled="!canModify"
-          @click="openCreateCase"
-        >
-          <PlusOutlined /> {{ t('app_workbench.new_android_case') }}
-        </a-button>
         <a-dropdown :trigger="['click']">
-          <a-button size="small" class="toolbar-btn">
+          <a-button>
             <ToolOutlined /> 更多工具 <DownOutlined />
           </a-button>
           <template #overlay>
@@ -89,8 +44,41 @@
             </a-menu>
           </template>
         </a-dropdown>
+        <a-button
+          v-if="selectedProjectId"
+          type="primary"
+          :disabled="!canModify || loading || positiveInt(route.query.project_id) !== selectedProjectId"
+          @click="openCreateCase"
+        >
+          <PlusOutlined /> {{ t('app_workbench.new_android_case') }}
+        </a-button>
       </div>
     </header>
+
+    <div class="device-context view-actions">
+      <a-tooltip :title="isDesktopClient ? `当前桌面客户端已连接本机内置 ADB（在线 ${localDeviceCount} 台设备），点击查看或连接 WiFi 设备` : '点击管理执行节点或连接 WiFi 真机'">
+        <button
+          type="button"
+          class="worker-status-pill"
+          :class="{ active: hasLocalEngine || workers.length, offline: !hasLocalEngine && !workers.length }"
+          @click="openNodeModal"
+        >
+          <span class="live-dot" :class="{ muted: !hasLocalEngine && !workers.length }" />
+          <span v-if="isDesktopClient">内置 ADB 就绪 · {{ localDeviceCount }} 台</span>
+          <span v-else>{{ workers.length ? t('app_workbench.worker_online', { count: workers.length }) : t('app_workbench.worker_offline') }}</span>
+          <span class="pill-action-hint">接入 ↗</span>
+        </button>
+      </a-tooltip>
+      <div class="inline-telemetry-strip" aria-label="Android workspace summary">
+        <span class="telemetry-pill">{{ t('app_workbench.device_label_short') }} <b>{{ onlineDeviceCount }}/{{ devices.length }}</b></span>
+        <span class="telemetry-pill">{{ t('app_workbench.case_label_short') }} <b>{{ androidCases.length }}</b><small> ({{ t('app_workbench.ready_count', { count: readyAndroidCaseCount }) }})</small></span>
+        <span class="telemetry-pill">APK <b>{{ apks.length }}</b></span>
+        <span class="telemetry-pill" :class="{ 'is-active': activeRunCount > 0 }">{{ t('app_workbench.running') }} <b>{{ activeRunCount }}</b></span>
+      </div>
+      <a-button :aria-expanded="devicePoolVisible" data-test="toggle-device-pool" @click="toggleDevicePool">
+        <MobileOutlined /> {{ devicePoolVisible ? t('app_workbench.collapse_device_pool') : t('app_workbench.expand_device_pool') }}
+      </a-button>
+    </div>
 
     <a-alert
       v-if="selectedProjectId && !canModify"
@@ -237,9 +225,6 @@
               <a-button size="small" @click="openPreview">
                 <EyeOutlined /> {{ t('app_workbench.preview') }}
               </a-button>
-              <a-button v-if="recordedDraftSteps.length && recordedDraftProjectId === selectedProjectId" size="small" :disabled="!canModify" @click="openRecordedDraft">
-                {{ t('app_workbench.edit_recorded_draft', { count: recordedDraftSteps.length }) }}
-              </a-button>
             </div>
           </div>
         </aside>
@@ -247,25 +232,25 @@
         <!-- 右侧：分 Tab 主工作区 -->
         <main class="main-panel panel">
           <div class="workspace-tabs" role="tablist">
-            <button type="button" class="tab-btn" :class="{ active: activeTab === 'case' }" @click="switchMainTab('case')">
+            <button type="button" class="tab-btn" :disabled="!projectReady" :class="{ active: activeTab === 'case' }" @click="switchMainTab('case')">
               <MobileOutlined /> {{ t('app_workbench.android_case') }}
               <span v-if="androidCases.length" class="tab-badge">{{ androidCases.length }}</span>
             </button>
-            <button type="button" class="tab-btn" :class="{ active: activeTab === 'mirror' }" data-testid="app-tab-mirror" @click="switchMainTab('mirror')">
+            <button type="button" class="tab-btn" :disabled="!projectReady" :class="{ active: activeTab === 'mirror' }" data-testid="app-tab-mirror" @click="switchMainTab('mirror')">
               <EyeOutlined /> {{ t('app_workbench.mirror_tab') }}
             </button>
-            <button type="button" class="tab-btn" :class="{ active: activeTab === 'special' }" @click="switchMainTab('special')">
+            <button type="button" class="tab-btn" :disabled="!projectReady" :class="{ active: activeTab === 'special' }" @click="switchMainTab('special')">
               <ThunderboltOutlined /> {{ t('app_workbench.special_task') }}
               <span v-if="specialTasks.length" class="tab-badge">{{ specialTasks.length }}</span>
             </button>
-            <button type="button" class="tab-btn" :class="{ active: activeTab === 'agent' }" @click="switchMainTab('agent')">
+            <button type="button" class="tab-btn" :disabled="!projectReady" :class="{ active: activeTab === 'agent' }" @click="switchMainTab('agent')">
               <RobotOutlined /> {{ t('app_workbench.ai_explore') }}
             </button>
-            <button type="button" class="tab-btn" :class="{ active: activeTab === 'activity' }" @click="switchMainTab('activity')">
+            <button type="button" class="tab-btn" :disabled="!projectReady" :class="{ active: activeTab === 'activity' }" @click="switchMainTab('activity')">
               <HistoryOutlined /> {{ t('app_workbench.activity_title') }}
               <span v-if="recentActivities.length" class="tab-badge">{{ recentActivities.length }}</span>
             </button>
-            <button type="button" class="tab-btn" :class="{ active: activeTab === 'assets' }" @click="switchMainTab('assets')">
+            <button type="button" class="tab-btn" :disabled="!projectReady" :class="{ active: activeTab === 'assets' }" @click="switchMainTab('assets')">
               <AndroidOutlined /> {{ t('app_workbench.asset_title') }}
               <span v-if="apks.length" class="tab-badge">{{ apks.length }}</span>
             </button>
@@ -273,7 +258,12 @@
 
           <!-- Tab 1: 高密度 Android 用例列表与快捷调度 -->
           <div v-show="activeTab === 'case'" class="tab-pane case-tab-pane">
-            <div v-if="!androidCases.length && !loading" class="case-empty-card empty-guide-hero">
+            <div v-if="recordedDraftSteps.length && recordedDraftProjectId === selectedProjectId" class="draft-row">
+              <a-button type="link" :disabled="!canModify" @click="openRecordedDraft">
+                {{ t('app_workbench.edit_recorded_draft', { count: recordedDraftSteps.length }) }}
+              </a-button>
+            </div>
+            <div v-if="!androidCases.length && !loading && positiveInt(route.query.project_id) === selectedProjectId" class="case-empty-card empty-guide-hero">
               <div class="empty-card-content">
                 <MobileOutlined class="empty-card-icon" />
                 <div class="empty-card-text">
@@ -300,27 +290,22 @@
                     class="dense-search-input"
                     placeholder="搜索 Android 用例名称或编号..."
                   />
-                  <span class="target-device-chip" :class="{ 'is-offline': !selectedDevice || effectiveDeviceStatus(selectedDevice) === 'offline' }">
-                    目标设备:
-                    <template v-if="selectedDevice">
-                      <b>{{ selectedDevice.name || selectedDevice.model || selectedDevice.serial }}</b>
-                      ({{ deviceStatusLabel(effectiveDeviceStatus(selectedDevice)) }})
-                    </template>
-                    <template v-else>未选中（请在左侧设备池点选）</template>
-                  </span>
+                  <button
+                    type="button"
+                    class="target-device-chip"
+                    :aria-expanded="devicePoolVisible"
+                    @click="toggleDevicePool"
+                  >
+                    <span v-if="selectedDevice" class="record-state" :data-status="effectiveDeviceStatus(selectedDevice) === 'online' ? 'passed' : 'pending'">
+                      {{ selectedDevice.name || selectedDevice.model || selectedDevice.serial }} · {{ deviceStatusLabel(effectiveDeviceStatus(selectedDevice)) }}
+                    </span>
+                    <span v-else>{{ t('case.studio.choose_device') }}</span>
+                    <DownOutlined />
+                  </button>
                 </div>
                 <div class="dense-toolbar-right">
                   <a-button type="link" size="small" class="quick-create-btn" @click="openAndroidCases">
                     {{ t('app_workbench.manage_cases') }}
-                  </a-button>
-                  <a-button
-                    v-if="selectedProjectId"
-                    type="primary"
-                    size="small"
-                    :disabled="!canModify"
-                    @click="openCreateCase"
-                  >
-                    <PlusOutlined /> 新建用例
                   </a-button>
                 </div>
               </div>
@@ -345,17 +330,17 @@
                       @click="selectedCaseId = c.id"
                     >
                       <td class="col-name" :title="c.name">
-                        <span class="dense-name-text">{{ c.name }}</span>
+                        <button class="dense-name-text" type="button" :aria-pressed="selectedCaseId === c.id">{{ c.name }}</button>
                       </td>
                       <td><code class="dense-code">{{ c.case_code }}</code></td>
                       <td>
-                        <a-tag size="small">{{ c.priority }}</a-tag>
+                        {{ c.priority }}
                         <span class="dense-level">{{ t(`case.levels.${c.case_level}`) }}</span>
                       </td>
                       <td>
-                        <a-tag :color="c.is_ready_for_execution ? 'green' : 'orange'" size="small">
-                          {{ c.is_ready_for_execution ? t('app_workbench.ready') : t('app_workbench.not_ready') }}
-                        </a-tag>
+                        <span class="record-state" :data-status="c.is_ready_for_execution ? 'passed' : 'pending'">
+                          {{ t(c.is_ready_for_execution ? 'case.studio.ready' : 'case.studio.missing') }}
+                        </span>
                       </td>
                       <td style="text-align: right">
                         <div class="dense-row-actions" @click.stop>
@@ -385,22 +370,8 @@
                 </div>
               </div>
 
-              <div v-if="selectedAndroidCase" class="selected-case-footer-bar">
-                <div class="footer-case-info">
-                  <strong>{{ selectedAndroidCase.name }}</strong>
-                  <code>{{ selectedAndroidCase.case_code }}</code>
-                  <span>{{ selectedAndroidCase.script_status === 'generated' ? t('app_workbench.script_generated') : t('app_workbench.script_missing') }}</span>
-                </div>
-                <div class="footer-case-actions">
-                  <a-tooltip :title="runAndroidCaseDisabledReason">
-                    <a-button type="primary" size="small" :disabled="!canRunAndroidCase" :loading="runLoading" @click="runAndroidCase">
-                      <PlayCircleOutlined /> {{ t('app_workbench.run_case') }}
-                    </a-button>
-                  </a-tooltip>
-                  <a-button size="small" :disabled="!canModify" @click="openEditCase">
-                    <EditOutlined /> {{ t('app_workbench.edit_case') }}
-                  </a-button>
-                </div>
+              <div v-if="runAndroidCaseDisabledReason" class="run-guidance">
+                {{ runAndroidCaseDisabledReason }}
               </div>
             </div>
           </div>
@@ -557,11 +528,14 @@
 
     <AndroidCaseDrawer
       :open="caseDrawerOpen"
-      :module-id="defaultModuleId"
+      :module-id="usingRecordedDraft ? draftModuleId : defaultModuleId"
       :project-id="selectedProjectId"
       :edit-case="editingCase"
       :initial-steps="usingRecordedDraft ? recordedDraftSteps : null"
       :initial-device-serial="usingRecordedDraft ? recordedDeviceSerial : null"
+      :initial-name="usingRecordedDraft ? recordedDraftName : undefined"
+      :allow-run="canModify && !lease && !runLoading"
+      :suggested-device="!editingCase && !usingRecordedDraft && selectedDevice && effectiveDeviceStatus(selectedDevice) === 'online' ? selectedDevice : null"
       :recording-record-id="usingRecordedDraft ? activeRecordingRecordId : null"
       :external-lease-token="lease?.lease_token ?? null"
       :external-lease-device-id="lease?.device_id ?? null"
@@ -689,7 +663,6 @@ import {
   DeleteOutlined,
   DesktopOutlined,
   DownOutlined,
-  EditOutlined,
   ExclamationCircleOutlined,
   EyeOutlined,
   HistoryOutlined,
@@ -829,7 +802,7 @@ const launchDeviceSelectId = computed<number | undefined>({
 const selectedCaseId = ref<number | undefined>(undefined)
 const caseSearchKeyword = ref('')
 const devicePoolVisible = ref<boolean>(
-  typeof window === 'undefined' ? true : window.localStorage?.getItem('atp.appWorkbench.devicePoolVisible') !== '0',
+  typeof window !== 'undefined' && window.localStorage?.getItem('atp.appWorkbench.devicePoolVisible') === '1',
 )
 function toggleDevicePool() {
   devicePoolVisible.value = !devicePoolVisible.value
@@ -853,6 +826,7 @@ const launchMode = ref<LaunchMode>('case')
 
 function switchMainTab(tab: 'case' | 'mirror' | 'special' | 'agent' | 'activity' | 'assets') {
   activeTab.value = tab
+  if ((tab === 'mirror' || tab === 'agent') && !selectedDevice.value) devicePoolVisible.value = true
   if (tab === 'case' || tab === 'special') {
     launchMode.value = tab
   }
@@ -870,6 +844,9 @@ const previewOpen = computed({
 })
 const caseDrawerOpen = ref(false)
 const editingCase = ref<CaseDetailItem | { id: number } | null>(null)
+const recordedDraftName = ref('')
+const restoredModuleId = ref<number | null>(null)
+const draftModuleId = computed(() => agentModuleOptions.value.find(item => item.id === restoredModuleId.value)?.id ?? defaultModuleId.value)
 const recordedDraftSteps = ref<AndroidRecordedStepDraft[]>([])
 const recordedDeviceSerial = ref<string | null>(null)
 const recordedDraftProjectId = ref<number | null>(null)
@@ -891,6 +868,8 @@ let projectDataSequence = 0
 
 const projectOptions = computed<SelectOption<number>[]>(() => projects.value.map((project) => ({ label: project.name, value: project.id })))
 const selectedProject = computed(() => projects.value.find((project) => project.id === selectedProjectId.value))
+// 补齐 project_id 时主布局会重建工作台，避免在旧实例上响应第一次点选。
+const projectReady = computed(() => Boolean(selectedProject.value && positiveInt(route.query.project_id) === selectedProjectId.value))
 const canModify = computed(() => canEditProjectByRole(auth.user?.role, selectedProject.value?.current_user_role))
 const canManageDevices = computed(() => canEditProjectAssets(auth.user?.role))
 const selectedDevice = computed(() => devices.value.find((device) => device.id === selectedDeviceId.value) || null)
@@ -991,12 +970,12 @@ const runAndroidCaseDisabledReason = computed(() => {
   if (canRunAndroidCase.value || runLoading.value) return ''
   if (!canModify.value) return '当前项目为只读权限，无法触发执行'
   if (lease.value) return '当前已占用设备，请先释放占用再执行'
-  if (!selectedDevice.value) return '请先在左侧设备列表选择一台在线设备'
+  if (!selectedDevice.value) return t('case.studio.offline')
   const devStatus = effectiveDeviceStatus(selectedDevice.value)
   if (devStatus === 'offline') return '当前选中设备处于离线状态，无法执行'
   if (devStatus === 'busy') return '当前选中设备正被占用（执行中/投屏控制），请先释放后再运行'
-  if (!selectedAndroidCase.value) return '请先选择要执行的 Android 用例'
-  if (!selectedAndroidCase.value.is_ready_for_execution) return '当前用例尚未配置可执行步骤或脚本'
+  if (!selectedAndroidCase.value) return ''
+  if (!selectedAndroidCase.value.is_ready_for_execution) return t('case.studio.missing')
   return ''
 })
 const runSpecialTaskDisabledReason = computed(() => {
@@ -1084,7 +1063,7 @@ function runStatusLabel(status?: string | null) {
 }
 
 function syncRoute() {
-  void router.replace({
+  return router.replace({
     query: selectedProjectId.value ? { project_id: String(selectedProjectId.value) } : {},
   })
 }
@@ -1098,9 +1077,9 @@ async function loadProjects() {
     if (!selectedProjectId.value || !projects.value.some((project) => project.id === selectedProjectId.value)) {
       selectedProjectId.value = projects.value[0]?.id ?? null
     }
-    syncRoute()
+    if (positiveInt(route.query.project_id) !== selectedProjectId.value) await syncRoute()
+    if (sequence !== projectSequence || workbenchUnmounted) return
     await loadProjectData()
-    if (sequence !== projectSequence) return
   } catch (error: unknown) {
     if (sequence === projectSequence) {
       if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA !== 'true') {
@@ -1277,8 +1256,8 @@ async function handleProjectChange(value: unknown) {
   selectedSpecialTaskId.value = undefined
   selectedApkId.value = undefined
   launchDeviceId.value = null
-  await loadProjectData()
-  if (sequence === projectSequence) syncRoute()
+  await syncRoute()
+  if (sequence === projectSequence && !workbenchUnmounted) await loadProjectData()
 }
 
 async function refreshAll() {
@@ -1568,6 +1547,7 @@ function openCreateCase() {
 function hydrateRecoverableAppDraft(projectId: number) {
   const canRefreshOpenDraft = !caseDrawerOpen.value && !previewOpen.value
   const serverDraft = recordingRecords.value.find((item) => item.status === 'draft' && item.steps_count > 0)
+  const localDraft = loadLocalRecordingDraft(projectId, 'android', auth.user?.id)
   if (recordedDraftSteps.value.length && recordedDraftProjectId.value === projectId && !canRefreshOpenDraft) return
   if (serverDraft) {
     recordedDraftSteps.value = serverDraft.steps.map((step) => ({
@@ -1575,19 +1555,22 @@ function hydrateRecoverableAppDraft(projectId: number) {
       name: step.name,
       params: { ...(step.params || {}) },
     }))
+    restoredModuleId.value = localDraft?.recordId === serverDraft.id ? localDraft.moduleId ?? null : null
+    recordedDraftName.value = serverDraft.title || ''
     recordedDeviceSerial.value = serverDraft.device_serial ?? null
     recordedDraftProjectId.value = projectId
     activeRecordingRecordId.value = serverDraft.id
     return
   }
   if (recordedDraftSteps.value.length && recordedDraftProjectId.value === projectId) return
-  const localDraft = loadLocalRecordingDraft(projectId, 'android', auth.user?.id)
   if (localDraft?.steps.length) {
+    restoredModuleId.value = localDraft.moduleId ?? null
     recordedDraftSteps.value = localDraft.steps.map((step) => ({
       action: step.action,
       name: step.name,
       params: { ...(step.params || {}) },
     }))
+    recordedDraftName.value = localDraft.title || ''
     recordedDeviceSerial.value = localDraft.deviceSerial ?? null
     recordedDraftProjectId.value = projectId
     activeRecordingRecordId.value = localDraft.recordId ?? null
@@ -1653,6 +1636,8 @@ async function persistAndroidRecordingDraft(
 
 async function handleMirrorRecorded(steps: AndroidRecordedStepDraft[]) {
   if (!canModify.value || !selectedDevice.value || !steps.length) return
+  restoredModuleId.value = null
+  recordedDraftName.value = ''
   recordedDraftSteps.value = steps.map((step) => ({ ...step, params: { ...step.params } }))
   recordedDeviceSerial.value = selectedDevice.value.serial
   recordedDraftProjectId.value = selectedProjectId.value
@@ -1664,6 +1649,8 @@ async function handleMirrorRecorded(steps: AndroidRecordedStepDraft[]) {
 async function handleMirrorDraftCaptured(steps: AndroidRecordedStepDraft[], device: DeviceItem | null) {
   if (!canModify.value || !steps.length || !selectedProjectId.value) return
   const targetDevice = device ?? selectedDevice.value ?? null
+  restoredModuleId.value = null
+  recordedDraftName.value = ''
   recordedDraftSteps.value = steps.map((step) => ({ ...step, params: { ...step.params } }))
   recordedDeviceSerial.value = targetDevice?.serial ?? null
   recordedDraftProjectId.value = selectedProjectId.value
@@ -1698,6 +1685,8 @@ function handleRestoreFromHistory(record: RecordingRecordItem) {
     name: step.name,
     params: { ...(step.params || {}) },
   }))
+  restoredModuleId.value = null
+  recordedDraftName.value = record.title || ''
   recordedDeviceSerial.value = record.device_serial ?? null
   recordedDraftProjectId.value = selectedProjectId.value
   activeRecordingRecordId.value = recoverableRecordId
@@ -1764,7 +1753,7 @@ async function openEditCase() {
   }
 }
 
-async function handleCaseSaved() {
+async function handleCaseSaved(caseId?: number, runTarget?: { deviceId: number; projectId: number }) {
   caseDrawerOpen.value = false
   const wasEdit = Boolean(editingCase.value)
   editingCase.value = null
@@ -1777,10 +1766,18 @@ async function handleCaseSaved() {
   activeRecordingRecordId.value = null
   usingRecordedDraft.value = false
   if (selectedProjectId.value) {
-    if (!wasEdit) {
-      selectedCaseId.value = undefined
-    }
+    if (caseId) selectedCaseId.value = caseId
+    else if (!wasEdit) selectedCaseId.value = undefined
     await loadProjectData()
+    if (!runTarget || !caseId || runTarget.projectId !== selectedProjectId.value) return
+    const target = devices.value.find(device => device.id === runTarget.deviceId)
+    if (!target || selectedCaseId.value !== caseId || !selectedAndroidCase.value?.is_ready_for_execution
+      || effectiveDeviceStatus(target) !== 'online' || !canModify.value || lease.value || runLoading.value) {
+      message.warning(t('case.studio.run_blocked'))
+      return
+    }
+    selectedDeviceId.value = target.id
+    await runAndroidCase()
   }
 }
 
@@ -1864,7 +1861,7 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 272px minmax(0, 1fr);
+  grid-template-columns: 264px minmax(0, 1fr);
   gap: 12px;
   align-items: stretch;
 }
@@ -1872,37 +1869,17 @@ onUnmounted(() => {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.inline-telemetry-strip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+.device-context {
+  padding-block: 12px;
+  border-block: 1px solid var(--c-border);
+  margin-bottom: 12px;
+  gap: 10px 20px;
 }
-.telemetry-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  font-size: 12px;
-  color: var(--c-text-secondary);
-  background: var(--c-bg-subtle);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-sm);
-  white-space: nowrap;
-}
-.telemetry-pill b {
-  color: var(--c-text);
-  font-family: 'JetBrains Mono', monospace;
-}
-.telemetry-pill small {
-  color: var(--c-text-tertiary);
-}
-.telemetry-pill.is-active {
-  border-color: var(--c-primary);
-  background: var(--c-primary-soft);
-  color: var(--c-primary);
-}
-
+.inline-telemetry-strip { display: flex; flex-wrap: wrap; margin-right: auto; gap: 12px; color: var(--c-text-secondary); font-size: 12px; }
+.telemetry-pill b { color: var(--c-text); font-variant-numeric: tabular-nums; font-weight: 600; }
+.telemetry-pill small { font-size: inherit; }
+.draft-row { margin-bottom: 12px; background: var(--c-bg-subtle); }
+.run-guidance { color: var(--c-text-secondary); font-size: 13px; padding: 12px 0; }
 .case-tab-pane {
   display: flex;
   flex-direction: column;
@@ -1924,6 +1901,7 @@ onUnmounted(() => {
   margin-bottom: 10px;
   flex-shrink: 0;
 }
+.dense-toolbar-left { flex: 1 1 360px; min-width: 0; }
 .dense-toolbar-left,
 .dense-toolbar-right {
   display: flex;
@@ -1933,7 +1911,8 @@ onUnmounted(() => {
 }
 .dense-search-input {
   width: 240px;
-  height: 28px;
+  max-width: 100%;
+  height: 32px;
   padding: 0 10px;
   font-size: 12.5px;
   color: var(--c-text);
@@ -1947,30 +1926,20 @@ onUnmounted(() => {
   background: var(--c-bg-elevated);
 }
 .target-device-chip {
-  font-size: 12px;
-  color: var(--c-text-secondary);
-  padding: 3px 8px;
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
   border-radius: var(--radius-sm);
-  background: var(--c-bg-subtle);
   border: 1px solid var(--c-border);
+  background: transparent;
+  font-size: 13px;
+  padding: 5px 10px;
+  max-width: 100%;
+  cursor: pointer;
 }
-.target-device-chip.is-offline {
-  color: var(--c-warning);
-  border-color: var(--c-warning);
-  background: var(--c-warning-soft);
-}
-.dense-table-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
-}
-.atp-dense-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12.5px;
-}
+.target-device-chip span { white-space: normal; overflow-wrap: anywhere; }
+.dense-table-scroll { overflow: auto; max-height: 62dvh; }
+.atp-dense-table { width: 100%; min-width: 660px; border-collapse: collapse; font-size: 13px; }
 .atp-dense-table thead th {
   position: sticky;
   top: 0;
@@ -1994,14 +1963,16 @@ onUnmounted(() => {
 .dense-case-row.is-selected {
   background: var(--c-primary-soft);
 }
-.dense-case-row td {
-  padding: 6px 10px;
-  height: 36px;
-  vertical-align: middle;
-}
+.dense-case-row td { padding: 11px 10px; vertical-align: middle; }
 .dense-name-text {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--c-text);
+  background: none;
+  text-align: left;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
 }
 .dense-case-row.is-selected .dense-name-text {
   color: var(--c-primary);
@@ -2020,42 +1991,6 @@ onUnmounted(() => {
   align-items: center;
   gap: 4px;
 }
-.selected-case-footer-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 10px;
-  padding: 8px 12px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
-  background: var(--c-bg-subtle);
-  flex-shrink: 0;
-}
-.footer-case-info {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-  min-width: 0;
-}
-.footer-case-info strong {
-  color: var(--c-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.footer-case-info span {
-  color: var(--c-text-tertiary);
-  font-size: 11.5px;
-}
-.footer-case-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
 .app-workspace > .device-panel,
 .app-workspace > .main-panel {
   display: flex;
@@ -2076,57 +2011,33 @@ onUnmounted(() => {
   gap: 8px;
 }
 
-.main-panel {
-  padding: 16px;
-  min-width: 0;
-}
-
+.main-panel { min-width: 0; }
 .workspace-tabs {
-  flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding-bottom: 12px;
-  margin-bottom: 14px;
-  border-bottom: 1px solid var(--c-border-subtle);
-  flex-wrap: wrap;
+  gap: 20px;
+  overflow-x: auto;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--c-border);
+  margin-bottom: 16px;
 }
-
 .tab-btn {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  padding: 10px 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--c-text-secondary);
   font-size: 13px;
-  font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
 }
-
-.tab-btn:hover {
-  background: var(--c-bg-subtle);
-  color: var(--c-text);
-}
-
-.tab-btn.active {
-  background: var(--c-primary-soft);
-  color: var(--c-primary);
-  border-color: var(--c-border);
-  font-weight: 600;
-}
-
-.tab-badge {
-  font-size: 11px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--c-bg-elevated);
-  color: var(--c-text-secondary);
-}
-
+.tab-btn:disabled { cursor: default; color: var(--c-text-tertiary); }
+.tab-btn:not(:disabled):hover { color: var(--c-text); }
+.tab-btn.active { color: var(--c-text); border-color: currentColor; font-weight: 600; }
+.tab-badge { font-size: 12px; font-weight: 400; color: var(--c-text-secondary); }
 .tab-pane {
   flex: 1;
   min-width: 0;
@@ -2145,8 +2056,7 @@ onUnmounted(() => {
 .app-workbench {
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - 88px);
-  min-height: 540px;
+  min-height: 78dvh;
   --app-ink: var(--c-text);
   --app-muted: var(--c-text-secondary);
   --app-line: var(--c-border);
@@ -2155,97 +2065,7 @@ onUnmounted(() => {
   color: var(--app-ink);
 }
 
-.app-toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  row-gap: 8px;
-  column-gap: 12px;
-  min-height: 48px;
-  height: auto;
-  padding: 8px 16px;
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--app-line);
-  border-radius: 10px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-  margin-bottom: 14px;
-}
-
-.toolbar-left {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.toolbar-identity {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.toolbar-icon {
-  font-size: 16px;
-  color: var(--c-primary);
-  background: var(--c-primary-soft);
-  padding: 5px;
-  border-radius: 6px;
-}
-
-.toolbar-name {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--c-text);
-}
-
-.toolbar-sep {
-  color: var(--c-text-tertiary);
-  font-size: 13px;
-}
-
-.project-select-dropdown {
-  width: 200px;
-}
-
-.toolbar-status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--c-text-secondary);
-  margin-left: 6px;
-}
-
-.toolbar-right {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.toolbar-btn {
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  border: 0;
-}
-
+.project-select-dropdown { width: 184px; }
 .live-dot {
   display: inline-block;
   width: 7px;
@@ -2374,10 +2194,12 @@ onUnmounted(() => {
 
 .workspace-grid { display: grid; grid-template-columns: minmax(260px, 330px) minmax(0, 1fr); gap: 16px; }
 .lower-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(320px, .85fr); gap: 16px; margin-top: 16px; }
-.panel { border: 1px solid var(--app-line); border-radius: var(--radius-lg); background: var(--c-bg-elevated); box-shadow: var(--shadow-xs); }
+.app-workspace > .panel { min-width: 0; }
 
 .device-panel {
-  padding: 16px;
+  border-right: 1px solid var(--c-border);
+  max-height: max(600px, 74dvh);
+  padding: 10px 16px 10px 0;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -2896,10 +2718,9 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: var(--c-bg-subtle);
-  border: 1px solid var(--c-border);
-  padding: 4px 10px;
-  border-radius: 14px;
+  background: transparent;
+  border: 0;
+  padding: 4px 0;
   cursor: pointer;
   font-size: 11px;
   white-space: nowrap;
@@ -2913,10 +2734,8 @@ onUnmounted(() => {
   background: var(--c-primary-soft);
 }
 .worker-status-pill .pill-action-hint {
-  font-size: 10px;
   color: var(--c-primary);
-  opacity: 0.85;
-  margin-left: 2px;
+  font-size: 12px;
 }
 
 .node-modal-content {
@@ -3065,5 +2884,10 @@ onUnmounted(() => {
   gap: 12px;
   color: var(--c-text-secondary);
   font-size: 10px;
+}
+@container business (max-width: 930px) {
+  .app-workspace { grid-template-columns: minmax(0, 1fr); }
+  .app-workspace > .device-panel { max-height: 360px; overflow: auto; border: 0; border-bottom: 1px solid var(--c-border); }
+  .app-workspace > .device-panel .device-list { flex: none; max-height: 180px; }
 }
 </style>

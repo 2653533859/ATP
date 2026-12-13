@@ -5,7 +5,7 @@
     </template>
     <div ref="container" :style="{ minHeight: minHeight + 'px' }">
       <slot v-if="visible" />
-      <div v-else style="display: flex; align-items: center; justify-content: center; height: 320px">
+      <div v-else :style="{ height: minHeight + 'px' }" style="display: grid; place-items: center">
         <a-spin />
       </div>
     </div>

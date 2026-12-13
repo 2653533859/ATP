@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="dashboard">
     <a-alert
       v-if="storageAlert"
       style="margin-bottom: 16px"
@@ -18,234 +18,176 @@
       :description="t('dashboard.dashboard_alert_desc', { at: formatAlertTime(dashboardAlertEvents[0]?.triggered_at) })"
     >
       <template #action>
-        <a-button size="small" type="link" @click="goToDashboardAlerts">
+        <a-button type="link" @click="goToDashboardAlerts">
           {{ t('dashboard.dashboard_alert_action') }}
         </a-button>
       </template>
     </a-alert>
     <header class="dashboard-toolbar dashboard-header">
       <div class="toolbar-left">
-        <DashboardOutlined class="toolbar-icon" />
-        <h2 class="toolbar-title">{{ t('dashboard.title') }}</h2>
-        <span class="scope-label scope-tag">
-          {{ dashboardScope === 'global'
-            ? t('dashboard.scope_global_label')
-            : t('dashboard.scope_project_label', { project: getProjectLabel(projectId) }) }}
-        </span>
-        <span class="filter-tip">· {{ activeFilterText }}</span>
+        <h1>{{ t('dashboard.title') }}</h1>
+        <span v-if="workbenchUpdatedAt" class="updated-time">{{ t('dashboard.workbench.updated_at', { at: workbenchUpdatedAt }) }}</span>
       </div>
       <div class="toolbar-right">
-        <a-segmented size="small" v-model:value="dashboardScope" :options="scopeOptions" />
+        <a-segmented v-model:value="dashboardScope" :options="scopeOptions" />
         <a-select
           v-if="dashboardScope === 'project'"
           v-model:value="projectId"
-          size="small"
           :placeholder="t('dashboard.select_project')"
-          style="width: 170px"
+          class="project-filter"
           :options="projectOptions"
         />
         <a-select
           data-testid="dashboard-case-type"
           v-model:value="caseType"
-          size="small"
           :placeholder="t('dashboard.all_types')"
           allow-clear
-          style="width: 130px"
+          class="type-filter"
           :options="caseTypeOptions"
         />
-        <a-select v-model:value="days" size="small" style="width: 96px" :options="dayOptions" />
-        <a-button size="small" @click="settingsOpen = true">
-          <SettingOutlined /> {{ t('dashboard.layout_settings') }}
+        <a-select v-model:value="days" class="period-filter" :options="dayOptions" />
+        <a-button @click="settingsOpen = true">
+          <SettingOutlined class="settings-icon" /> {{ t('dashboard.layout_settings') }}
         </a-button>
       </div>
     </header>
 
-    <section class="workbench-panel">
-      <div class="workbench-header">
-        <div>
-          <div class="section-title">{{ t('dashboard.workbench.title') }}</div>
-          <div v-if="workbenchLoading" class="section-subtitle">{{ t('dashboard.workbench.subtitle') }}</div>
-          <div v-else class="section-subtitle" :class="`workbench-verdict-${workbenchVerdict.tone}`">
-            {{ workbenchVerdict.text }}
-            <span v-if="workbenchUpdatedAt" class="workbench-verdict-time">
-              {{ t('dashboard.workbench.updated_at', { at: workbenchUpdatedAt }) }}
-            </span>
-          </div>
-        </div>
-        <a-space wrap>
-          <a-button size="small" @click="goToCaseManagement(effectiveProjectId)">
-            {{ t('dashboard.workbench.open_cases') }}
-          </a-button>
-          <a-button size="small" @click="goToRuns">
-            {{ t('dashboard.workbench.open_runs') }}
-          </a-button>
-        </a-space>
-      </div>
-
-      <a-row :gutter="[12, 12]">
-        <a-col :xs="12" :md="6">
-          <button class="workbench-card" type="button" @click="goToRuns">
-            <span class="workbench-card-icon workbench-card-icon-primary"><ClockCircleOutlined /></span>
-            <span class="workbench-card-body">
-              <span class="workbench-card-value">{{ workbench.todayRuns }}</span>
-              <span class="workbench-card-label">{{ t('dashboard.workbench.today_runs') }}</span>
-            </span>
-          </button>
-        </a-col>
-        <a-col :xs="12" :md="6">
-          <button class="workbench-card" type="button" @click="focusFailureChart">
-            <span class="workbench-card-icon" :class="workbench.todayFailed > 0 ? 'workbench-card-icon-error' : 'workbench-card-icon-success'">
-              <ExclamationCircleOutlined />
-            </span>
-            <span class="workbench-card-body">
-              <span class="workbench-card-value">{{ workbench.todayFailed }}</span>
-              <span class="workbench-card-label">{{ t('dashboard.workbench.today_failed') }}</span>
-            </span>
-          </button>
-        </a-col>
-        <a-col :xs="12" :md="6">
-          <button class="workbench-card" type="button" @click="goToPendingReviews">
-            <span class="workbench-card-icon workbench-card-icon-warning"><FileSearchOutlined /></span>
-            <span class="workbench-card-body">
-              <span class="workbench-card-value">{{ overviewLoadFailed ? '—' : workbench.pendingReviews }}</span>
-              <span class="workbench-card-label">{{ t('dashboard.workbench.pending_reviews') }}</span>
-            </span>
-          </button>
-        </a-col>
-        <a-col :xs="12" :md="6">
-          <button class="workbench-card" type="button" @click="goToDashboardAlerts">
-            <span class="workbench-card-icon" :class="workbench.alertCount > 0 ? 'workbench-card-icon-error' : 'workbench-card-icon-muted'">
-              <AlertOutlined />
-            </span>
-            <span class="workbench-card-body">
-              <span class="workbench-card-value">{{ alertsLoadFailed || !canSeeServices || !effectiveProjectId ? '—' : workbench.alertCount }}</span>
-              <span class="workbench-card-label">{{ t('dashboard.workbench.active_alerts') }}</span>
-            </span>
-          </button>
-        </a-col>
-      </a-row>
-
-      <div class="workbench-details" :class="{ 'details-split': canSeeServices && recentRuns.length <= 2 }">
-        <div v-if="canSeeServices" class="service-status">
-          <div class="service-status-header">
-            <div class="section-title">{{ t('dashboard.workbench.services_title') }}</div>
-            <a-space :size="8">
-              <span v-if="serviceOverviewStatus" class="service-overall" :class="`service-overall-${serviceOverviewStatus}`">
-                {{ t(`dashboard.workbench.service_overall.${serviceOverviewStatus}`) }}
-              </span>
-              <a-button type="link" size="small" @click="goToToolbox">{{ t('dashboard.workbench.services_open') }}</a-button>
-            </a-space>
-          </div>
-          <a-skeleton v-if="servicesLoading" active :title="false" :paragraph="{ rows: 1 }" />
-          <div v-else-if="serviceChecks.length" class="service-row-list">
-            <div v-for="check in serviceChecks" :key="check.key" class="service-row">
-              <span class="service-dot" :class="`service-dot-${check.status}`" />
-              <span class="service-name">{{ t(`remote_toolbox.check.${check.key}`) }}</span>
-              <span class="service-state" :class="`service-state-${check.status}`">
-                {{ t(`remote_toolbox.status.${check.status}`) }}
-              </span>
-            </div>
-          </div>
-          <div v-else class="service-unavailable">{{ t('dashboard.workbench.services_unavailable') }}</div>
-        </div>
-
-        <div class="recent-runs">
-          <div class="recent-runs-header">
-            <div class="section-title">{{ t('dashboard.workbench.recent_runs') }}</div>
-            <a-button type="link" size="small" @click="goToRuns">{{ t('common.view_all') }}</a-button>
-          </div>
-          <a-skeleton v-if="workbenchLoading" active :paragraph="{ rows: 2 }" />
-          <a-empty v-else-if="recentRuns.length === 0" :description="t('dashboard.workbench.no_recent_runs')" />
-          <div v-else class="recent-run-list">
-            <button
-              v-for="run in recentRuns"
-              :key="run.id"
-              class="recent-run-item"
-              type="button"
-              @click="goToRunDetail(run.id)"
-            >
-              <span class="recent-run-main">
-                <span class="recent-run-title">{{ run.case_name || run.case?.name || `#${run.case_id}` }}</span>
-                <span class="recent-run-meta">{{ formatRunTime(run.created_at) }} · {{ formatDuration(run.duration_ms) }}</span>
-              </span>
-              <a-tag :color="runStatusColor(run.status)">{{ runStatusLabel(run.status) }}</a-tag>
-            </button>
-          </div>
-        </div>
+    <div
+      v-if="!workbenchLoading && !loading"
+      class="workbench-verdict"
+      :class="'workbench-verdict-' + workbenchVerdict.tone"
+      role="status"
+    >
+      {{ workbenchVerdict.text }}
+    </div>
+    <section class="metrics" :aria-label="t('dashboard.workbench.title')">
+      <button type="button" class="metric" @click="goToRuns">
+        <span>{{ t('dashboard.workbench.today_runs') }}</span>
+        <strong class="workbench-card-value">{{ workbenchLoadFailed || workbenchLoading ? '—' : workbench.todayRuns }}</strong>
+      </button>
+      <button
+        type="button"
+        class="metric"
+        :class="{ 'has-failures': !workbenchLoading && workbench.todayFailed > 0 }"
+        @click="focusFailureChart"
+      >
+        <span>{{ t('dashboard.workbench.today_failed') }}</span>
+        <span class="failure-value">
+          <strong class="workbench-card-value">{{ workbenchLoadFailed || workbenchLoading ? '—' : workbench.todayFailed }}</strong>
+          <span v-if="workbench.todayFailed && !workbenchLoading" class="failure-link">
+            {{ t(showFailureChart ? 'dashboard.workbench.view_failures' : 'dashboard.workbench.open_runs') }}
+          </span>
+        </span>
+      </button>
+      <button type="button" class="metric" @click="goToPendingReviews">
+        <span>{{ t('dashboard.workbench.pending_reviews') }}</span>
+        <strong class="workbench-card-value">{{ overviewLoadFailed || loading ? '—' : workbench.pendingReviews }}</strong>
+      </button>
+      <div class="metric">
+        <span>{{ t('dashboard.pass_rate') }}</span>
+        <strong class="workbench-card-value">{{ overviewLoadFailed || loading || !overview.total_runs ? '—' : overview.pass_rate.toFixed(1) + '%' }}</strong>
       </div>
     </section>
 
-    <a-row :gutter="[12, 12]" style="margin-bottom: 16px">
-      <a-col :xs="12" :sm="12" :md="6">
-        <div class="kpi-card">
-          <div class="kpi-icon kpi-icon-primary"><ProfileOutlined /></div>
-          <div class="kpi-body">
-            <div class="kpi-value">{{ overview.total_cases }}</div>
-            <div class="kpi-label">{{ t('dashboard.total_cases') }}</div>
-          </div>
+    <section class="recent-runs">
+      <div class="section-heading">
+        <h2>{{ t('dashboard.workbench.recent_runs') }}</h2>
+        <div class="recent-actions">
+          <button type="button" class="text-action" @click="goToCaseManagement(effectiveProjectId)">{{ t('dashboard.workbench.open_cases') }}</button>
+          <button type="button" class="text-action" @click="goToRuns">{{ t('dashboard.workbench.open_runs') }} <ArrowRightOutlined /></button>
         </div>
-      </a-col>
-      <a-col :xs="12" :sm="12" :md="6">
-        <div class="kpi-card">
-          <div class="kpi-icon kpi-icon-info"><PlayCircleOutlined /></div>
-          <div class="kpi-body">
-            <div class="kpi-value">{{ overview.total_runs }}</div>
-            <div class="kpi-label">{{ t('dashboard.total_runs') }}</div>
-          </div>
-        </div>
-      </a-col>
-      <a-col :xs="12" :sm="12" :md="6">
-        <div class="kpi-card">
-          <div class="kpi-icon" :class="overview.pass_rate >= 80 ? 'kpi-icon-success' : 'kpi-icon-error'"><CheckCircleOutlined /></div>
-          <div class="kpi-body">
-            <div class="kpi-value" :style="{ color: overview.pass_rate >= 80 ? 'var(--c-success)' : 'var(--c-error)' }">
-              {{ overview.pass_rate.toFixed(1) }}<span style="font-size: 15px; font-weight: 600; margin-left: 2px">%</span>
-            </div>
-            <div class="kpi-label">{{ t('dashboard.pass_rate') }}</div>
-          </div>
-        </div>
-      </a-col>
-      <a-col :xs="12" :sm="12" :md="6">
-        <div class="kpi-card">
-          <div class="kpi-icon kpi-icon-warning"><ThunderboltOutlined /></div>
-          <div class="kpi-body">
-            <div class="kpi-value">{{ overview.recent_runs_7d }}</div>
-            <div class="kpi-label">{{ t('dashboard.recent_runs_7d') }}</div>
-          </div>
-        </div>
-      </a-col>
-    </a-row>
+      </div>
+      <a-skeleton v-if="workbenchLoading" active :paragraph="{ rows: 3 }" />
+      <a-empty v-else-if="recentRuns.length === 0" :description="t(workbenchLoadFailed ? 'dashboard.workbench.verdict_unavailable' : 'dashboard.workbench.no_recent_runs')" />
+      <table v-else class="runs-table" :aria-label="t('dashboard.workbench.recent_runs')">
+        <thead>
+          <tr>
+            <th scope="col">{{ t('dashboard.workbench.run_id') }}</th>
+            <th scope="col">{{ t('dashboard.workbench.case_name') }}</th>
+            <th scope="col">{{ t('dashboard.workbench.result') }}</th>
+            <th scope="col">{{ t('dashboard.workbench.duration') }}</th>
+            <th scope="col">{{ t('dashboard.workbench.created_at') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="run in recentRuns" :key="run.id">
+            <td class="run-id">#{{ run.id }}</td>
+            <td class="run-name">
+              <button type="button" class="run-link" @click="goToRunDetail(run.id)">
+                {{ run.case_name || run.case?.name || '#' + run.case_id }}
+              </button>
+            </td>
+            <td class="run-result">
+              <span class="run-status" :class="'run-status-' + run.status">{{ runStatusLabel(run.status) }}</span>
+            </td>
+            <td class="run-duration">{{ formatDuration(run.duration_ms) }}</td>
+            <td class="run-time">{{ formatRunTime(run.created_at) }}<RightOutlined aria-hidden="true" /></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
 
-    <template v-if="!loading && overview.total_runs === 0">
-      <a-card class="dashboard-empty-card">
-        <a-empty :description="emptyDescription">
-          <a-space>
-            <a-button type="primary" @click="goToCaseManagement(projectId)">{{ t('dashboard.go_cases') }}</a-button>
-            <a-button @click="loadFirstScreen()">{{ t('common.refresh') }}</a-button>
-          </a-space>
-        </a-empty>
-      </a-card>
-    </template>
-    <template v-else>
-      <a-spin :spinning="loading">
-        <a-empty v-if="visibleChartConfigs.length === 0" :description="t('dashboard.layout_empty')">
-          <a-button type="primary" @click="resetDashboardLayout">{{ t('dashboard.layout_reset') }}</a-button>
-        </a-empty>
-        <a-row v-else :gutter="[16, 16]">
-          <a-col
-            v-for="chart in visibleChartConfigs"
+    <div class="totals">
+      <span>{{ t('dashboard.total_cases') }} <b>{{ overviewLoadFailed || loading ? '—' : overview.total_cases }}</b></span>
+      <span>{{ t('dashboard.total_runs') }} <b>{{ overviewLoadFailed || loading ? '—' : overview.total_runs }}</b></span>
+      <span>{{ t('dashboard.recent_runs_7d') }} <b>{{ overviewLoadFailed || loading ? '—' : overview.recent_runs_7d }}</b></span>
+    </div>
+
+    <a-spin :spinning="loading">
+      <div class="insights" :class="{ 'with-services': canSeeServices }">
+        <aside v-if="canSeeServices" class="service-status">
+          <div class="section-heading">
+            <h2>{{ t('dashboard.workbench.services_title') }}</h2>
+            <button type="button" class="text-action" @click="goToToolbox">{{ t('dashboard.workbench.services_open') }} <ArrowRightOutlined /></button>
+          </div>
+          <a-skeleton v-if="servicesLoading" active :title="false" :paragraph="{ rows: 2 }" />
+          <template v-else-if="serviceChecks.length">
+            <div v-if="serviceOverviewStatus && serviceOverviewStatus !== 'ok'" class="service-overall">
+              {{ t(`dashboard.workbench.service_overall.${serviceOverviewStatus}`) }}
+            </div>
+            <div v-for="check in serviceChecks" :key="check.key" class="service-row">
+              <span>{{ t(`remote_toolbox.check.${check.key}`) }}</span>
+              <span class="service-state" :class="'service-state-' + check.status">{{ t(`remote_toolbox.status.${check.status}`) }}</span>
+            </div>
+          </template>
+          <div v-else class="service-unavailable">{{ t('dashboard.workbench.services_unavailable') }}</div>
+          <button type="button" class="service-row alert-link" @click="goToDashboardAlerts">
+            <span>{{ t('dashboard.workbench.active_alerts') }}</span>
+            <span>{{ !effectiveProjectId ? t('dashboard.workbench.alerts_select_project') : alertsLoadFailed ? '—' : workbench.alertCount }}</span>
+          </button>
+        </aside>
+
+        <div v-if="!loading && !overviewLoadFailed && overview.total_runs === 0" class="empty-state">
+          <a-empty :description="emptyDescription">
+            <a-space>
+              <a-button type="primary" @click="goToCaseManagement(projectId)">{{ t('dashboard.go_cases') }}</a-button>
+              <a-button @click="loadFirstScreen()">{{ t('common.refresh') }}</a-button>
+            </a-space>
+          </a-empty>
+        </div>
+        <div v-else-if="visibleChartConfigs.length === 0" class="empty-state">
+          <a-empty :description="t('dashboard.layout_empty')">
+            <a-button type="primary" @click="resetDashboardLayout">{{ t('dashboard.layout_reset') }}</a-button>
+          </a-empty>
+        </div>
+        <template v-else>
+          <section
+            v-for="(chart, index) in visibleChartConfigs"
             :key="chart.key"
-            :xs="24"
-            :md="chart.span"
+            class="chart-section"
+            :class="{ 'chart-wide': chart.span === 24, 'chart-lead': index === 0 }"
             :data-dashboard-chart="chart.dataAttr"
           >
             <LazyChartCard
               :title="chart.title"
+              :min-height="index === 0 ? 210 : 280"
               @visible="onChartVisible(chart.lazyKey, chart.loader)"
             >
               <template #extra>
                 <a-dropdown>
-                  <a-button size="small"><DownloadOutlined /></a-button>
+                  <a-button type="text" size="small" :aria-label="t('dashboard.workbench.export_chart') + ' · ' + chart.title">
+                    <DownloadOutlined />
+                  </a-button>
                   <template #overlay>
                     <a-menu @click="handleExportMenu(chart.exportKey, $event)">
                       <a-menu-item key="png">{{ t('dashboard.export_png') }}</a-menu-item>
@@ -254,7 +196,9 @@
                   </template>
                 </a-dropdown>
               </template>
+              <!-- 主题变化时用当前完整数据重新挂载，避免只重绘初始空坐标轴。 -->
               <v-chart
+                :key="chartTheme"
                 :ref="el => setChartRef(chart.exportKey, el)"
                 :option="chart.option.value"
                 :theme="chartTheme"
@@ -263,11 +207,10 @@
                 @click="params => handleChartClick(chart.key, params)"
               />
             </LazyChartCard>
-          </a-col>
-        </a-row>
-      </a-spin>
-    </template>
-
+          </section>
+        </template>
+      </div>
+    </a-spin>
     <a-modal
       v-model:open="settingsOpen"
       :title="t('dashboard.layout_settings')"
@@ -308,7 +251,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import Draggable from 'vuedraggable'
 import VChart from 'vue-echarts'
-import { DashboardOutlined, DownloadOutlined, SettingOutlined, ProfileOutlined, PlayCircleOutlined, CheckCircleOutlined, ThunderboltOutlined, ClockCircleOutlined, ExclamationCircleOutlined, FileSearchOutlined, AlertOutlined } from '@ant-design/icons-vue'
+import { ArrowRightOutlined, DownloadOutlined, RightOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import LazyChartCard from '@/components/dashboard/LazyChartCard.vue'
 import { useChartTheme } from '@/utils/chartTheme'
 import { dashboardAlertApi, projectApi, remoteToolboxApi, runApi, statisticsApi, storageApi, userSettingsApi, type DashboardAlertEventItem, type RemoteToolboxCheckItem, type RunDetailItem, type StatisticsAggregateTrendItem, type StatisticsCaseTypeDistributionItem, type StatisticsExecutorTopItem, type StatisticsTriggerTypeStatItem, type StorageAlertPayload } from '@/api'
@@ -521,17 +464,6 @@ const triggerTypeLabel = (type: string) => {
 const effectiveAggregate = computed<Aggregate>(() => (days.value > 90 ? 'weekly' : 'daily'))
 const effectiveProjectId = computed(() => dashboardScope.value === 'project' ? projectId.value : undefined)
 
-function getProjectLabel(id?: number) {
-  if (!id) return t('dashboard.all_projects')
-  return projectOptions.value.find(option => option.value === id)?.label ?? `#${id}`
-}
-
-const activeFilterText = computed(() => {
-  const projectText = dashboardScope.value === 'global' ? t('dashboard.scope_global') : getProjectLabel(projectId.value)
-  const typeText = caseType.value ? caseTypeLabel(caseType.value) : t('dashboard.all_types')
-  return `${projectText} / ${typeText} / ${t('dashboard.filter_window', { days: days.value })}`
-})
-
 const emptyDescription = computed(() => {
   return caseType.value
     ? t('dashboard.empty_no_runs_typed', { type: caseTypeLabel(caseType.value) })
@@ -569,26 +501,30 @@ function fillDurationGaps(data: DurationTrendItem[], numDays: number): DurationT
 function buildPassRateOption(data: PassRateTrendItem[] = []) {
   return {
     tooltip: { trigger: 'axis' as const },
-    legend: { data: [t('dashboard.charts.pass_rate'), t('dashboard.charts.run_count')] },
-    xAxis: { type: 'category' as const, data: data.map(item => item.date) },
+    grid: { left: 4, right: 6, top: 36, bottom: 4, containLabel: true },
+    legend: { top: 0, right: 0, itemWidth: 14, itemHeight: 8, data: [t('dashboard.charts.pass_rate'), t('dashboard.charts.run_count')] },
+    xAxis: {
+      type: 'category' as const,
+      data: data.map(item => item.date),
+      axisLabel: { formatter: (date: string) => date.replace(/^\d{4}-/, '').replace('-', '/') },
+    },
     yAxis: [
-      { type: 'value' as const, name: t('dashboard.charts.pass_rate_y'), min: 0, max: 100 },
-      { type: 'value' as const, name: t('dashboard.charts.run_count') },
+      { type: 'value' as const, min: 0, max: 100, interval: 25, axisLabel: { formatter: '{value}%' } },
+      { type: 'value' as const, splitLine: { show: false } },
     ],
     series: [
       {
         name: t('dashboard.charts.pass_rate'),
         type: 'line' as const,
-        smooth: true,
+        showSymbol: data.length === 1,
         data: data.map(item => item.rate),
-        areaStyle: { opacity: 0.12 },
       },
       {
         name: t('dashboard.charts.run_count'),
         type: 'bar' as const,
         yAxisIndex: 1,
         data: data.map(item => item.total),
-        itemStyle: { color: 'rgba(113, 113, 122, 0.35)' },
+        itemStyle: { color: 'rgba(128, 142, 160, 0.22)' },
       },
     ],
   }
@@ -597,8 +533,12 @@ function buildPassRateOption(data: PassRateTrendItem[] = []) {
 function buildDurationOption(data: DurationTrendItem[] = []) {
   return {
     tooltip: { trigger: 'axis' as const, valueFormatter: (value: number) => `${value} ms` },
-    legend: { data: [t('dashboard.charts.avg_duration'), t('dashboard.charts.max_duration')] },
-    xAxis: { type: 'category' as const, data: data.map(item => item.date) },
+    legend: { top: 0, data: [t('dashboard.charts.avg_duration'), t('dashboard.charts.max_duration')] },
+    xAxis: {
+      type: 'category' as const,
+      data: data.map(item => item.date),
+      axisLabel: { formatter: (date: string) => date.replace(/^\d{4}-/, '').replace('-', '/') },
+    },
     yAxis: { type: 'value' as const, name: t('dashboard.charts.duration_y') },
     series: [
       {
@@ -719,8 +659,12 @@ function buildCaseTypeDistributionOption(data: StatisticsCaseTypeDistributionIte
 function buildAggregateTrendOption(data: AggregateTrendItem[] = [], label: string) {
   return {
     tooltip: { trigger: 'axis' as const },
-    legend: { data: [`${label} ${t('dashboard.charts.pass_rate_suffix')}`, `${label} ${t('dashboard.charts.run_count_suffix')}`] },
-    xAxis: { type: 'category' as const, data: data.map(item => item.date) },
+    legend: { top: 0, data: [`${label} ${t('dashboard.charts.pass_rate_suffix')}`, `${label} ${t('dashboard.charts.run_count_suffix')}`] },
+    xAxis: {
+      type: 'category' as const,
+      data: data.map(item => item.date),
+      axisLabel: { formatter: (date: string) => date.replace(/^\d{4}-/, '').replace('-', '/') },
+    },
     yAxis: [
       { type: 'value' as const, name: t('dashboard.charts.pass_rate_y'), min: 0, max: 100 },
       { type: 'value' as const, name: t('dashboard.charts.run_count') },
@@ -729,16 +673,15 @@ function buildAggregateTrendOption(data: AggregateTrendItem[] = [], label: strin
       {
         name: `${label} ${t('dashboard.charts.pass_rate_suffix')}`,
         type: 'line' as const,
-        smooth: true,
+        showSymbol: data.length === 1,
         data: data.map(item => item.rate),
-        areaStyle: { opacity: 0.12 },
       },
       {
         name: `${label} ${t('dashboard.charts.run_count_suffix')}`,
         type: 'bar' as const,
         yAxisIndex: 1,
         data: data.map(item => item.total),
-        itemStyle: { color: 'rgba(113, 113, 122, 0.35)' },
+        itemStyle: { color: 'rgba(128, 142, 160, 0.22)' },
       },
     ],
   }
@@ -789,14 +732,10 @@ function goToPendingReviews() {
 function focusFailureChart() {
   const el = document.querySelector('[data-dashboard-chart="failure_top"]')
   if (el) {
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    el.scrollIntoView({ behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })
     return
   }
-  void loadFailureTop()
-}
-
-function runStatusColor(status: string) {
-  return { passed: 'green', failed: 'red', running: 'blue', error: 'orange', pending: 'default' }[status] ?? 'default'
+  goToRuns()
 }
 
 function runStatusLabel(status: string) {
@@ -810,9 +749,9 @@ function formatRunTime(value?: string | null) {
 }
 
 function formatDuration(value?: number | null) {
-  if (!value) return '-'
-  if (value < 1000) return `${value}ms`
-  return `${(value / 1000).toFixed(1)}s`
+  if (value == null) return '—'
+  if (value < 1000) return `${value} ms`
+  return `${(value / 1000).toFixed(2)} s`
 }
 
 function isToday(value: string) {
@@ -866,8 +805,9 @@ function chartFilename(chart: ExportChartKey, extension: string) {
 
 function downloadChartPng(chart: ExportChartKey) {
   const instance = chartRefFor(chart).value
-  const dataUrl = instance?.getDataURL?.({ pixelRatio: 2, backgroundColor: '#fff' })
-    ?? instance?.chart?.getDataURL?.({ pixelRatio: 2, backgroundColor: '#fff' })
+  const backgroundColor = getComputedStyle(document.documentElement).getPropertyValue('--c-bg-body').trim()
+  const options = { pixelRatio: 2, backgroundColor }
+  const dataUrl = instance?.getDataURL?.(options) ?? instance?.chart?.getDataURL?.(options)
   if (!dataUrl) {
     message.warning(t('dashboard.export_chart_not_ready'))
     return
@@ -1115,6 +1055,8 @@ const chartDefinitions = computed(() => ({
     span: 12,
   },
 }))
+
+const showFailureChart = computed(() => dashboardLayout.value.some(item => item.key === 'failure_top' && item.visible))
 
 const visibleChartConfigs = computed(() =>
   dashboardLayout.value
@@ -1453,70 +1395,306 @@ function formatAlertTime(value?: string | null) {
 </script>
 
 <style scoped>
-.dashboard-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-3);
-  min-height: 48px;
-  margin-bottom: var(--space-3);
-}
-.toolbar-left {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  min-width: 0;
-  max-width: 100%;
-}
-.toolbar-icon {
-  color: var(--c-primary);
-  font-size: 21px;
-}
-.toolbar-title {
-  margin: 0;
-  font-size: 21px;
-  font-weight: 600;
+.dashboard {
+  container-type: inline-size;
+  padding: 10px clamp(0px, 2vw - 8px, 26px) 30px;
   color: var(--c-text);
-  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
-.toolbar-divider {
+.dashboard-toolbar, .toolbar-left, .toolbar-right, .section-heading, .recent-actions, .totals {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.dashboard-toolbar, .section-heading {
+  justify-content: space-between;
+}
+.dashboard h1, .dashboard h2 {
+  margin: 0;
+  color: inherit;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.dashboard h1 {
+  font-size: 23px;
+  letter-spacing: -0.02em;
+}
+.dashboard h2 { font-size: 16px; }
+.toolbar-left { gap: 14px; }
+.toolbar-right { max-width: 100%; }
+.project-filter { width: 160px; }
+.type-filter { width: 130px; }
+.period-filter { width: 128px; }
+.updated-time, .totals {
   color: var(--c-text-tertiary);
-  font-size: 14px;
+  font-size: 13px;
 }
-.scope-tag {
-  color: var(--c-primary);
-  background: var(--c-primary-soft);
-  border: 1px solid var(--c-border);
-  padding: 2px 8px;
-  border-radius: var(--radius-xs);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.filter-tip {
+.workbench-verdict {
+  margin-top: 6px;
+  font-size: 13px;
   color: var(--c-text-secondary);
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.toolbar-right {
+.workbench-verdict-warning, .service-overall, .service-unavailable { color: var(--c-warning); }
+/* 失败数已有醒目的操作入口，避免重复显示相同告警。 */
+.workbench-verdict-error {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.dashboard button:not(.ant-btn) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-family: inherit;
+  transition: color var(--duration-fast), background-color var(--duration-fast);
+}
+.dashboard button:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+.metrics {
+  margin: 18px 0 22px;
+  padding: 18px 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-block: 1px solid var(--c-border);
+}
+.dashboard .metrics .metric {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--c-text-tertiary);
+  text-align: start;
+  min-width: 0;
+  padding-inline: clamp(12px, 2vw, 30px) 8px;
+  border-left: 1px solid var(--c-border);
+}
+.dashboard .metrics .metric:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.workbench-card-value {
+  color: var(--c-text);
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+.metrics button:hover .workbench-card-value { color: var(--c-primary); }
+.failure-value {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  flex-shrink: 1;
-  max-width: 100%;
 }
-@media (max-width: 640px) {
-  .dashboard-toolbar {
-    padding: 4px 0;
+.has-failures .workbench-card-value, .failure-link { color: var(--c-error); }
+.failure-link {
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--c-error-soft);
+  font-size: 12px;
+}
+.has-failures:hover .failure-link { text-decoration: underline; }
+.section-heading { margin-bottom: 10px; }
+.recent-actions { gap: 18px; }
+.text-action {
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--c-primary);
+}
+.text-action:hover { color: var(--c-primary-hover); text-decoration: underline; }
+.runs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.runs-table th, .runs-table td {
+  text-align: left;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--c-border-subtle);
+}
+.runs-table th {
+  padding-block: 8px;
+  background: var(--c-table-head-bg);
+  color: var(--c-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.runs-table tr { position: relative; }
+.runs-table tbody tr:hover, .runs-table tbody tr:focus-within { background: var(--c-bg-subtle); }
+.run-name { width: 41%; }
+.run-link {
+  text-align: left;
+  font-weight: 500;
+  font-size: 14px;
+  color: var(--c-text);
+  overflow-wrap: anywhere;
+}
+.run-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.run-link:hover { color: var(--c-primary); }
+.run-id, .run-time, .run-duration {
+  font: 13px/1.55 var(--font-mono);
+  color: var(--c-text-secondary);
+  white-space: nowrap;
+}
+.run-time .anticon {
+  float: right;
+  margin: 5px 0 0 10px;
+  font-size: 11px;
+  color: var(--c-text-tertiary);
+}
+.run-status, .service-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--c-text-secondary);
+  white-space: nowrap;
+}
+.run-status::before, .service-state::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.run-status-passed, .service-state-ok { color: var(--c-success); }
+.run-status-running { color: var(--c-info); }
+.run-status-failed, .run-status-error, .service-state-error { color: var(--c-error); }
+.service-state-warning { color: var(--c-warning); }
+.totals {
+  margin: 14px 0 26px;
+  gap: 6px 24px;
+}
+.totals b { margin-left: 5px; font-weight: 600; color: var(--c-text); }
+.insights {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 26px;
+}
+.service-status {
+  grid-column: 9 / -1;
+  grid-row: 1;
+  padding-inline-start: 26px;
+  border-inline-start: 1px solid var(--c-border);
+  font-size: 13px;
+}
+.service-row, .dashboard .service-row.alert-link {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  gap: 12px;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--c-border-subtle);
+  overflow-wrap: anywhere;
+}
+.alert-link { text-align: left; color: var(--c-text-secondary); }
+.alert-link span:last-child { text-align: right; }
+.alert-link:hover { color: var(--c-primary); }
+.chart-section {
+  min-width: 0;
+  grid-column: span 6;
+  scroll-margin-top: 68px;
+}
+.chart-wide, .empty-state { grid-column: 1 / -1; }
+.with-services .chart-lead, .with-services .empty-state { grid-column: 1 / 9; grid-row: 1; }
+.chart-section :deep(.ant-card) {
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+}
+.chart-section :deep(.ant-card-head) {
+  padding: 0;
+  min-height: 30px;
+  border: 0;
+  color: var(--c-text);
+}
+.chart-section :deep(.ant-card-body) { padding: 12px 0 0; }
+.dashboard-chart-canvas { width: 100%; height: 280px; }
+.chart-lead[data-dashboard-chart="pass_rate_trend"] .dashboard-chart-canvas { height: 210px; }
+@container (max-width: 970px) {
+  .insights { gap: 24px 16px; }
+  .service-status { padding-inline-start: 16px; grid-column: 8 / -1; }
+  .with-services .chart-lead, .with-services .empty-state { grid-column: 1 / 8; }
+  .runs-table th, .runs-table td { padding-inline: 8px; }
+  .run-name { width: 34%; }
+}
+@container (max-width: 780px) {
+  .insights { grid-template-columns: minmax(0, 1fr); }
+  .chart-section, .with-services .chart-lead, .with-services .empty-state, .service-status {
+    grid-column: 1;
+    grid-row: auto;
   }
+  .chart-lead, .empty-state { order: -1; }
+  .service-status { padding: 0; border: 0; }
+  .workbench-card-value { font-size: 26px; }
+  .failure-link { display: none; }
+  .runs-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .runs-table tbody, .runs-table { display: block; }
+  .runs-table tr {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 4px 12px;
+    align-items: center;
+    grid-template-areas: "name name result" "id time duration";
+    border-bottom: 1px solid var(--c-border);
+    padding: 10px 0;
+  }
+  .runs-table td { border: 0; padding: 0; width: auto; }
+  .runs-table .run-result { grid-area: result; text-align: right; }
+  .run-name { grid-area: name; min-width: 0; }
+  .run-id { grid-area: id; font-size: 12px; }
+  .run-time { grid-area: time; font-size: 12px; white-space: normal; }
+  .run-time .anticon { display: none; }
+  .runs-table .run-duration { grid-area: duration; font-size: 12px; text-align: right; }
+}
+@container (min-width: 701px) and (max-width: 800px) {
+  .toolbar-right { gap: 8px; }
+  .project-filter { width: 112px; }
+  .type-filter { width: 104px; }
+}
+@container (max-width: 700px) {
   .toolbar-right {
+    display: grid;
     width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
   }
+  .toolbar-right > * { width: 100%; min-width: 0; }
+  .toolbar-right:has(.project-filter) > :first-child { grid-column: 1 / -1; }
+  .toolbar-right :deep(.ant-btn) { padding-inline: 6px; font-size: 13px; }
+  .settings-icon { display: none; }
+  .toolbar-right :deep(.ant-segmented-item-label) { padding-inline: 5px; }
+  .toolbar-right :deep(.ant-segmented-item) { flex: 1; text-align: center; }
+}
+@container (max-width: 595px) {
+  .metrics { grid-template-columns: 1fr 1fr; row-gap: 18px; }
+  .dashboard .metrics .metric:nth-child(odd) { padding-left: 0; border-left: 0; }
+  .section-heading, .recent-actions { gap: 8px; }
+  .dashboard h1 { font-size: 21px; }
+  .totals { gap: 6px 14px; }
+  .service-row, .dashboard .service-row.alert-link, .text-action { min-height: 40px; }
 }
 .layout-row {
   min-height: 44px;
@@ -1531,338 +1709,5 @@ function formatAlertTime(value?: string | null) {
   cursor: grab;
   color: var(--c-text-tertiary);
   font-size: 16px;
-}
-.workbench-panel {
-  margin-bottom: var(--space-4);
-  padding: var(--space-4);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-lg);
-  background:
-    radial-gradient(ellipse at 95% 0%, var(--c-primary-soft), transparent 52%),
-    var(--c-bg-elevated);
-  box-shadow: var(--shadow-xs);
-  transition: border-color 0.15s var(--ease-spring);
-}
-.workbench-panel:hover {
-  border-color: var(--c-border-strong);
-}
-.workbench-header,
-.recent-runs-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  margin-bottom: var(--space-3);
-}
-.section-title {
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--c-text);
-}
-.section-subtitle {
-  margin-top: var(--space-1);
-  color: var(--c-text-secondary);
-  font-size: 12px;
-}
-.workbench-verdict-ok {
-  color: var(--c-success);
-}
-.workbench-verdict-warning {
-  color: var(--c-warning);
-}
-.workbench-verdict-error {
-  color: var(--c-error);
-}
-.workbench-verdict-time {
-  margin-left: var(--space-2);
-  color: var(--c-text-tertiary);
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-.workbench-details {
-  display: grid;
-  gap: var(--space-4);
-  margin-top: var(--space-4);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--c-border-subtle);
-}
-.service-status-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
-}
-.service-overall {
-  padding: 2px 10px;
-  border-radius: var(--radius-full);
-  font-size: 12px;
-  font-weight: 600;
-  background: var(--c-bg-subtle);
-  color: var(--c-text-secondary);
-}
-.service-overall-ok {
-  color: var(--c-success);
-  background: var(--c-success-soft);
-}
-.service-overall-degraded {
-  color: var(--c-warning);
-  background: var(--c-warning-soft);
-}
-.service-overall-error {
-  color: var(--c-error);
-  background: var(--c-error-soft);
-}
-.service-row-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 24px;
-}
-.service-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  padding: 4px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--c-bg-subtle);
-}
-.service-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--c-text-tertiary);
-}
-.service-dot-ok {
-  background: var(--c-success);
-}
-.service-dot-warning {
-  background: var(--c-warning);
-}
-.service-dot-error {
-  background: var(--c-error);
-}
-.service-name {
-  color: var(--c-text);
-  font-weight: 500;
-}
-.service-state {
-  color: var(--c-text-secondary);
-}
-.service-state-warning {
-  color: var(--c-warning);
-  font-weight: 600;
-}
-.service-state-error {
-  color: var(--c-error);
-  font-weight: 600;
-}
-.service-unavailable {
-  color: var(--c-text-tertiary);
-  font-size: 12px;
-}
-.workbench-header .section-title {
-  font-size: 18px;
-}
-.workbench-card {
-  width: 100%;
-  min-height: 84px;
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
-  background: linear-gradient(110deg, var(--card-tint), transparent 90%), var(--c-bg-elevated);
-  color: inherit;
-  cursor: pointer;
-  text-align: left;
-  transition:
-    border-color 0.15s var(--ease-spring),
-    background-color 0.15s var(--ease-spring),
-    box-shadow 0.15s var(--ease-spring),
-    transform 0.12s var(--ease-spring);
-}
-.workbench-card:hover {
-  border-color: var(--c-primary);
-  background: var(--c-bg-elevated);
-  box-shadow: var(--shadow-sm);
-}
-.workbench-card:active {
-  transform: scale(0.99);
-}
-.workbench-card:focus-visible {
-  outline: 2px solid var(--c-primary);
-  outline-offset: 2px;
-}
-.workbench-card-icon {
-  width: 44px;
-  height: 44px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-md);
-  font-size: 20px;
-  flex-shrink: 0;
-}
-.workbench-card:has(.workbench-card-icon-primary) {
-  --card-tint: var(--c-primary-soft);
-}
-.workbench-card-icon-primary {
-  color: var(--c-primary);
-  background: var(--c-primary-soft);
-}
-.workbench-card:has(.workbench-card-icon-success) {
-  --card-tint: var(--c-success-soft);
-}
-.workbench-card-icon-success {
-  color: var(--c-success);
-  background: var(--c-success-soft);
-}
-.workbench-card:has(.workbench-card-icon-warning) {
-  --card-tint: var(--c-warning-soft);
-}
-.workbench-card-icon-warning {
-  color: var(--c-warning);
-  background: var(--c-warning-soft);
-}
-.workbench-card:has(.workbench-card-icon-error) {
-  --card-tint: var(--c-error-soft);
-}
-.workbench-card-icon-error {
-  color: var(--c-error);
-  background: var(--c-error-soft);
-}
-.workbench-card:has(.workbench-card-icon-muted) {
-  --card-tint: var(--c-bg-muted);
-}
-.workbench-card-icon-muted {
-  color: var(--c-text-tertiary);
-  background: var(--c-bg-muted);
-}
-.workbench-card-body {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-.workbench-card-value {
-  font-size: 24px;
-  font-weight: 600;
-  line-height: 1.1;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--c-text);
-}
-.workbench-card-label {
-  margin-top: var(--space-1);
-  color: var(--c-text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-}
-.recent-runs,
-.service-status {
-  min-width: 0;
-}
-@media (min-width: 1080px) {
-  .details-split {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-  }
-}
-.recent-run-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
-  gap: var(--space-3);
-}
-.recent-run-item {
-  min-width: 0;
-  min-height: 64px;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
-  background: var(--c-bg-subtle);
-  cursor: pointer;
-  text-align: left;
-  transition:
-    border-color 0.15s var(--ease-spring),
-    background-color 0.15s var(--ease-spring),
-    transform 0.12s var(--ease-spring);
-}
-.recent-run-item:hover {
-  border-color: var(--c-primary);
-  background: var(--c-bg-elevated);
-}
-.recent-run-item:active {
-  transform: scale(0.995);
-}
-.recent-run-item:focus-visible {
-  outline: 2px solid var(--c-primary);
-  outline-offset: 2px;
-}
-.recent-run-main {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-.recent-run-title {
-  overflow: hidden;
-  color: var(--c-text);
-  font-weight: 600;
-  font-size: 14px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.recent-run-meta {
-  color: var(--c-text-tertiary);
-  font-size: 12px;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-.recent-run-item:only-child .recent-run-main {
-  flex-flow: row wrap;
-  align-items: center;
-  gap: var(--space-3);
-}
-.recent-run-item:only-child {
-  align-items: center;
-  min-height: 48px;
-}
-@media (max-width: 640px) {
-  .workbench-card {
-    padding: 10px;
-    gap: 8px;
-  }
-  .workbench-card-icon {
-    width: 32px;
-    height: 32px;
-    font-size: 17px;
-  }
-  .service-status-header {
-    flex-wrap: wrap;
-  }
-  .workbench-header {
-    margin-bottom: 18px;
-    align-items: flex-start;
-    flex-direction: column;
-  }
-  .recent-run-list {
-    grid-template-columns: 1fr;
-  }
-}
-.dashboard-chart-canvas {
-  width: 100%;
-  height: clamp(280px, 32vh, 420px);
-  min-height: 260px;
-}
-.dashboard-empty-card {
-  text-align: center;
-  padding: 32px 0;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-lg);
 }
 </style>

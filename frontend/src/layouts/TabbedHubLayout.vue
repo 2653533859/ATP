@@ -1,6 +1,6 @@
 <template>
   <div class="tabbed-hub-shell">
-    <nav v-if="visibleTabs.length > 1" ref="tabbarRef" class="hub-tabbar" role="tablist" :aria-label="t(hubTitleKey)">
+    <nav v-if="visibleTabs.length > 1" ref="tabbarRef" class="hub-tabbar" :class="{ 'is-graphite': hubId === 'cases' || hubId === 'api' || hubId === 'ui' }" role="tablist" :aria-label="t(hubTitleKey)">
       <div v-if="indicatorStyle.width" class="hub-indicator" :style="indicatorStyle" aria-hidden="true"></div>
       <button
         v-for="tab in visibleTabs"
@@ -197,6 +197,26 @@ function selectTab(targetPath: string) {
 .hub-tab-btn:focus-visible {
   outline: 2px solid var(--c-primary);
   outline-offset: 2px;
+}
+
+.hub-tabbar.is-graphite {
+  width: 100%;
+  padding: 0 clamp(0px, 2vw - 8px, 26px);
+  gap: 22px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--c-border);
+  border-radius: 0;
+  box-shadow: none;
+}
+.is-graphite .hub-tab-btn { padding: 4px 0 12px; outline-offset: -2px; }
+.is-graphite .hub-tab-btn.is-active { color: var(--c-text); }
+.is-graphite .hub-indicator {
+  top: auto;
+  bottom: 0;
+  height: 2px;
+  border: none;
+  background: var(--c-text);
 }
 
 .hub-view-body {

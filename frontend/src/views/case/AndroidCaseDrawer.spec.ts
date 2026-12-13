@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { deviceApi } from '@/api'
 import AndroidCaseDrawer from './AndroidCaseDrawer.vue'
 import CaseDatasetBinding from '@/components/common/CaseDatasetBinding.vue'
 
@@ -255,6 +256,40 @@ beforeEach(() => {
 })
 
 describe('AndroidCaseDrawer low-code flow', () => {
+  it('keeps the drawer open if neither local nor remote storage can retain a draft', async () => {
+    const wrapper = mountDrawer()
+    await flushPromises()
+    await wrapper.get('[data-test="add-android-step"]').trigger('click')
+    recordingRecordCreate.mockRejectedValueOnce(new Error('offline'))
+    const quota = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota') })
+    try {
+      await (wrapper.vm as unknown as { handleClose(): Promise<void> }).handleClose()
+      expect(recordingRecordCreate).toHaveBeenCalled()
+      expect(wrapper.emitted('close')).toBeUndefined()
+    } finally {
+      quota.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('ignores a delayed heartbeat failure from the previous device', async () => {
+    const wrapper = mountDrawer()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      editorLease: { device_id: number; lease_token: string }
+      ownsEditorLease: boolean
+      heartbeatEditorLease(): Promise<void>
+    }
+    vm.editorLease = { device_id: 1, lease_token: 'old' }
+    vm.ownsEditorLease = true
+    vi.mocked(deviceApi.heartbeatLease).mockRejectedValueOnce(new Error('expired'))
+    const pending = vm.heartbeatEditorLease()
+    vm.editorLease = { device_id: 2, lease_token: 'new' }
+    await pending
+    expect(vm.editorLease.lease_token).toBe('new')
+    wrapper.unmount()
+  })
+
   it('loads mirror recordings as an editable draft without creating a case', async () => {
     const draft = [{ action: 'click', name: '镜像点击', params: { x: 12, y: 34 } }]
     const wrapper = mountDrawer(null, draft)
@@ -462,7 +497,7 @@ describe('AndroidCaseDrawer low-code flow', () => {
     await wrapper.get('[data-test="visual-record-android-step"]').trigger('click')
     await flushPromises()
 
-    await wrapper.findAll('button').find((button) => button.text() === 'common.cancel')?.trigger('click')
+    await wrapper.findAll('button').find((button) => button.text() === 'case.studio.stash')!.trigger('click')
     await flushPromises()
 
     expect(caseCreate).not.toHaveBeenCalled()

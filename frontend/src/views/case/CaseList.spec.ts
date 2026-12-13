@@ -175,10 +175,10 @@ describe('CaseList mount', () => {
 
     const rows = wrapper.findAll('.case-row')
     expect(rows).toHaveLength(4)
-    expect(rows[0].findAll('[data-tag-color="default"]').some((tag) => tag.text() === 'case.flaky.no_runs')).toBe(true)
-    expect(rows[1].find('[data-tag-color="green"]').text()).toBe('case.flaky.stable')
-    expect(rows[2].find('[data-tag-color="volcano"]').text()).toBe('case.flaky.flaky')
-    expect(rows[3].findAll('[data-tag-color="default"]').some((tag) => tag.text() === 'case.flaky.no_runs')).toBe(true)
+    expect(rows[0].get('.tag-none').text()).toBe('case.flaky.no_runs')
+    expect(rows[1].get('.is-stable').text()).toBe('case.flaky.stable')
+    expect(rows[2].get('.is-danger').text()).toBe('case.flaky.flaky')
+    expect(rows[3].get('.tag-none').text()).toBe('case.flaky.no_runs')
   })
 
   it('formats latest run timestamp in local timezone and preserves project_id when running a case', async () => {

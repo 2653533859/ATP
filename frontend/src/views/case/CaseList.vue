@@ -1,28 +1,26 @@
 <template>
-  <div class="page-shell case-page">
-    <header class="case-toolbar page-header">
-      <div class="toolbar-left">
-        <FileTextOutlined class="toolbar-icon" />
-        <h2 class="toolbar-title page-title">{{ t('case.title') }}</h2>
+  <div class="graphite-page case-page">
+    <header class="view-heading">
+      <div class="view-actions">
+        <h1>{{ t('case.title') }}</h1>
         <div v-if="selectedProjectId" class="case-inline-metrics">
-          <span class="metric-pill">视图 <b>{{ filteredCases.length }}</b>/{{ cases.length }}</span>
-          <span class="metric-pill">模块 <b>{{ moduleCount }}</b></span>
-          <span class="metric-pill" :class="{ 'is-warn': pendingReviewCount > 0 }">待评审 <b>{{ pendingReviewCount }}</b></span>
-          <span class="metric-pill" :class="{ 'is-danger': flakyCaseCount > 0 }">抖动 <b>{{ flakyCaseCount }}</b></span>
+          <span>{{ t('case.list.showing') }} <b>{{ filteredCases.length }}</b> / {{ cases.length }}</span>
+          <span>{{ t('case.list.modules') }} <b>{{ moduleCount }}</b></span>
+          <span :class="{ 'is-warn': pendingReviewCount > 0 }">{{ t('case.list.pending') }} <b>{{ pendingReviewCount }}</b></span>
+          <span :class="{ 'is-danger': flakyCaseCount > 0 }">{{ t('case.list.flaky') }} <b>{{ flakyCaseCount }}</b></span>
         </div>
       </div>
-      <div class="toolbar-right">
+      <div class="view-actions">
         <a-select
           v-model:value="(selectedProjectId as number | undefined)"
-          size="small"
           :placeholder="t('case.select_project')"
-          style="width: 190px"
+          class="case-project-select"
           :options="projectOptions"
           allow-clear
           @change="handleProjectChange"
         />
-        <a-button size="small" @click="router.push({ name: 'projects' })">{{ t('case.project_management') }}</a-button>
-        <a-button size="small" :disabled="!selectedProjectId" @click="refreshCurrentProject">{{ t('common.refresh') }}</a-button>
+        <a-button @click="router.push({ name: 'projects' })">{{ t('case.project_management') }}</a-button>
+        <a-button :disabled="!selectedProjectId" @click="refreshCurrentProject">{{ t('common.refresh') }}</a-button>
       </div>
     </header>
 
@@ -51,15 +49,15 @@
         </div>
 
         <div class="main-panel">
-          <a-card class="table-card" :bordered="false">
+          <div class="table-card">
             <div class="integrated-table-header">
               <div class="integrated-header-left">
-                <a-tooltip :title="moduleTreeVisible ? '收起模块树' : '展开模块树'">
+                <a-tooltip :title="moduleTreeVisible ? t('case.list.collapse') : t('case.list.expand')">
                   <a-button
-                    size="small"
                     class="module-tree-toggle-btn"
-                    :type="moduleTreeVisible ? 'default' : 'primary'"
-                    :ghost="!moduleTreeVisible"
+                    type="text"
+                    :aria-label="moduleTreeVisible ? t('case.list.collapse') : t('case.list.expand')"
+                    :aria-expanded="moduleTreeVisible"
                     data-test="toggle-module-tree"
                     @click="toggleModuleTree"
                   >
@@ -71,24 +69,27 @@
                     type="button"
                     class="category-pill-btn"
                     :class="{ 'is-active': activeCategoryTab === 'all' }"
+                    :aria-pressed="activeCategoryTab === 'all'"
                     @click="handleCategoryTabChange('all')"
                   >
-                    <span>全部</span>
+                    <span>{{ t('case.list.all') }}</span>
                     <span class="pill-count">{{ categoryCounts.all }}</span>
                   </button>
                   <button
                     type="button"
                     class="category-pill-btn pill-api"
                     :class="{ 'is-active': activeCategoryTab === 'api' }"
+                    :aria-pressed="activeCategoryTab === 'api'"
                     @click="handleCategoryTabChange('api')"
                   >
-                    <span>接口</span>
+                    <span>{{ t('case.list.api') }}</span>
                     <span class="pill-count">{{ categoryCounts.api }}</span>
                   </button>
                   <button
                     type="button"
                     class="category-pill-btn pill-web"
                     :class="{ 'is-active': activeCategoryTab === 'web' }"
+                    :aria-pressed="activeCategoryTab === 'web'"
                     @click="handleCategoryTabChange('web')"
                   >
                     <span>Web</span>
@@ -98,59 +99,21 @@
                     type="button"
                     class="category-pill-btn pill-mobile"
                     :class="{ 'is-active': activeCategoryTab === 'mobile' }"
+                    :aria-pressed="activeCategoryTab === 'mobile'"
                     @click="handleCategoryTabChange('mobile')"
                   >
                     <span>APP</span>
                     <span class="pill-count">{{ categoryCounts.mobile }}</span>
                   </button>
                 </div>
-                <a-input-search
-                  v-model:value="keyword"
-                  size="small"
-                  :placeholder="t('case.search_placeholder')"
-                  style="width: 210px"
-                  allow-clear
-                  @search="handleSearch"
-                />
-                <a-select
-                  v-model:value="filterPriority"
-                  size="small"
-                  :placeholder="t('case.filters.priority')"
-                  allow-clear
-                  style="width: 96px"
-                  :options="priorityOptions"
-                  @change="loadCases"
-                />
-                <a-select
-                  v-model:value="filterLevel"
-                  size="small"
-                  :placeholder="t('case.filters.level')"
-                  allow-clear
-                  style="width: 102px"
-                >
-                  <a-select-option value="smoke">{{ t('case.levels.smoke') }}</a-select-option>
-                  <a-select-option value="core">{{ t('case.levels.core') }}</a-select-option>
-                  <a-select-option value="regression">{{ t('case.levels.regression') }}</a-select-option>
-                  <a-select-option value="extended">{{ t('case.levels.extended') }}</a-select-option>
-                </a-select>
-                <a-button
-                  size="small"
-                  :type="showAdvancedFilters ? 'primary' : 'default'"
-                  ghost
-                  class="adv-filter-btn"
-                  @click="showAdvancedFilters = !showAdvancedFilters"
-                >
-                  <FilterOutlined /> 筛选 <DownOutlined :class="{ 'rotate-180': showAdvancedFilters }" />
-                </a-button>
-                <a-button size="small" @click="handleResetFilters">{{ t('common.reset') }}</a-button>
               </div>
 
-              <div class="integrated-header-right">
+              <div class="view-actions">
                 <a-tag v-if="selectedModuleId" color="blue" style="margin: 0">
                   {{ activeModuleName }}
                 </a-tag>
                 <a-dropdown>
-                  <a-button size="small">导入/工具 <DownOutlined /></a-button>
+                  <a-button>{{ t('case.list.tools') }} <DownOutlined /></a-button>
                   <template #overlay>
                     <a-menu>
                       <a-menu-item key="api-wb" @click="router.push('/api-workbench')">
@@ -168,12 +131,12 @@
                   accept=".zip"
                   :disabled="!canModifyCases"
                 >
-                  <a-button size="small" :loading="importPreviewLoading" :disabled="!canModifyCases">
+                  <a-button :loading="importPreviewLoading" :disabled="!canModifyCases">
                     <UploadOutlined /> {{ t('case.import_zip') }}
                   </a-button>
                 </a-upload>
                 <a-tooltip :title="caseCreateDisabledTip">
-                  <a-button size="small" :disabled="!canModifyCases" @click="openAiGenerate">
+                  <a-button :disabled="!canModifyCases" @click="openAiGenerate">
                     <ThunderboltOutlined /> {{ t('case.ai_generate') }}
                   </a-button>
                 </a-tooltip>
@@ -189,11 +152,49 @@
                       <a-menu-item key="ios" @click="openCreate('ios')">{{ t('case.types.ios') }}</a-menu-item>
                     </a-menu>
                   </template>
-                  <a-button type="primary" size="small" :disabled="!canModifyCases">
+                  <a-button type="primary" :disabled="!canModifyCases">
                     <PlusOutlined /> {{ t('case.new_case') }} <DownOutlined />
                   </a-button>
                 </a-dropdown>
               </div>
+            </div>
+
+            <div class="toolbar-main view-actions">
+              <a-input-search
+                v-model:value="keyword"
+                :placeholder="t('case.search_placeholder')"
+                style="width: 210px"
+                allow-clear
+                @search="handleSearch"
+              />
+              <a-select
+                v-model:value="filterPriority"
+                :placeholder="t('case.filters.priority')"
+                allow-clear
+                style="width: 96px"
+                :options="priorityOptions"
+                @change="loadCases"
+              />
+              <a-select
+                v-model:value="filterLevel"
+                :placeholder="t('case.filters.level')"
+                allow-clear
+                style="width: 102px"
+              >
+                <a-select-option value="smoke">{{ t('case.levels.smoke') }}</a-select-option>
+                <a-select-option value="core">{{ t('case.levels.core') }}</a-select-option>
+                <a-select-option value="regression">{{ t('case.levels.regression') }}</a-select-option>
+                <a-select-option value="extended">{{ t('case.levels.extended') }}</a-select-option>
+              </a-select>
+              <a-button
+                :type="showAdvancedFilters ? 'primary' : 'default'"
+                class="adv-filter-btn"
+                :aria-expanded="showAdvancedFilters"
+                @click="showAdvancedFilters = !showAdvancedFilters"
+              >
+                <FilterOutlined /> {{ t('case.list.filters') }} <DownOutlined :class="{ 'rotate-180': showAdvancedFilters }" />
+              </a-button>
+              <a-button @click="handleResetFilters">{{ t('common.reset') }}</a-button>
             </div>
 
             <div
@@ -282,13 +283,15 @@
               </a-button>
             </BatchOperationBar>
             <a-table
+              class="records-table"
+              table-layout="fixed"
               :columns="columns"
               :data-source="filteredCases"
               :loading="loading"
               row-key="id"
               size="small"
               :pagination="{ pageSize: 20, showSizeChanger: true }"
-              :scroll="filteredCases.length ? { x: 960 } : undefined"
+              :scroll="{ x: 888 }"
               :row-selection="{ selectedRowKeys, columnWidth: 36, onChange: (keys: (string | number)[]) => (selectedRowKeys = keys as number[]) }"
             >
             <template #bodyCell="{ column, record }">
@@ -301,15 +304,14 @@
                     <AppleOutlined v-else-if="record.case_type === 'ios'" />
                     <span>{{ caseTypeShortLabel(record.case_type) }}</span>
                   </span>
-                  <span
+                  <button
                     class="case-link-title"
-                    role="button"
-                    tabindex="0"
+                    type="button"
                     :title="`${record.name}${cleanSummary(record) ? ' · ' + cleanSummary(record) : ''}`"
                     @click="openDetail(record.id)"
                   >
                     {{ record.name }}
-                  </span>
+                  </button>
                   <span v-if="getApiMethod(record)" class="method-tag" :class="`method-${getApiMethod(record)}`">
                     {{ getApiMethod(record) }}
                   </span>
@@ -327,8 +329,8 @@
               </template>
               <template v-else-if="column.key === 'level_priority'">
                 <div class="level-priority-inline">
-                  <a-tag :color="priorityColor(record.priority)" class="priority-tag" @click.stop="quickFilterPriority(record.priority)">{{ record.priority }}</a-tag>
-                  <span class="level-sub-text" @click.stop="quickFilterLevel(record.case_level)">{{ caseLevelLabel(record.case_level) }}</span>
+                  <button type="button" class="priority-tag" :class="{ 'is-danger': record.priority === 'P0' }" @click.stop="quickFilterPriority(record.priority)">{{ record.priority }}</button>
+                  <button type="button" class="level-sub-text" @click.stop="quickFilterLevel(record.case_level)">{{ caseLevelLabel(record.case_level) }}</button>
                 </div>
               </template>
               <template v-else-if="column.key === 'latest_run'">
@@ -344,41 +346,33 @@
                       <dt>更新时间</dt><dd>{{ formatLocalDateTime(record.updated_at || record.created_at, '-') }}</dd>
                     </dl>
                   </template>
-                  <div class="run-status-cell run-meta-trigger" title="点击查看用例元信息">
+                  <button type="button" class="run-meta-trigger" :title="t('case.list.info')">
                     <template v-if="getLatestRun(record.id)">
-                      <div class="run-badge-line">
-                        <span
-                          class="run-tag"
-                          :class="`tag-${getLatestRun(record.id)?.status}`"
-                        >
-                          <CheckCircleOutlined v-if="getLatestRun(record.id)?.status === 'passed'" />
-                          <CloseCircleOutlined v-else-if="getLatestRun(record.id)?.status === 'failed' || getLatestRun(record.id)?.status === 'error'" />
-                          <SyncOutlined v-else-if="getLatestRun(record.id)?.status === 'running'" spin />
-                          <span>{{ getLatestRun(record.id)?.status?.toUpperCase() }}</span>
+                      <span class="run-badge-line">
+                        <span class="record-state" :data-status="getLatestRun(record.id)?.status">
+                          {{ latestRunLabel(getLatestRun(record.id)?.status) }}
                         </span>
                         <span v-if="getLatestRun(record.id)?.duration_ms" class="run-duration">
                           {{ formatDuration(getLatestRun(record.id)?.duration_ms) }}
                         </span>
-                      </div>
-                      <div class="run-date-line">
-                        {{ formatShortTime(getLatestRun(record.id)?.created_at) }}
-                      </div>
+                      </span>
+                      <span class="run-date-line">{{ formatShortTime(getLatestRun(record.id)?.created_at) }}</span>
                     </template>
-                    <span v-else class="run-tag tag-none">未执行</span>
-                  </div>
+                    <span v-else class="tag-none">{{ t('case.list.not_run') }}</span>
+                  </button>
                 </a-popover>
               </template>
               <template v-else-if="column.key === 'review_status'">
-                <a-tag :color="reviewStatusColor(record.review_status)" class="review-status-tag">
+                <span :class="{ 'is-warn': record.review_status === 'pending', 'is-danger': record.review_status === 'rejected' }">
                   {{ reviewStatusLabel(record.review_status) }}
-                </a-tag>
+                </span>
               </template>
               <template v-else-if="column.key === 'stability'">
                 <a-tooltip :title="flakyTooltip(asCase(record))">
-                  <a-tag v-if="!record.flaky_stats?.total_runs">{{ t('case.flaky.no_runs') }}</a-tag>
-                  <a-tag v-else :color="record.flaky_stats?.is_flaky ? 'volcano' : 'green'">
+                  <span v-if="!record.flaky_stats?.total_runs" class="tag-none">{{ t('case.flaky.no_runs') }}</span>
+                  <span v-else :class="record.flaky_stats?.is_flaky ? 'is-danger' : 'is-stable'">
                     {{ record.flaky_stats?.is_flaky ? t('case.flaky.flaky') : t('case.flaky.stable') }}
-                  </a-tag>
+                  </span>
                 </a-tooltip>
               </template>
 
@@ -463,7 +457,7 @@
               <a-empty v-else :description="t('common.no_data')" />
             </template>
           </a-table>
-          </a-card>
+          </div>
         </div>
       </div>
     </template>
@@ -625,7 +619,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
 import {
   DownOutlined,
-  FileTextOutlined,
   HistoryOutlined,
   PlusOutlined,
   ThunderboltOutlined,
@@ -634,9 +627,6 @@ import {
   MobileOutlined,
   AndroidOutlined,
   AppleOutlined,
-  CheckCircleOutlined,
-  CloseCircleOutlined,
-  SyncOutlined,
   FilterOutlined,
   FolderOpenOutlined,
   DownloadOutlined,
@@ -790,10 +780,10 @@ const runConfirming = ref(false)
 const pendingRunCase = ref<CaseSummaryItem | null>(null)
 
 const columns = computed(() => [
-  { title: t('case.columns.case'), key: 'name', minWidth: 380 },
-  { title: t('case.columns.module'), key: 'module', width: 120 },
-  { title: '用例分级', key: 'level_priority', width: 88, align: 'center' as const },
-  { title: '最新执行', key: 'latest_run', width: 132 },
+  { title: t('case.columns.case'), key: 'name', minWidth: 204 },
+  { title: t('case.columns.module'), key: 'module', width: 104 },
+  { title: t('case.list.level'), key: 'level_priority', width: 88, align: 'center' as const },
+  { title: t('case.list.latest'), key: 'latest_run', width: 132 },
   { title: t('case.columns.review_status'), key: 'review_status', width: 84, align: 'center' as const },
   { title: t('case.columns.stability'), key: 'stability', width: 84, align: 'center' as const },
   { title: t('case.columns.action'), key: 'action', width: 146, fixed: 'right' as const },
@@ -1026,13 +1016,8 @@ function caseLevelLabel(level: CaseLevel) {
   }[level]
 }
 
-function priorityColor(priority: CasePriority) {
-  return {
-    P0: 'red',
-    P1: 'orange',
-    P2: 'gold',
-    P3: 'default',
-  }[priority]
+function latestRunLabel(status?: string) {
+  return status ? t('run.statuses.' + status, status) : t('case.list.not_run')
 }
 
 function reviewStatusLabel(status: ReviewStatus) {
@@ -1040,14 +1025,6 @@ function reviewStatusLabel(status: ReviewStatus) {
     pending: t('case.review_statuses.pending'),
     approved: t('case.review_statuses.approved'),
     rejected: t('case.review_statuses.rejected'),
-  }[status]
-}
-
-function reviewStatusColor(status: ReviewStatus) {
-  return {
-    pending: 'processing',
-    approved: 'success',
-    rejected: 'error',
   }[status]
 }
 
@@ -1783,951 +1760,122 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.case-page {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.case-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  height: 48px;
-  padding: 0 16px;
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
-}
-.toolbar-left {
+.case-project-select { width: 190px; }
+.case-inline-metrics, .integrated-header-left, .category-tabs-pill, .category-pill-btn,
+.api-sub-category-pills, .filter-advanced-inline, .active-filter-row, .atp-row-actions,
+.case-single-line, .case-type-badge, .run-badge-line {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
 }
-.toolbar-icon {
-  color: var(--c-primary);
-  font-size: 16px;
-}
-.toolbar-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 650;
-  color: var(--c-text);
-  white-space: nowrap;
-}
-.toolbar-divider {
-  color: var(--c-text-tertiary);
-  font-size: 13px;
-}
-.toolbar-subtitle {
-  color: var(--c-text-secondary);
-  font-size: 12px;
-  margin: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-.case-bento-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
-  margin-bottom: 12px;
-}
-.case-bento-tile {
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
-  padding: 9px 12px;
-  box-shadow: none;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  transition: border-color 0.15s ease;
-}
-.case-bento-tile:hover {
-  border-color: var(--c-border-strong);
-}
-.tile-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.tile-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--c-text-secondary);
-}
-.tile-value {
-  font-size: 20px;
-  font-weight: 600;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--c-text);
-  line-height: 1.15;
-  margin: 1px 0;
-}
-.tile-value.value-warn {
-  color: var(--c-warning);
-}
-.tile-value.value-danger {
-  color: var(--c-error);
-}
-.tile-footer {
-  font-size: 11px;
-  color: var(--c-text-tertiary);
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.tile-footer b {
-  color: var(--c-text);
-  font-weight: 600;
-}
-
 .case-inline-metrics {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-left: 8px;
-}
-.metric-pill {
-  padding: 1px 7px;
-  font-size: 11.5px;
+  margin-left: 12px;
+  gap: 16px;
   color: var(--c-text-secondary);
-  background: var(--c-bg-subtle);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-xs);
-  white-space: nowrap;
+  font-size: 12px;
+  flex-wrap: wrap;
 }
-.metric-pill b {
-  color: var(--c-text);
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
+.case-inline-metrics b { font-weight: 600; }
+.is-stable { color: var(--c-success); }
+.is-warn { color: var(--c-warning); }
+.case-page .is-danger { color: var(--c-error); }
+.workspace {
+  display: grid;
+  grid-template-columns: 206px minmax(0, 1fr);
+  border-top: 1px solid var(--c-border);
+  gap: 20px;
 }
-.metric-pill.is-warn {
-  color: var(--c-warning);
-  border-color: var(--c-warning);
-  background: var(--c-warning-soft);
+.workspace.tree-collapsed { grid-template-columns: minmax(0, 1fr); }
+.side-panel {
+  padding: 12px 12px 0 0;
+  border-right: 1px solid var(--c-border);
+  overflow: auto;
+  max-height: 76dvh;
 }
-.metric-pill.is-danger {
-  color: var(--c-error);
-  border-color: var(--c-error);
-  background: var(--c-error-soft);
-}
-
+.side-panel :deep(.tree-header) { min-height: 32px; }
+.main-panel { min-width: 0; }
 .integrated-table-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 16px;
   flex-wrap: wrap;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--c-border);
-  background: var(--c-bg-elevated);
-}
-.integrated-header-left,
-.integrated-header-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.integrated-sub-strip {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 6px 12px;
+  padding-block: 10px;
   border-bottom: 1px solid var(--c-border-subtle);
-  background: var(--c-bg-subtle);
 }
-.filter-advanced-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.case-single-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  white-space: nowrap;
-}
-.level-priority-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-}
-
-.workspace {
-  display: grid;
-  grid-template-columns: 232px minmax(0, 1fr);
-  gap: 12px;
-  align-items: stretch;
-  min-height: calc(100vh - 140px);
-}
-.workspace.tree-collapsed {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.side-panel {
-  min-width: 0;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-lg);
-  padding: 12px;
-  overflow-y: auto;
-  background: var(--c-bg-elevated);
-  box-shadow: none;
-}
-
-.run-meta-trigger {
-  cursor: pointer;
-  border-radius: var(--radius-xs);
-  padding: 2px 4px;
-  transition: background-color 0.15s ease;
-}
-.run-meta-trigger:hover {
-  background: var(--c-bg-subtle);
-}
-
-.side-panel :deep(.tree-header) {
-  margin-bottom: 12px;
-  padding: 2px 2px 12px;
-  border-bottom: 1px solid var(--c-border);
-}
-
-.side-panel :deep(.ant-tree) {
-  background: transparent;
-  color: var(--c-text);
-}
-.side-panel :deep(.ant-tree .ant-tree-node-content-wrapper) {
-  border-radius: var(--radius-sm);
-  padding: 3px 6px;
-  transition: all 0.16s ease;
-}
-.side-panel :deep(.ant-tree .ant-tree-node-content-wrapper:hover) {
-  background: var(--c-bg-subtle);
-}
-.side-panel :deep(.ant-tree .ant-tree-node-selected) {
-  background: var(--c-primary-soft) !important;
-  color: var(--c-primary) !important;
-  font-weight: 600;
-}
-.side-panel :deep(.ant-tree-switcher) {
-  line-height: 28px;
-}
-.main-panel {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.toolbar-card,
-.table-card {
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--c-border);
-  box-shadow: var(--shadow-sm);
-  background: var(--c-bg-elevated);
-}
-
-.toolbar-card :deep(.ant-card-body) {
-  padding: 14px 18px;
-}
-
-.table-card :deep(.ant-card-body) {
-  padding: 0;
-}
-
-.toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.toolbar-main {
-  flex: 1 1 960px;
-  min-width: 0;
-}
-
-.toolbar-actions {
-  flex: 0 0 auto;
-  margin-left: auto;
-}
-
-.toolbar-actions :deep(.ant-space) {
-  justify-content: flex-end;
-}
-
-.active-filter-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 10px;
-  flex-wrap: wrap;
-}
-
-.ai-route-notice {
-  margin-bottom: 16px;
-  border-radius: var(--radius-md);
-}
-
-.active-filter-label {
-  color: var(--c-text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.case-name-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.case-link {
-  padding-inline: 0;
-  font-weight: 600;
-  font-size: 13px;
-  color: var(--c-primary);
-}
-
-.case-link:hover {
-  color: var(--c-primary-hover);
-}
-
-.case-summary {
-  color: var(--c-text-secondary);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.case-tags {
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.review-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  align-items: flex-start;
-}
-
-.review-cell :deep(.ant-btn-link) {
-  height: auto;
-  padding: 0;
-  font-size: 12px;
-}
-
-.run-tip {
-  margin-bottom: 12px;
-  color: var(--c-text-secondary);
-  font-size: 12px;
-}
-
-.import-preview-alert {
-  margin-bottom: 12px;
-}
-
-.import-error-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.filter-primary-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.filter-advanced-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-  padding: 8px 12px;
-  background: var(--c-bg-subtle);
-  border: 1px dashed var(--c-border);
-  border-radius: var(--radius-sm);
-}
-
-.adv-filter-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.case-category-tabs-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--c-border);
-  background: var(--c-bg-subtle);
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.category-tabs-pill {
-  display: inline-flex;
-  align-items: center;
-  background: var(--c-bg-muted);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
-  padding: 3px;
-  gap: 3px;
-}
-
-.category-pill-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 12px;
-  height: 28px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--c-text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: color 0.15s var(--ease-spring), background-color 0.15s var(--ease-spring);
-  white-space: nowrap;
-}
-
-.category-pill-btn:hover {
-  color: var(--c-text);
-}
-
-.category-pill-btn.is-active {
-  background: var(--c-bg-elevated);
-  color: var(--c-text);
-  box-shadow: var(--shadow-xs);
-}
-
-.category-pill-btn.pill-api.is-active { color: var(--c-primary); }
-.category-pill-btn.pill-web.is-active { color: var(--c-info); }
-.category-pill-btn.pill-mobile.is-active { color: var(--c-success); }
-
-.pill-icon {
-  font-size: 13px;
-}
-
-.pill-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
-  background: var(--c-border);
-  color: var(--c-text-tertiary);
-}
-
-.category-pill-btn.is-active .pill-count {
-  background: var(--c-primary-soft);
-  color: var(--c-primary);
-}
-
-.category-bar-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.sub-tool-btn {
-  font-size: 12px;
-  color: var(--c-text-secondary);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 8px;
-  height: 28px;
-}
-
-.sub-tool-btn:hover {
-  color: var(--c-primary);
-}
-
-.case-name-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 2px 0;
-}
-
-.case-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
-  min-width: 0;
-  line-height: 1.4;
-}
-
-.case-type-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1px 5px;
-  font-size: 10.5px;
-  font-weight: 600;
-  border-radius: 3px;
-  border: 1px solid transparent;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.badge-api, .badge-graphql, .badge-websocket, .badge-grpc {
-  background: var(--c-primary-soft);
-  color: var(--c-primary);
-  border-color: var(--c-border);
-}
-
-.badge-web {
-  background: var(--c-info-soft);
-  color: var(--c-info);
-  border-color: var(--c-border);
-}
-
-.badge-android, .badge-ios {
-  background: var(--c-success-soft);
-  color: var(--c-success);
-  border-color: var(--c-border);
-}
-
-.case-link-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--c-text);
-  cursor: pointer;
-  transition: color 0.15s var(--ease-spring);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex-shrink: 1;
-  padding: 0;
-  margin: 0;
-}
-
-.case-link-title:hover {
-  color: var(--c-primary);
-  text-decoration: underline;
-}
-
-.case-code-badge {
-  font-size: 12px;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--c-text-tertiary);
-  background: var(--c-bg-subtle);
-  padding: 1px 6px;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--c-border);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.case-meta-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
-  font-size: 11.5px;
-  min-width: 0;
-}
-
-.method-tag {
-  display: inline-block;
-  padding: 1px 5px;
-  font-size: 10px;
-  font-weight: 600;
-  border-radius: 3px;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.method-GET { background: var(--c-primary-soft); color: var(--c-primary); }
-.method-POST { background: var(--c-success-soft); color: var(--c-success); }
-.method-PUT { background: var(--c-warning-soft); color: var(--c-warning); }
-.method-DELETE { background: var(--c-error-soft); color: var(--c-error); }
-
-.path-text {
-  font-size: 12px;
-  font-family: var(--font-mono);
-  color: var(--c-text-secondary);
-  background: var(--c-bg-subtle);
-  padding: 1px 6px;
-  border-radius: var(--radius-xs);
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.summary-text {
-  font-size: 12px;
-  color: var(--c-text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1;
-  min-width: 0;
-}
-
-.automation-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--c-primary);
-  background: var(--c-primary-soft);
-  padding: 1px 6px;
-  border-radius: var(--radius-xs);
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.ai-chip {
-  font-size: 10px;
-  font-weight: 500;
-  color: var(--c-primary);
-  background: var(--c-primary-soft);
-  padding: 1px 5px;
-  border-radius: 3px;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.tag-chip {
-  font-size: 10px;
-  color: var(--c-text-tertiary, #94a3b8);
-  background: var(--c-bg-muted, #f1f5f9);
-  padding: 1px 4px;
-  border-radius: 3px;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.tag-chip-more {
-  font-size: 10px;
-  color: var(--c-text-tertiary, #94a3b8);
-  flex-shrink: 0;
-}
-
-.run-status-cell {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.run-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.tag-passed { background: #f6ffed; color: #389e0d; border: 1px solid #b7eb8f; }
-.tag-failed { background: #fff1f0; color: #cf1322; border: 1px solid #ffa39e; }
-.tag-running { background: #fffbe6; color: #d46b08; border: 1px solid #ffe58f; }
-.tag-none { color: var(--c-text-tertiary, #94a3b8); font-size: 11px; }
-
-.run-duration {
-  font-size: 11px;
-  color: var(--c-text-tertiary, #94a3b8);
-  font-family: monospace;
-  white-space: nowrap;
-}
-.case-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  line-height: 1.4;
-}
-
-.case-link-title {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--c-text, #1e293b);
-  cursor: pointer;
-  transition: color 0.15s ease;
-  line-height: 1.35;
-  padding: 0;
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.case-link-title:hover {
-  color: var(--c-primary, #1677ff);
-  text-decoration: underline;
-}
-
-.level-priority-cell {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-}
-
-.priority-tag {
-  margin: 0;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 18px;
-  padding: 0 6px;
-}
-
-.level-sub-text {
-  font-size: 11px;
-  color: var(--c-text-tertiary, #94a3b8);
-}
-
-.run-badge-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.run-date-line {
-  font-size: 11px;
-  color: var(--c-text-tertiary, #94a3b8);
-  margin-top: 2px;
-  font-family: monospace;
-}
-
-.review-status-tag {
-  margin: 0;
-  font-size: 11px;
-}
-
-.module-text {
-  display: block;
-  font-size: 12px;
-  color: var(--c-text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.table-card :deep(.ant-table-selection-column) {
-  width: 36px !important;
-  min-width: 36px !important;
-  max-width: 36px !important;
-  padding-left: 12px !important;
-  padding-right: 0 !important;
-  text-align: center;
-}
-
-.table-card :deep(.ant-table-tbody > tr > td:nth-child(2)),
-.table-card :deep(.ant-table-thead > tr > th:nth-child(2)) {
-  padding-left: 6px !important;
-}
-
-.import-error-title {
-  color: var(--c-text-secondary);
-  font-size: 12px;
-}
-
-@media (max-width: 1024px) {
-  .case-bento-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
-}
-
-@media (max-width: 960px) {
-  .page-header,
-  .toolbar {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .workspace {
-    grid-template-columns: 1fr;
-  }
-  .toolbar-main,
-  .toolbar-actions {
-    flex: 1 1 auto;
-    margin-left: 0;
-  }
-}
-
-@media (max-width: 640px) {
-  .page-header :deep(.ant-space),
-  .toolbar-main :deep(.ant-space),
-  .toolbar-actions :deep(.ant-space) {
-    width: 100%;
-  }
-
-  .page-header :deep(.ant-space-item),
-  .toolbar-main :deep(.ant-space-item),
-  .toolbar-actions :deep(.ant-space-item) {
-    max-width: 100%;
-  }
-
-  .page-header :deep(.ant-select),
-  .page-header :deep(.ant-btn),
-  .toolbar-main :deep(.ant-input-search),
-  .toolbar-main :deep(.ant-select),
-  .toolbar-main :deep(.ant-btn),
-  .toolbar-actions :deep(.ant-dropdown-trigger),
-  .toolbar-actions :deep(.ant-btn) {
-    width: 100% !important;
-  }
-
-  .side-panel {
-    max-height: 320px;
-  }
-
-  .case-bento-grid {
-    grid-template-columns: 1fr;
-  }
-  .table-card {
-    overflow: hidden;
-  }
-}
-.category-empty-guide {
-  padding: 36px 20px;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-}
-
-.empty-guide-icon {
-  font-size: 36px;
-  margin-bottom: 4px;
-}
-
-.category-empty-guide h4 {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--c-text);
-  margin: 0;
-}
-
-.category-empty-guide p {
-  font-size: 13px;
-  color: var(--c-text-secondary);
-  max-width: 460px;
-  margin: 0 0 8px;
-}
-
-.priority-tag,
-.level-sub-text {
-  cursor: pointer;
-  transition: opacity 0.15s ease;
-}
-
-.priority-tag:hover,
-.level-sub-text:hover {
-  opacity: 0.8;
-  text-decoration: underline;
-}
-.api-sub-category-pills {
-  display: inline-flex;
-  align-items: center;
-  background: var(--c-bg-subtle, #f0f2f5);
-  padding: 2px 4px;
-  border-radius: 8px;
-  margin-left: 12px;
-  gap: 2px;
-}
-.sub-pill-btn {
+.integrated-header-left { min-width: 0; }
+.category-tabs-pill { gap: 18px; overflow-x: auto; }
+.category-pill-btn, .sub-pill-btn, .case-link-title, .priority-tag, .level-sub-text, .run-meta-trigger {
   border: none;
   background: transparent;
-  padding: 3px 10px;
-  border-radius: 6px;
-  font-size: 12px;
+  color: inherit;
+  padding: 0;
   cursor: pointer;
-  color: var(--c-text-secondary, #666);
-  transition: all 0.2s ease;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
-.sub-pill-btn:hover {
-  color: var(--c-text, #14142b);
+.category-pill-btn, .sub-pill-btn {
+  color: var(--c-text-secondary);
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 30px;
 }
-.sub-pill-btn.is-active {
-  background: #ffffff;
-  color: var(--c-primary, #5850ec);
-  font-weight: 600;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
-}
-.sub-pill-btn.btn-scenario.is-active {
-  color: #722ed1;
-}
-.sub-pill-btn.btn-single.is-active {
-  color: #0958d9;
-}
-.scenario-pipeline-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1px 7px;
-  border-radius: 9999px;
-  font-size: 11px;
-  font-weight: 600;
-  color: #722ed1;
-  background: rgba(114, 46, 209, 0.08);
-  border: 1px solid rgba(114, 46, 209, 0.25);
-}
-.single-api-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 500;
-  color: #0958d9;
-  background: rgba(22, 119, 255, 0.08);
-}
-.goto-workbench-link {
+.category-pill-btn { border-bottom: 2px solid transparent; }
+.category-pill-btn.is-active { border-color: var(--c-text); color: var(--c-text); font-weight: 600; }
+.pill-count { color: var(--c-text-secondary); font-size: 12px; font-weight: 400; }
+.toolbar-main { margin-block: 14px; }
+.rotate-180 { transform: rotate(180deg); }
+.integrated-sub-strip { display: grid; gap: 10px; margin-bottom: 14px; }
+.api-sub-category-pills, .filter-advanced-inline, .active-filter-row { flex-wrap: wrap; }
+.sub-pill-btn { padding-inline: 8px; border-radius: var(--radius-sm); }
+.sub-pill-btn.is-active { color: var(--c-primary); background: var(--c-primary-soft); }
+.case-single-line { flex-wrap: wrap; gap: 3px 8px; }
+.case-type-badge, .method-tag, .scenario-pipeline-tag, .ai-chip, .level-sub-text, .run-duration,
+.run-date-line, .tag-none, .module-text, .active-filter-label, .run-tip, .import-error-title {
+  color: var(--c-text-secondary);
   font-size: 12px;
-  padding: 0 6px;
 }
-.single-point-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 500;
-  color: #389e0d;
-  background: rgba(82, 196, 26, 0.08);
+.case-type-badge { gap: 4px; }
+.case-link-title { order: -1; flex-basis: 100%; font-weight: 500; text-align: left; }
+.case-link-title, .module-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.case-link-title:hover, .level-sub-text:hover, .priority-tag:hover, .run-meta-trigger:hover,
+.category-pill-btn:hover, .sub-pill-btn:hover { color: var(--c-primary); }
+.method-tag, .priority-tag, .run-duration { font: 12px var(--font-mono); }
+.level-priority-inline { display: grid; justify-items: center; gap: 3px; }
+.priority-tag { font-weight: 600; }
+.run-meta-trigger { text-align: left; }
+.run-date-line { display: block; }
+.atp-row-actions { gap: 0; white-space: nowrap; }
+.atp-row-actions :deep(.ant-btn) { font-size: 13px; padding-inline: 3px; }
+.atp-meta-dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; max-width: min(420px, 75vw); }
+.atp-meta-dl dd { margin: 0; overflow-wrap: anywhere; }
+.atp-meta-dl dt { color: var(--c-text-secondary); }
+.ai-route-notice, .import-preview-alert { margin-bottom: 12px; }
+.import-error-list { display: grid; gap: 8px; margin-top: 12px; }
+.category-empty-guide { padding: 24px; }
+.empty-guide-icon { font-size: 22px; margin-bottom: 12px; }
+@container business (max-width: 940px) {
+  .workspace { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .side-panel { border-right: none; border-bottom: 1px solid var(--c-border); max-height: 320px; }
+}
+@media (max-width: 640px) {
+  .toolbar-main :deep(.ant-input-search) { width: 100% !important; }
+  .case-page .view-heading > .view-actions { width: 100%; }
+  .case-project-select { flex: 1; min-width: 120px; }
+  .workspace .side-panel { max-height: 170px; }
+  .toolbar-main :deep(.ant-select) { flex: 1; min-width: 90px; }
+  .toolbar-main :deep(.ant-btn) { padding-inline: 9px; }
+  .toolbar-main .adv-filter-btn :deep(.anticon-down) { display: none; }
+  .integrated-table-header .view-actions :deep(.ant-btn) { padding-inline: 6px; font-size: 13px; }
+  .integrated-table-header .view-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); width: 100%; }
+  .integrated-table-header .view-actions :deep(.ant-upload),
+  .integrated-table-header .view-actions :deep(.ant-btn) { width: 100%; }
+  .integrated-table-header .view-actions :deep(.ant-tag) { grid-column: 1 / -1; }
+  .case-inline-metrics { margin-left: 0; gap: 6px 10px; }
+  .category-tabs-pill { gap: 12px; }
 }
 </style>

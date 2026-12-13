@@ -19,6 +19,8 @@ test.describe('run detail report', () => {
     await loginAsAdmin(mockedPage)
     await mockedPage.goto('/runs/9000')
 
+    await expect(mockedPage.locator('.run-overview')).toContainText('9000')
+    await expect(mockedPage.locator('.view-heading .record-state')).toHaveAttribute('data-status', 'passed')
     // 步骤名 "主请求" 应渲染
     await expect(mockedPage.getByText('主请求').first()).toBeVisible({ timeout: 10_000 })
     // passed 状态文字（小写 enum） 应至少出现一次

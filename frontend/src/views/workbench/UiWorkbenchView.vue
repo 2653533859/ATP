@@ -1,37 +1,21 @@
 <template>
-  <div class="page-shell ui-workbench">
-    <header class="ui-toolbar">
-      <div class="toolbar-left">
-        <div class="toolbar-identity">
-          <DesktopOutlined class="toolbar-icon" />
-          <span class="toolbar-name">{{ t('ui_workbench.title') }}</span>
-        </div>
-        <div class="toolbar-project">
-          <label class="sr-only">{{ t('ui_workbench.project_label') }}</label>
-          <a-select
-            v-model:value="projectSelectId"
-            :options="projectOptions"
-            allow-clear
-            size="small"
-            class="project-select-dropdown"
-            :placeholder="t('ui_workbench.project_placeholder')"
-            @change="handleProjectChange"
-          />
-        </div>
-        <div class="toolbar-status">
-          <a-tooltip :title="workerHint">
-            <span class="live-dot" :class="{ muted: !workerReady }" />
-            <span>{{ workerLabel }}</span>
-          </a-tooltip>
-          <span v-if="selectedProjectName" class="project-pill-tag">{{ selectedProjectName }}</span>
-        </div>
-      </div>
-
-      <div class="toolbar-right">
-        <a-button size="small" :loading="loading" class="toolbar-btn" @click="refreshWorkbench">
+  <div class="graphite-page ui-workbench">
+    <header class="view-heading">
+      <h1>{{ t('ui_workbench.title') }}</h1>
+      <div class="view-actions">
+        <a-select
+          v-model:value="projectSelectId"
+          :options="projectOptions"
+          allow-clear
+          :aria-label="t('ui_workbench.project_label')"
+          class="project-select-dropdown"
+          :placeholder="t('ui_workbench.project_placeholder')"
+          @change="handleProjectChange"
+        />
+        <a-button :loading="loading" @click="refreshWorkbench">
           <ReloadOutlined /> {{ t('common.refresh') }}
         </a-button>
-        <a-button v-if="selectedProjectId" size="small" class="toolbar-btn" @click="historyDrawerOpen = true">
+        <a-button v-if="selectedProjectId" @click="historyDrawerOpen = true">
           <HistoryOutlined />
           {{
             webDraftCount
@@ -39,8 +23,11 @@
               : t('recording_history.open_button')
           }}
         </a-button>
-        <a-button size="small" class="toolbar-btn" @click="() => openAssets()">
+        <a-button @click="() => openAssets()">
           <SettingOutlined /> {{ t('ui_workbench.asset_management') }}
+        </a-button>
+        <a-button v-if="selectedProjectId" type="primary" :disabled="!canModify || !Object.keys(moduleNameMap).length" @click="openCreateCase">
+          <PlusOutlined /> {{ t('ui_workbench.new_case') }}
         </a-button>
       </div>
     </header>
@@ -143,32 +130,22 @@
         </template>
       </a-alert>
 
-      <section class="signal-grid" aria-label="UI workspace summary">
-        <div class="signal-card signal-card-primary">
-          <span class="signal-label">{{ t('ui_workbench.signals.web_cases') }}</span>
-          <strong>{{ webCases.length }}</strong>
-          <span class="signal-note">{{ t('ui_workbench.signals.project_scope') }}</span>
-        </div>
-        <div class="signal-card">
-          <span class="signal-label">{{ t('ui_workbench.signals.ready_cases') }}</span>
-          <strong>{{ readyCaseCount }}</strong>
-          <span class="signal-note">{{ t('ui_workbench.signals.script_ready') }}</span>
-        </div>
-        <div class="signal-card">
-          <span class="signal-label">{{ t('ui_workbench.signals.web_assets') }}</span>
-          <strong>{{ assetCount }}</strong>
-          <span class="signal-note">{{ t('ui_workbench.signals.asset_breakdown', { elements: elements.length, objects: pageObjects.length, baselines: baselines.length }) }}</span>
-        </div>
-        <div class="signal-card signal-card-run">
-          <span class="signal-label">{{ t('ui_workbench.signals.recent_pass_rate') }}</span>
-          <strong>{{ recentPassRate }}%</strong>
-          <span class="signal-note">{{ recentRuns.length ? t('ui_workbench.signals.recent_runs', { count: recentRuns.length }) : t('ui_workbench.signals.no_runs') }}</span>
-        </div>
+      <section class="browser-launch-bar view-actions">
+        <a-tooltip :title="workerHint">
+          <span class="record-state" :data-status="workerReady ? 'passed' : 'pending'">{{ workerLabel }}</span>
+        </a-tooltip>
+        <a-input v-model:value="recordingUrl" class="start-url" :placeholder="t('ui_workbench.url_placeholder')" allow-clear>
+          <template #prefix><GlobalOutlined /></template>
+        </a-input>
+        <a-button :disabled="!canRecord" @click="openRecorder('case')"><VideoCameraOutlined /> {{ t('case.studio.record_new') }}</a-button>
+        <a-button :disabled="!canRecord" @click="openRecorder('baseline')"><EyeOutlined /> {{ t('ui_workbench.capture_baseline') }}</a-button>
       </section>
+      <div v-if="recordedAssetCount" class="recorded-note">
+        <CheckCircleOutlined /> {{ t('ui_workbench.recorded_assets', { count: recordedAssetCount }) }}
+      </div>
 
       <section class="studio-grid">
-        <aside class="module-rail panel">
-          <h2>{{ t('ui_workbench.module_title') }}</h2>
+        <aside class="module-rail">
           <ModuleTree
             :key="selectedProjectId"
             :project-id="selectedProjectId"
@@ -181,63 +158,53 @@
 
           <div class="rail-divider" />
           <div class="asset-links">
-            <button type="button" @click="openAssets('elements')"><span class="asset-link-mark mint" />{{ t('ui_workbench.element_assets') }}<strong>{{ elements.length }}</strong></button>
-            <button type="button" @click="openAssets('page_objects')"><span class="asset-link-mark coral" />{{ t('ui_workbench.page_objects') }}<strong>{{ pageObjects.length }}</strong></button>
-            <button type="button" @click="openAssets('visual_baselines')"><span class="asset-link-mark violet" />{{ t('ui_workbench.visual_baselines') }}<strong>{{ baselines.length }}</strong></button>
+            <button type="button" @click="openAssets('elements')">{{ t('ui_workbench.element_assets') }}<strong>{{ elements.length }}</strong></button>
+            <button type="button" @click="openAssets('page_objects')">{{ t('ui_workbench.page_objects') }}<strong>{{ pageObjects.length }}</strong></button>
+            <button type="button" @click="openAssets('visual_baselines')">{{ t('ui_workbench.visual_baselines') }}<strong>{{ baselines.length }}</strong></button>
           </div>
         </aside>
 
-        <main class="browser-console panel">
+        <main class="browser-console">
           <div class="console-head">
-            <div>
-              <h2>{{ selectedModuleId ? t('ui_workbench.selected_module', { name: selectedModuleName }) : t('ui_workbench.all_cases') }}</h2>
-            </div>
-            <div class="console-actions">
-              <a-button :disabled="!canModify || !Object.keys(moduleNameMap).length" @click="openCreateCase">
-                <PlusOutlined /> {{ t('ui_workbench.new_case') }}
-              </a-button>
-              <a-button type="primary" :disabled="!canRecord" @click="openRecorder('case')">
-                <VideoCameraOutlined /> {{ t('ui_workbench.record_case') }}
-              </a-button>
-            </div>
-          </div>
-
-          <div class="browser-launch-bar">
-            <a-input v-model:value="recordingUrl" :placeholder="t('ui_workbench.url_placeholder')" style="flex: 1">
-              <template #prefix><GlobalOutlined /></template>
-            </a-input>
-            <a-button :disabled="!canRecord" @click="openRecorder('case')"><VideoCameraOutlined /> {{ t('ui_workbench.record_steps') }}</a-button>
-            <a-button :disabled="!canRecord" @click="openRecorder('baseline')"><EyeOutlined /> {{ t('ui_workbench.capture_baseline') }}</a-button>
-          </div>
-
-          <div v-if="recordedAssetCount" class="recorded-note">
-            <CheckCircleOutlined /> {{ t('ui_workbench.recorded_assets', { count: recordedAssetCount }) }}
-          </div>
-
-          <div class="case-list-head">
-            <span>{{ t('ui_workbench.case_catalog') }}</span>
-            <span>{{ t('ui_workbench.case_count', { count: webCases.length }) }}</span>
+            <h2>{{ selectedModuleId ? t('ui_workbench.selected_module', { name: selectedModuleName }) : t('ui_workbench.all_cases') }}</h2>
+            <small>{{ t('ui_workbench.signals.ready_cases') }} {{ readyCaseCount }} / {{ webCases.length }}</small>
+            <a-input-search
+              v-model:value="keyword"
+              class="case-search"
+              allow-clear
+              :placeholder="t('case.search_placeholder')"
+              @search="searchCases"
+            />
           </div>
           <div v-if="webCases.length" class="case-list">
-            <button
-              v-for="item in webCases"
-              :key="item.id"
-              type="button"
-              class="case-row"
-              :aria-label="`${t('common.view_detail')}：${item.name}`"
-              :class="{ selected: item.id === selectedCaseId }"
-              @click="selectCase(item)"
-            >
-              <span class="case-row-mark" :class="item.id === selectedCaseId ? 'active' : ''" />
-              <span class="case-row-main">
-                <strong>{{ item.name }}</strong>
-                <small>{{ item.case_code }} · {{ moduleNameMap[item.module_id] || t('ui_workbench.module_fallback', { id: item.module_id }) }}</small>
-              </span>
-              <span class="case-row-meta">
-                <a-tag :color="item.script_status === 'generated' ? 'green' : 'orange'">{{ item.script_status === 'generated' ? t('ui_workbench.script_ready') : t('ui_workbench.script_missing') }}</a-tag>
-                <span class="case-level">{{ t(`case.levels.${item.case_level}`) }}</span>
-              </span>
-            </button>
+            <table>
+              <thead>
+                <tr>
+                  <th>{{ t('case.columns.case') }}</th>
+                  <th>{{ t('case.list.level') }}</th>
+                  <th>{{ t('case.filters.status') }}</th>
+                  <th>{{ t('case.columns.action') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in webCases" :key="item.id" :class="{ selected: item.id === selectedCaseId }">
+                  <td>
+                    <button type="button" class="case-row" :aria-pressed="item.id === selectedCaseId" @click="selectCase(item)">
+                      <strong>{{ item.name }}</strong>
+                      <small>{{ item.case_code }} · {{ moduleNameMap[item.module_id] || t('ui_workbench.module_fallback', { id: item.module_id }) }}</small>
+                    </button>
+                  </td>
+                  <td>{{ item.priority }} · {{ t('case.levels.' + item.case_level) }}</td>
+                  <td><span class="record-state" :data-status="item.is_ready_for_execution ? 'passed' : 'pending'">
+                    {{ t(item.is_ready_for_execution ? 'case.studio.ready' : 'case.studio.missing') }}
+                  </span></td>
+                  <td>
+                    <a-button type="link" size="small" :disabled="!canModify" @click="selectCase(item); openEditCase()">{{ t('case.actions.edit') }}</a-button>
+                    <a-button type="link" size="small" :disabled="!canModify || !item.is_ready_for_execution || runLoading" @click="selectCase(item); runSelectedCase()">{{ t('ui_workbench.run_case') }}</a-button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
           <a-empty v-else :description="t('ui_workbench.empty_cases')" />
 
@@ -247,7 +214,7 @@
                 <span class="case-code">{{ selectedCase.case_code }}</span>
                 <h3>{{ selectedCase.name }}</h3>
               </div>
-              <a-space>
+              <a-space wrap>
                 <a-select
                   v-if="isClientMode"
                   v-model:value="webExecutionTarget"
@@ -257,8 +224,6 @@
                   :options="webExecutionTargetOptions"
                 />
                 <a-button size="small" @click="router.push({ name: 'case-detail', params: { caseId: selectedCase.id } })"><EyeOutlined /> {{ t('common.view_detail') }}</a-button>
-                <a-button size="small" :disabled="!canModify" @click="openEditCase"><SettingOutlined /> {{ t('ui_workbench.edit_case') }}</a-button>
-                <a-button type="primary" size="small" :disabled="!canRunSelected" :loading="runLoading" @click="runSelectedCase"><PlayCircleOutlined /> {{ t('ui_workbench.run_case') }}</a-button>
               </a-space>
             </div>
             <div class="detail-meta">
@@ -267,20 +232,13 @@
               <span>{{ selectedConfig.browser || 'chromium' }}</span>
               <span>{{ selectedConfig.headless === false ? t('ui_workbench.headed') : t('ui_workbench.headless') }}</span>
             </div>
-            <div class="trace-strip detail-trace">
-              <span class="trace-step trace-active"><b>01</b>{{ t('ui_workbench.trace.record') }}</span>
-              <span class="trace-line" />
-              <span class="trace-step trace-active"><b>02</b>{{ t('ui_workbench.trace.configure') }}</span>
-              <span class="trace-line" />
-              <span class="trace-step" :class="{ 'trace-active': selectedRuns.length }"><b>03</b>{{ t('ui_workbench.trace.observe') }}</span>
-            </div>
             <div class="step-preview">
               <div class="step-preview-head"><strong>{{ t('ui_workbench.step_preview') }}</strong><span>{{ t('ui_workbench.step_count', { count: selectedSteps.length }) }}</span></div>
               <div v-if="selectedSteps.length" class="step-chips">
                 <span v-for="(step, index) in selectedSteps.slice(0, 8)" :key="`${step.action}-${index}`" class="step-chip"><b>{{ index + 1 }}</b>{{ step.action }}</span>
                 <span v-if="selectedSteps.length > 8" class="step-chip more">+{{ selectedSteps.length - 8 }}</span>
               </div>
-              <a-empty v-else :description="t('ui_workbench.no_steps')" />
+              <span v-else class="muted-text">{{ t('ui_workbench.no_steps') }}</span>
             </div>
             <div class="config-grid">
               <div><span>{{ t('ui_workbench.browser') }}</span><strong>{{ selectedConfig.browser || 'chromium' }}</strong></div>
@@ -295,6 +253,9 @@
         <aside class="observe-rail panel">
           <h2>{{ t('ui_workbench.observe_title') }}</h2>
           <div class="observe-metric-row">
+            <div :title="t('ui_workbench.signals.recent_runs', { count: recentRuns.length })">
+              <strong>{{ recentRuns.length ? recentPassRate + '%' : '—' }}</strong><span>{{ t('ui_workbench.signals.recent_pass_rate') }}</span>
+            </div>
             <div><strong>{{ failedRunCount }}</strong><span>{{ t('ui_workbench.failed_runs') }}</span></div>
             <div><strong>{{ traceRunCount }}</strong><span>{{ t('ui_workbench.trace_runs') }}</span></div>
           </div>
@@ -312,18 +273,13 @@
         </aside>
       </section>
 
-      <section class="asset-band panel">
-        <div class="asset-band-head">
-          <div><h2>{{ t('ui_workbench.asset_title') }}</h2></div>
-          <a-button type="link" @click="() => openAssets()">{{ t('ui_workbench.open_assets') }} ↗</a-button>
-        </div>
-        <div class="asset-band-grid">
-          <button type="button" class="asset-card asset-card-mint" @click="openAssets('elements')"><strong>{{ t('ui_workbench.element_assets') }}</strong><b>{{ elements.length }}</b></button>
-          <button type="button" class="asset-card asset-card-coral" @click="openAssets('page_objects')"><strong>{{ t('ui_workbench.page_objects') }}</strong><b>{{ pageObjects.length }}</b></button>
-          <button type="button" class="asset-card asset-card-violet" @click="openAssets('visual_baselines')"><strong>{{ t('ui_workbench.visual_baselines') }}</strong><b>{{ baselines.length }}</b></button>
-          <div class="asset-card asset-card-note"><strong>{{ t('ui_workbench.diagnostics') }}</strong><span class="diagnostic-tags"><a-tag v-if="failedAssetCount" color="orange">{{ t('ui_workbench.asset_failures', { count: failedAssetCount }) }}</a-tag><a-tag v-else color="green">{{ t('ui_workbench.assets_healthy') }}</a-tag><a-tag>{{ t('ui_workbench.trace_network') }}</a-tag></span></div>
-        </div>
-      </section>
+      <div class="diagnostic-tags">
+        <span>{{ t('ui_workbench.signals.web_assets') }} {{ assetCount }}</span>
+        <span :class="{ warning: failedAssetCount }">
+          {{ failedAssetCount ? t('ui_workbench.asset_failures', { count: failedAssetCount }) : t('ui_workbench.assets_healthy') }}
+        </span>
+        <span>{{ t('ui_workbench.trace_network') }}</span>
+      </div>
     </template>
 
     <WebRecorderModal
@@ -344,6 +300,9 @@
       :modules="moduleTree"
       :project-id="selectedProjectId"
       :edit-case="editingCase"
+      :initial-url="recordingUrl"
+      :allow-run="canModify && !runLoading"
+      :recorder-unavailable="!workerReady"
       :initial-name="initialCaseName"
       :initial-description="initialCaseDescription"
       :initial-steps="initialCaseSteps"
@@ -406,15 +365,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import {
   CheckCircleOutlined,
-  DesktopOutlined,
   EyeOutlined,
   GlobalOutlined,
   HistoryOutlined,
-  PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
   SettingOutlined,
@@ -539,7 +496,6 @@ const projectSelectId = computed<number | undefined>({
 })
 const projectOptions = computed<SelectOption<number>[]>(() => projects.value.map((item) => ({ label: item.name, value: item.id })))
 const selectedProject = computed(() => projects.value.find((item) => item.id === selectedProjectId.value))
-const selectedProjectName = computed(() => selectedProject.value?.name || '')
 const selectedModuleName = computed(() => selectedModuleId.value ? (moduleNameMap.value[selectedModuleId.value] || t('ui_workbench.module_fallback', { id: selectedModuleId.value })) : '')
 const canModify = computed(() => canEditProjectByRole(auth.user?.role, selectedProject.value?.current_user_role))
 const workerReady = computed(() => Boolean(workerStatus.value && (workerStatus.value.mode !== 'worker' || workerStatus.value.ready)))
@@ -829,7 +785,7 @@ function runStatusLabel(status: string) {
 }
 
 function syncRoute() {
-  void router.replace({ query: {
+  return router.replace({ query: {
     ...(selectedProjectId.value ? { project_id: String(selectedProjectId.value) } : {}),
     ...(selectedModuleId.value ? { module_id: String(selectedModuleId.value) } : {}),
   } })
@@ -977,12 +933,23 @@ async function loadProjectData() {
   }
 }
 
+let unmounted = false
+onBeforeUnmount(() => { unmounted = true })
+
+// 主布局按项目重新挂载工作台，先同步地址，避免异步加载结束后销毁已打开的编辑器。
+async function enterProject() {
+  const projectId = selectedProjectId.value
+  if (positiveInt(route.query.project_id) !== projectId) await syncRoute()
+  if (!unmounted && selectedProjectId.value === projectId) await loadProjectData()
+}
+
 async function loadProjects() {
   try {
-    projects.value = await projectApi.list()
+    const result = await projectApi.list()
+    if (unmounted) return
+    projects.value = result
     if (!selectedProjectId.value || !projects.value.some((item) => item.id === selectedProjectId.value)) selectedProjectId.value = projects.value[0]?.id ?? null
-    await loadProjectData()
-    syncRoute()
+    await enterProject()
   } catch (error: unknown) {
     message.error(errorMessage(error, t('ui_workbench.load_failed')))
   }
@@ -991,11 +958,12 @@ async function loadProjects() {
 async function refreshWorkbench() { await loadProjects() }
 
 async function handleProjectChange(value: unknown) {
+  keyword.value = ''
+  recordingUrl.value = ''
   selectedProjectId.value = positiveInt(value)
   selectedModuleId.value = null
   clearProjectData()
-  await loadProjectData()
-  syncRoute()
+  await enterProject()
 }
 
 async function handleModuleSelect(moduleId: number | null) {
@@ -1016,6 +984,10 @@ async function handleModuleReset() {
   await loadCases(projectId)
   if (seq !== moduleSequence || selectedProjectId.value !== projectId) return
   syncRoute()
+}
+
+function searchCases() {
+  if (selectedProjectId.value) void loadCases(selectedProjectId.value)
 }
 
 function selectCase(item: CaseSummaryItem) {
@@ -1040,6 +1012,7 @@ async function loadCaseDetail(caseId: number, caseSequence?: number) {
 }
 
 function openCreateCase() {
+  if (!canModify.value) return
   const targetModuleId = ensureTargetModuleForRestore()
   if (!targetModuleId) {
     message.warning(t('ui_workbench.select_module_first'))
@@ -1058,7 +1031,7 @@ function openCreateCase() {
 }
 
 function openEditCase() {
-  if (!selectedCase.value) return
+  if (!canModify.value || !selectedCase.value) return
   editingCase.value = selectedCase.value
   activeRecordingRecordId.value = null
   initialCaseBrowser.value = undefined
@@ -1235,10 +1208,11 @@ function handleCaseDrawerClose() {
   }
 }
 
-function handleCaseSaved(
-  _caseId?: number,
+async function handleCaseSaved(
+  caseId?: number,
   keepOpen = false,
   consumed?: { recordingRecordId: number | null; localDraftUpdatedAt?: string },
+  runProjectId?: number,
 ) {
   if (!keepOpen) {
     caseDrawerOpen.value = false
@@ -1256,7 +1230,15 @@ function handleCaseSaved(
   initialCaseBrowser.value = undefined
   initialDraftUpdatedAt.value = undefined
   activeRecordingRecordId.value = null
-  if (selectedProjectId.value) void loadProjectData()
+  if (!selectedProjectId.value) return
+  if (caseId) selectedCaseId.value = caseId
+  await loadProjectData()
+  if (!caseId || !runProjectId || runProjectId !== selectedProjectId.value) return
+  if (selectedCase.value?.id !== caseId || !canRunSelected.value) {
+    message.warning(t('case.studio.run_blocked'))
+    return
+  }
+  await runSelectedCase()
 }
 
 function openAssets(tab?: string) {
@@ -1278,147 +1260,88 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.ui-workbench {
-  width: 100%;
-  min-width: 0;
-  container-type: inline-size;
+.project-select-dropdown { width: 184px; }
+.browser-launch-bar {
+  padding: 14px 0;
+  border-block: 1px solid var(--c-border);
+  margin-bottom: 18px;
 }
-.signal-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 16px;
-}
-.signal-card {
-  min-width: 0;
-  padding: 16px;
-  border: 1px solid var(--c-border);
-  border-radius: 10px;
-  background: var(--c-bg-elevated);
-}
-.signal-label, .signal-note { display: block; }
-.signal-label { font-size: 12px; color: var(--c-text-secondary); }
-.signal-card strong { display: block; margin: 8px 0; font-size: 26px; line-height: 1.2; }
-.signal-note { font-size: 11px; color: var(--c-text-secondary); overflow-wrap: anywhere; }
-@container (max-width: 1200px) {
-  .studio-grid { grid-template-columns: 210px minmax(0, 1fr) !important; }
-  .observe-rail { grid-column: 1 / -1; }
-  .browser-launch-bar { grid-template-columns: minmax(0, 1fr) auto auto !important; }
-  .browser-launch-copy { grid-column: 1 / -1; }
-}
-@container (max-width: 760px) {
-  .signal-grid, .asset-band-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .studio-grid { grid-template-columns: minmax(0, 1fr) !important; }
-  .ui-toolbar, .toolbar-left { flex-wrap: wrap; height: auto; }
-  .ui-toolbar { padding: 12px; }
-  .console-head { flex-wrap: wrap; }
-}
-@container (max-width: 480px) {
-  .signal-grid, .asset-band-grid, .browser-launch-bar { grid-template-columns: minmax(0, 1fr) !important; }
-  .toolbar-status { flex-wrap: wrap; }
-}
-.ui-workbench { --ui-ink: var(--c-text); --ui-muted: var(--c-text-secondary); --ui-line: var(--c-border); --ui-panel: var(--c-bg-elevated); color: var(--ui-ink); }
-.ui-toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  row-gap: 8px;
-  column-gap: 12px;
-  min-height: 48px;
-  height: auto;
-  padding: 8px 16px;
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--ui-line);
-  border-radius: 10px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-  margin-bottom: 14px;
-}
-
-.toolbar-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex: 1;
-}
-
-.toolbar-identity {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.toolbar-icon {
-  font-size: 16px;
-  color: var(--c-primary);
-  background: var(--c-primary-soft);
-  padding: 5px;
-  border-radius: 6px;
-}
-
-.toolbar-name {
-  font-size: 14px;
-  font-weight: 600;
+.browser-launch-bar .record-state, .recorded-note { font-size: 13px; color: var(--c-text-secondary); }
+.worker-alert, .readonly-alert, .recorded-note { margin-bottom: 14px; }
+.start-url { flex: 1 1 260px; }
+.studio-grid { display: grid; grid-template-columns: 202px minmax(0, 1fr) 232px; gap: 20px; }
+.studio-grid > * { min-width: 0; }
+.module-rail :deep(.module-tree) { height: auto; }
+.module-rail { border-right: 1px solid var(--c-border); padding-right: 14px; }
+.rail-divider { border-top: 1px solid var(--c-border); margin: 16px 0; }
+.asset-links, .run-list { display: grid; }
+.asset-links button, .case-row, .run-row {
+  border: 0;
+  cursor: pointer;
+  background: transparent;
+  text-align: left;
   color: var(--c-text);
-}
-
-.toolbar-sep {
-  color: var(--c-text-tertiary);
   font-size: 13px;
 }
-
-.project-select-dropdown {
-  width: 200px;
-}
-
-.toolbar-status {
+.asset-links button { padding: 8px 4px; display: flex; justify-content: space-between; }
+.asset-links button:hover, .run-row:hover, .case-row:hover, .case-row[aria-pressed=true] { color: var(--c-primary); }
+.asset-links strong { font-weight: 500; }
+h2, h3 { font-size: 16px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+.console-head, .detail-head, .detail-meta, .diagnostic-tags, .step-preview-head, .step-chips {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 8px 14px;
+}
+.console-head { margin-bottom: 14px; }
+.case-search { margin-left: auto; width: 230px; }
+.case-list { overflow: auto; max-height: 46dvh; }
+table { width: 100%; min-width: 575px; border-collapse: collapse; }
+td, th { padding: 10px; font-size: 13px; border-bottom: 1px solid var(--c-border-subtle); }
+th { text-align: left; color: var(--c-text-secondary); background: var(--c-bg-subtle); position: sticky; top: 0; z-index: 1; font-size: 12px; font-weight: 500; }
+td:not(:first-child) { white-space: nowrap; width: 1%; }
+td:last-child, th:last-child { text-align: right; }
+td .ant-btn { padding-inline: 4px; font-size: 13px; }
+.case-row { padding: 0; width: 100%; overflow-wrap: anywhere; }
+.case-row strong, .run-row strong { display: block; font-weight: 500; }
+tr.selected { background: var(--c-primary-soft); }
+tbody tr:hover { background: var(--c-bg-subtle); }
+.case-code, small, .detail-meta, .step-preview-head span, .diagnostic-tags, .config-grid span, .panel-kicker {
   color: var(--c-text-secondary);
-  margin-left: 6px;
+  font-size: 12px;
 }
-
-.toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+.case-detail { margin-top: 24px; }
+.detail-head { justify-content: space-between; }
+.detail-meta { margin: 8px 0 12px; }
+.step-preview { padding-block: 14px; border-block: 1px solid var(--c-border); font-size: 13px; }
+.step-preview-head { margin-bottom: 8px; }
+.step-chip { font: 12px var(--font-mono); }
+.step-chip b { color: var(--c-text-secondary); font-weight: 400; margin-right: 6px; }
+.config-grid, .observe-metric-row { display: grid; gap: 10px; margin: 14px 0; }
+.config-grid { grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); }
+.config-grid strong { display: block; font-weight: 500; font-size: 13px; }
+.observe-rail { border-left: 1px solid var(--c-border); padding-left: 16px; }
+.observe-metric-row { grid-template-columns: repeat(3, 1fr); }
+.observe-metric-row strong { display: block; font-weight: 600; font-size: 17px; }
+.observe-metric-row span { font-size: 12px; color: var(--c-text-secondary); }
+.run-row { display: flex; gap: 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--c-border-subtle); overflow-wrap: anywhere; }
+.run-row-main { flex: 1; min-width: 0; }
+.run-status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--c-text-tertiary); }
+.status-passed { background: var(--c-success); }
+.status-failed, .status-error { background: var(--c-error); }
+.observe-all { margin-top: 14px; }
+.diagnostic-tags { border-top: 1px solid var(--c-border); margin-top: 22px; padding-top: 14px; }
+.warning { color: var(--c-warning); }
+@container business (max-width: 1100px) {
+  .studio-grid { grid-template-columns: 192px minmax(0, 1fr); }
+  .observe-rail { grid-column: 1 / -1; padding: 16px 0; border: 0; border-top: 1px solid var(--c-border); }
+  .run-list { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 }
-
-.toolbar-btn {
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+@container business (max-width: 800px) {
+  .studio-grid { grid-template-columns: minmax(0, 1fr); }
+  .module-rail { max-height: 180px; overflow: auto; border: 0; padding: 0; }
+  .case-search { width: 100%; }
 }
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  border: 0;
-}
-
-.live-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--c-success); }
-.live-dot.muted { background: var(--c-warning); }
-.studio-grid { display: grid; grid-template-columns: 235px minmax(0, 1fr) 265px; gap: 14px; align-items: start; }.panel { border: 1px solid var(--ui-line); border-radius: var(--radius-lg); background: var(--ui-panel); box-shadow: var(--shadow-xs); }.module-rail, .observe-rail { min-width: 0; padding: 18px; }.panel h2 { margin: 4px 0 6px; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }.panel-description { margin: 0 0 14px; color: var(--ui-muted); font-size: 11px; line-height: 1.6; }.rail-divider { height: 1px; margin: 16px 0; background: var(--ui-line); }.worker-card { padding: 12px; border: 1px solid var(--c-warning); border-radius: var(--radius-md); background: var(--c-warning-soft); }.worker-card.ready { border-color: var(--c-success); background: var(--c-success-soft); }.worker-card-head { display: flex; align-items: center; gap: 8px; font-size: 12px; }.status-pulse.ready { background: var(--c-success); }.worker-card p { margin: 6px 0 10px; color: var(--ui-muted); font-size: 11px; line-height: 1.5; }.asset-links { display: grid; gap: 4px; }.asset-links button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 0; border: 0; background: transparent; color: var(--ui-ink); cursor: pointer; font-size: 11px; text-align: left; }.asset-links button:hover, .asset-links button:focus-visible { color: var(--c-primary); }.asset-links strong { margin-left: auto; font-family: ui-monospace, monospace; font-size: 12px; font-variant-numeric: tabular-nums; }.asset-link-mark { width: 7px; height: 7px; border-radius: 2px; background: var(--c-success); }.asset-link-mark.coral { background: var(--c-primary); }.asset-link-mark.violet { background: var(--c-text-tertiary); }
-.browser-console { min-width: 0; padding: 20px; }.console-head, .asset-band-head, .detail-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }.console-head h2 { font-size: 18px; font-weight: 600; }.console-head p { margin: 0; color: var(--ui-muted); font-size: 11px; }.console-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }.browser-launch-bar { display: flex; gap: 8px; align-items: center; margin: 14px 0 12px; padding: 10px 12px; border: 1px solid var(--ui-line); border-radius: var(--radius-md); background: var(--c-bg-subtle); }.browser-launch-copy { display: flex; align-items: center; gap: 8px; min-width: 0; }.browser-window-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--c-primary); margin-right: 4px; }.browser-launch-copy strong, .browser-launch-copy small { display: block; }.browser-launch-copy strong { font-size: 11px; font-weight: 600; }.browser-launch-copy small { margin-top: 2px; color: var(--ui-muted); font-size: 10px; white-space: nowrap; }.recorded-note { display: flex; align-items: center; gap: 8px; margin: 10px 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--c-success-soft); color: var(--c-success); font-size: 11px; }.case-list-head { display: flex; justify-content: space-between; margin: 12px 0 6px; color: var(--ui-muted); font-size: 11px; font-weight: 600; }.case-list { display: grid; gap: 6px; max-height: 300px; overflow-y: auto; }.case-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; border: 1px solid transparent; border-radius: var(--radius-md); background: var(--c-bg-subtle); color: var(--ui-ink); cursor: pointer; text-align: left; transition: border-color .15s ease, background-color .15s ease; }.case-row:hover, .case-row:focus-visible { border-color: var(--c-border-strong); background: var(--c-bg-elevated); }.case-row.selected { border-color: var(--c-primary); background: var(--c-primary-soft); }.case-row-mark { flex: 0 0 auto; width: 4px; height: 28px; border-radius: 2px; background: var(--c-border-strong); }.case-row-mark.active { background: var(--c-primary); }.case-row-main { min-width: 0; flex: 1; }.case-row-main strong, .case-row-main small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.case-row-main strong { font-size: 12px; font-weight: 600; }.case-row-main small { margin-top: 3px; color: var(--ui-muted); font-size: 10px; }.case-row-meta { display: flex; align-items: flex-end; flex-direction: column; gap: 3px; }.case-level { color: var(--ui-muted); font-family: ui-monospace, monospace; font-size: 10px; }.case-detail { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--ui-line); }.case-code { color: var(--c-primary); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; font-weight: 600; }.detail-head h3 { margin: 4px 0 0; font-size: 16px; font-weight: 600; }.detail-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0 12px; color: var(--ui-muted); font-size: 11px; }.trace-strip { display: flex; align-items: center; gap: 8px; }.trace-step { display: inline-flex; align-items: center; gap: 6px; color: var(--c-text-tertiary); font-size: 11px; font-weight: 600; white-space: nowrap; }.trace-step b { color: var(--c-text-tertiary); font-family: ui-monospace, monospace; font-size: 10px; }.trace-step.trace-active { color: var(--ui-ink); }.trace-step.trace-active b { color: var(--c-primary); }.trace-line { flex: 1; min-width: 12px; height: 1px; background: var(--c-border); }.detail-trace { margin-bottom: 12px; }.step-preview { padding: 12px 14px; border-radius: var(--radius-md); background: var(--c-bg-subtle); border: 1px solid var(--ui-line); color: var(--ui-ink); }.step-preview-head { display: flex; justify-content: space-between; color: var(--ui-muted); font-size: 11px; }.step-preview-head span { color: var(--c-text-tertiary); font-family: ui-monospace, monospace; }.step-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }.step-chip { display: inline-flex; align-items: center; padding: 4px 8px; border: 1px solid var(--ui-line); border-radius: var(--radius-xs); background: var(--ui-panel); color: var(--ui-ink); font-family: ui-monospace, monospace; font-size: 11px; box-shadow: var(--shadow-xs); }.step-chip b { margin-right: 6px; color: var(--c-primary); font-weight: 600; }.step-chip.more { color: var(--ui-muted); background: var(--c-bg-subtle); }.config-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }.config-grid div { padding: 10px; border-left: 2px solid var(--c-primary); border-radius: var(--radius-xs); background: var(--c-bg-subtle); color: var(--c-text); }.config-grid span, .config-grid strong { display: block; }.config-grid span { color: var(--ui-muted); font-size: 10px; }.config-grid strong { margin-top: 4px; font-size: 11px; font-weight: 600; }.detail-loading { display: block; margin: 16px auto 0; }
-.observe-rail h2 { font-size: 18px; font-weight: 600; }.observe-metric-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 16px; }.observe-metric-row div { padding: 10px; border-radius: var(--radius-md); background: var(--c-bg-subtle); border: 1px solid var(--c-border); color: var(--c-text); }.observe-metric-row strong, .observe-metric-row span { display: block; }.observe-metric-row strong { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }.observe-metric-row span { margin-top: 4px; color: var(--ui-muted); font-size: 10px; }.run-list { display: grid; gap: 4px; margin-top: 8px; }.run-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 0; border: 0; border-bottom: 1px solid var(--c-border-subtle); background: transparent; color: var(--ui-ink); cursor: pointer; text-align: left; }.run-row:hover, .run-row:focus-visible { color: var(--c-primary); }.run-status-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--c-text-tertiary); }.run-status-dot.status-passed { background: var(--c-success); }.run-status-dot.status-failed, .run-status-dot.status-error { background: var(--c-error); }.run-status-dot.status-running { background: var(--c-primary); }.run-row-main { min-width: 0; flex: 1; }.run-row-main strong, .run-row-main small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.run-row-main strong { font-size: 11px; font-weight: 600; }.run-row-main small { margin-top: 2px; color: var(--ui-muted); font-size: 10px; }.run-arrow { color: var(--ui-muted); font-size: 13px; }.observe-all { margin-top: 14px; }
-.asset-band { margin-top: 14px; padding: 18px; }.asset-band-head h2 { margin-bottom: 0; }.asset-band-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }.asset-card { position: relative; min-height: 88px; padding: 14px; overflow: hidden; border: 1px solid var(--ui-line); border-radius: var(--radius-md); background: var(--c-bg-subtle); color: var(--ui-ink); cursor: pointer; text-align: left; transition: border-color .15s ease; }.asset-card:hover, .asset-card:focus-visible { border-color: var(--c-primary); }.asset-card-mint { border-top: 2px solid var(--c-success); }.asset-card-coral { border-top: 2px solid var(--c-primary); }.asset-card-violet { border-top: 2px solid var(--c-border-strong); }.asset-card-note { cursor: default; border-top: 2px solid var(--c-warning); }.asset-card-index { display: block; color: var(--ui-muted); font-family: ui-monospace, monospace; font-size: 10px; }.asset-card strong, .asset-card small { display: block; }.asset-card strong { margin-top: 10px; font-size: 13px; font-weight: 600; }.asset-card small { max-width: 185px; margin-top: 4px; color: var(--ui-muted); font-size: 11px; line-height: 1.4; }.asset-card b { position: absolute; right: 14px; bottom: 12px; font-family: ui-monospace, monospace; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }.diagnostic-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }.diagnostic-tags :deep(.ant-tag) { margin: 0; font-size: 10px; }
-button:focus-visible, a:focus-visible, :deep(.ant-btn:focus-visible), :deep(.ant-select-selector:focus-visible), :deep(input:focus-visible) { outline: 2px solid var(--c-primary); outline-offset: 2px; }
-@media (max-width: 1180px) { .studio-grid { grid-template-columns: 210px minmax(0, 1fr); }.observe-rail { grid-column: 1 / -1; }.run-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }.asset-band-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 800px) { .ui-hero { flex-direction: column; padding: 24px 20px; }.hero-controls { width: 100%; flex-basis: auto; }.signal-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.studio-grid { grid-template-columns: 1fr; }.module-rail, .observe-rail { grid-column: auto; }.browser-launch-bar { grid-template-columns: 1fr; }.config-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.console-head, .detail-head { flex-direction: column; }.console-actions { justify-content: flex-start; }.run-list { grid-template-columns: 1fr; } }
-@media (max-width: 480px) { .signal-grid, .asset-band-grid { grid-template-columns: 1fr; }.browser-console, .module-rail, .observe-rail, .asset-band { padding: 14px; }.ui-hero h1 { font-size: 25px; } }
-@media (prefers-reduced-motion: reduce) { .case-row, .asset-card { transition: none; } }
-.signal-note { color: var(--c-text-tertiary); }
 .recording-draft-alert { margin-bottom: 14px; }
 .draft-banner-body { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .draft-banner-artifacts { display: inline-flex; flex-wrap: wrap; gap: 10px; }

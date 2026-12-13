@@ -1,62 +1,58 @@
 <template>
-  <div class="page-shell">
-    <header class="run-toolbar page-hero">
-      <div class="toolbar-left">
-        <PlayCircleOutlined class="toolbar-icon" />
-        <h2 class="toolbar-title page-title">{{ t('run.list_title') }}</h2>
-      </div>
-      <div class="toolbar-right">
+  <div class="graphite-page">
+    <header class="view-heading">
+      <h1>{{ t('run.list_title') }}</h1>
+      <div class="view-actions">
         <a-button
           v-if="selectedRunIds.length > 0"
-          size="small"
           type="primary"
           :loading="exportingZip"
           @click="handleExportZip"
         >
           {{ t('run.export_zip_selected', { count: selectedRunIds.length }) }}
         </a-button>
-        <a-button size="small" :loading="loading" @click="loadRuns">
+        <a-button :loading="loading" @click="loadRuns">
           <ReloadOutlined /> {{ t('common.refresh') }}
         </a-button>
       </div>
     </header>
 
-    <a-row :gutter="12" class="page-summary">
-      <a-col :span="6"><a-card size="small"><a-statistic :title="t('run.overview.total')" :value="pagination.total" /></a-card></a-col>
-      <a-col :span="6"><a-card size="small"><a-statistic :title="t('run.overview.passed')" :value="pageStatusCount.passed" /></a-card></a-col>
-      <a-col :span="6"><a-card size="small"><a-statistic :title="t('run.overview.failed')" :value="pageStatusCount.failed" /></a-card></a-col>
-      <a-col :span="6"><a-card size="small"><a-statistic :title="t('run.overview.running')" :value="pageStatusCount.running" /></a-card></a-col>
-    </a-row>
+    <section class="metric-strip">
+      <div><span>{{ t('run.overview.total') }}</span><strong>{{ pagination.total }}</strong></div>
+      <div><span>{{ t('run.overview.passed') }}</span><strong>{{ pageStatusCount.passed }}</strong></div>
+      <div><span>{{ t('run.overview.failed') }}</span><strong :class="{ 'has-errors': pageStatusCount.failed }">{{ pageStatusCount.failed }}</strong></div>
+      <div><span>{{ t('run.overview.running') }}</span><strong>{{ pageStatusCount.running }}</strong></div>
+    </section>
 
-    <div class="page-toolbar">
-      <div class="page-toolbar-main">
-        <a-input-number
-          v-model:value="(caseId as number | undefined)"
-          :placeholder="t('run.filters.case_id')"
-          :min="1"
-          style="width: 150px"
-          @press-enter="applyFilters"
-        />
-        <a-select
-          v-model:value="statusFilter"
-          :placeholder="t('run.filters.status')"
-          :options="statusOptions"
-          allow-clear
-          style="width: 150px"
-        />
-        <a-input-search
-          v-model:value="keyword"
-          :placeholder="t('run.filters.keyword')"
-          allow-clear
-          style="width: 280px"
-        />
-        <a-button type="primary" @click="applyFilters">{{ t('common.search') }}</a-button>
-        <a-button @click="resetFilters">{{ t('common.reset') }}</a-button>
-      </div>
-      <span class="muted-text">{{ t('run.page_scope_hint') }}</span>
+    <div class="view-actions run-filters">
+      <a-input-number
+        v-model:value="(caseId as number | undefined)"
+        :placeholder="t('run.filters.case_id')"
+        :min="1"
+        style="width: 150px"
+        @press-enter="applyFilters"
+      />
+      <a-select
+        v-model:value="statusFilter"
+        :placeholder="t('run.filters.status')"
+        :options="statusOptions"
+        allow-clear
+        style="width: 150px"
+      />
+      <a-input
+        @press-enter="applyFilters"
+        v-model:value="keyword"
+        :placeholder="t('run.filters.keyword')"
+        allow-clear
+        class="run-search"
+      />
+      <a-button type="primary" @click="applyFilters">{{ t('common.search') }}</a-button>
+      <a-button @click="resetFilters">{{ t('common.reset') }}</a-button>
+      <span class="scope-note">{{ t('run.page_scope_hint') }}</span>
     </div>
 
     <a-table
+      class="records-table"
       :columns="columns"
       :data-source="filteredRuns"
       :loading="loading"
@@ -64,7 +60,7 @@
       :locale="{ emptyText: t('run.empty') }"
       :row-selection="runRowSelection"
       row-key="id"
-      :scroll="filteredRuns.length ? { x: 1120 } : undefined"
+      :scroll="{ x: 1040 }"
       @change="handleTableChange"
     >
       <template #bodyCell="{ column, record }">
@@ -77,10 +73,10 @@
           </div>
         </template>
         <template v-else-if="column.key === 'status'">
-          <a-tag :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag>
+          <span class="record-state" :data-status="record.status">{{ statusLabel(record.status) }}</span>
         </template>
         <template v-else-if="column.key === 'environment'">
-          <a-tag v-if="record.environment" color="blue">{{ record.environment }}</a-tag>
+          <span v-if="record.environment">{{ record.environment }}</span>
           <span v-else>-</span>
         </template>
         <template v-else-if="column.key === 'duration_ms'">
@@ -103,7 +99,7 @@
               :title="t('common.confirm_delete')"
               @confirm="handleDeleteRun(record.id)"
             >
-              <a-button type="link" size="small" danger :loading="deletingRunId === record.id">{{ t('common.delete') }}</a-button>
+              <a-button type="link" size="small" class="delete-action" danger :loading="deletingRunId === record.id">{{ t('common.delete') }}</a-button>
             </a-popconfirm>
           </a-space>
         </template>
@@ -114,7 +110,7 @@
 
 <script setup lang="ts">
 import { computed, ref, reactive, onMounted } from 'vue'
-import { PlayCircleOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { ReloadOutlined } from '@ant-design/icons-vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
@@ -156,13 +152,13 @@ const statusOptions = computed(() =>
 
 const columns = computed(() => [
   { title: t('run.columns.id'), dataIndex: 'id', key: 'id', width: 70 },
-  { title: t('run.columns.case_id'), key: 'case_id', width: 220 },
-  { title: t('run.columns.status'), key: 'status', width: 110 },
-  { title: t('run.columns.environment'), dataIndex: 'environment', key: 'environment', width: 120 },
-  { title: t('run.columns.duration_ms'), dataIndex: 'duration_ms', key: 'duration_ms', width: 110 },
-  { title: t('run.columns.error_message'), dataIndex: 'error_message', key: 'error_message', width: 260 },
+  { title: t('case.columns.case'), key: 'case_id', width: 220 },
+  { title: t('run.columns.status'), key: 'status', width: 94 },
+  { title: t('run.columns.environment'), dataIndex: 'environment', key: 'environment', width: 100 },
+  { title: t('run.labels.duration'), dataIndex: 'duration_ms', key: 'duration_ms', width: 94 },
+  { title: t('run.columns.error_message'), dataIndex: 'error_message', key: 'error_message', width: 178 },
   { title: t('run.columns.created_at'), dataIndex: 'created_at', key: 'created_at', width: 170 },
-  { title: t('run.columns.action'), key: 'action', width: 145, fixed: 'right' as const },
+  { title: t('run.columns.action'), key: 'action', width: 142, fixed: 'right' as const },
 ])
 
 const filteredRuns = computed(() => {
@@ -186,12 +182,8 @@ const pageStatusCount = computed(() => {
   return result
 })
 
-function statusColor(status: string) {
-  return { passed: 'green', failed: 'red', running: 'blue', error: 'orange', pending: 'default' }[status] ?? 'default'
-}
-
 function statusLabel(status: string) {
-  return t(`run.statuses.${status}`)
+  return t('run.statuses.' + status, status)
 }
 
 function formatDuration(duration?: number | null) {
@@ -329,62 +321,26 @@ onMounted(loadRuns)
 .case-id-sub {
   font-size: 11px;
   color: var(--c-text-tertiary);
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
 }
 .error-summary {
   display: block;
-  max-width: 260px;
+  max-width: 178px;
   overflow: hidden;
   color: var(--c-error);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.run-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  height: 48px;
-  padding: 0 16px;
-  margin-bottom: 16px;
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
-}
-.toolbar-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.toolbar-icon {
-  color: var(--c-primary);
-  font-size: 16px;
-}
-.toolbar-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 650;
-  color: var(--c-text);
-  white-space: nowrap;
-}
-.toolbar-divider {
-  color: var(--c-text-tertiary);
-  font-size: 13px;
-}
-.toolbar-subtitle {
+.delete-action:not(:hover, :focus-visible) { color: var(--c-text-secondary); }
+.run-filters { margin-bottom: 16px; }
+.run-search { width: 280px; }
+.scope-note {
+  margin-left: auto;
   color: var(--c-text-secondary);
   font-size: 12px;
-  margin: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
-.toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+@container business (max-width: 680px) {
+  .run-filters :is(.ant-input-number, .ant-select) { flex: 1; min-width: 0; }
+  .run-search { width: 100%; }
 }
 </style>

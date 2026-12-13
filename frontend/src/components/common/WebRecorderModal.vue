@@ -5,6 +5,8 @@
     :width="active ? 1160 : 680"
     :footer="null"
     :mask-closable="false"
+    :closable="!checking"
+    :keyboard="!checking"
     class="web-recorder-modal"
     @cancel="handleClose"
   >
@@ -240,7 +242,7 @@
       </div>
 
       <!-- 右侧（停止后全宽展示）：捕获步骤列表与录制证据 -->
-      <div class="cloud-steps-pane">
+      <div ref="stepsPane" class="cloud-steps-pane">
         <div class="steps-pane-header">
           <span class="steps-pane-title">{{ t('case.drawer.web.recorder.captured_steps_title', { count: steps.length }) }}</span>
           <span class="cloud-status-badge" :class="{ done: !active }">
@@ -248,6 +250,16 @@
           </span>
         </div>
 
+        <form v-if="status === 'recording' && !props.showCapture" class="insert-check" @submit.prevent="insertCheck">
+          <a-select v-model:value="checkKind" :aria-label="t('case.editing.insert')">
+            <a-select-option value="assert_text">{{ t('case.editing.text') }}</a-select-option>
+            <a-select-option value="assert_visible">{{ t('case.editing.visible') }}</a-select-option>
+          </a-select>
+          <a-input v-model:value="checkValue" :maxlength="1024" :placeholder="t('case.editing.expected')" />
+          <a-button html-type="submit" :loading="checking" :disabled="!checkValue.trim() || stopping" data-testid="insert-recording-check">
+            {{ t('case.editing.insert') }}
+          </a-button>
+        </form>
         <a-empty v-if="!steps.length" :description="t('case.drawer.web.recorder.no_steps')" style="margin: 40px 0" />
 
         <a-list v-if="steps.length" size="small" bordered class="cloud-steps-list">
@@ -299,7 +311,7 @@
       <a-button v-if="active && showCapture" type="primary" :loading="capturing" @click="captureScreenshot">
         {{ t('case.drawer.web.recorder.capture') }}
       </a-button>
-      <a-button v-if="active && !showCapture" danger :loading="stopping" @click="() => stopRecording()">
+      <a-button v-if="active && !showCapture" danger :loading="stopping" :disabled="checking" @click="() => stopRecording()">
         {{ t('case.drawer.web.recorder.stop') }}
       </a-button>
       <a-button
@@ -363,6 +375,7 @@ import {
 const props = defineProps<{
   open: boolean
   initialUrl?: string
+  initialBrowser?: 'chromium' | 'firefox' | 'webkit'
   projectId?: number | null
   showCapture?: boolean
   autoApply?: boolean
@@ -383,6 +396,29 @@ const startUrl = ref('')
 const browser = ref<'chromium' | 'firefox' | 'webkit'>('chromium')
 const recorderTarget = ref<'auto' | 'server'>('auto')
 const autoAssert = ref(true)
+const checking = ref(false)
+const checkKind = ref<'assert_text' | 'assert_visible'>('assert_text')
+const checkValue = ref('')
+
+async function insertCheck() {
+  const id = recordingId.value
+  const epoch = sessionEpoch
+  const value = checkValue.value.trim()
+  if (!value || !id || status.value !== 'recording' || checking.value || stopping.value) return
+  checking.value = true
+  try {
+    const result = await webRecordingApi.interact(id, 'insert_assertion', { kind: checkKind.value, value })
+    if (epoch !== sessionEpoch || unmounted || id !== recordingId.value) return
+    if (!result.ok) throw new Error(t('case.drawer.web.recorder.error'))
+    if (result.snapshot) applyRecordingResult(result.snapshot)
+    if (value === checkValue.value.trim()) checkValue.value = ''
+    message.success(t('case.editing.inserted'))
+  } catch (err) {
+    if (epoch === sessionEpoch && !unmounted) message.error(recordingErrorMessage(err, t('case.drawer.web.recorder.error')))
+  } finally {
+    checking.value = false
+  }
+}
 const environments = ref<EnvironmentItem[]>([])
 const storageStates = ref<WebStorageStateItem[]>([])
 const selectedEnvId = ref<number | undefined>(undefined)
@@ -580,6 +616,13 @@ const recordingSource = computed<WebRecordingSource | undefined>(() => {
   return undefined
 })
 const active = computed(() => status.value === 'starting' || status.value === 'recording' || status.value === 'stopping')
+const stepsPane = ref<HTMLElement>()
+watch(() => steps.value.length, (count, previous) => {
+  if (!active.value || count <= previous) return
+  const list = stepsPane.value?.querySelector<HTMLElement>('.cloud-steps-list')
+  if (list) list.scrollTop = list.scrollHeight
+}, { flush: 'post' })
+
 const isDesktopLocalPopup = computed(() => evidence.value?.recorder_mode === 'desktop_local')
 const workerUnavailable = computed(() => {
   const state = workerStatus.value
@@ -630,7 +673,7 @@ function reset() {
     }
   }
   startUrl.value = initial
-  browser.value = 'chromium'
+  browser.value = props.initialBrowser || 'chromium'
   autoAssert.value = true
   selectedEnvId.value = undefined
   parameterizeBaseUrl.value = true
@@ -739,7 +782,10 @@ function formatEvidence(value: unknown) {
 function applyRecordingResult(result: WebRecordingItem) {
   const previousStatus = status.value
   status.value = result.status
-  steps.value = result.steps ?? []
+  // 屏幕交互和定时轮询可能乱序返回，不能让旧快照覆盖新插入的断言。
+  if (result.status !== 'recording' || (result.steps?.length ?? 0) >= steps.value.length) {
+    steps.value = result.steps ?? []
+  }
   assetIds.value = result.asset_ids ?? assetIds.value
   currentUrl.value = result.current_url ?? currentUrl.value
   if (result.current_url && !navInputFocused.value) {
@@ -800,6 +846,7 @@ async function startRecording() {
   starting.value = true
   error.value = ''
   steps.value = []
+  checkValue.value = ''
   try {
     try {
       startUrl.value = normalizeRecordingUrl(startUrl.value)
@@ -883,7 +930,7 @@ async function pollRecording() {
 }
 
 async function stopRecording(closeAfter = false) {
-  if (stopping.value) return
+  if (stopping.value || checking.value) return
   if (!recordingId.value) {
     if (closeAfter) emit('close')
     return
@@ -1055,6 +1102,8 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.insert-check { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.insert-check .ant-input { flex: 1 1 160px; }
 .recorder-actions {
   display: flex;
   justify-content: flex-end;
@@ -1350,5 +1399,17 @@ onBeforeUnmount(() => {
   border-radius: 8px;
   border: 1px solid var(--c-border);
   object-fit: contain;
+}
+
+@media (max-width: 900px) {
+  .cloud-recorder-layout { flex-direction: column; min-height: 0; }
+  .cloud-steps-pane { width: 100%; min-width: 0; }
+  .cloud-steps-list { max-height: 216px; }
+  .cloud-viewport-pane { flex: none; }
+  .viewport-screen-wrap { flex: none; width: 100%; }
+  .desktop-popup-panel { aspect-ratio: auto; min-height: 0; padding: 12px; }
+  .browser-url-bar, .input-send-box { min-width: 0; }
+  .quick-keys-row { max-width: 100%; }
+  .steps-pane-header { flex-wrap: wrap; gap: 4px; }
 }
 </style>

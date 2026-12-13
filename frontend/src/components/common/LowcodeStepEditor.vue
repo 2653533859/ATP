@@ -1,18 +1,20 @@
 <template>
-  <div class="step-editor">
-    <div class="step-toolbar">
-      <a-button type="dashed" @click="addStep">
+  <div class="step-editor" :class="{ 'studio-editor': studio }" @keydown="workspace?.shortcut($event)">
+    <div v-if="steps.length || !split" class="step-toolbar">
+      <slot v-if="steps.length || !split" name="actions" />
+      <a-button v-if="steps.length || !split" @click="addStep">
         <PlusOutlined /> {{ t('case.step_editor.add_step') }}
       </a-button>
-      <a-button type="dashed" class="add-assert-text-btn" @click="appendAssertion('assert_text')">
+      <a-button v-if="steps.length || !split" type="text" class="add-assert-text-btn" @click="appendAssertion('assert_text')">
         <CheckCircleOutlined /> {{ t('case.lowcode_editor.add_assert_text') }}
       </a-button>
-      <a-button type="dashed" class="add-assert-visible-btn" @click="appendAssertion('assert_visible')">
+      <a-button v-if="steps.length || !split" type="text" class="add-assert-visible-btn" @click="appendAssertion('assert_visible')">
         <CheckCircleOutlined /> {{ t('case.lowcode_editor.add_assert_visible') }}
       </a-button>
-      <span style="color: #999; font-size: 12px; margin-left: 8px">
-        {{ t('case.lowcode_editor.drag_hint') }}
-      </span>
+      <a-button v-if="studio && steps.length" type="text" class="layout-switch" @click="stacked = !stacked">
+        {{ t(split ? 'case.studio.stacked' : 'case.studio.split') }}
+      </a-button>
+      <span v-else-if="!studio" class="drag-hint">{{ t('case.lowcode_editor.drag_hint') }}</span>
       <span class="variable-library-status">
         <span class="variable-library-mark">{{ '{}' }}</span>
         {{ variablesLoading
@@ -21,22 +23,33 @@
       </span>
     </div>
 
-    <a-empty v-if="steps.length === 0" :description="t('case.lowcode_editor.empty')" />
-
-    <draggable
-      v-else
-      v-model="steps"
-      item-key="_key"
-      handle=".drag-handle"
-      @end="emitUpdate"
+    <div v-if="studio && (busy || connected || trialError)" class="trial-feedback" role="status">
+      <span v-if="trialError" class="trial-error">{{ trialError }}</span>
+      <span v-else>{{ stopping ? t('case.editing.stopping') : busy ? t('case.editing.running') : summary || t('case.editing.connected') }}</span>
+      <a-button v-if="busy" size="small" :disabled="stopping" @click="stopping = true">{{ t('case.editing.stop') }}</a-button>
+      <a-button v-else-if="connected" size="small" data-testid="end-debug" @click="endTrial">{{ t('case.editing.end') }}</a-button>
+    </div>
+    <StepWorkspace
+      ref="workspace"
+      :studio="studio"
+      :busy="busy"
+      :results="results"
+      :allocate-key="allocateStepKey"
+      :model-value="steps"
+      :actions="actionOptions"
+      :split="split"
+      @reorder="reorder"
+      @add="addStep"
+      @duplicate="duplicateStep"
     >
+      <template #start><slot name="actions" /></template>
       <template #item="{ element: step, index }">
         <a-card size="small" class="step-card" :class="{ 'is-assertion': isAssertionStep(step.action) }" :key="step._key">
           <template #title>
             <div class="step-header">
-              <HolderOutlined class="drag-handle" />
-              <span class="step-index">#{{ index + 1 }}</span>
-              <a-tag v-if="isAssertionStep(step.action)" color="green" class="assertion-tag">
+              <HolderOutlined v-if="!split" class="drag-handle" />
+              <span v-if="!split" class="step-index">#{{ index + 1 }}</span>
+              <a-tag v-if="!split && isAssertionStep(step.action)" color="green" class="assertion-tag">
                 {{ t('case.lowcode_editor.assertion_tag') }}
               </a-tag>
               <a-input
@@ -69,6 +82,7 @@
                   type="link"
                   size="small"
                   class="resume-record-btn"
+                  :disabled="busy || connected || (studio && !trialSettings)"
                   @click="emit('resume-recording', index)"
                 >
                   <PlayCircleOutlined /> {{ t('case.drawer.web.recorder.resume_from_here') }}
@@ -85,6 +99,18 @@
             </div>
           </template>
 
+          <div v-if="studio && trialSettings" class="trial-actions">
+            <a-button size="small" data-testid="web-trial" :disabled="busy" @click="trySteps(index, false)">
+              <PlayCircleOutlined /> {{ t('case.editing.trial') }}
+            </a-button>
+            <a-button size="small" data-testid="web-trial-from" :disabled="busy" @click="trySteps(index, true)">
+              {{ t('case.editing.run_from') }}
+            </a-button>
+            <span v-if="results[step._key]" :class="{ 'trial-error': results[step._key].state === 'failed' }">
+              {{ results[step._key].label }}
+            </span>
+            <small>{{ t('case.editing.acts') }}</small>
+          </div>
           <!-- goto -->
           <template v-if="step.action === 'goto'">
             <a-form-item label="URL" :label-col="{ span: 3 }">
@@ -95,7 +121,7 @@
                 :placeholder="t('case.lowcode_editor.url_placeholder', { syntax: variableSyntax })"
                 @update:modelValue="emitUpdate"
               />
-              <div style="margin-top: 4px; font-size: 11px; color: #999">
+              <div style="margin-top: 4px; font-size: 11px; color: var(--c-text-tertiary)">
                 支持完整网址、变量（如 &#123;&#123;web_base_url&#125;&#125;/login）或以 <code>/</code> 开头的相对路径（执行时自动拼接所选环境测试地址）。
               </div>
             </a-form-item>
@@ -321,7 +347,7 @@
                 style="width: 240px"
                 @input="emitUpdate"
               />
-              <span style="margin-left: 8px; color: #999; font-size: 12px">
+              <span style="margin-left: 8px; color: var(--c-text-tertiary); font-size: 12px">
                 {{ t('case.lowcode_editor.save_storage_state_tip') }}
               </span>
             </a-form-item>
@@ -345,7 +371,7 @@
           </a-form-item>
         </a-card>
       </template>
-    </draggable>
+    </StepWorkspace>
   </div>
 </template>
 
@@ -353,7 +379,8 @@
 import { computed, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { PlusOutlined, DeleteOutlined, HolderOutlined, PlayCircleOutlined, CheckCircleOutlined } from '@ant-design/icons-vue'
-import draggable from 'vuedraggable'
+import { useWebStepTrial, type TrialSettings } from './useWebStepTrial'
+import StepWorkspace from './StepWorkspace.vue'
 import { useI18n } from 'vue-i18n'
 import { environmentApi, webAssetsApi, webFilesApi, webVisualApi, type EnvironmentItem, type WebElementAssetItem, type WebPageObjectItem, type WebVisualBaselineItem } from '@/api'
 import VariableReferenceInput, { type VariableReference } from './VariableReferenceInput.vue'
@@ -378,11 +405,14 @@ interface StepDef {
 }
 
 const props = defineProps<{
+  studio?: boolean
+  trialSettings?: TrialSettings
   modelValue: ExternalStep[]
   projectId?: number | null
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: ExternalStep[]]
+  'debug-change': [active: boolean]
   'resume-recording': [stepIndex: number]
 }>()
 const { t } = useI18n()
@@ -399,6 +429,7 @@ let variableRequestId = 0
 let elementAssetRequestId = 0
 
 let keyCounter = 0
+function allocateStepKey() { return keyCounter++ }
 
 const actionOptions = computed(() => [
   { label: t('case.lowcode_editor.actions.goto'), value: 'goto' },
@@ -477,6 +508,33 @@ function toExternal(items: StepDef[]): ExternalStep[] {
 }
 
 const steps = ref<StepDef[]>([])
+const workspace = ref<{ shortcut: (event: KeyboardEvent) => void; selectStep: (index: number, reveal: boolean) => void; showRecorder: () => void }>()
+const { run: trySteps, end: endTrial, busy, results, stopping, error: trialError, summary, connected } =
+  useWebStepTrial(() => props.trialSettings, () => props.projectId, () => steps.value, selectStep)
+watch(() => busy.value || connected.value, active => emit('debug-change', active))
+
+const stacked = ref(false)
+const split = computed(() => Boolean(props.studio && !stacked.value))
+
+function reorder(items: StepDef[]) {
+  steps.value = items
+  emitUpdate()
+}
+
+function selectStep(index: number) {
+  workspace.value?.selectStep(index, true)
+}
+
+function duplicateStep(index: number) {
+  const source = steps.value[index]
+  if (!source) return
+  const copy = { ...source, _key: keyCounter++, params: JSON.parse(JSON.stringify(source.params)) }
+  steps.value.splice(index + 1, 0, copy)
+  emitUpdate()
+}
+
+defineExpose({ selectStep })
+
 
 async function loadEnvironmentVariables() {
   const requestId = ++variableRequestId
@@ -677,6 +735,10 @@ async function uploadWebFile(file: File, step: StepDef) {
 </script>
 
 <style scoped>
+.trial-actions, .trial-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.trial-actions small { flex-basis: 100%; color: var(--c-text-secondary); font-size: 12px; }
+.trial-feedback { justify-content: space-between; background: var(--c-bg-subtle); padding: 8px 12px; }
+.trial-error { color: var(--c-error); overflow-wrap: anywhere; }
 .step-editor {
   display: flex;
   flex-direction: column;
@@ -706,7 +768,7 @@ async function uploadWebFile(file: File, step: StepDef) {
   margin-bottom: 8px;
 }
 .step-card.is-assertion {
-  border-left: 3px solid #52c41a;
+  border-left: 3px solid var(--c-success);
 }
 .assertion-tag {
   margin-inline-end: 0;
@@ -730,12 +792,13 @@ async function uploadWebFile(file: File, step: StepDef) {
 }
 .step-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 .drag-handle {
   cursor: grab;
-  color: #999;
+  color: var(--c-text-tertiary);
   font-size: 16px;
 }
 .drag-handle:active {
@@ -743,7 +806,7 @@ async function uploadWebFile(file: File, step: StepDef) {
 }
 .step-index {
   font-weight: 600;
-  color: #666;
+  color: var(--c-text-secondary);
   min-width: 28px;
 }
 .resume-record-btn {

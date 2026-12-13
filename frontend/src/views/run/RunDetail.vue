@@ -1,61 +1,58 @@
 <template>
-  <div>
-    <a-page-header :title="t('run.detail_title')" @back="router.back()">
-      <template #extra>
-        <a-space>
-          <a-popconfirm
-            v-if="canStopRun"
-            :title="t('run.stop_confirm')"
-            @confirm="handleStopRun"
-          >
-            <a-button size="small" danger :loading="stoppingRun" data-testid="run-stop">
-              <StopOutlined /> {{ t('run.stop_run') }}
-            </a-button>
-          </a-popconfirm>
-          <a-button size="small" :loading="exportingHtml" @click="handleExportHtml">
-            <FileTextOutlined /> {{ exportingHtml ? t('run.generating') : t('run.export_html') }}
+  <div class="graphite-page run-detail">
+    <header class="view-heading">
+      <div class="view-actions">
+        <a-button type="text" :aria-label="t('common.back')" @click="router.back()"><ArrowLeftOutlined /></a-button>
+        <h1>{{ t('run.detail_title') }}</h1>
+        <span v-if="run" class="record-state" :data-status="run.status">{{ t('run.statuses.' + run.status, run.status) }}</span>
+        <a-spin v-if="isRunning" size="small" />
+      </div>
+      <div class="view-actions">
+        <a-popconfirm
+          v-if="canStopRun"
+          :title="t('run.stop_confirm')"
+          @confirm="handleStopRun"
+        >
+          <a-button danger :loading="stoppingRun" data-testid="run-stop">
+            <StopOutlined /> {{ t('run.stop_run') }}
           </a-button>
-          <a-button size="small" :loading="exportingPdf" @click="handleExportPdf">
-            <FilePdfOutlined /> {{ exportingPdf ? t('run.generating_pdf') : t('run.export_pdf') }}
-          </a-button>
-          <a-button size="small" :loading="exportingJunit" @click="handleExportJunit">
-            <FileTextOutlined /> {{ exportingJunit ? t('run.generating_junit') : t('run.export_junit') }}
-          </a-button>
-          <a-button
-            v-if="canCreateBug && run && (run.status === 'failed' || run.status === 'error')"
-            size="small"
-            type="primary"
-            danger
-            @click="openBugModal"
-          >
-            <BugOutlined /> {{ t('run.create_bug') }}
-          </a-button>
-          <a-button
-            v-if="canCreateBug && run && (run.status === 'failed' || run.status === 'error')"
-            size="small"
-            @click="openInternalDefect"
-          >
-            <BugOutlined /> {{ t('run.create_internal_defect') }}
-          </a-button>
-          <a-button
-            v-if="run && canEditProject"
-            size="small"
-            @click="openTriageModal"
-          >
-            <AuditOutlined /> {{ t('run.triage') }}
-          </a-button>
-          <a-tag v-if="run" :color="statusColor(run.status)" style="font-size: 14px">
-            {{ run.status }}
-          </a-tag>
-          <a-spin v-if="isRunning" size="small" />
-        </a-space>
-      </template>
-    </a-page-header>
+        </a-popconfirm>
+        <a-button :loading="exportingHtml" @click="handleExportHtml">
+          <FileTextOutlined /> {{ exportingHtml ? t('run.generating') : t('run.export_html') }}
+        </a-button>
+        <a-button :loading="exportingPdf" @click="handleExportPdf">
+          <FilePdfOutlined /> {{ exportingPdf ? t('run.generating_pdf') : t('run.export_pdf') }}
+        </a-button>
+        <a-button :loading="exportingJunit" @click="handleExportJunit">
+          <FileTextOutlined /> {{ exportingJunit ? t('run.generating_junit') : t('run.export_junit') }}
+        </a-button>
+        <a-button
+          v-if="canCreateBug && run && (run.status === 'failed' || run.status === 'error')"
+          type="primary"
+          danger
+          @click="openBugModal"
+        >
+          <BugOutlined /> {{ t('run.create_bug') }}
+        </a-button>
+        <a-button
+          v-if="canCreateBug && run && (run.status === 'failed' || run.status === 'error')"
+          @click="openInternalDefect"
+        >
+          <BugOutlined /> {{ t('run.create_internal_defect') }}
+        </a-button>
+        <a-button
+          v-if="run && canEditProject"
+          @click="openTriageModal"
+        >
+          <AuditOutlined /> {{ t('run.triage') }}
+        </a-button>
+      </div>
+    </header>
 
     <a-spin :spinning="loading">
       <template v-if="run">
         <!-- 基本信息 -->
-        <a-descriptions bordered :column="4" size="small" style="margin-bottom: 24px">
+        <a-descriptions class="run-overview" :column="{ xs: 1, sm: 2, md: 2, lg: 4 }" size="small">
           <a-descriptions-item :label="t('run.labels.run_id')">{{ run.id }}</a-descriptions-item>
           <a-descriptions-item :label="t('run.labels.case_id')">{{ run.case_id }}</a-descriptions-item>
           <a-descriptions-item :label="t('run.labels.trace_id')" :span="2">
@@ -195,7 +192,7 @@
                     </router-link>
                     <span v-else>{{ item.serial || t('run.device_matrix.unknown_device') }}</span>
                   </td>
-                  <td><a-tag :color="statusColor(item.status)">{{ item.status }}</a-tag></td>
+                  <td><span class="record-state" :data-status="item.status">{{ item.status }}</span></td>
                   <td>{{ item.duration_ms != null ? `${item.duration_ms} ms` : '-' }}</td>
                   <td class="device-matrix-error">{{ item.error || '-' }}</td>
                 </tr>
@@ -243,7 +240,6 @@
           <a-row :gutter="[12, 12]" class="investigation-metrics">
             <a-col :xs="12" :md="6">
               <button class="investigation-card" type="button" @click="focusFirstProblemStep">
-                <span class="investigation-icon investigation-icon-error"><WarningOutlined /></span>
                 <span class="investigation-card-body">
                   <span class="investigation-value">{{ failedOrErrorSteps.length }}</span>
                   <span class="investigation-label">{{ t('run.investigation.problem_steps') }}</span>
@@ -252,7 +248,6 @@
             </a-col>
             <a-col :xs="12" :md="6">
               <button class="investigation-card" type="button" @click="focusFirstScreenshotStep">
-                <span class="investigation-icon investigation-icon-primary"><CameraOutlined /></span>
                 <span class="investigation-card-body">
                   <span class="investigation-value">{{ screenshotCount }}</span>
                   <span class="investigation-label">{{ t('run.investigation.screenshots') }}</span>
@@ -261,7 +256,6 @@
             </a-col>
             <a-col :xs="12" :md="6">
               <button class="investigation-card" type="button" :disabled="!run.trace_id" @click="openTraceDrawer">
-                <span class="investigation-icon investigation-icon-info"><LinkOutlined /></span>
                 <span class="investigation-card-body">
                   <span class="investigation-value">{{ run.trace_id ? t('common.yes') : t('common.no') }}</span>
                   <span class="investigation-label">{{ t('run.investigation.trace') }}</span>
@@ -270,7 +264,6 @@
             </a-col>
             <a-col :xs="12" :md="6">
               <button class="investigation-card" type="button" @click="focusHealing">
-                <span class="investigation-icon investigation-icon-warning"><BulbOutlined /></span>
                 <span class="investigation-card-body">
                   <span class="investigation-value">{{ diagnosisStatusText }}</span>
                   <span class="investigation-label">{{ t('run.investigation.ai_diagnosis') }}</span>
@@ -279,7 +272,7 @@
             </a-col>
           </a-row>
 
-          <a-row :gutter="[12, 12]" class="investigation-details">
+          <a-row v-if="run.error_message || failedOrErrorSteps.length" :gutter="[12, 12]" class="investigation-details">
             <a-col :xs="24" :md="12">
               <div class="investigation-block">
                 <div class="block-title">{{ t('run.investigation.error_summary') }}</div>
@@ -318,7 +311,7 @@
                 <a-tag v-if="stepVerificationStatus(step) === 'unchecked'" color="gold">
                   UNCHECKED
                 </a-tag>
-                <a-tag :color="statusColor(step.status)">{{ step.status }}</a-tag>
+                <span class="record-state" :data-status="step.status">{{ step.status }}</span>
                   </button>
                 </div>
               </div>
@@ -571,7 +564,7 @@
                 <a-tag v-if="stepVerificationStatus(step) === 'unchecked'" color="gold">
                   UNCHECKED
                 </a-tag>
-                <a-tag :color="statusColor(step.status)">{{ step.status }}</a-tag>
+                <span class="record-state" :data-status="step.status">{{ step.status }}</span>
                 <span v-if="step.duration_ms != null" class="step-duration">
                   {{ step.duration_ms }} ms
                 </span>
@@ -1053,7 +1046,7 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { Empty, message } from 'ant-design-vue'
-import { AuditOutlined, VideoCameraOutlined, CameraOutlined, FileTextOutlined, FilePdfOutlined, BugOutlined, LinkOutlined, BulbOutlined, LoadingOutlined, WarningOutlined, PlayCircleOutlined, StopOutlined, PictureOutlined, CopyOutlined, FullscreenOutlined } from '@ant-design/icons-vue'
+import { ArrowLeftOutlined, AuditOutlined, VideoCameraOutlined, CameraOutlined, FileTextOutlined, FilePdfOutlined, BugOutlined, LinkOutlined, BulbOutlined, LoadingOutlined, PlayCircleOutlined, StopOutlined, PictureOutlined, CopyOutlined, FullscreenOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { runApi, caseApi, projectApi, bugTrackerApi, defectApi, tracingApi, aiHealingExampleApi, aiHealingPatchApi, type BugLinkInfo, type BugTrackerItem, type CaseSummaryItem, type DefectItem, type DistributedSpanItem, type FailureDiagnosisResult, type HealingPatchPreviewResult, type RunDetailItem, type RunStepItem, type RunTriageCategory, type RunTriageInfo, type TraceDetailItem } from '@/api'
 import WebCaseDrawer from '@/views/case/WebCaseDrawer.vue'
@@ -1073,7 +1066,6 @@ import {
   normalizeRunHealing,
   primaryErrorText,
   readIterationStats,
-  runStatusColor as computeRunStatusColor,
   summarizeStepStatuses,
   truncateText,
   type RunHealingPayload,
@@ -1252,10 +1244,6 @@ const failureDiagnosis = computed<FailureDiagnosisResult | null>(() =>
 const primaryErrorSummary = computed(
   () => primaryErrorText(steps.value, run.value?.error_message) ?? t('run.investigation.no_error_summary'),
 )
-
-function statusColor(status: string) {
-  return computeRunStatusColor(status)
-}
 
 function healingTagColor(status?: string | null) {
   return computeHealingTagColor(status)
@@ -2160,6 +2148,14 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
 </script>
 
 <style scoped>
+.run-overview {
+  padding: 18px 0 10px;
+  border-block: 1px solid var(--c-border);
+  margin-bottom: 20px;
+}
+.run-overview :deep(.ant-descriptions-item-label) { color: var(--c-text-secondary); }
+.run-overview :deep(.ant-descriptions-item-content) { overflow-wrap: anywhere; flex-wrap: wrap; }
+.run-overview code { font: 12px var(--font-mono); }
 .trace-section {
   margin-bottom: 18px;
 }
@@ -2221,13 +2217,7 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
 .trace-span-bar.is-error {
   background: var(--c-error);
 }
-.investigation-panel {
-  margin-bottom: 20px;
-  padding: 16px;
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  background: var(--c-bg-elevated);
-}
+.investigation-panel { margin-bottom: 24px; }
 .investigation-header {
   display: flex;
   align-items: center;
@@ -2245,76 +2235,28 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
   color: var(--c-text-secondary);
   font-size: 12px;
 }
-.investigation-metrics {
-  margin-bottom: 12px;
-}
+.investigation-metrics { margin-bottom: 16px; }
 .investigation-card {
   width: 100%;
-  min-height: 78px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px;
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  background: var(--c-bg-subtle);
-  color: inherit;
-  cursor: pointer;
+  padding: 10px 0;
   text-align: left;
-  text-decoration: none;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--c-border);
+  cursor: pointer;
 }
-.investigation-card:hover {
-  border-color: var(--c-primary);
-}
-.investigation-card.is-disabled {
-  cursor: default;
-  opacity: 0.65;
-  pointer-events: none;
-}
-.investigation-icon {
-  width: 36px;
-  height: 36px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  font-size: 19px;
-}
-.investigation-icon-error {
-  color: var(--c-error);
-  background: var(--c-error-soft);
-}
-.investigation-icon-primary {
-  color: var(--c-primary);
-  background: var(--c-primary-soft);
-}
-.investigation-icon-info {
-  color: var(--c-info);
-  background: var(--c-info-soft);
-}
-.investigation-icon-warning {
-  color: var(--c-warning);
-  background: var(--c-warning-soft);
-}
-.investigation-card-body {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
+.investigation-card:hover { border-color: var(--c-primary); }
+.investigation-card.is-disabled { cursor: default; opacity: 0.65; pointer-events: none; }
+.investigation-card-body { display: flex; flex-direction: column-reverse; gap: 4px; }
 .investigation-value {
-  overflow: hidden;
   color: var(--c-text);
   font-size: 20px;
-  font-weight: 650;
-  line-height: 1.15;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
-.investigation-label {
-  margin-top: 6px;
-  color: var(--c-text-secondary);
-  font-size: 12px;
-}
+.investigation-card:hover .investigation-value { color: var(--c-primary); }
+.investigation-label { color: var(--c-text-secondary); font-size: 12px; }
 .investigation-block {
   height: 100%;
   min-height: 140px;
@@ -2578,7 +2520,7 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
   color: var(--c-text-secondary);
 }
 .code-block {
-  background: #f5f5f5;
+  background: var(--c-bg-subtle);
   padding: 10px 12px;
   border-radius: 6px;
   overflow-x: auto;
@@ -2594,7 +2536,7 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
 /* 缺陷预览 */
 .bug-preview-label {
   font-weight: 600;
-  color: #595959;
+  color: var(--c-text-secondary);
   font-size: 13px;
   margin-bottom: 4px;
 }
@@ -2624,20 +2566,20 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
 .healing-title {
   display: inline-flex;
   align-items: center;
-  color: #1677ff;
+  color: var(--c-primary);
   font-weight: 500;
 }
 
 .healing-pending {
-  color: #1677ff;
+  color: var(--c-primary);
   font-size: 13px;
 }
 
 .healing-text {
   margin: 0;
   padding: 10px 14px;
-  background: var(--c-bg-subtle, #f6f8fa);
-  border-left: 3px solid #1677ff;
+  background: var(--c-bg-subtle);
+  border-left: 3px solid var(--c-primary);
   border-radius: 0 6px 6px 0;
   font-size: 13px;
   line-height: 1.6;

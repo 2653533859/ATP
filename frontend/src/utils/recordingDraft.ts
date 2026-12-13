@@ -156,10 +156,8 @@ export function saveLocalRecordingDraft(
     steps,
     updatedAt: draft.updatedAt || new Date().toISOString(),
   }
-  if (typeof window === 'undefined' || !window.localStorage) {
-    return normalized
-  }
   try {
+    if (typeof window === 'undefined' || !window.localStorage) return normalized
     window.localStorage.setItem(storageKey(draft.projectId, draft.kind, userId), JSON.stringify(normalized))
   } catch {
     // 存储配额不足或无痕模式禁用 localStorage 时静默降级，仍依赖后端记录

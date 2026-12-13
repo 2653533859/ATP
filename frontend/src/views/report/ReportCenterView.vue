@@ -1,27 +1,23 @@
 <template>
-  <div class="report-page">
-    <header class="report-toolbar report-hero">
-      <div class="toolbar-left">
-        <BarChartOutlined class="toolbar-icon" />
-        <h1 class="toolbar-title">{{ t('report_center.title') }}</h1>
-      </div>
-      <div class="hero-controls toolbar-right">
+  <div class="graphite-page report-page">
+    <header class="view-heading">
+      <h1>{{ t('report_center.title') }}</h1>
+      <div class="view-actions">
         <a-select
           v-model:value="projectId"
           allow-clear
           show-search
-          size="small"
           :filter-option="filterProject"
           :placeholder="t('report_center.all_projects')"
           :options="projectOptions"
           class="project-select"
         />
-        <a-select v-model:value="days" size="small" :options="dayOptions" class="days-select" />
-        <a-button size="small" :loading="loading" @click="loadReport">{{ t('report_center.refresh') }}</a-button>
-        <a-button size="small" :loading="exporting" @click="exportTrend">{{ t('report_center.export_trend') }}</a-button>
-        <a-button size="small" @click="openAsset('/cases')">{{ t('menu.cases') }}</a-button>
-        <a-button size="small" @click="openAsset('/suites')">{{ t('menu.suites') }}</a-button>
-        <a-button size="small" @click="openAsset('/plans')">{{ t('menu.plans') }}</a-button>
+        <a-select v-model:value="days" :options="dayOptions" class="days-select" />
+        <a-button :loading="loading" @click="loadReport">{{ t('report_center.refresh') }}</a-button>
+        <a-button :loading="exporting" @click="exportTrend">{{ t('report_center.export_trend') }}</a-button>
+        <a-button type="text" @click="openAsset('/cases')">{{ t('menu.cases') }}</a-button>
+        <a-button type="text" @click="openAsset('/suites')">{{ t('menu.suites') }}</a-button>
+        <a-button type="text" @click="openAsset('/plans')">{{ t('menu.plans') }}</a-button>
       </div>
     </header>
 
@@ -35,27 +31,46 @@
     />
 
     <a-spin :spinning="loading">
-      <section class="signal-grid" aria-label="quality signal summary">
-        <article class="score-card">
-          <div class="score-card-top">
+      <section class="metric-strip">
+        <div>
+          <span>{{ t('report_center.score.title') }}</span>
+          <strong>{{ overview.quality_score.toFixed(1) }}<small> / 100</small></strong>
+          <small>{{ qualityLabel }}</small>
+        </div>
+        <div>
+          <span>{{ t('report_center.metrics.runs_in_period') }}</span>
+          <strong>{{ overview.total_runs }}</strong>
+          <small>{{ t('report_center.metrics.passed') }} {{ overview.passed_runs }}</small>
+        </div>
+        <div>
+          <span>{{ t('report_center.metrics.case_coverage') }}</span>
+          <strong>{{ overview.coverage_rate.toFixed(1) }}%</strong>
+          <small>{{ t('report_center.metrics.executed_cases') }} {{ overview.executed_cases }} / {{ overview.total_cases }}</small>
+        </div>
+        <div>
+          <span>{{ t('report_center.metrics.pass_rate') }}</span>
+          <strong>{{ overview.pass_rate.toFixed(1) }}%</strong>
+          <small :class="{ 'has-errors': overview.failed_runs + overview.error_runs }">
+            {{ t('report_center.metrics.failed_error') }} {{ overview.failed_runs + overview.error_runs }}
+          </small>
+        </div>
+      </section>
+
+      <section class="report-two-column">
+        <article class="report-card trend-card">
+          <div class="card-heading">
             <div>
-              <h2>{{ t('report_center.score.title') }}</h2>
+              <h2>{{ t('report_center.trend.title') }}</h2>
             </div>
-            <span class="score-period">{{ t('report_center.period', { days: overview.days }) }}</span>
+            <span class="card-note">{{ t('report_center.trend.note') }}</span>
           </div>
-          <div class="score-main">
-            <div class="score-ring" :style="scoreRingStyle">
-              <div class="score-ring-inner">
-                <strong>{{ overview.quality_score.toFixed(1) }}</strong>
-                <span>/ 100</span>
-              </div>
-            </div>
-            <div class="score-copy">
-              <strong>{{ qualityLabel }}</strong>
-              <p>{{ t('report_center.score.formula') }}</p>
-              <a-tag :color="overview.open_defects > 0 ? 'orange' : 'green'">
-                {{ t('report_center.score.open_defects', { count: overview.open_defects }) }}
-              </a-tag>
+          <v-chart :key="chartTheme" class="trend-chart" :option="trendOption" :theme="chartTheme" autoresize />
+        </article>
+
+        <article class="report-card health-card">
+          <div class="card-heading">
+            <div>
+              <h2>{{ t('report_center.health.title') }}</h2>
             </div>
           </div>
           <div class="score-breakdown">
@@ -67,47 +82,7 @@
               <div class="breakdown-track"><span :style="{ width: `${Math.min(item.value, 100)}%` }" /></div>
             </div>
           </div>
-        </article>
-
-        <article class="metric-card metric-card-indigo">
-          <span class="metric-kicker">{{ t('report_center.metrics.execution') }}</span>
-          <strong>{{ overview.total_runs }}</strong>
-          <span>{{ t('report_center.metrics.runs_in_period') }}</span>
-          <div class="metric-foot"><span>{{ t('report_center.metrics.passed') }}</span><b>{{ overview.passed_runs }}</b></div>
-        </article>
-        <article class="metric-card metric-card-teal">
-          <span class="metric-kicker">{{ t('report_center.metrics.coverage') }}</span>
-          <strong>{{ overview.coverage_rate.toFixed(1) }}%</strong>
-          <span>{{ t('report_center.metrics.case_coverage') }}</span>
-          <div class="metric-foot"><span>{{ t('report_center.metrics.executed_cases') }}</span><b>{{ overview.executed_cases }} / {{ overview.total_cases }}</b></div>
-        </article>
-        <article class="metric-card metric-card-amber">
-          <span class="metric-kicker">{{ t('report_center.metrics.stability') }}</span>
-          <strong>{{ overview.pass_rate.toFixed(1) }}%</strong>
-          <span>{{ t('report_center.metrics.pass_rate') }}</span>
-          <div class="metric-foot"><span>{{ t('report_center.metrics.failed_error') }}</span><b>{{ overview.failed_runs + overview.error_runs }}</b></div>
-        </article>
-      </section>
-
-      <section class="report-two-column">
-        <a-card class="report-card trend-card" :bordered="false">
-          <div class="card-heading">
-            <div>
-              <span class="eyebrow">{{ t('report_center.trend.eyebrow') }}</span>
-              <h2>{{ t('report_center.trend.title') }}</h2>
-            </div>
-            <span class="card-note">{{ t('report_center.trend.note') }}</span>
-          </div>
-          <v-chart class="trend-chart" :option="trendOption" :theme="chartTheme" autoresize />
-        </a-card>
-
-        <a-card class="report-card health-card" :bordered="false">
-          <div class="card-heading">
-            <div>
-              <span class="eyebrow">{{ t('report_center.health.eyebrow') }}</span>
-              <h2>{{ t('report_center.health.title') }}</h2>
-            </div>
-          </div>
+          <p class="health-note">{{ t('report_center.score.formula') }}</p>
           <div class="health-list">
             <div class="health-row">
               <span>{{ t('report_center.health.total_cases') }}</span>
@@ -117,22 +92,17 @@
               <span>{{ t('report_center.health.avg_duration') }}</span>
               <strong>{{ formatDuration(overview.avg_duration_ms) }}</strong>
             </div>
-            <div class="health-row">
-              <span>{{ t('report_center.health.defect_health') }}</span>
-              <strong :class="overview.defect_health_rate < 80 ? 'value-warning' : 'value-good'">{{ overview.defect_health_rate.toFixed(1) }}%</strong>
+            <div class="health-row" :class="{ 'value-warning': overview.open_defects }">
+              {{ t('report_center.score.open_defects', { count: overview.open_defects }) }}
             </div>
           </div>
-          <div class="health-note">
-            <span class="health-note-mark">i</span>
-            <p>{{ t('report_center.health.definition') }}</p>
-          </div>
-        </a-card>
+          <p class="health-note">{{ t('report_center.health.definition') }}</p>
+        </article>
       </section>
 
       <section class="report-card protocol-card">
         <div class="card-heading runs-heading">
           <div>
-            <span class="eyebrow">{{ t('report_center.protocol.eyebrow') }}</span>
             <h2>{{ t('report_center.protocol.title') }}</h2>
           </div>
           <span class="card-note">{{ t('report_center.protocol.note') }}</span>
@@ -156,12 +126,11 @@
       <section class="report-card runs-card">
         <div class="card-heading runs-heading">
           <div>
-            <span class="eyebrow">{{ t('report_center.runs.eyebrow') }}</span>
             <h2>{{ t('report_center.runs.title') }}</h2>
           </div>
           <span class="card-note">{{ t('report_center.runs.note') }}</span>
         </div>
-        <a-table :data-source="overview.recent_runs" :columns="runColumns" :pagination="false" row-key="id" size="small">
+        <a-table v-if="overview.recent_runs.length" class="records-table" :scroll="{ x: 760 }" :data-source="overview.recent_runs" :columns="runColumns" :pagination="false" row-key="id" size="small">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'run'">
               <button class="run-link" type="button" @click="openRun(record.id)">
@@ -170,10 +139,10 @@
               </button>
             </template>
             <template v-else-if="column.key === 'case_type'">
-              <a-tag>{{ caseTypeLabel(record.case_type) }}</a-tag>
+              {{ caseTypeLabel(record.case_type) }}
             </template>
             <template v-else-if="column.key === 'status'">
-              <a-tag :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag>
+              <span class="record-state" :data-status="record.status">{{ statusLabel(record.status) }}</span>
             </template>
             <template v-else-if="column.key === 'duration'">
               {{ formatDuration(record.duration_ms) }}
@@ -189,7 +158,6 @@
       <section class="report-card compare-card">
         <div class="card-heading runs-heading">
           <div>
-            <span class="eyebrow">{{ t('report_center.compare.eyebrow') }}</span>
             <h2>{{ t('report_center.compare.title') }}</h2>
           </div>
           <span class="card-note">{{ t('report_center.compare.note') }}</span>
@@ -214,7 +182,7 @@
             <strong>{{ comparison.has_regression ? t('report_center.compare.regression') : t('report_center.compare.no_regression') }}</strong>
             <span>{{ comparison.current.case_name }} · #{{ comparison.baseline.id }} → #{{ comparison.current.id }}</span>
           </div>
-          <a-table :data-source="comparison.metrics" :columns="compareColumns" :pagination="false" row-key="key" size="small">
+          <a-table class="records-table" :scroll="{ x: 540 }" :data-source="comparison.metrics" :columns="compareColumns" :pagination="false" row-key="key" size="small">
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'delta'">
                 <span :class="metricDeltaClass(record)">{{ formatDelta(record.delta, record.unit) }}</span>
@@ -254,14 +222,14 @@
                 </template>
                 <template v-else-if="column.key === 'base'">
                   <template v-if="record.base">
-                    <a-tag :color="statusColor(record.base.status)">{{ statusLabel(record.base.status) }}</a-tag>
+                    <span class="record-state" :data-status="record.base.status">{{ statusLabel(record.base.status) }}</span>
                     <span class="step-duration-text">{{ formatDuration(record.base.duration_ms) }}</span>
                   </template>
                   <span v-else>-</span>
                 </template>
                 <template v-else-if="column.key === 'current'">
                   <template v-if="record.current">
-                    <a-tag :color="statusColor(record.current.status)">{{ statusLabel(record.current.status) }}</a-tag>
+                    <span class="record-state" :data-status="record.current.status">{{ statusLabel(record.current.status) }}</span>
                     <span class="step-duration-text">{{ formatDuration(record.current.duration_ms) }}</span>
                   </template>
                   <span v-else>-</span>
@@ -294,7 +262,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { BarChartOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { useRoute, useRouter } from 'vue-router'
@@ -361,7 +328,6 @@ const qualityLabel = computed(() => {
   if (overview.quality_score >= 60) return t('report_center.score.watch')
   return t('report_center.score.risk')
 })
-const scoreRingStyle = computed(() => ({ '--score': `${Math.max(0, Math.min(overview.quality_score, 100))}%` }))
 const scoreBreakdown = computed(() => [
   { key: 'pass', label: t('report_center.score.pass_rate'), value: overview.pass_rate },
   { key: 'coverage', label: t('report_center.score.coverage'), value: overview.coverage_rate },
@@ -374,17 +340,17 @@ const canCompare = computed(() => {
 })
 
 const trendOption = computed(() => ({
-  grid: { left: 42, right: 44, top: 28, bottom: 28 },
+  grid: { left: 44, right: 42, top: 44, bottom: 28 },
   tooltip: { trigger: 'axis' },
   legend: { top: 0, right: 0, data: [t('report_center.trend.runs'), t('report_center.trend.pass_rate')] },
-  xAxis: { type: 'category', data: overview.trend.map((item) => item.date), boundaryGap: false },
+  xAxis: { type: 'category', axisLabel: { hideOverlap: true, formatter: (date: string) => date.slice(5) }, data: overview.trend.map((item) => item.date) },
   yAxis: [
-    { type: 'value', name: t('report_center.trend.runs'), minInterval: 1 },
-    { type: 'value', name: '%', min: 0, max: 100 },
+    { type: 'value', minInterval: 1 },
+    { type: 'value', min: 0, max: 100, axisLabel: { formatter: '{value}%' }, splitLine: { show: false } },
   ],
   series: [
-    { name: t('report_center.trend.runs'), type: 'bar', yAxisIndex: 0, barMaxWidth: 18, data: overview.trend.map((item) => item.total) },
-    { name: t('report_center.trend.pass_rate'), type: 'line', yAxisIndex: 1, smooth: true, symbolSize: 7, data: overview.trend.map((item) => item.pass_rate) },
+    { name: t('report_center.trend.runs'), type: 'bar', yAxisIndex: 0, barMaxWidth: 22, itemStyle: { opacity: 0.38 }, data: overview.trend.map((item) => item.total) },
+    { name: t('report_center.trend.pass_rate'), type: 'line', yAxisIndex: 1, showSymbol: overview.trend.length < 15, symbolSize: 5, data: overview.trend.map((item) => item.pass_rate) },
   ],
 }))
 
@@ -483,10 +449,6 @@ function metricDeltaClass(record: Record<string, any>) {
 
 function statusLabel(status: string) {
   return t(`report_center.status.${status}`, status)
-}
-
-function statusColor(status: string) {
-  return ({ passed: 'green', failed: 'red', error: 'orange', pending: 'default', running: 'blue' } as Record<string, string>)[status] || 'default'
 }
 
 function caseTypeLabel(caseType: string) {
@@ -698,141 +660,69 @@ onMounted(async () => {
   color: var(--report-ink);
 }
 
-.report-toolbar {
+.project-select { width: 184px; }
+.days-select { width: 116px; }
+.report-alert { margin-bottom: 16px; }
+.report-two-column {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(290px, 1fr);
+  gap: 24px;
+}
+.report-card { min-width: 0; padding-block: 6px 24px; }
+.health-card { border-left: 1px solid var(--report-line); padding-left: 24px; }
+section.report-card { border-top: 1px solid var(--report-line); padding-top: 22px; }
+.card-heading, .health-row, .breakdown-label, .protocol-row-top, .protocol-meta {
   display: flex;
-  align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  height: 48px;
-  padding: 0 16px;
-  margin-bottom: 16px;
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
+  align-items: baseline;
+  gap: 6px 14px;
 }
-.toolbar-left {
-  display: flex;
+.card-heading { margin-bottom: 18px; flex-wrap: wrap; }
+.card-heading h2 { margin: 0; font-size: 16px; color: var(--report-ink); font-weight: 600; }
+.card-note, .health-note, .protocol-meta { font-size: 12px; color: var(--report-muted); }
+.trend-chart { width: 100%; height: 302px; }
+.score-breakdown { display: grid; gap: 12px; }
+.breakdown-label, .health-row { color: var(--report-muted); font-size: 13px; }
+.breakdown-label strong, .health-row strong { color: var(--report-ink); font-weight: 500; }
+.breakdown-track, .protocol-track { height: 4px; background: var(--c-bg-muted); border-radius: 2px; }
+.breakdown-track { margin-top: 6px; }
+.breakdown-track span, .protocol-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--c-primary);
+  opacity: .8;
+}
+.health-note { margin: 14px 0 0; line-height: 1.6; }
+.health-list { border-top: 1px solid var(--report-line); margin-top: 14px; }
+.health-row { margin-top: 8px; }
+.value-warning { color: var(--c-warning); }
+.protocol-list { display: grid; gap: 15px; }
+.protocol-row {
+  display: grid;
+  grid-template-columns: minmax(156px, 18%) 1fr minmax(300px, 32%);
+  gap: 20px;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.toolbar-icon {
-  color: var(--c-primary);
-  font-size: 16px;
-}
-.toolbar-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 650;
-  color: var(--c-text);
-  white-space: nowrap;
-}
-.toolbar-divider {
-  color: var(--c-text-tertiary);
   font-size: 13px;
 }
-.toolbar-subtitle {
-  color: var(--c-text-secondary);
-  font-size: 12px;
-  margin: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.protocol-row-top strong { font-weight: 500; }
+.run-link {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 0;
+  border: 0;
+  color: var(--report-ink);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
 }
-.toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.hero-kicker,
-.eyebrow {
-  color: var(--c-primary);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.hero-kicker { margin-bottom: 8px; }
-.hero-copy h1 { margin: 0; font-size: clamp(24px, 2.5vw, 32px); font-weight: 600; letter-spacing: -0.02em; }
-.hero-copy p { max-width: 660px; margin: 9px 0 0; color: var(--report-muted); line-height: 1.7; }
-.hero-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.project-select { min-width: 190px; }
-.days-select { width: 112px; }
-.report-alert { margin: 18px 0; }
-
-.signal-grid {
-  display: grid;
-  grid-template-columns: minmax(340px, 1.8fr) repeat(3, minmax(150px, 1fr));
-  gap: 12px;
-  margin: 20px 0;
-}
-
-.score-card,
-.metric-card,
-.report-card {
-  border: 1px solid var(--report-line);
-  border-radius: var(--radius-lg);
-  background: var(--c-bg-elevated);
-  box-shadow: var(--shadow-xs);
-}
-
-.score-card { padding: 20px; background: var(--c-bg-elevated); }
-.score-card-top, .card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.score-card h2, .card-heading h2 { margin: 5px 0 0; font-size: 19px; letter-spacing: -.02em; }
-.score-period, .card-note { color: var(--report-muted); font-size: 12px; white-space: nowrap; }
-.score-main { display: flex; align-items: center; gap: 20px; margin: 18px 0 16px; }
-.score-ring { display: grid; width: 126px; height: 126px; flex: 0 0 126px; place-items: center; border-radius: 50%; background: conic-gradient(var(--c-primary) var(--score), var(--c-bg-subtle) 0); }
-.score-ring-inner { display: flex; width: 96px; height: 96px; flex-direction: column; align-items: center; justify-content: center; border-radius: 50%; background: var(--c-bg-elevated); }
-.score-ring-inner strong { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; color: var(--c-text); }
-.score-ring-inner span { color: var(--report-muted); font-size: 11px; }
-.score-copy strong { display: block; font-size: 20px; }
-.score-copy p { max-width: 260px; margin: 7px 0 12px; color: var(--report-muted); font-size: 12px; line-height: 1.6; }
-.score-breakdown { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-.breakdown-label { display: flex; justify-content: space-between; gap: 8px; color: var(--report-muted); font-size: 11px; }
-.breakdown-label strong { color: var(--report-ink); }
-.breakdown-track { height: 5px; margin-top: 7px; overflow: hidden; border-radius: 4px; background: var(--c-bg-subtle); }
-.breakdown-track span { display: block; height: 100%; border-radius: inherit; background: var(--c-primary); transition: width .35s ease; }
-
-.metric-card { display: flex; min-height: 160px; flex-direction: column; padding: 18px; border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-bg-elevated); box-shadow: var(--shadow-xs); }
-.metric-card strong { margin-top: 14px; color: var(--c-text); font-size: 30px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-.metric-card > span:not(.metric-kicker) { color: var(--c-text-secondary); font-size: 12px; }
-.metric-kicker { color: var(--c-text-tertiary); font-size: 11px; font-weight: 600; }
-.metric-foot { display: flex; justify-content: space-between; gap: 8px; margin-top: auto; color: var(--c-text-secondary); font-size: 11px; }
-.metric-foot b { color: var(--c-text); }
-.metric-card-indigo { border-top: 2px solid var(--c-primary); }
-.metric-card-teal { border-top: 2px solid var(--c-success); }
-.metric-card-amber { border-top: 2px solid var(--c-warning); }
-.report-two-column { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(280px, .8fr); gap: 16px; margin-bottom: 16px; }
-.report-card { padding: 20px; }
-.trend-chart { width: 100%; height: 310px; margin-top: 12px; }
-.health-card { background: var(--c-bg-elevated); }
-.health-list { margin-top: 20px; }
-.health-row { display: flex; align-items: center; justify-content: space-between; padding: 15px 0; border-bottom: 1px solid var(--report-line); color: var(--report-muted); font-size: 13px; }
-.health-row strong { color: var(--report-ink); font-size: 18px; }
-.value-good { color: var(--c-success); }
-.value-warning { color: var(--c-warning); }
-.health-note { display: flex; gap: 9px; margin-top: 20px; color: var(--report-muted); font-size: 12px; line-height: 1.6; }
-.health-note-mark { display: grid; width: 19px; height: 19px; flex: 0 0 19px; place-items: center; border-radius: 50%; color: var(--c-primary); background: var(--c-primary-soft); font-weight: 600; }
-.health-note p { margin: 0; }
-.protocol-card { margin-bottom: 16px; }
-.protocol-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-top: 20px; }
-.protocol-row { padding: 14px; border: 1px solid var(--report-line); border-radius: 10px; background: var(--c-bg-elevated); }
-.protocol-row-top, .protocol-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.protocol-row-top { color: var(--report-ink); font-size: 14px; }
-.protocol-row-top span { color: var(--c-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
-.protocol-track { height: 6px; margin: 12px 0 10px; overflow: hidden; border-radius: 3px; background: var(--c-bg-subtle); }
-.protocol-track span { display: block; height: 100%; border-radius: inherit; background: var(--c-primary); transition: width .35s ease; }
-.protocol-meta { color: var(--report-muted); font-size: 11px; }
-.runs-card, .compare-card { margin-bottom: 16px; }
-.runs-heading { margin-bottom: 16px; }
-.run-link { display: inline-flex; flex-direction: column; align-items: flex-start; padding: 0; border: 0; color: var(--report-ink); background: transparent; text-align: left; cursor: pointer; }
-.run-link span { color: var(--c-primary); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
-.run-link strong { margin-top: 3px; font-size: 13px; }
+.run-link span { color: var(--report-muted); font: 12px var(--font-mono); }
+.run-link strong { font-weight: 500; overflow-wrap: anywhere; }
 .run-link:hover strong { color: var(--c-primary); }
 .compare-controls { display: flex; align-items: flex-end; gap: 12px; }
-.compare-select { display: flex; min-width: 260px; flex: 1; flex-direction: column; gap: 7px; }
+.compare-select { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 7px; }
 .compare-select label { color: var(--report-muted); font-size: 12px; font-weight: 600; }
 .compare-arrow { padding-bottom: 7px; color: var(--c-primary); font-size: 22px; }
 .comparison-result { margin-top: 20px; }
@@ -849,28 +739,14 @@ onMounted(async () => {
 .step-duration-text { margin-left: 6px; font-size: 12px; color: var(--report-muted); font-variant-numeric: tabular-nums; }
 .step-error-text { font-size: 12px; color: var(--c-error); word-break: break-word; }
 
-.run-link:focus-visible, .score-card:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
-@media (max-width: 1100px) {
-  .signal-grid { grid-template-columns: repeat(3, 1fr); }
-  .score-card { grid-column: 1 / -1; }
-}
-@media (max-width: 820px) {
-  .report-hero { align-items: flex-start; flex-direction: column; height: auto; padding: 12px 16px; }
-  .hero-controls { justify-content: flex-start; width: 100%; }
-  .report-two-column { grid-template-columns: 1fr; }
+.run-link:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
+@container business (max-width: 800px) {
+  .report-two-column, .protocol-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .health-card { padding: 20px 0; border: 0; border-top: 1px solid var(--report-line); }
   .compare-controls { align-items: stretch; flex-direction: column; }
-  .compare-arrow { align-self: center; padding: 0; transform: rotate(90deg); }
-  .compare-select { min-width: 0; }
-}
-@media (max-width: 560px) {
-  .signal-grid { grid-template-columns: 1fr; }
-  .score-main { align-items: flex-start; flex-direction: column; }
-  .score-breakdown { grid-template-columns: 1fr; }
-  .score-period, .card-note { white-space: normal; }
-  .project-select { min-width: 0; width: 100%; }
-}
-@media (prefers-reduced-motion: reduce) {
-.breakdown-track span { transition: none; }
-.protocol-track span { transition: none; }
+  .compare-arrow { display: none; }
+  .trend-chart { height: 240px; }
+  .project-select { flex: 1; min-width: 122px; }
+  .report-page .view-actions :deep(.ant-btn-text) { padding-inline: 5px; }
 }
 </style>

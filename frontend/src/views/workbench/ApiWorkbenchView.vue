@@ -1,78 +1,74 @@
 <template>
-  <div class="page-shell api-workbench">
-    <header class="api-toolbar">
-      <div class="toolbar-left">
-        <div class="toolbar-identity">
-          <ApiOutlined class="toolbar-icon" />
-          <span class="toolbar-name">{{ t('api_workbench.title') }}</span>
-        </div>
-        <div class="toolbar-project">
-          <label class="sr-only">{{ t('api_workbench.project_label') }}</label>
-          <a-select
-            v-model:value="projectSelectId"
-            :options="projectOptions"
-            allow-clear
-            size="small"
-            class="project-select-dropdown"
-            :placeholder="t('api_workbench.project_placeholder')"
-            @change="handleProjectChange"
-          />
-        </div>
-        <div v-if="selectedProjectId" class="workbench-top-mode-switch" role="tablist">
-          <button
-            type="button"
-            class="top-mode-btn"
-            :class="{ 'is-active': workbenchView === 'assets' }"
-            data-test="mode-assets"
-            @click="setWorkbenchView('assets')"
-          >
-            资产总览
-          </button>
-          <button
-            type="button"
-            class="top-mode-btn"
-            :class="{ 'is-active': workbenchView === 'debug' }"
-            data-test="mode-debug"
-            @click="setWorkbenchView('debug')"
-          >
-            {{ t('api_workbench.mode_debug') }}
-          </button>
-          <button
-            type="button"
-            class="top-mode-btn"
-            :class="{ 'is-active': workbenchView === 'automation' }"
-            data-test="mode-automation"
-            @click="setWorkbenchView('automation')"
-          >
-            {{ t('api_workbench.mode_automation') }}
-          </button>
-        </div>
-        <a-button
-          v-if="selectedProjectId && workbenchView !== 'assets'"
-          size="small"
-          class="toolbar-btn"
-          data-test="toggle-collections-pane"
-          @click="sidebarCollapsed = !sidebarCollapsed"
-        >
-          {{ sidebarCollapsed ? t('api_workbench.expand_collections') : t('api_workbench.collapse_collections') }}
+  <div class="graphite-page api-workbench">
+    <header class="view-heading">
+      <h1>{{ t('api_workbench.title') }}</h1>
+      <div class="view-actions">
+        <a-select
+          v-model:value="projectSelectId"
+          :options="projectOptions"
+          allow-clear
+          :aria-label="t('api_workbench.project_label')"
+          class="project-select-dropdown"
+          :placeholder="t('api_workbench.project_placeholder')"
+          @change="handleProjectChange"
+        />
+        <a-button v-if="selectedCase && selectedCase.case_type === 'api'" @click="openSourceUsagesDrawer(selectedCase.id)">
+          {{ t('api_workbench.references') }}
         </a-button>
-      </div>
-
-      <div class="toolbar-right">
-        <a-button v-if="selectedCase && selectedCase.case_type === 'api'" size="small" class="toolbar-btn" @click="openSourceUsagesDrawer(selectedCase.id)">
-          场景引用与同步
-        </a-button>
-        <a-button v-if="selectedProjectId" size="small" class="toolbar-btn" @click="openSchemaManager">
+        <a-button v-if="selectedProjectId" @click="openSchemaManager">
           {{ t('api_workbench.schema_assets_manage') }}
         </a-button>
-        <a-button v-if="selectedProjectId" size="small" class="toolbar-btn" @click="openRequestFilesManager">
+        <a-button v-if="selectedProjectId" @click="openRequestFilesManager">
           {{ t('api_workbench.request_files_manage') }}
         </a-button>
-        <a-button size="small" :loading="loading || environmentsLoading" class="toolbar-btn" @click="refreshWorkbench">
+        <a-button :loading="loading || environmentsLoading" @click="refreshWorkbench">
           <ReloadOutlined /> {{ t('common.refresh') }}
         </a-button>
       </div>
     </header>
+
+    <div v-if="selectedProjectId" class="mode-bar">
+      <div class="workbench-top-mode-switch">
+        <button
+          type="button"
+          class="top-mode-btn"
+          :class="{ 'is-active': workbenchView === 'assets' }"
+          :aria-pressed="workbenchView === 'assets'"
+          data-test="mode-assets"
+          @click="setWorkbenchView('assets')"
+        >
+          {{ t('api_workbench.mode_assets') }}
+        </button>
+        <button
+          type="button"
+          class="top-mode-btn"
+          :class="{ 'is-active': workbenchView === 'debug' }"
+          :aria-pressed="workbenchView === 'debug'"
+          data-test="mode-debug"
+          @click="setWorkbenchView('debug')"
+        >
+          {{ t('api_workbench.mode_debug') }}
+        </button>
+        <button
+          type="button"
+          class="top-mode-btn"
+          :class="{ 'is-active': workbenchView === 'automation' }"
+          :aria-pressed="workbenchView === 'automation'"
+          data-test="mode-automation"
+          @click="setWorkbenchView('automation')"
+        >
+          {{ t('api_workbench.mode_automation') }}
+        </button>
+      </div>
+      <a-button
+        v-if="workbenchView !== 'assets'"
+        size="small"
+        data-test="toggle-collections-pane"
+        @click="sidebarCollapsed = !sidebarCollapsed"
+      >
+        {{ sidebarCollapsed ? t('api_workbench.expand_collections') : t('api_workbench.collapse_collections') }}
+      </a-button>
+    </div>
 
     <a-alert
       v-if="selectedProjectId && !canModify"
@@ -87,35 +83,8 @@
     <template v-else>
       <section class="workspace-frame" :class="{ 'is-sidebar-hidden': sidebarCollapsed || workbenchView === 'assets' }">
         <aside v-show="!sidebarCollapsed && workbenchView !== 'assets'" class="collections-pane">
-          <!-- 顶部双胶囊分段模式切换器 -->
-          <div class="workbench-mode-pill-container">
-            <div class="workbench-mode-pill">
-              <button
-                type="button"
-                class="mode-pill-item"
-                :class="{ 'is-active': !isAutomationMode }"
-                @click="setAutomationMode(false)"
-              >
-                <ApiOutlined class="mode-pill-icon" />
-                <span>{{ t('api_workbench.mode_debug') }}</span>
-              </button>
-              <button
-                type="button"
-                class="mode-pill-item mode-pill-automation"
-                :class="{ 'is-active': isAutomationMode }"
-                @click="setAutomationMode(true)"
-              >
-                <ThunderboltOutlined class="mode-pill-icon" />
-                <span>{{ t('api_workbench.mode_automation') }}</span>
-              </button>
-            </div>
-          </div>
-
           <div class="collections-heading">
-            <div>
-              <span class="column-kicker">{{ t('api_workbench.console.collection') }}</span>
-              <h2>{{ t('api_workbench.module_title') }}</h2>
-            </div>
+            <h2>{{ t('api_workbench.console.collection') }}</h2>
             <a-dropdown :trigger="['click']" placement="bottomRight">
               <a-button size="small" type="text" class="collection-plus-btn" :title="t('api_workbench.console.new_request')">
                 <PlusOutlined />
@@ -284,7 +253,7 @@
                 :class="{ 'is-active': assetTab === 'interfaces' }"
                 @click="assetTab = 'interfaces'"
               >
-                接口库 ({{ filteredCases.length }})
+                {{ t('api_workbench.interfaces') }} ({{ filteredCases.length }})
               </button>
               <button
                 type="button"
@@ -292,33 +261,30 @@
                 :class="{ 'is-active': assetTab === 'scenarios' }"
                 @click="assetTab = 'scenarios'"
               >
-                自动化场景 ({{ scenarios.length }})
+                {{ t('api_workbench.scenarios') }} ({{ scenarios.length }})
               </button>
             </div>
             <div class="assets-bar-tools">
               <a-input-search
                 v-model:value="keyword"
-                size="small"
                 allow-clear
-                placeholder="搜索接口或场景名称..."
+                :placeholder="t('api_workbench.asset_search')"
                 style="width: 220px"
                 @search="loadCases"
               />
               <a-select
                 v-if="assetTab === 'interfaces'"
                 v-model:value="protocolFilter"
-                size="small"
                 :options="protocolOptions"
                 style="width: 120px"
                 @change="loadCases"
               />
-              <a-button v-if="assetTab === 'interfaces'" size="small" :disabled="!selectedModuleId || !canModify" @click="openImport">
+              <a-button v-if="assetTab === 'interfaces'" :disabled="!selectedModuleId || !canModify" @click="openImport">
                 <ThunderboltOutlined /> {{ t('api_workbench.import_generate') }}
               </a-button>
               <a-button
                 v-if="assetTab === 'interfaces'"
                 type="primary"
-                size="small"
                 :disabled="!selectedModuleId || !canModify"
                 @click="openCreate"
               >
@@ -327,7 +293,6 @@
               <a-button
                 v-else
                 type="primary"
-                size="small"
                 :disabled="!canModify"
                 @click="startNewBlankScenario(); setWorkbenchView('automation')"
               >
@@ -359,7 +324,7 @@
                   </td>
                   <td><span class="request-list-method" :class="`method-${item.case_type}`">{{ requestMethod(item) }}</span></td>
                   <td><code class="asset-code">{{ item.case_code }}</code></td>
-                  <td><span class="run-state" :class="`run-${lastRunStatus(item)}`"><span class="state-dot" />{{ runStatusLabel(lastRunStatus(item)) }}</span></td>
+                  <td><span class="record-state" :data-status="lastRunStatus(item)">{{ runStatusLabel(lastRunStatus(item)) }}</span></td>
                   <td style="text-align: right">
                     <div class="dense-row-actions" @click.stop>
                       <a-button type="link" size="small" @click="handleRequestItemClick(item); setWorkbenchView('debug')">调试</a-button>
@@ -403,8 +368,7 @@
                   <td><code class="asset-code">{{ sc.scenario_code }}</code></td>
                   <td>{{ sc.step_count }}</td>
                   <td>
-                    <span class="run-state" :class="`run-${sc.last_run_status || 'none'}`">
-                      <span class="state-dot" />{{ runStatusLabel(sc.last_run_status) }}
+                    <span class="record-state" :data-status="sc.last_run_status">{{ runStatusLabel(sc.last_run_status) }}
                     </span>
                   </td>
                   <td><span class="asset-time">{{ formatTime(sc.updated_at) }}</span></td>
@@ -502,7 +466,7 @@
             <a-empty v-if="!selectedRunHistory.length" :description="t('api_workbench.no_runs')" />
             <div v-for="run in selectedRunHistory" :key="run.id" class="run-history-row">
               <div>
-                <span class="run-state" :class="`run-${run.status}`"><span class="state-dot" />{{ runStatusLabel(run.status) }}</span>
+                <span class="record-state" :data-status="run.status">{{ runStatusLabel(run.status) }}</span>
                 <span class="run-time">{{ formatTime(run.created_at) }}</span>
               </div>
               <div class="run-history-right">
@@ -815,7 +779,6 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import {
-  ApiOutlined,
   FileAddOutlined,
   PlayCircleOutlined,
   PlusOutlined,
@@ -928,7 +891,7 @@ function formatDuration(value?: number | null) {
 }
 
 function runStatusLabel(status?: string | null) {
-  if (!status) return t('api_workbench.run_status.none')
+  if (!status || status === 'none') return t('api_workbench.run_status.none')
   const key = ['pending', 'running', 'passed', 'failed', 'error', 'cancelled', 'stopped'].includes(status) ? status : 'unknown'
   return t(`api_workbench.run_status.${key}`)
 }
@@ -2021,145 +1984,91 @@ onMounted(() => {
   justify-content: flex-end;
   margin-bottom: 12px;
 }
-.api-workbench {
-  color: var(--c-text);
-}
-
-.api-toolbar {
+.project-select-dropdown { width: 190px; }
+.readonly-alert { margin: 14px 0; }
+.project-empty { min-height: 320px; padding: 100px 0; }
+.mode-bar, .assets-overview-bar, .assets-bar-tools, .assets-sub-tabs, .workbench-top-mode-switch {
   display: flex;
-  justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  row-gap: 8px;
-  column-gap: 12px;
-  min-height: 48px;
-  height: auto;
-  padding: 8px 16px;
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--c-border);
-  border-radius: 10px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-  margin-bottom: 14px;
-}
-
-.toolbar-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex: 1;
-}
-
-.toolbar-identity {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  flex-shrink: 0;
 }
-
-.toolbar-icon {
-  font-size: 16px;
-  color: var(--c-primary);
-  background: var(--c-primary-soft);
-  padding: 5px;
-  border-radius: 6px;
-}
-
-.toolbar-name {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--c-text);
-}
-
-.toolbar-sep {
-  color: var(--c-text-tertiary);
+.mode-bar, .assets-overview-bar { justify-content: space-between; margin-bottom: 14px; }
+.top-mode-btn, .assets-sub-btn {
+  border: none;
+  background: transparent;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
   font-size: 13px;
-}
-
-.project-select-dropdown {
-  width: 200px;
-}
-
-.toolbar-status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
   color: var(--c-text-secondary);
-  margin-left: 6px;
+  cursor: pointer;
 }
-
-.toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+.top-mode-btn:hover, .assets-sub-btn:hover { color: var(--c-text); }
+.top-mode-btn.is-active { color: var(--c-text); font-weight: 600; background: var(--c-bg-muted); }
+.assets-sub-btn { padding-inline: 0; margin-right: 12px; border-radius: 0; border-bottom: 2px solid transparent; }
+.assets-sub-btn.is-active { color: var(--c-text); font-weight: 600; border-color: currentColor; }
+.workspace-frame {
+  display: grid;
+  grid-template-columns: 242px minmax(0, 1fr);
+  border-top: 1px solid var(--c-border);
+  min-height: 520px;
 }
-
-.toolbar-btn {
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.live-dot, .state-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--c-info); box-shadow: 0 0 8px var(--c-info-soft); }
-.readonly-alert { margin-top: 16px; }
-.project-empty { min-height: 320px; padding: 100px 0; }
-
-.workspace-frame { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: calc(100dvh - 134px); min-height: 520px; overflow: hidden; border: 1px solid var(--c-border); border-radius: var(--radius-lg); background: var(--c-bg-elevated); box-shadow: none; }
 .workspace-frame.is-sidebar-hidden { grid-template-columns: minmax(0, 1fr); }
-.workbench-top-mode-switch { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-bg-subtle); }
-.top-mode-btn { border: 0; background: transparent; color: var(--c-text-secondary); padding: 3px 10px; font-size: 12px; font-weight: 500; border-radius: var(--radius-xs); cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; white-space: nowrap; }
-.top-mode-btn:hover { color: var(--c-text); }
-.top-mode-btn.is-active { background: var(--c-bg-elevated); color: var(--c-primary); font-weight: 600; box-shadow: var(--shadow-xs); }
-.assets-overview-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; padding: 12px 16px; }
-.assets-overview-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; flex-shrink: 0; }
-.assets-sub-tabs { display: inline-flex; align-items: center; gap: 4px; padding: 2px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-bg-subtle); }
-.assets-sub-btn { border: 0; background: transparent; color: var(--c-text-secondary); padding: 4px 12px; font-size: 12.5px; font-weight: 500; border-radius: var(--radius-xs); cursor: pointer; }
-.assets-sub-btn.is-active { background: var(--c-bg-elevated); color: var(--c-primary); font-weight: 600; }
-.assets-bar-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.assets-table-scroll { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--c-border); border-radius: var(--radius-md); }
-.atp-dense-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-.atp-dense-table thead th { position: sticky; top: 0; z-index: 2; background: var(--c-bg-subtle); color: var(--c-text-secondary); font-weight: 600; font-size: 12px; text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--c-border); }
-.dense-asset-row { cursor: pointer; border-bottom: 1px solid var(--c-border-subtle); transition: background-color 0.12s ease; }
+.assets-overview-pane { min-width: 0; padding-top: 14px; }
+.assets-table-scroll { overflow: auto; max-height: max(400px, 65dvh); }
+.atp-dense-table { width: 100%; min-width: 820px; border-collapse: collapse; font-size: 13px; }
+.atp-dense-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 10px;
+  color: var(--c-text-secondary);
+  background: var(--c-bg-subtle);
+  text-align: left;
+  font-weight: 500;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.dense-asset-row { cursor: pointer; border-bottom: 1px solid var(--c-border-subtle); }
 .dense-asset-row:hover { background: var(--c-bg-subtle); }
-.dense-asset-row td { padding: 6px 10px; height: 36px; vertical-align: middle; }
-.asset-link-title { font-weight: 600; color: var(--c-text); }
+.dense-asset-row td { padding: 11px 10px; vertical-align: middle; }
+.asset-link-title { font-weight: 500; color: var(--c-text); overflow-wrap: anywhere; }
 .dense-asset-row:hover .asset-link-title { color: var(--c-primary); }
-.asset-code { font-size: 11px; color: var(--c-text-tertiary); }
-.asset-time { font-size: 12px; color: var(--c-text-tertiary); font-family: 'JetBrains Mono', monospace; }
-.dense-row-actions { display: inline-flex; align-items: center; gap: 2px; }
-.collections-pane { min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--c-border); background: var(--c-bg-subtle); }
-.collections-heading { display: flex; align-items: center; justify-content: space-between; padding: 17px 16px 12px; }
+.asset-code, .asset-time { font: 12px var(--font-mono); color: var(--c-text-secondary); }
+.dense-row-actions { display: inline-flex; align-items: center; }
+.dense-row-actions :deep(.ant-btn) { padding-inline: 5px; font-size: 13px; }
+.collections-pane {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  border-right: 1px solid var(--c-border);
+  padding-right: 14px;
+  max-height: max(620px, 72dvh);
+  overflow: auto;
+}
+.collections-heading { display: flex; align-items: center; justify-content: space-between; padding: 16px 0; }
 .collections-heading h2 { margin: 3px 0 0; color: var(--c-text); font-size: 15px; font-weight: 600; }
 .collection-plus-btn { color: var(--c-text-secondary); border-radius: 6px; transition: color 0.15s ease, background-color 0.15s ease; }
 .collection-plus-btn:hover { color: var(--c-primary); background: var(--c-bg-hover, rgba(0, 0, 0, 0.04)); }
-.column-kicker { color: var(--c-text-tertiary); font-size: 11px; font-weight: 600; }
-.collections-pane :deep(.module-tree) { padding: 0 12px; }
-.collection-separator { display: flex; justify-content: space-between; padding: 15px 16px 8px; color: var(--c-text-secondary); font-size: 11px; font-weight: 600; }
-.collection-filters { display: grid; gap: 8px; padding: 0 12px 12px; }
+.collection-separator { display: flex; justify-content: space-between; padding: 15px 0 8px; color: var(--c-text-secondary); font-size: 12px; font-weight: 500; }
+.collection-filters { display: grid; gap: 8px; padding-bottom: 12px; }
 .collection-filters :deep(.ant-select) { width: 100%; }
 .request-list { min-height: 220px; max-height: 48vh; flex: 1; overflow: auto; border-top: 1px solid var(--c-border-subtle); }
 .request-list-empty { padding: 27px 18px; color: var(--c-text-tertiary); font-size: 12px; line-height: 1.6; }
-.request-list-item { display: flex; align-items: center; width: 100%; gap: 9px; padding: 10px 13px; border: 0; border-bottom: 1px solid var(--c-border-subtle); background: transparent; text-align: left; cursor: pointer; color: var(--c-text); }
+.request-list-item { display: flex; align-items: center; width: 100%; gap: 9px; padding: 10px 6px; border: 0; border-bottom: 1px solid var(--c-border-subtle); background: transparent; text-align: left; cursor: pointer; color: var(--c-text); }
 .request-list-item:hover, .request-list-item:focus-visible { background: var(--c-bg-muted); outline: none; }
 .request-list-item.is-selected { background: var(--c-primary-soft); box-shadow: inset 3px 0 var(--c-primary); color: var(--c-primary); }
-.request-list-method { width: 36px; flex-shrink: 0; color: var(--c-primary); font: 700 10px 'JetBrains Mono', Consolas, monospace; }
-.request-list-method.method-graphql { color: #a87913; }.request-list-method.method-websocket { color: #208372; }.request-list-method.method-grpc { color: #7662bb; }
+.request-list-method { width: 36px; flex-shrink: 0; color: var(--c-primary); font: 600 11px var(--font-mono); }
+.request-list-method.method-graphql { color: var(--c-warning); }.request-list-method.method-websocket { color: var(--c-success); }.request-list-method.method-grpc { color: var(--c-info); }
 .request-list-text { min-width: 0; flex: 1; }
 .request-list-text strong, .request-list-text small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.request-list-text strong { color: var(--c-text); font-size: 12px; font-weight: 600; }
-.request-list-text small { margin-top: 3px; color: var(--c-text-tertiary); font: 10px 'JetBrains Mono', Consolas, monospace; }
+.request-list-text strong { color: var(--c-text); font-size: 13px; font-weight: 500; }
+.request-list-text small { margin-top: 3px; color: var(--c-text-tertiary); font: 11px var(--font-mono); }
 .request-list-state { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: var(--c-border-strong); }
 .request-list-state.run-passed { background: var(--c-success); }.request-list-state.run-failed, .request-list-state.run-error { background: var(--c-error); }
-.collection-actions { display: grid; gap: 7px; padding: 12px; border-top: 1px solid var(--c-border); background: var(--c-bg-subtle); }
+.collection-actions { display: grid; gap: 7px; padding: 12px 0; }
 .collection-actions :deep(.ant-btn) { margin: 0; text-align: left; }
 .case-code { margin-top: 4px; color: var(--c-text-tertiary); font-family: 'JetBrains Mono', monospace; font-size: 11px; }
-.run-state { display: inline-flex; align-items: center; gap: 7px; color: var(--c-text-secondary); font-size: 12px; white-space: nowrap; }
-.run-state .state-dot { width: 6px; height: 6px; background: var(--c-text-tertiary); box-shadow: none; }
-.run-passed { color: var(--c-success); }.run-passed .state-dot { background: var(--c-success); }.run-failed, .run-error { color: var(--c-error); }.run-failed .state-dot, .run-error .state-dot { background: var(--c-error); }.run-running, .run-pending { color: var(--c-warning); }.run-running .state-dot, .run-pending .state-dot { background: var(--c-warning); }
-
 .detail-headline { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .detail-headline h2 { margin: 4px 0 0; color: var(--c-text); font-size: 20px; font-weight: 600; }
 .detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 24px; }
@@ -2174,16 +2083,11 @@ onMounted(() => {
 .run-history-right { display: flex; align-items: center; gap: 7px; color: var(--c-text-secondary); font-size: 11px; }
 .form-hint { margin-top: 6px; color: var(--c-text-tertiary); font-size: 12px; line-height: 1.5; }
 
-@media (max-width: 960px) {
-  .toolbar-status { display: none; }
-  .workspace-frame { grid-template-columns: 235px minmax(0, 1fr); }
-}
-
-@media (max-width: 700px) {
-  .api-toolbar { height: auto; min-height: 48px; flex-wrap: wrap; padding: 10px 12px; }
-  .workspace-frame { display: block; }
-  .collections-pane { border-right: 0; border-bottom: 1px solid var(--c-border); }
+@container business (max-width: 880px) {
+  .workspace-frame { grid-template-columns: minmax(0, 1fr); }
+  .collections-pane { border: none; border-bottom: 1px solid var(--c-border); max-height: 210px; padding: 0; }
   .request-list { max-height: 220px; }
+  .top-mode-btn { padding-inline: 7px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2201,62 +2105,6 @@ onMounted(() => {
   background: var(--c-bg-muted);
   border-radius: 4px;
   color: var(--c-text-tertiary);
-}
-
-.workbench-mode-pill-container {
-  padding: 14px 14px 4px;
-}
-
-.workbench-mode-pill {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  padding: 3px;
-  background: var(--c-bg-muted);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
-  gap: 4px;
-}
-
-.mode-pill-item {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--c-text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: color 0.15s var(--ease-spring), background-color 0.15s var(--ease-spring);
-  white-space: nowrap;
-}
-
-.mode-pill-item:hover {
-  color: var(--c-text);
-}
-
-.mode-pill-item.is-active {
-  background: var(--c-bg-elevated);
-  color: var(--c-text);
-  box-shadow: var(--shadow-xs);
-}
-
-.mode-pill-item.mode-pill-automation.is-active {
-  background: var(--c-primary-soft);
-  color: var(--c-primary);
-  border: 1px solid var(--c-primary);
-}
-
-.mode-pill-icon {
-  font-size: 13px;
-}
-
-.mode-pill-item.is-active .mode-pill-icon {
-  color: var(--c-primary);
 }
 
 .automation-badge-indicator {
