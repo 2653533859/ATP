@@ -3,7 +3,13 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { sanitizeStepsForLocalDraft } from '@/utils/recordingDraft'
 
-type Step = { action: string; name: string; params: Record<string, unknown> }
+type Step = {
+  action: string
+  name: string
+  params: Record<string, unknown>
+  platform_overrides?: Record<string, unknown>
+  ios_preview?: unknown
+}
 type Content = { name: string; moduleId?: number | null; steps: Step[] }
 type Snapshot = Content & { updated: number; revision: string; filtered: boolean }
 
@@ -16,14 +22,28 @@ function safeCopy(source: Content, revision: string): Snapshot {
     const safe = sanitizeStepsForLocalDraft([step])[0]
     if (!safe) throw new Error('invalid step')
     const copy = { ...step, ...safe }
-    const input = ['input', 'fill', 'type'].includes(copy.action) || copy.params.sensitive || step.params.is_password
-    if (input) {
+    // 自动补全会把 Android 输入复制到 iOS 覆盖参数，预览也可能含有同一份明文。
+    delete copy.ios_preview
+    function redactInput(action: string, source: Record<string, unknown>, target: Record<string, unknown>) {
+      if (!['input', 'fill', 'type'].includes(action.trim().toLowerCase()) && !source.sensitive && !source.is_password) return
       for (const key of ['value', 'text', 'input', 'content']) {
-        const value = step.params[key]
-        if (typeof value !== 'string' || !value) continue
-        copy.name = copy.name.split(value).join('…')
-        copy.params[key] = ''
+        const value = source[key]
+        if (value == null) continue
+        if (typeof value === 'string' && value) copy.name = copy.name.split(value).join('…')
+        target[key] = ''
       }
+    }
+    redactInput(copy.action, step.params, copy.params)
+    if (step.platform_overrides) {
+      const overrides: Record<string, unknown> = {}
+      for (const [platform, raw] of Object.entries(step.platform_overrides)) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+        const params = { ...raw } as Record<string, unknown>
+        const action = String(params._action || '').trim() || copy.action
+        redactInput(action, params, params)
+        overrides[platform] = params
+      }
+      copy.platform_overrides = overrides
     }
     return JSON.parse(JSON.stringify(copy, (key, value) => secret.test(key) ? undefined : value))
   })

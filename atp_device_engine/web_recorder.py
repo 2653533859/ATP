@@ -90,9 +90,22 @@ class LocalWebRecordingSession:
     _page: Any = field(default=None, repr=False)
     _lifecycle_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _assert_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    trial_only: bool = False
+    _trial_timer: asyncio.TimerHandle | None = field(default=None, repr=False)
     _replaying_prefix: bool = False
 
+    def _renew_trial_timeout(self) -> None:
+        if self._trial_timer:
+            self._trial_timer.cancel()
+            self._trial_timer = None
+        if self.trial_only and self.status == "recording":
+            # 浏览器异常关闭或退出请求丢失时也能回收资源。普通录制不启用此计时器。
+            self._trial_timer = asyncio.get_running_loop().call_later(300, lambda: asyncio.create_task(self.stop()))
+
     async def start(self) -> None:
+        if self.trial_only:
+            self.auto_assert = False
+            self.save_storage_state = None
         if self.browser_name.strip().lower() != "chromium":
             raise LocalWebRecorderUnavailableError(f"桌面端仅内置 Chromium，{self.browser_name} 自动切换回服务端录制")
         if self.playwright_factory is None:
@@ -124,10 +137,11 @@ class LocalWebRecordingSession:
             if isinstance(self.storage_state, dict) and self.storage_state:
                 ctx_kwargs["storage_state"] = self.storage_state
             self._context = await self._browser.new_context(**ctx_kwargs)
-            if hasattr(self._context, "expose_binding"):
-                await self._context.expose_binding("atpRecordEvent", self._handle_binding)
-            if hasattr(self._context, "add_init_script"):
-                await self._context.add_init_script(_RECORDING_SCRIPT)
+            if not self.trial_only:
+                if hasattr(self._context, "expose_binding"):
+                    await self._context.expose_binding("atpRecordEvent", self._handle_binding)
+                if hasattr(self._context, "add_init_script"):
+                    await self._context.add_init_script(_RECORDING_SCRIPT)
             self._page = await self._context.new_page()
         except asyncio.CancelledError:
             await self.close()
@@ -151,20 +165,22 @@ class LocalWebRecordingSession:
                     await self._page.goto(self.start_url, wait_until="domcontentloaded", timeout=12_000)
                 except TimeoutError:
                     await self._page.goto(self.start_url, wait_until="commit", timeout=10_000)
-                self._append_step("goto", f"打开 {self.start_url}", {"url": self.start_url})
+                if not self.trial_only:
+                    self._append_step("goto", f"打开 {self.start_url}", {"url": self.start_url})
                 if self.auto_assert:
                     await self._capture_page_assertions()
 
-            if not hasattr(self._context, "expose_binding"):
-                await self._page.expose_binding("atpRecordEvent", self._handle_binding)
-            if not hasattr(self._context, "add_init_script"):
-                await self._page.add_init_script(_RECORDING_SCRIPT)
-            with contextlib.suppress(Exception):
-                await self._page.evaluate(_RECORDING_SCRIPT)
-            for frame in getattr(self._page, "frames", []):
-                if frame is not getattr(self._page, "main_frame", None):
-                    with contextlib.suppress(Exception):
-                        await frame.evaluate(_RECORDING_SCRIPT)
+            if not self.trial_only:
+                if not hasattr(self._context, "expose_binding"):
+                    await self._page.expose_binding("atpRecordEvent", self._handle_binding)
+                if not hasattr(self._context, "add_init_script"):
+                    await self._page.add_init_script(_RECORDING_SCRIPT)
+                with contextlib.suppress(Exception):
+                    await self._page.evaluate(_RECORDING_SCRIPT)
+                for frame in getattr(self._page, "frames", []):
+                    if frame is not getattr(self._page, "main_frame", None):
+                        with contextlib.suppress(Exception):
+                            await frame.evaluate(_RECORDING_SCRIPT)
             self._attach_page_listeners(self._page)
             if hasattr(self._context, "on"):
                 self._context.on("page", self._handle_new_page)
@@ -174,6 +190,7 @@ class LocalWebRecordingSession:
             if self.save_storage_state:
                 await self._capture_storage_state()
             self.status = "recording"
+            self._renew_trial_timeout()
         except asyncio.CancelledError:
             self.finished_at = time.monotonic()
             await self.close()
@@ -261,6 +278,8 @@ class LocalWebRecordingSession:
         p = params or {}
         act = str(action or "").strip().lower()
         try:
+            if self.trial_only and act != "trial_step":
+                return {"ok": False, "error": "试跑会话不支持录制操作"}
             if act == "insert_assertion":
                 kind = p.get("kind")
                 value = p.get("value")
@@ -281,18 +300,27 @@ class LocalWebRecordingSession:
                 if self.status != "recording" or self._replaying_prefix:
                     return {"ok": False, "error": "当前浏览器尚未就绪"}
                 self._replaying_prefix = True
+                self._renew_trial_timeout()
                 try:
                     if step_action == "goto":
                         url = str(step_params.get("url") or "").strip()
                         parsed = urlsplit(url)
                         if parsed.scheme not in ("http", "https") or not parsed.hostname:
                             return {"ok": False, "error": "请使用 HTTP 或 HTTPS 网址"}
-                    await self._replay_single_step(step_action, step_params)
+                    if step_action == "wait":
+                        # 试跑与编辑器一致，独立于续录前缀的时间预算。
+                        ms = int(step_params.get("ms", 1000))
+                        if not 100 <= ms <= 30_000:
+                            return {"ok": False, "error": "试跑等待时间应为 100 至 30000 毫秒"}
+                        await asyncio.sleep(ms / 1000)
+                    else:
+                        await self._replay_single_step(step_action, step_params)
                 except Exception:
                     # Playwright 报错可能包含输入值，避免把表单内容写入日志或回传。
                     return {"ok": False, "error": "试跑失败，请检查页面状态、定位符和步骤参数"}
                 finally:
                     self._replaying_prefix = False
+                    self._renew_trial_timeout()
                 return {"ok": True}
             if act == "click":
                 x = float(p.get("x", 0))
@@ -329,10 +357,11 @@ class LocalWebRecordingSession:
         async with self._lifecycle_lock:
             if self.status not in {"stopped", "error"}:
                 self.status = "stopping"
-                if self.auto_assert:
-                    await self._capture_page_assertions()
-                await self._capture_page_context()
-                await self._capture_storage_state()
+                if not self.trial_only:
+                    if self.auto_assert:
+                        await self._capture_page_assertions()
+                    await self._capture_page_context()
+                    await self._capture_storage_state()
                 await self._close_unlocked()
                 self.status = "stopped"
                 self.finished_at = time.monotonic()
@@ -350,6 +379,9 @@ class LocalWebRecordingSession:
             await self._close_unlocked()
 
     async def _close_unlocked(self) -> None:
+        if self._trial_timer:
+            self._trial_timer.cancel()
+            self._trial_timer = None
         if self._context is not None:
             with contextlib.suppress(Exception):
                 await self._context.close()
@@ -395,16 +427,19 @@ class LocalWebRecordingSession:
     def _attach_page_listeners(self, page: Any) -> None:
         if page is None or not hasattr(page, "on"):
             return
-        page.on("framenavigated", lambda frame: self._handle_navigation(frame, page))
-        page.on("console", self._handle_console)
-        page.on("pageerror", self._handle_page_error)
-        page.on("response", self._handle_response)
-        page.on("requestfailed", self._handle_request_failed)
+        if not self.trial_only:
+            page.on("framenavigated", lambda frame: self._handle_navigation(frame, page))
+            page.on("console", self._handle_console)
+            page.on("pageerror", self._handle_page_error)
+            page.on("response", self._handle_response)
+            page.on("requestfailed", self._handle_request_failed)
         page.on("close", lambda _p=None: self._handle_page_close(page))
 
     def _handle_new_page(self, page: Any) -> None:
         self._page = page
         self._attach_page_listeners(page)
+        if self.trial_only:
+            return
         with contextlib.suppress(RuntimeError):
             loop = asyncio.get_running_loop()
             loop.create_task(self._inject_script_on_page(page))
@@ -437,6 +472,8 @@ class LocalWebRecordingSession:
         self._schedule_stop_on_window_close()
 
     def _handle_navigation(self, frame: Any, page: Any = None) -> None:
+        if self.trial_only or self._replaying_prefix:
+            return
         target_page = page or self._page
         if target_page is None or frame != getattr(target_page, "main_frame", None):
             return
@@ -452,6 +489,8 @@ class LocalWebRecordingSession:
                 loop.create_task(self._capture_storage_state())
 
     def _handle_binding(self, _source: object, payload: Any) -> None:
+        if self.trial_only or self._replaying_prefix:
+            return
         if not isinstance(payload, dict):
             return
         etype = str(payload.get("type") or "")
@@ -543,6 +582,7 @@ class LocalWebRecordingSession:
     def snapshot(self) -> dict[str, Any]:
         return {
             "id": self.session_id,
+            "trial_only": self.trial_only,
             "status": self.status,
             "start_url": self.start_url,
             "current_url": self.current_url(),
@@ -627,6 +667,7 @@ class LocalWebRecorderManager:
         replay_steps: list[dict[str, Any]] | None = None,
         auto_assert: bool = True,
         source: str = "workbench",
+        trial_only: bool = False,
         headless: bool | None = None,
         storage_state: dict[str, Any] | None = None,
         save_storage_state: str | None = None,
@@ -650,6 +691,7 @@ class LocalWebRecorderManager:
                 replay_steps=list(replay_steps or []),
                 auto_assert=auto_assert,
                 source=source,
+                trial_only=trial_only,
                 headless=resolved_headless,
                 storage_state=storage_state,
                 save_storage_state=save_storage_state,

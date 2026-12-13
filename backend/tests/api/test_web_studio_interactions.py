@@ -54,3 +54,70 @@ def test_trial_is_not_a_recorded_action_and_clears_replay_flag(recorder):
     assert "secret-value" not in str(failure)
     assert not session._replaying_prefix
     assert session.steps == []
+
+
+def test_browser_callbacks_do_not_record_trial_actions(recorder):
+    session, page = recorder
+    page.main_frame = SimpleNamespace(url="https://example.org/orders")
+
+    async def click(*_args, **_kwargs):
+        session._handle_navigation(page.main_frame)
+        session._handle_binding(None, {"type": "click", "selector": "#save"})
+        session._handle_binding(None, {"type": "input", "selector": "#user", "value": "private"})
+
+    page.click.side_effect = click
+    request = {"action": "click", "params": {"selector": "#save"}}
+    assert asyncio.run(session.interact("trial_step", request))["ok"]
+    assert session.steps == []
+    session.trial_only = True
+    asyncio.run(click())  # 延迟回调也不应写入试跑快照。
+    assert session.steps == []
+    session.trial_only = False
+    asyncio.run(click())
+    assert [step["action"] for step in session.steps] == ["goto", "click", "fill"]
+
+
+def test_trial_wait_respects_full_editor_range(recorder, monkeypatch):
+    session, _ = recorder
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    for ms in (100, 15_000, 30_000):
+        request = {"action": "wait", "params": {"ms": ms}}
+        assert asyncio.run(session.interact("trial_step", request))["ok"]
+        sleep.assert_awaited_with(ms / 1000)
+    invalid = {"action": "wait", "params": {"ms": 30_001}}
+    assert not asyncio.run(session.interact("trial_step", invalid))["ok"]
+    assert sleep.await_count == 3
+
+
+def test_idle_cleanup_renews_for_trials_and_does_not_affect_recordings(recorder, monkeypatch):
+    session, _ = recorder
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        original = loop.call_later
+        expiry = []
+
+        def capture_expiry(delay, callback, *args, **kwargs):
+            if delay == 300:
+                expiry.append(callback)
+            return original(delay, callback, *args, **kwargs)
+
+        monkeypatch.setattr(loop, "call_later", capture_expiry)
+        session._renew_trial_timeout()
+        assert session._trial_timer is None
+        session.trial_only = True
+        session._renew_trial_timeout()
+        first = session._trial_timer
+        assert first is not None
+        request = {"action": "click", "params": {"selector": "#save"}}
+        assert (await session.interact("trial_step", request))["ok"]
+        assert first.cancelled()
+        assert session._trial_timer is not None and not session._trial_timer.cancelled()
+        await expiry[-1]()
+        assert session.status == "stopped"
+        assert session.finished_at is not None
+        assert session._trial_timer is None
+        assert not session.steps
+
+    asyncio.run(run())

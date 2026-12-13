@@ -154,6 +154,7 @@ class WebRecordingWorker:
             replay_steps=payload.replay_steps,
             auto_assert=payload.auto_assert,
             source=payload.source,
+            trial_only=payload.trial_only,
             use_storage_state=payload.use_storage_state,
             save_storage_state=payload.save_storage_state,
         )

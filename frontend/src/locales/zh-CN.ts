@@ -4352,7 +4352,7 @@ export default {
       stopping: '执行中，当前操作完成后停止',
       last: '上次编辑于 {time}',
       keys: '快捷键',
-      close_failed: '试跑异常，无法确认调试窗口已关闭。',
+      close_failed: '未能确认试跑会话已释放，请再次点击「结束调试」。',
       shortcuts: '选中步骤后使用 Alt + ↑ / ↓ 调整顺序，Ctrl / ⌘ + D 复制，Delete 删除。',
       scope: '仅暂存名称、模块和步骤。输入值和敏感参数需重新填写。',
     },

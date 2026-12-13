@@ -192,6 +192,37 @@ describe('UiWorkbenchView', () => {
     wrapper.unmount()
   })
 
+  it('runs the saved Web case by ID even when the visible module excludes it', async () => {
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    caseGet.mockImplementation(async id => ({ ...webCase, id, module_id: id === 88 ? 8 : 7, config: {} }))
+    const vm = wrapper.vm as unknown as {
+      handleCaseSaved: (id: number, keep: boolean, draft: undefined, project: number) => Promise<void>
+      selectedCaseId: number
+      confirmRun: () => Promise<void>
+    }
+    await vm.handleCaseSaved(88, false, undefined, 1)
+    expect(caseGet).toHaveBeenCalledWith(88)
+    expect(vm.selectedCaseId).toBe(51)
+    await vm.confirmRun()
+    expect(caseRun).toHaveBeenCalledWith(88, expect.any(Object))
+    wrapper.unmount()
+  })
+
+  it('does not launch a filtered saved case that is not ready', async () => {
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    caseGet.mockImplementation(async id => ({ ...webCase, id, is_ready_for_execution: id !== 88, config: {} }))
+    const vm = wrapper.vm as unknown as {
+      handleCaseSaved: (id: number, keep: boolean, draft: undefined, project: number) => Promise<void>
+      runModalOpen: boolean
+    }
+    await vm.handleCaseSaved(88, false, undefined, 1)
+    expect(vm.runModalOpen).toBe(false)
+    expect(caseRun).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('keeps an unrelated local recording draft when saving a regular case', async () => {
     const draft = saveLocalRecordingDraft({
       kind: 'web', projectId: 1, updatedAt: 'local-draft',

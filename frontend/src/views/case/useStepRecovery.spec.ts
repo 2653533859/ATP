@@ -33,6 +33,34 @@ describe('useStepRecovery', () => {
     vi.restoreAllMocks()
   })
 
+  it('redacts input overrides and iOS previews without mutating selectors or live values', () => {
+    const { content, recovery, wrapper } = editor()
+    const platform_overrides = {
+      ios: { text: 'private-ios', predicate: 'name == username' },
+      android: { _action: 'assert_text', text: '欢迎' },
+    }
+    Object.assign(content.steps[0], {
+      action: 'input', name: '输入 private-ios', platform_overrides,
+      ios_preview: { action: 'input', params: { text: 'private-ios' } },
+    })
+    const click = {
+      action: 'click', name: '点击', params: { value: '', selector: '#name', token: '' },
+      platform_overrides: { ios: { _action: 'input', text: 'private-override' } },
+    }
+    content.steps.push(click)
+    recovery.begin('v1')
+    content.name = '只修改名称'
+    recovery.flush()
+    const raw = sessionStorage.getItem(sessionStorage.key(0)!)!
+    expect(raw).not.toContain('private-')
+    const [first, second] = JSON.parse(raw).steps
+    expect(first.platform_overrides.ios).toEqual({ text: '', predicate: 'name == username' })
+    expect(first.platform_overrides.android.text).toBe('欢迎')
+    expect(second.platform_overrides.ios.text).toBe('')
+    expect(platform_overrides.ios.text).toBe('private-ios')
+    wrapper.unmount()
+  })
+
   it('delays autosave, redacts inputs and scopes recovery by account, project, case, recording and version', async () => {
     vi.useFakeTimers()
     const { content, scope, recovery, wrapper } = editor()

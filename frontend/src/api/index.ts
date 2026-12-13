@@ -1,4 +1,5 @@
 import http from './http'
+import { releaseTrial, retryTrialRelease } from './webTrialRelease'
 
 export * from './hermes'
 export * from './aiChat'
@@ -753,19 +754,26 @@ export const scriptApi = {
 
 export const webRecordingApi = {
   workers: () => http.get<unknown, WebRecordingWorkersResponse>('/web-recordings/workers'),
-  start: (data: WebRecordingStartPayload, options?: { recorderTarget?: 'auto' | 'local' | 'server' }) =>
-    http.post<unknown, WebRecordingItem>(
+  releaseTrial,
+  start: async (data: WebRecordingStartPayload, options?: { recorderTarget?: 'auto' | 'local' | 'server' }) => {
+    await retryTrialRelease()
+    return http.post<unknown, WebRecordingItem>(
       '/web-recordings',
       data,
       {
         timeout: 65_000,
         ...(options?.recorderTarget ? { headers: { 'X-ATP-Web-Recorder-Target': options.recorderTarget } } : {}),
       },
-    ),
+    )
+  },
   get: (id: string) => http.get<unknown, WebRecordingItem>(`/web-recordings/${id}`),
   screenshot: (id: string) => http.post<unknown, Blob>(`/web-recordings/${id}/screenshot`, undefined, { responseType: 'blob' }),
   interact: (id: string, action: string, params?: Record<string, unknown>) =>
-    http.post<unknown, { ok: boolean; snapshot?: WebRecordingItem }>(`/web-recordings/${id}/interact`, { action, params: params || {} }),
+    http.post<unknown, { ok: boolean; snapshot?: WebRecordingItem }>(
+      `/web-recordings/${id}/interact`,
+      { action, params: params || {} },
+      action === 'trial_step' ? { timeout: 65_000 } : undefined,
+    ),
   stop: (id: string) => http.post<unknown, WebRecordingItem>(`/web-recordings/${id}/stop`),
   delete: (id: string) => http.delete<unknown, void>(`/web-recordings/${id}`),
 }

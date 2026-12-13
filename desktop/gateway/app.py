@@ -1135,6 +1135,7 @@ def create_gateway_app(
                 replay_steps=replay_steps,
                 auto_assert=auto_assert,
                 source=source,
+                trial_only=body_json.get("trial_only") is True,
                 headless=headless_override,
                 storage_state=loaded_storage_state,
                 save_storage_state=save_storage_state,
@@ -1153,6 +1154,7 @@ def create_gateway_app(
         snapshot = session.snapshot()
         if (
             session.status in {"stopped", "error"}
+            and not session.trial_only
             and not session.assets_persisted
             and config.server_url
             and snapshot.get("project_id") is not None

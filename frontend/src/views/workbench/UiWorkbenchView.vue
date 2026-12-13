@@ -1152,7 +1152,10 @@ async function saveBaseline() {
 
 async function runSelectedCase() {
   if (!selectedCase.value || !selectedProjectId.value || !canRunSelected.value) return
-  const selection = { caseId: selectedCase.value.id, projectId: selectedProjectId.value }
+  await openRunDialog({ caseId: selectedCase.value.id, projectId: selectedProjectId.value })
+}
+
+async function openRunDialog(selection: { caseId: number; projectId: number }) {
   const sequence = ++runSelectionSequence
   pendingRun.value = selection
   runEnvId.value = undefined
@@ -1232,13 +1235,22 @@ async function handleCaseSaved(
   activeRecordingRecordId.value = null
   if (!selectedProjectId.value) return
   if (caseId) selectedCaseId.value = caseId
+  const sequence = runSelectionSequence
+  const current = () => !unmounted && sequence === runSelectionSequence && runProjectId === selectedProjectId.value
   await loadProjectData()
-  if (!caseId || !runProjectId || runProjectId !== selectedProjectId.value) return
-  if (selectedCase.value?.id !== caseId || !canRunSelected.value) {
-    message.warning(t('case.studio.run_blocked'))
-    return
+  if (!caseId || !runProjectId || !current() || !canModify.value || runLoading.value) return
+  try {
+    // 改名或换模块后，当前筛选不一定包含刚保存的用例。
+    const saved = webCases.value.find(item => item.id === caseId) ?? await caseApi.get(caseId)
+    if (!current() || !canModify.value || runLoading.value) return
+    if (saved.id !== caseId || saved.case_type !== 'web' || !saved.is_ready_for_execution) {
+      message.warning(t('case.studio.run_blocked'))
+      return
+    }
+    await openRunDialog({ caseId, projectId: runProjectId })
+  } catch (error) {
+    if (current()) message.error(errorMessage(error, t('case.studio.run_blocked')))
   }
-  await runSelectedCase()
 }
 
 function openAssets(tab?: string) {

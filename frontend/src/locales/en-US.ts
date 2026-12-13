@@ -4347,7 +4347,7 @@ export default {
       stopping: 'Stopping after the current operation',
       last: 'Last edited {time}',
       keys: 'Shortcuts',
-      close_failed: 'Could not confirm the debug window closed.',
+      close_failed: 'Could not confirm the trial session closed. Select “End session” to retry.',
       shortcuts: 'Select a step and use Alt + ↑ / ↓ to move, Ctrl / ⌘ + D to copy, Delete to remove.',
       scope: 'Only name, module and steps are cached. Re-enter input values and sensitive parameters.',
     },

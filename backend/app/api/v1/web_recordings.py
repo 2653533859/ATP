@@ -134,6 +134,7 @@ class WebRecordingStart(BaseModel):
     replay_steps: list[dict[str, Any]] = Field(default_factory=list)
     auto_assert: bool = True
     source: WebRecordingSource = "workbench"
+    trial_only: bool = False
     worker_id: str | None = None
     use_storage_state: str | None = Field(default=None, max_length=128)
     save_storage_state: str | None = Field(default=None, max_length=128)
@@ -164,6 +165,8 @@ class WebRecordingSession:
     recording_record_id: int | None = None
     replayed_step_count: int = 0
     is_resuming: bool = False
+    trial_only: bool = False
+    _trial_timer: asyncio.TimerHandle | None = field(default=None, repr=False)
     _replaying_prefix: bool = False
     _pending_assert_tasks: set[asyncio.Task[Any]] = field(default_factory=set, repr=False)
     _assert_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
@@ -192,7 +195,18 @@ class WebRecordingSession:
     trace_started: bool = False
     finished_at: float | None = None
 
+    def _renew_trial_timeout(self) -> None:
+        if self._trial_timer:
+            self._trial_timer.cancel()
+            self._trial_timer = None
+        if self.trial_only and self.status == "recording":
+            # 浏览器异常关闭或退出请求丢失时也能回收资源。普通录制不启用此计时器。
+            self._trial_timer = asyncio.get_running_loop().call_later(300, lambda: asyncio.create_task(self.stop()))
+
     async def start(self) -> None:
+        if self.trial_only:
+            self.auto_assert = False
+            self.save_storage_state = None
         try:
             self.playwright = await async_playwright().start()
             display = settings.WEB_RECORDER_DISPLAY.strip() or os.environ.get("DISPLAY", "").strip()
@@ -216,10 +230,11 @@ class WebRecordingSession:
                 and settings.WEB_RECORDER_MODE.strip().lower() == "worker"
             )
             self.browser = await browser_launcher.launch(headless=headless, env=launch_env)
-            self.artifact_dir = Path(tempfile.mkdtemp(prefix=f"atp_web_recording_{self.session_id}_"))
-            self.trace_path = self.artifact_dir / "trace.zip"
-            self.har_path = self.artifact_dir / "network.har"
-            self.report_path = self.artifact_dir / "report.json"
+            if not self.trial_only:
+                self.artifact_dir = Path(tempfile.mkdtemp(prefix=f"atp_web_recording_{self.session_id}_"))
+                self.trace_path = self.artifact_dir / "trace.zip"
+                self.har_path = self.artifact_dir / "network.har"
+                self.report_path = self.artifact_dir / "report.json"
             user_agent = (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
@@ -227,10 +242,11 @@ class WebRecordingSession:
             context_kwargs: dict[str, Any] = {
                 "viewport": {"width": self.viewport_width, "height": self.viewport_height},
                 "user_agent": user_agent,
-                "record_har_path": str(self.har_path),
-                "record_har_content": "omit",
-                "record_har_mode": "minimal",
             }
+            if not self.trial_only:
+                context_kwargs.update(
+                    record_har_path=str(self.har_path), record_har_content="omit", record_har_mode="minimal"
+                )
             if self.use_storage_state and self.project_id:
                 from app.worker.executors.web_lowcode_executor import (
                     _decode_storage_state,
@@ -245,7 +261,7 @@ class WebRecordingSession:
                 context_kwargs["storage_state"] = _decode_storage_state(state_bytes)
             self.context = await self.browser.new_context(**context_kwargs)
             tracing = getattr(self.context, "tracing", None)
-            if tracing is not None:
+            if tracing is not None and not self.trial_only:
                 await tracing.start(screenshots=True, snapshots=True, sources=False)
                 self.trace_started = True
             await self.context.route("**/*", self._guard_route)
@@ -262,28 +278,30 @@ class WebRecordingSession:
                     await self.page.goto(self.start_url, wait_until="domcontentloaded", timeout=12_000)
                 except PlaywrightTimeoutError:
                     await self.page.goto(self.start_url, wait_until="commit", timeout=10_000)
-                self._append_step("goto", f"打开 {self.start_url}", {"url": self.start_url})
+                if not self.trial_only:
+                    self._append_step("goto", f"打开 {self.start_url}", {"url": self.start_url})
                 if self.auto_assert:
                     with contextlib.suppress(Exception):
                         await self._capture_page_assertions()
 
-            await self.page.expose_binding("atpRecordEvent", self._handle_binding)
-            await self.page.add_init_script(_RECORDING_SCRIPT)
-            # add_init_script only runs on subsequent navigations; inject immediately into the already-loaded start page and frames.
-            with contextlib.suppress(Exception):
-                await self.page.evaluate(_RECORDING_SCRIPT)
-            for frame in getattr(self.page, "frames", []):
-                if frame is not getattr(self.page, "main_frame", None):
-                    with contextlib.suppress(Exception):
-                        await frame.evaluate(_RECORDING_SCRIPT)
-            self.page.on("framenavigated", self._handle_navigation)
-            if hasattr(self.page, "on"):
-                self.page.on("load", self._handle_load)
-            self.page.on("console", self._handle_console)
-            self.page.on("pageerror", self._handle_page_error)
-            self.page.on("request", self._handle_request)
-            self.page.on("requestfailed", self._handle_request_failed)
-            self.page.on("response", self._handle_response)
+            if not self.trial_only:
+                await self.page.expose_binding("atpRecordEvent", self._handle_binding)
+                await self.page.add_init_script(_RECORDING_SCRIPT)
+                # add_init_script only runs on subsequent navigations; inject immediately into the already-loaded start page and frames.
+                with contextlib.suppress(Exception):
+                    await self.page.evaluate(_RECORDING_SCRIPT)
+                for frame in getattr(self.page, "frames", []):
+                    if frame is not getattr(self.page, "main_frame", None):
+                        with contextlib.suppress(Exception):
+                            await frame.evaluate(_RECORDING_SCRIPT)
+                self.page.on("framenavigated", self._handle_navigation)
+                if hasattr(self.page, "on"):
+                    self.page.on("load", self._handle_load)
+                self.page.on("console", self._handle_console)
+                self.page.on("pageerror", self._handle_page_error)
+                self.page.on("request", self._handle_request)
+                self.page.on("requestfailed", self._handle_request_failed)
+                self.page.on("response", self._handle_response)
             if hasattr(self.page, "on"):
                 self.page.on("close", self._handle_page_close)
             if self.context and hasattr(self.context, "on"):
@@ -291,6 +309,7 @@ class WebRecordingSession:
             if self.browser and hasattr(self.browser, "on"):
                 self.browser.on("disconnected", self._handle_browser_disconnect)
             self.status = "recording"
+            self._renew_trial_timeout()
         except asyncio.CancelledError:
             self.finished_at = time.monotonic()
             await self.close()
@@ -354,11 +373,12 @@ class WebRecordingSession:
         async with self._lifecycle_lock:
             if self.status not in {"stopped", "error"}:
                 self.status = "stopping"
-                await self._flush_pending_assertions()
-                if self.auto_assert:
-                    await self._capture_page_assertions()
-                await self._capture_page_context()
-                await self._capture_and_save_storage_state()
+                if not self.trial_only:
+                    await self._flush_pending_assertions()
+                    if self.auto_assert:
+                        await self._capture_page_assertions()
+                    await self._capture_page_context()
+                    await self._capture_and_save_storage_state()
                 await self._close_unlocked()
                 self.status = "stopped"
                 self.finished_at = time.monotonic()
@@ -379,6 +399,9 @@ class WebRecordingSession:
             logger.warning("保存录制登录态 '%s' 失败: %s", self.save_storage_state, exc)
 
     async def _close_unlocked(self) -> None:
+        if self._trial_timer:
+            self._trial_timer.cancel()
+            self._trial_timer = None
         await self._stop_tracing()
         if self.context:
             with contextlib.suppress(Exception):
@@ -393,7 +416,7 @@ class WebRecordingSession:
                 await self.playwright.stop()
             self.playwright = None
         self.page = None
-        if self.status == "stopping":
+        if self.status == "stopping" and not self.trial_only:
             await self._persist_artifacts()
         self._cleanup_artifacts()
 
@@ -425,6 +448,8 @@ class WebRecordingSession:
         params = params or {}
         act = str(action or "").strip().lower()
         try:
+            if self.trial_only and act != "trial_step":
+                return {"ok": False, "error": "试跑会话不支持录制操作"}
             if act == "insert_assertion":
                 kind = params.get("kind")
                 value = params.get("value")
@@ -445,16 +470,25 @@ class WebRecordingSession:
                 if self.status != "recording" or self._replaying_prefix:
                     return {"ok": False, "error": "当前浏览器尚未就绪"}
                 self._replaying_prefix = True
+                self._renew_trial_timeout()
                 try:
                     if step_action == "goto":
                         url = str(step_params.get("url") or "").strip()
                         validate_http_url_syntax(url)
-                    await self._replay_single_step(step_action, step_params)
+                    if step_action == "wait":
+                        # 试跑与编辑器一致，独立于续录前缀的时间预算。
+                        ms = int(step_params.get("ms", 1000))
+                        if not 100 <= ms <= 30_000:
+                            return {"ok": False, "error": "试跑等待时间应为 100 至 30000 毫秒"}
+                        await asyncio.sleep(ms / 1000)
+                    else:
+                        await self._replay_single_step(step_action, step_params)
                 except Exception:
                     # Playwright 报错可能包含输入值，避免把表单内容写入日志或回传。
                     return {"ok": False, "error": "试跑失败，请检查页面状态、定位符和步骤参数"}
                 finally:
                     self._replaying_prefix = False
+                    self._renew_trial_timeout()
                 return {"ok": True}
             if act == "click":
                 x = float(params.get("x", 0))
@@ -715,6 +749,7 @@ class WebRecordingSession:
     def snapshot(self) -> dict[str, Any]:
         return {
             "id": self.session_id,
+            "trial_only": self.trial_only,
             "status": self.status,
             "start_url": self.start_url,
             "current_url": self.current_url(),
@@ -844,6 +879,8 @@ class WebRecordingSession:
         self._schedule_page_assertions(delay=0.05)
 
     def _handle_navigation(self, frame: Frame) -> None:
+        if self.trial_only or self._replaying_prefix:
+            return
         if self.page is None or frame != self.page.main_frame:
             return
         url = frame.url
@@ -867,6 +904,8 @@ class WebRecordingSession:
             self._schedule_page_assertions(delay=0.25)
 
     def _handle_binding(self, _source: object, payload: Any) -> None:
+        if self.trial_only or self._replaying_prefix:
+            return
         if isinstance(payload, dict):
             self._append_event(payload)
 
@@ -937,6 +976,7 @@ class WebRecordingManager:
                 replay_steps=payload.replay_steps,
                 auto_assert=payload.auto_assert,
                 source=payload.source,
+                trial_only=payload.trial_only,
                 use_storage_state=payload.use_storage_state,
                 save_storage_state=payload.save_storage_state,
             )
@@ -981,6 +1021,7 @@ def _session_from_snapshot(snapshot: dict[str, Any], owner_id: int) -> WebRecord
     """Rebuild the persistence-only part of a remote session on the API side."""
     return WebRecordingSession(
         session_id=str(snapshot.get("id") or ""),
+        trial_only=bool(snapshot.get("trial_only")),
         owner_id=owner_id,
         start_url=str(snapshot.get("start_url") or ""),
         viewport_width=int(snapshot.get("viewport_width") or 1280),
@@ -1242,6 +1283,8 @@ async def _persist_terminal_recording(
     force_record_upsert: bool = False,
 ) -> dict[str, Any]:
     """Persist assets + durable RecordingRecord idempotently once a session reaches a terminal state."""
+    if session.trial_only:
+        return session.snapshot()
     async with _acquire_persist_lock(session.session_id):
         if session.status not in {"stopped", "error"}:
             return session.snapshot()

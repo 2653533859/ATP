@@ -24,22 +24,36 @@ export function useWebStepTrial(
   let generation = 0
   let disposed = false
 
-  async function end() {
+  let closing = false
+  let releaseFailed = false
+  async function end(unloading = false) {
     ++generation
     const id = session.value
-    session.value = ''
     summary.value = ''
-    if (!id) return
+    if (!id || (closing && !unloading)) return
+    closing = true
     try {
-      await webRecordingApi.delete(id)
+      await webRecordingApi.releaseTrial(id, unloading)
+      if (session.value === id) {
+        session.value = ''
+        if (releaseFailed) error.value = ''
+        releaseFailed = false
+      }
     } catch {
-      if (!disposed) error.value = t('case.editing.close_failed')
+      if (!disposed && session.value === id) {
+        releaseFailed = true
+        error.value = t('case.editing.close_failed')
+      }
+    } finally {
+      closing = false
     }
   }
 
+  function pageHide() { void end(true) }
+  if (typeof window !== 'undefined') window.addEventListener('pagehide', pageHide)
   function invalidate() {
     results.value = {}
-    error.value = ''
+    if (!releaseFailed) error.value = ''
     summary.value = ''
     if (busy.value) void end()
   }
@@ -48,13 +62,21 @@ export function useWebStepTrial(
     if (session.value) void end()
   })
   watch(steps, invalidate, { deep: true })
-  onBeforeUnmount(() => { disposed = true; void end() })
+  onBeforeUnmount(() => {
+    disposed = true
+    if (typeof window !== 'undefined') window.removeEventListener('pagehide', pageHide)
+    void end()
+  })
 
   async function run(index: number, fromHere: boolean) {
     const config = settings()
     const projectId = project()
     const list = steps().slice(index, fromHere ? undefined : index + 1)
-    if (busy.value || !projectId || !config || !list.length) return
+    if (busy.value || closing || !projectId || !config || !list.length) return
+    if (releaseFailed) {
+      error.value = t('case.editing.close_failed')
+      return
+    }
     const epoch = ++generation
     busy.value = true
     stopping.value = false
@@ -96,10 +118,11 @@ export function useWebStepTrial(
           if (!start || start.includes('{{')) throw new Error(t('case.editing.url'))
           const result = await webRecordingApi.start({
             ...config, start_url: navigate(start), project_id: projectId,
-            auto_assert: false, source: 'case_drawer',
+            auto_assert: false, source: 'case_drawer', trial_only: true,
           })
           if (!active()) {
-            await webRecordingApi.delete(result.id)
+            session.value = result.id
+            await end()
             return
           }
           session.value = result.id
@@ -133,5 +156,5 @@ export function useWebStepTrial(
     }
   }
 
-  return { run, end, busy, stopping, results, error, summary, connected: computed(() => Boolean(session.value)) }
+  return { run, end: () => end(), busy, stopping, results, error, summary, connected: computed(() => Boolean(session.value)) }
 }

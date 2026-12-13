@@ -619,6 +619,18 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
         assert rec_mgr.active_count() == 0
         assert remote_calls == []
 
+        trial = client.post(
+            "/api/v1/web-recordings",
+            json={"start_url": "http://localhost:5173/login", "project_id": 1, "trial_only": True},
+        )
+        assert trial.status_code == 200
+        assert trial.json()["steps"] == []
+        trial_id = trial.json()["id"]
+        assert rec_mgr.get(trial_id).trial_only
+        assert client.post(f"/api/v1/web-recordings/{trial_id}/stop").status_code == 200
+        assert remote_calls == []
+        assert rec_mgr.active_count() == 0
+
         incomplete = client.post(
             "/api/v1/web-recordings",
             json={

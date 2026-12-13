@@ -669,6 +669,7 @@ export interface AIWebAssertionSuggestResult {
 }
 
 export interface WebRecordingStartPayload {
+  trial_only?: boolean
   start_url: string
   project_id: number
   browser?: 'chromium' | 'firefox' | 'webkit'

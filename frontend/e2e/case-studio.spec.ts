@@ -241,3 +241,50 @@ test('App 工作台等待默认项目加载再允许切换页签', async ({ mock
   await expect(page).toHaveURL(/project_id=1/)
   await expect(page.getByTestId('android-agent-panel')).toBeVisible()
 })
+
+test('Web 试跑释放失败后保留结束按钮，重试成功才允许重新录制', async ({ mockedPage: page }) => {
+  let attempts = 0
+  const start_url = 'https://example.com/order'
+  await page.route('**/api/v1/web-recordings', route => {
+    expect(route.request().postDataJSON()).toMatchObject({ trial_only: true, auto_assert: false })
+    return route.fulfill({ json: { id: 'trial-release', status: 'recording', start_url, steps: [] } })
+  })
+  await page.route('**/api/v1/web-recordings/trial-release', route => {
+    attempts++
+    return attempts === 1 ? route.fulfill({ status: 503, json: { detail: 'offline' } }) : route.fulfill({ status: 204 })
+  })
+  await page.goto('/ui-workbench')
+  await page.locator('.view-heading .ant-btn-primary').click()
+  await page.locator('.start-actions button').last().click()
+  await page.locator('.properties .ant-card-body input').first().fill(start_url)
+  await page.getByTestId('web-trial').click()
+  const end = page.getByTestId('end-debug')
+  await end.click()
+  await expect(page.locator('.trial-feedback .trial-error')).toBeVisible()
+  await expect(end).toBeVisible()
+  await end.click()
+  await expect(end).toHaveCount(0)
+  expect(attempts).toBe(2)
+  await expect(page.locator('.resume-record-btn')).toBeEnabled()
+})
+
+test('Web 试跑时退出页面会主动释放浏览器', async ({ mockedPage: page }) => {
+  const start_url = 'https://example.com/order'
+  const releases: string[] = []
+  await page.route('**/api/v1/web-recordings', route => route.fulfill({
+    json: { id: 'trial-exit', status: 'recording', start_url, steps: [] },
+  }))
+  await page.route('**/api/v1/web-recordings/trial-exit', route => {
+    releases.push(route.request().method())
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('/ui-workbench')
+  await page.locator('.view-heading .ant-btn-primary').click()
+  await page.locator('.start-actions button').last().click()
+  await page.locator('.properties .ant-card-body input').first().fill(start_url)
+  await page.getByTestId('web-trial').click()
+  await expect(page.getByTestId('end-debug')).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')))
+  await expect.poll(() => releases).toEqual(['DELETE'])
+  await expect(page.getByTestId('end-debug')).toHaveCount(0)
+})
