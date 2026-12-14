@@ -28,21 +28,22 @@
 
 ## 2. 主题色与表面
 
-基础变量由 [theme.css](../frontend/src/styles/theme.css) 定义，Ant Design Vue 在 [App.vue](../frontend/src/App.vue) 同步，图表由 [chartTheme.ts](../frontend/src/utils/chartTheme.ts) 注册。更新配色时需同时检查这三个入口。
+底层设计 Token 以根目录 [DESIGN.md](../DESIGN.md) 与 [design-tokens.css](../frontend/src/styles/design-tokens.css)（`--ds-*`）为基准，语义变量由 [theme.css](../frontend/src/styles/theme.css) 映射，Ant Design Vue 在 [App.vue](../frontend/src/App.vue) 同步，图表由 [chartTheme.ts](../frontend/src/utils/chartTheme.ts) 注册。更新配色时需同时检查这几个入口。
 
 | 用途 | 浅色 | 深色 |
 | --- | --- | --- |
-| 画布与顶栏 | `#ffffff` | `#121416` |
-| 侧栏 | `#f7f8f9` | `#16191e` |
-| 选中菜单项 | `#e5e9ee` | `#303640` |
-| 正文 | `#181b21` | `#f1f3f6` |
-| 次要信息 | `#626b76` | `#a0aab7` |
-| 分隔线 | `#e2e5e9` | `#333940` |
-| 文本强调 | `#2857ad` | `#91b9ff` |
-| 白字实心主按钮 | `#2857ad` | `#305faa` |
-| 成功 | `#187553` | `#65c69b` |
-| 警告 | `#915406` | `#f8bc67` |
-| 错误 | `#bc3429` | `#ff8980` |
+| 画布底色 | `#fafafa` | `#0a0a0a` |
+| 卡片与顶栏 | `#ffffff` | `#141414` |
+| 侧栏 | `#fafafa` | `#0f0f0f` |
+| 选中菜单项 | `#ebebeb` | `#262626` |
+| 正文 | `#171717` | `#ededed` |
+| 次要信息 | `#4d4d4d` | `#a1a1a1` |
+| 分隔线 | `#ebebeb` | `#2a2a2a` |
+| 文本强调 | `#0761d1` | `#52a8ff` |
+| 白字实心主按钮 | `#0761d1` | `#0761d1` |
+| 成功 | `#16794f` | `#46c88a` |
+| 警告 | `#ab570a` | `#f5a623` |
+| 错误 | `#c50000` | `#ff6166` |
 
 深色模式的白字按钮使用独立的实心背景和悬停、按下色。表格与常驻面板使用分隔线，弹窗、抽屉、命令面板和下拉层可使用阴影。避免在面板内重复嵌套装饰性卡片。
 

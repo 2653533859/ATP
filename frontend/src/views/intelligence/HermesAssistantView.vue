@@ -4,9 +4,10 @@
     <header class="hermes-topbar">
       <div class="topbar-left">
         <div class="brand-chip">
-          <RobotOutlined class="brand-icon" />
+          <span class="brand-mark"><RobotOutlined /></span>
           <span class="brand-title">{{ t('menu.intelligence.hermes') }}</span>
         </div>
+        <span class="topbar-sep" aria-hidden="true" />
         <a-select
           v-model:value="selectedProjectId"
           :options="projectOptions"
@@ -17,16 +18,19 @@
           @change="handleProjectChange"
         />
         <div v-if="selectedProjectId" class="metric-pills">
-          <span class="metric-pill">用例 {{ casesCount }}</span>
-          <span class="metric-pill" :class="{ warn: failedTasks.length > 0 }">失败 {{ failedTasks.length }}</span>
-          <span class="metric-pill">通过率 {{ passRateText }}</span>
+          <span class="metric-pill tabular-nums">用例 <b>{{ casesCount }}</b></span>
+          <span class="metric-pill tabular-nums" :class="{ warn: failedTasks.length > 0 }">
+            <i class="pill-dot" />失败 <b>{{ failedTasks.length }}</b>
+          </span>
+          <span class="metric-pill tabular-nums">通过率 <b>{{ passRateText }}</b></span>
         </div>
       </div>
 
       <div class="topbar-right">
         <a-button
           size="small"
-          :type="historyOpen ? 'primary' : 'default'"
+          class="topbar-toggle"
+          :class="{ 'is-active': historyOpen }"
           @click="historyOpen = !historyOpen"
         >
           <HistoryOutlined /> 会话 ({{ chatStore.sessions.length }})
@@ -34,7 +38,8 @@
         <a-button
           v-if="selectedProjectId"
           size="small"
-          :type="contextOpen ? 'primary' : 'default'"
+          class="topbar-toggle"
+          :class="{ 'is-active': contextOpen }"
           @click="contextOpen = !contextOpen"
         >
           <DashboardOutlined /> 项目面板
@@ -49,7 +54,10 @@
       <!-- 左侧历史会话（可收起） -->
       <aside v-if="historyOpen" class="history-pane">
         <div class="pane-header">
-          <span>历史会话</span>
+          <div class="pane-heading">
+            <span class="pane-eyebrow">SESSIONS</span>
+            <span>历史会话</span>
+          </div>
           <a-button type="text" size="small" @click="handleNewSession"><PlusOutlined /></a-button>
         </div>
         <div class="history-scroll">
@@ -79,7 +87,10 @@
         <div ref="messagesRef" class="messages-scroll">
           <div v-if="!currentMessages.length && !isStreaming" class="empty-stage">
             <div class="empty-avatar"><RobotOutlined /></div>
-            <h2>Hermes 智能助手</h2>
+            <div class="empty-heading">
+              <h2>Hermes 智能助手</h2>
+              <p>基于当前项目上下文排查失败记录、归纳趋势并生成可执行操作提案</p>
+            </div>
             <div class="quick-grid">
               <button
                 v-for="(item, idx) in quickPrompts"
@@ -88,7 +99,8 @@
                 class="quick-chip"
                 @click="sendQuickPrompt(item)"
               >
-                {{ item }}
+                <span class="quick-chip-text">{{ item }}</span>
+                <span class="quick-chip-arrow" aria-hidden="true">↗</span>
               </button>
             </div>
           </div>
@@ -108,7 +120,7 @@
                 <!-- 工具调用胶囊 -->
                 <div v-if="msg.toolEvents?.length" class="tool-chips">
                   <span v-for="(evt, i) in msg.toolEvents" :key="i" class="tool-chip">
-                    ✓ {{ evt.label }} · {{ evt.summary }}
+                    <i class="tool-chip-dot" /> {{ evt.label }} · {{ evt.summary }}
                   </span>
                 </div>
 
@@ -170,7 +182,7 @@
               <div class="msg-content">
                 <div v-if="streamingToolEvents.length" class="tool-chips">
                   <span v-for="(evt, i) in streamingToolEvents" :key="i" class="tool-chip">
-                    ✓ {{ evt.label }} · {{ evt.summary }}
+                    <i class="tool-chip-dot" /> {{ evt.label }} · {{ evt.summary }}
                   </span>
                 </div>
                 <div class="msg-bubble">
@@ -197,6 +209,7 @@
               @keydown.enter.exact.prevent="handleSend"
             />
             <div class="composer-actions">
+              <span class="composer-hint">Enter 发送 · Shift + Enter 换行</span>
               <a-button v-if="isStreaming" danger size="small" @click="stopStreaming">停止</a-button>
               <a-button
                 v-else
@@ -215,7 +228,10 @@
       <!-- 右侧精简项目面板（仅选中项目且展开时显示） -->
       <aside v-if="selectedProjectId && contextOpen" class="context-pane">
         <div class="pane-header">
-          <span>项目快照</span>
+          <div class="pane-heading">
+            <span class="pane-eyebrow">SNAPSHOT</span>
+            <span>项目快照</span>
+          </div>
           <a-button type="text" size="small" :loading="contextLoading" @click="loadProjectSnapshot">
             <ReloadOutlined />
           </a-button>
@@ -224,24 +240,27 @@
         <div class="stat-grid">
           <div class="stat-cell">
             <span class="stat-label">通过率</span>
-            <strong>{{ passRateText }}</strong>
+            <strong class="tabular-nums">{{ passRateText }}</strong>
           </div>
           <div class="stat-cell">
             <span class="stat-label">总运行</span>
-            <strong>{{ totalRuns }}</strong>
+            <strong class="tabular-nums">{{ totalRuns }}</strong>
           </div>
           <div class="stat-cell">
             <span class="stat-label">用例数</span>
-            <strong>{{ casesCount }}</strong>
+            <strong class="tabular-nums">{{ casesCount }}</strong>
           </div>
           <div class="stat-cell">
             <span class="stat-label">待处理缺陷</span>
-            <strong>{{ openDefectsCount }}</strong>
+            <strong class="tabular-nums" :class="{ 'is-warn': openDefectsCount > 0 }">{{ openDefectsCount }}</strong>
           </div>
         </div>
 
         <div class="failure-section">
-          <div class="section-title">最近失败任务</div>
+          <div class="section-header">
+            <span class="pane-eyebrow">RECENT FAILURES</span>
+            <span class="section-title">最近失败任务</span>
+          </div>
           <a-empty v-if="!failedTasks.length" description="暂无失败任务" :image="false" style="margin: 16px 0" />
           <div v-else class="failure-list">
             <button
@@ -251,8 +270,11 @@
               class="failure-item"
               @click="analyzeFailureTask(task)"
             >
-              <span class="failure-name">{{ task.name }}</span>
-              <span class="failure-meta">#{{ task.run_id }} · {{ task.status }}</span>
+              <div class="failure-row-top">
+                <i class="failure-dot" />
+                <span class="failure-name">{{ task.name }}</span>
+              </div>
+              <span class="failure-meta tabular-nums">#{{ task.run_id }} · {{ task.status }}</span>
             </button>
           </div>
         </div>
@@ -588,50 +610,72 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .hermes-shell {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   height: calc(100dvh - 88px);
   min-height: 540px;
   background: var(--c-bg-body);
   border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   overflow: hidden;
 }
 
 .hermes-topbar {
-  height: 48px;
+  min-height: 50px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 14px;
+  flex-wrap: wrap;
+  padding: 6px var(--space-4);
   border-bottom: 1px solid var(--c-border);
   background: var(--c-bg-elevated);
-  gap: 12px;
+  gap: var(--space-3);
 }
 
 .topbar-left,
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .brand-chip {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
   font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--c-text);
 }
 
-.brand-icon {
+.brand-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-md);
+  background: var(--c-primary-soft);
+  border: 1px solid var(--c-primary-border-hover);
   color: var(--c-primary);
-  font-size: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+}
+
+.brand-title {
+  font-size: 14px;
+}
+
+.topbar-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--c-border);
 }
 
 .project-picker {
-  width: 190px;
+  width: 196px;
 }
 
 .metric-pills {
@@ -641,16 +685,49 @@ onBeforeUnmount(() => {
 }
 
 .metric-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
   font-size: 12px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--c-bg-subtle);
+  padding: 2px 9px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-body);
   color: var(--c-text-secondary);
 }
 
+.metric-pill b {
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--c-text-tertiary);
+}
+
 .metric-pill.warn {
-  color: var(--c-error);
+  border-color: transparent;
   background: var(--c-error-soft);
+  color: var(--c-error);
+}
+
+.metric-pill.warn b {
+  color: var(--c-error);
+}
+
+.metric-pill.warn .pill-dot {
+  background: var(--c-error);
+}
+
+.topbar-toggle.is-active {
+  background: var(--c-bg-subtle);
+  border-color: var(--c-border-strong);
+  color: var(--c-text);
+  font-weight: 600;
 }
 
 .hermes-body {
@@ -674,10 +751,10 @@ onBeforeUnmount(() => {
 }
 
 .context-pane {
-  width: 268px;
+  width: 276px;
   border-left: 1px solid var(--c-border);
-  padding: 12px;
-  gap: 14px;
+  padding: var(--space-3) var(--space-4);
+  gap: var(--space-4);
   overflow-y: auto;
 }
 
@@ -685,7 +762,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px;
+  padding: 10px var(--space-3);
   font-size: 13px;
   font-weight: 600;
   color: var(--c-text);
@@ -693,28 +770,49 @@ onBeforeUnmount(() => {
 }
 
 .context-pane .pane-header {
-  padding: 0 0 8px;
+  padding: 0 0 10px;
+}
+
+.pane-heading,
+.section-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pane-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--c-text-tertiary);
 }
 
 .history-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px;
+  padding: var(--space-2);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .history-item {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 8px 10px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
   cursor: pointer;
   color: var(--c-text-secondary);
   font-size: 13px;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 
 .history-item:hover {
@@ -723,9 +821,21 @@ onBeforeUnmount(() => {
 }
 
 .history-item.active {
-  background: var(--c-primary-soft);
-  color: var(--c-primary);
+  background: var(--c-bg-subtle);
+  border-color: var(--c-border);
+  color: var(--c-text);
   font-weight: 500;
+}
+
+.history-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2px;
+  border-radius: var(--radius-full);
+  background: var(--c-primary);
 }
 
 .history-title {
@@ -739,10 +849,17 @@ onBeforeUnmount(() => {
 .history-del {
   opacity: 0;
   font-size: 12px;
+  transition: opacity var(--duration-fast) var(--ease-standard);
 }
 
-.history-item:hover .history-del {
-  opacity: 0.7;
+.history-item:hover .history-del,
+.history-item.active .history-del {
+  opacity: 0.72;
+}
+
+.history-del:hover {
+  color: var(--c-error);
+  opacity: 1;
 }
 
 .chat-pane {
@@ -751,77 +868,112 @@ onBeforeUnmount(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  background: var(--c-bg-body);
 }
 
 .messages-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 24px;
+  padding: var(--space-5) var(--space-5);
 }
 
 .empty-stage {
-  height: 100%;
+  min-height: 100%;
+  max-width: 640px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 16px;
+  gap: var(--space-4);
+  padding-block: var(--space-5);
 }
 
 .empty-avatar {
   width: 48px;
   height: 48px;
-  border-radius: 14px;
-  background: var(--c-primary-soft);
+  border-radius: var(--ds-radius-md);
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-sm);
   color: var(--c-primary);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 24px;
+  font-size: 22px;
 }
 
-.empty-stage h2 {
+.empty-heading {
+  text-align: center;
+}
+
+.empty-heading h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: 22px;
   font-weight: 600;
+  letter-spacing: -0.03em;
   color: var(--c-text);
+}
+
+.empty-heading p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--c-text-secondary);
 }
 
 .quick-grid {
+  width: 100%;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 260px));
-  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
 }
 
 .quick-chip {
-  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 12px 14px;
   border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--c-bg-elevated);
   color: var(--c-text);
   font-size: 13px;
+  line-height: 1.45;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
 }
 
 .quick-chip:hover {
-  border-color: var(--c-primary);
+  border-color: var(--c-primary-border-hover);
   background: var(--c-primary-soft);
+}
+
+.quick-chip-arrow {
+  color: var(--c-text-tertiary);
+  font-family: var(--font-mono);
+  flex-shrink: 0;
+}
+
+.quick-chip:hover .quick-chip-arrow {
+  color: var(--c-primary);
 }
 
 .message-list {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  max-width: 860px;
+  gap: var(--space-5);
+  max-width: 820px;
   margin: 0 auto;
 }
 
 .msg-row {
   display: flex;
-  gap: 10px;
+  gap: var(--space-3);
   align-items: flex-start;
 }
 
@@ -830,27 +982,36 @@ onBeforeUnmount(() => {
 }
 
 .msg-avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--c-bg-subtle);
+  font-size: 13px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
   color: var(--c-text-secondary);
 }
 
 .msg-row.assistant .msg-avatar {
   background: var(--c-primary-soft);
+  border-color: var(--c-primary-border-hover);
   color: var(--c-primary);
 }
 
 .msg-content {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-width: 82%;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: min(84%, 740px);
+}
+
+.msg-row.assistant .msg-content {
+  flex: 1;
+  max-width: 100%;
 }
 
 .msg-row.user .msg-content {
@@ -864,58 +1025,148 @@ onBeforeUnmount(() => {
 }
 
 .tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
   font-size: 12px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--c-bg-subtle);
+  padding: 2px 9px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
   color: var(--c-text-secondary);
 }
 
+.tool-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--c-success);
+}
+
 .msg-bubble {
-  padding: 10px 14px;
-  border-radius: 12px;
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--c-border);
   color: var(--c-text);
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.65;
+}
+
+.msg-row.assistant .msg-bubble {
+  padding: 2px 0;
 }
 
 .msg-row.user .msg-bubble {
-  background: var(--c-primary);
-  border-color: var(--c-primary);
-  color: #fff;
+  padding: 10px 14px;
+  border-radius: var(--ds-radius-md);
+  background: var(--c-bg-muted);
+  border: 1px solid var(--c-border);
+  color: var(--c-text);
 }
 
 .user-text {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.markdown-body :deep(h1),
+.markdown-body :deep(h2),
+.markdown-body :deep(h3) {
+  margin: 14px 0 6px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--c-text);
+}
+
+.markdown-body :deep(h1:first-child),
+.markdown-body :deep(h2:first-child),
+.markdown-body :deep(h3:first-child) {
+  margin-top: 0;
+}
+
+.markdown-body :deep(p) {
+  margin: 0 0 10px;
 }
 
 .markdown-body :deep(p:last-child) {
   margin-bottom: 0;
 }
 
+.markdown-body :deep(ul),
+.markdown-body :deep(ol) {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+
+.markdown-body :deep(code) {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
+}
+
 .markdown-body :deep(pre) {
-  padding: 10px;
-  border-radius: 6px;
-  background: var(--c-bg-subtle);
+  margin: 8px 0 12px;
+  padding: 12px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
+  font-family: var(--font-mono);
+  font-size: 13px;
   overflow-x: auto;
 }
 
+.markdown-body :deep(pre code) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.markdown-body :deep(table) {
+  display: block;
+  overflow-x: auto;
+  width: 100%;
+  margin: 8px 0 12px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.markdown-body :deep(th),
+.markdown-body :deep(td) {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--c-border);
+  text-align: left;
+}
+
+.markdown-body :deep(th) {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-secondary);
+  background: var(--c-table-head-bg);
+}
+
+.markdown-body :deep(blockquote) {
+  margin: 8px 0 12px;
+  padding: 6px 12px;
+  border-left: 2px solid var(--c-border-strong);
+  color: var(--c-text-secondary);
+}
+
 .action-card {
-  padding: 10px 12px;
-  border: 1px solid var(--c-primary);
-  border-radius: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--c-border);
+  border-left: 3px solid var(--c-primary);
+  border-radius: var(--radius-lg);
   background: var(--c-bg-elevated);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .action-card-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
   font-size: 13px;
 }
 
@@ -927,7 +1178,7 @@ onBeforeUnmount(() => {
 .action-card-footer {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   margin-top: 2px;
 }
 
@@ -947,13 +1198,13 @@ onBeforeUnmount(() => {
 .typing-dots {
   display: inline-flex;
   gap: 4px;
-  padding: 4px 2px;
+  padding: 6px 2px;
 }
 
 .typing-dots span {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
+  border-radius: var(--radius-full);
   background: var(--c-text-secondary);
   animation: dotPulse 1s infinite ease-in-out;
 }
@@ -967,7 +1218,9 @@ onBeforeUnmount(() => {
 }
 
 @keyframes dotPulse {
-  0%, 80%, 100% {
+  0%,
+  80%,
+  100% {
     opacity: 0.3;
     transform: scale(0.85);
   }
@@ -978,20 +1231,31 @@ onBeforeUnmount(() => {
 }
 
 .composer-wrap {
-  padding: 12px 24px 16px;
+  padding: 10px var(--space-5) var(--space-4);
   flex-shrink: 0;
+  border-top: 1px solid var(--c-border-subtle);
+  background: var(--c-bg-body);
 }
 
 .composer-box {
-  max-width: 860px;
+  max-width: 820px;
   margin: 0 auto;
   border: 1px solid var(--c-border);
-  border-radius: 12px;
+  border-radius: var(--ds-radius-md);
   background: var(--c-bg-elevated);
-  padding: 8px 12px;
+  box-shadow: var(--shadow-sm);
+  padding: 10px 14px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.composer-box:focus-within {
+  border-color: var(--c-primary);
+  box-shadow: 0 0 0 2px var(--c-primary-ring);
 }
 
 .composer-input {
@@ -1002,28 +1266,40 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--c-text);
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 1.55;
+}
+
+.composer-input::placeholder {
+  color: var(--c-text-tertiary);
 }
 
 .composer-actions {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.composer-hint {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--c-text-tertiary);
 }
 
 .stat-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .stat-cell {
-  padding: 10px;
-  border-radius: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
   background: var(--c-bg-body);
-  border: 1px solid var(--c-border-subtle);
+  border: 1px solid var(--c-border);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .stat-label {
@@ -1032,15 +1308,24 @@ onBeforeUnmount(() => {
 }
 
 .stat-cell strong {
-  font-size: 16px;
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 600;
   color: var(--c-text);
+}
+
+.stat-cell strong.is-warn {
+  color: var(--c-error);
+}
+
+.section-header {
+  margin-bottom: 10px;
 }
 
 .section-title {
   font-size: 13px;
   font-weight: 600;
   color: var(--c-text);
-  margin-bottom: 8px;
 }
 
 .failure-list {
@@ -1052,22 +1337,42 @@ onBeforeUnmount(() => {
 .failure-item {
   width: 100%;
   text-align: left;
-  padding: 8px 10px;
-  border: 1px solid var(--c-border-subtle);
-  border-radius: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
   background: var(--c-bg-body);
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
 }
 
 .failure-item:hover {
-  border-color: var(--c-primary);
+  border-color: var(--c-primary-border-hover);
+  background: var(--c-primary-soft);
+}
+
+.failure-row-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.failure-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--c-error);
+  flex-shrink: 0;
 }
 
 .failure-name {
   font-size: 13px;
+  font-weight: 500;
   color: var(--c-text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1075,16 +1380,18 @@ onBeforeUnmount(() => {
 }
 
 .failure-meta {
+  font-family: var(--font-mono);
   font-size: 12px;
   color: var(--c-text-secondary);
 }
 
 .reasoning-box {
-  margin-bottom: 8px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: var(--c-bg-body);
-  border: 1px solid var(--c-border-subtle);
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  border-left: 2px solid var(--c-border-strong);
   font-size: 12px;
   color: var(--c-text-secondary);
 }
@@ -1103,5 +1410,37 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.5;
   color: var(--c-text-secondary);
+}
+
+@container (max-width: 900px) {
+  .hermes-shell {
+    height: auto;
+    min-height: 620px;
+  }
+
+  .hermes-body {
+    flex-direction: column;
+  }
+
+  .history-pane,
+  .context-pane {
+    width: 100%;
+    max-height: 240px;
+    border-right: 0;
+    border-left: 0;
+    border-bottom: 1px solid var(--c-border);
+  }
+
+  .quick-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .messages-scroll {
+    padding: var(--space-4);
+  }
+
+  .composer-wrap {
+    padding: var(--space-3) var(--space-4);
+  }
 }
 </style>

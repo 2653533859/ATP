@@ -39,6 +39,12 @@ Python 3.12 is required. Node 22 for the frontend (`frontend/.nvmrc`, `engines` 
 - Comments and user-facing copy are predominantly Chinese; match the file being edited. New frontend strings go through `vue-i18n` keys where the surrounding page already does.
 - Prefer small, single-responsibility modules by feature area.
 
+## Design System
+
+- Follow `DESIGN.md` at the repository root (plus `docs/ui-design-theme-spec.md` for ATP-specific workbench and motion rules) for all UI work: layout, color, type, spacing and components.
+- Use exported tokens from `frontend/src/styles/design-tokens.css` (`--ds-*`) and semantic variables in `frontend/src/styles/theme.css` (`--c-*`, `--space-*`, `--radius-*`). Never hard-code hex, px or font values where a token applies.
+- Keep `frontend/src/styles/theme.css`, `frontend/src/App.vue`, and `frontend/src/utils/chartTheme.ts` synchronized when updating theme tokens, and check the result against `DESIGN.md` before finishing UI work.
+
 ## Testing Guidelines
 
 - Backend tests live in `backend/tests/{api,core,services,worker,migrations,plans,scripts,integration,frontend}`, named `test_<behavior>.py`. Frontend unit tests are `*.spec.ts` under `frontend/src` (Vitest); end-to-end specs are `frontend/e2e/*.spec.ts` (Playwright).

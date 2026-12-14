@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { Statistic } from 'ant-design-vue'
 import PerformanceCenterView from './PerformanceCenterView.vue'
+import PerformanceTestEditorDrawer from './components/PerformanceTestEditorDrawer.vue'
 
 const {
   projectList,
@@ -192,6 +193,64 @@ describe('PerformanceCenterView', () => {
     expect(vm.testForm.mode).toBe('script')
     expect(vm.selectedExecutor.name).toBe('jmeter')
     expect(vm.scriptAccept).toBe('.jmx')
+    wrapper.unmount()
+  })
+
+  it('populates the gRPC options template when switching executor via the editor drawer', async () => {
+    executorList.mockResolvedValueOnce([
+      {
+        name: 'k6', label: 'k6', ready: true, script_extensions: ['.js'],
+        supports_visual: true, supports_dataset: true, supports_http: true, supports_grpc: false, description: 'k6',
+      },
+      {
+        name: 'grpc', label: 'gRPC', ready: true, script_extensions: ['.proto'],
+        supports_visual: false, supports_dataset: false, supports_http: false, supports_grpc: true, description: 'gRPC',
+      },
+    ])
+    const selectStub = defineComponent({
+      emits: ['change', 'update:value'],
+      setup: (_props, { emit, slots }) => () => h('div', [
+        h('button', {
+          'data-test': 'select-grpc',
+          onClick: () => {
+            emit('update:value', 'grpc')
+            emit('change', 'grpc')
+          },
+        }, 'grpc'),
+        slots.default?.(),
+      ]),
+    })
+    const wrapper = mount(PerformanceCenterView, {
+      global: {
+        stubs: {
+          ...Object.fromEntries([
+            'ABadge', 'AAlert', 'AButton', 'ACard', 'ACol', 'ADrawer', 'AEmpty', 'AForm', 'AFormItem',
+            'AInput', 'AInputNumber', 'AModal', 'APopconfirm', 'AProgress', 'ARadioButton', 'ARadioGroup',
+            'ARow', 'ASpace', 'ASpaceCompact', 'ASpin', 'AStatistic', 'ASwitch', 'ATable', 'ATag',
+            'ATextarea', 'ATooltip', 'AUpload', 'ADescriptions', 'ADescriptionsItem', 'KvEditor',
+          ].map((name) => [name, passthrough])),
+          ASelect: selectStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    vm.openCreate()
+    await flushPromises()
+
+    const drawer = wrapper.findComponent(PerformanceTestEditorDrawer)
+    expect(drawer.exists()).toBe(true)
+    await drawer.find('[data-test="select-grpc"]').trigger('click')
+    await flushPromises()
+
+    expect(vm.testForm.executor).toBe('grpc')
+    expect(vm.testForm.mode).toBe('script')
+    expect(JSON.parse(vm.testForm.defaultOptionsText)).toMatchObject({
+      target: 'localhost:50051',
+      service: 'package.Service',
+      method: 'Method',
+    })
     wrapper.unmount()
   })
 

@@ -5,9 +5,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PerformanceWorkbenchView from './PerformanceWorkbenchView.vue'
 
 const {
+  authUserRole,
   baselineComparison,
   environmentList,
   executorList,
+  exportRunCsv,
+  exportRunJson,
   gate,
   metricList,
   nodeList,
@@ -15,14 +18,19 @@ const {
   routeQuery,
   routerReplace,
   runList,
+  setBaseline,
+  stopRun,
   trend,
   testCreate,
   testList,
   triggerRun,
 } = vi.hoisted(() => ({
+  authUserRole: { value: 'admin' },
   baselineComparison: vi.fn(),
   environmentList: vi.fn(),
   executorList: vi.fn(),
+  exportRunCsv: vi.fn(),
+  exportRunJson: vi.fn(),
   gate: vi.fn(),
   metricList: vi.fn(),
   nodeList: vi.fn(),
@@ -30,6 +38,8 @@ const {
   routeQuery: { project_id: '1' } as Record<string, string>,
   routerReplace: vi.fn(),
   runList: vi.fn(),
+  setBaseline: vi.fn(),
+  stopRun: vi.fn(),
   trend: vi.fn(),
   testCreate: vi.fn(),
   testList: vi.fn(),
@@ -47,7 +57,7 @@ vi.mock('ant-design-vue', () => ({
   message: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
 }))
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ user: { role: 'admin' } }),
+  useAuthStore: () => ({ user: { role: authUserRole.value } }),
 }))
 vi.mock('@/utils/chartTheme', () => ({
   useChartTheme: () => ({ chartTheme: 'atp-light' }),
@@ -79,7 +89,11 @@ vi.mock('@/api', () => ({
     getGate: gate,
     getBaselineComparison: baselineComparison,
     getMetrics: metricList,
+    exportRunJson,
+    exportRunCsv,
     triggerRun,
+    stopRun,
+    setBaseline,
     createTest: testCreate,
   },
   projectApi: { list: projectList },
@@ -125,12 +139,13 @@ const runItem = {
   updated_at: '2026-08-24T10:01:00Z',
 }
 
-function mountWorkbench() {
-  return mount(PerformanceWorkbenchView, { global: { stubs: globalStubs } })
+function mountWorkbench(extraStubs: Record<string, true> = {}) {
+  return mount(PerformanceWorkbenchView, { global: { stubs: { ...globalStubs, ...extraStubs } } })
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  authUserRole.value = 'admin'
   delete routeQuery.run_id
   projectList.mockResolvedValue([{ id: 1, name: '核心项目', owner_id: 1, current_user_role: 'owner' }])
   testList.mockResolvedValue([testItem])
@@ -177,6 +192,8 @@ beforeEach(() => {
   baselineComparison.mockResolvedValue({ baseline_run_id: 199, run_id: 200, metrics: [{ metric: 'p95_ms', preferred_direction: 'lower', baseline: 170, current: 180, delta: 10, delta_percent: 5.88, direction: 'regression' }] })
   metricList.mockResolvedValue([{ id: 1, run_id: 200, captured_at: '2026-08-24T10:00:00Z', node_id: 'perf-win-01', source: 'performance-worker', metrics: { cpu_percent: 55 }, errors: [] }])
   triggerRun.mockResolvedValue({ ...runItem, id: 201, status: 'pending', progress_percent: 0 })
+  stopRun.mockResolvedValue({ ...runItem, status: 'cancelling' })
+  setBaseline.mockResolvedValue({ ...testItem, baseline_run_id: 200 })
   testCreate.mockResolvedValue({ ...testItem, id: 102 })
   routerReplace.mockResolvedValue(undefined)
 })
@@ -260,6 +277,95 @@ describe('PerformanceWorkbenchView', () => {
     expect(vm.runs).toHaveLength(1)
     expect(vm.loadError).toBe('performance_workbench.load_warning')
     expect(vm.canLaunch).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('displays zero metrics cleanly instead of fallback dashes', async () => {
+    runList.mockResolvedValueOnce([{
+      ...runItem,
+      duration_ms: 0,
+      summary: { rps: 0, p95_ms: 0, p99_ms: 0, error_rate: 0 },
+    }])
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const metricTexts = wrapper.findAll('.metric-grid strong').map((node) => node.text())
+    expect(metricTexts).toEqual(['0.00', '0.00ms', '0.00ms', '0.00%'])
+    expect(wrapper.find('.metric-grid small.tabular-nums').text()).toBe('0ms')
+    wrapper.unmount()
+  })
+
+  it('blocks mutations such as quick create, stop, and baseline for viewer role', async () => {
+    authUserRole.value = 'viewer'
+    projectList.mockResolvedValueOnce([{ id: 1, name: '核心项目', owner_id: 1, current_user_role: 'viewer' }])
+    runList.mockResolvedValueOnce([{ ...runItem, status: 'running', progress_percent: 40 }])
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.canModify).toBe(false)
+    expect(vm.canLaunch).toBe(false)
+
+    vm.openQuickCreate()
+    expect(vm.quickCreateOpen).toBe(false)
+
+    await vm.stopSelectedRun()
+    await vm.setSelectedBaseline()
+    expect(stopRun).not.toHaveBeenCalled()
+    expect(setBaseline).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('creates a scenario via quick create and selects it', async () => {
+    const wrapper = mountWorkbench({ PerformanceOptionsEditor: true })
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    vm.openQuickCreate()
+    expect(vm.quickCreateOpen).toBe(true)
+    vm.quickForm = { ...vm.quickForm, name: '下单压测', script_object_name: 'performance/order.js' }
+    testList.mockResolvedValueOnce([testItem, { ...testItem, id: 102, name: '下单压测' }])
+
+    await vm.saveQuickCreate()
+
+    expect(testCreate).toHaveBeenCalledWith({
+      project_id: 1,
+      name: '下单压测',
+      executor: 'k6',
+      script_object_name: 'performance/order.js',
+      default_options: { env: { TARGET_URL: 'https://example.test' } },
+    })
+    expect(vm.quickCreateOpen).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps the original run id and revokes the object URL if selection changes while exporting', async () => {
+    let resolveBlob: ((blob: Blob) => void) | undefined
+    exportRunJson.mockImplementationOnce(() => new Promise<Blob>((resolve) => {
+      resolveBlob = resolve
+    }))
+    const createObjectURLSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:perf-200')
+    const revokeObjectURLSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    const exportPromise = vm.exportReport('json')
+    vm.selectedRunId = null
+    resolveBlob?.(new Blob(['{}'], { type: 'application/json' }))
+    await exportPromise
+
+    expect(exportRunJson).toHaveBeenCalledWith(200)
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith('blob:perf-200')
+
+    createObjectURLSpy.mockRestore()
+    revokeObjectURLSpy.mockRestore()
+    clickSpy.mockRestore()
     wrapper.unmount()
   })
 })

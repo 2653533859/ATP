@@ -1,6 +1,6 @@
 /* ============================================================
-   ATP 设计系统 — 石墨灰（Graphite）· 双主题
-   遵循 docs/ui-design-theme-spec.md
+   ATP 设计系统 — Vercel Geist 基准 · 双主题
+   遵循根目录 DESIGN.md（design-tokens.css）与 docs/ui-design-theme-spec.md
    切换方式：<html data-theme="light|dark">（由 stores/theme.ts 写入）。
    AntD 组件由 App.vue 的 ConfigProvider token/algorithm 驱动；
    本文件负责全局字体、语义色阶、统一动效 Token 与组件交互状态契约。
@@ -10,20 +10,20 @@
   --font-sans: 'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
 
-  /* 间距节奏 (4px 格栅) */
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 24px;
-  --space-6: 32px;
+  /* 间距节奏 (4px 格栅，对齐 design-tokens.css) */
+  --space-1: var(--ds-spacing-xxs);
+  --space-2: var(--ds-spacing-xs);
+  --space-3: var(--ds-spacing-sm);
+  --space-4: var(--ds-spacing-md);
+  --space-5: var(--ds-spacing-lg);
+  --space-6: var(--ds-spacing-xl);
 
   /* 圆角层级 */
   --radius-xs: 4px;
   --radius-sm: 5px;
-  --radius-md: 6px;
+  --radius-md: var(--ds-radius-sm);
   --radius-lg: 8px;
-  --radius-full: 9999px;
+  --radius-full: var(--ds-radius-full);
 
   /* 统一动效时长与曲线 */
   --duration-instant: 100ms;
@@ -36,127 +36,127 @@
   --ease-exit: cubic-bezier(0.4, 0, 1, 1);
 
   /* 导航随明暗模式切换，当前项使用中性底色。 */
-  --c-sider-bg: #f7f8f9;
+  --c-sider-bg: var(--ds-color-canvas);
   --c-sider-border: var(--c-border);
-  --c-sider-text: #424b57;
+  --c-sider-text: var(--ds-color-body);
   --c-sider-text-active: var(--c-text);
-  --c-sider-active-bg: #e5e9ee;
-  --c-sider-hover: #eef0f3;
+  --c-sider-active-bg: var(--ds-color-hairline);
+  --c-sider-hover: var(--ds-color-hairline-soft);
   --c-sider-accent: var(--c-text-secondary);
 
-  --c-bezel: #14161b;
+  --c-bezel: var(--ds-color-ink);
 }
 
-/* 石墨灰（Light · Graphite） */
+/* 浅色模式（Light · Vercel Geist） */
 :root,
 :root[data-theme='light'] {
-  --c-primary: #2857ad;
+  --c-primary: var(--ds-color-link-deep);
   --c-primary-solid: var(--c-primary);
   --c-error-solid: var(--c-error);
-  --c-primary-hover: #204994;
-  --c-primary-active: #183c7e;
-  --c-primary-soft: rgba(40, 87, 173, 0.075);
-  --c-primary-ring: rgba(40, 87, 173, 0.16);
-  --c-primary-border-hover: rgba(40, 87, 173, 0.28);
+  --c-primary-hover: #0550b0;
+  --c-primary-active: #043e8a;
+  --c-primary-soft: rgba(7, 97, 209, 0.08);
+  --c-primary-ring: rgba(0, 112, 243, 0.18);
+  --c-primary-border-hover: rgba(7, 97, 209, 0.30);
   --c-primary-glow: transparent;
 
-  /* 白色画布与中性分隔线 */
-  --c-bg-body: #ffffff;
-  --c-bg-elevated: #ffffff;
-  --c-bg-subtle: #f7f8f9;
-  --c-bg-muted: #eef0f3;
-  --c-table-head-bg: #f6f7f9;
-  --c-border: #e2e5e9;
-  --c-border-subtle: #eceef1;
-  --c-border-strong: #c9ced6;
+  /* 浅灰画布与纯白卡片 + 1px 发际线 */
+  --c-bg-body: var(--ds-color-canvas);
+  --c-bg-elevated: var(--ds-color-canvas-elevated);
+  --c-bg-subtle: var(--ds-color-hairline-soft);
+  --c-bg-muted: var(--ds-color-hairline);
+  --c-table-head-bg: var(--ds-color-canvas);
+  --c-border: var(--ds-color-hairline);
+  --c-border-subtle: var(--ds-color-hairline-soft);
+  --c-border-strong: #d4d4d4;
 
   /* 文字三级 */
-  --c-text: #181b21;
-  --c-text-secondary: #47515e;
-  --c-text-tertiary: #626b76;
+  --c-text: var(--ds-color-ink);
+  --c-text-secondary: var(--ds-color-body);
+  --c-text-tertiary: #666666;
 
-  /* 低饱和语义色 — 通过 / 警告 / 告警 / 信息 */
-  --c-success: #187553;
-  --c-warning: #915406;
-  --c-error: #bc3429;
-  --c-info: #23639b;
-  --c-ai: #2857ad;
+  /* 语义色 — 通过 / 警告 / 告警 / 信息 */
+  --c-success: #16794f;
+  --c-warning: var(--ds-color-warning-deep);
+  --c-error: var(--ds-color-error-deep);
+  --c-info: var(--ds-color-link-deep);
+  --c-ai: var(--ds-color-violet);
 
   /* 语义浅背景 */
-  --c-success-soft: rgba(24, 117, 83, 0.09);
-  --c-warning-soft: rgba(153, 85, 7, 0.09);
-  --c-error-soft: rgba(188, 52, 41, 0.09);
-  --c-info-soft: rgba(35, 99, 155, 0.09);
-  --c-ai-soft: rgba(40, 87, 173, 0.08);
+  --c-success-soft: rgba(22, 121, 79, 0.09);
+  --c-warning-soft: var(--ds-color-warning-soft);
+  --c-error-soft: rgba(197, 0, 0, 0.08);
+  --c-info-soft: rgba(7, 97, 209, 0.08);
+  --c-ai-soft: rgba(121, 40, 202, 0.08);
 
   /* 毛玻璃与遮罩 */
-  --c-glass-bg: rgba(255, 255, 255, 0.84);
-  --c-glass-border: rgba(25, 28, 51, 0.07);
-  --c-mask-bg: rgba(25, 28, 51, 0.24);
+  --c-glass-bg: rgba(255, 255, 255, 0.86);
+  --c-glass-border: rgba(0, 0, 0, 0.08);
+  --c-mask-bg: rgba(0, 0, 0, 0.24);
 
   /* 分区使用分隔线，阴影留给浮层 */
   --shadow-xs: none;
-  --shadow-sm: 0 2px 6px rgba(20, 26, 34, 0.06);
-  --shadow-md: 0 6px 20px rgba(20, 26, 34, 0.10);
-  --shadow-lg: 0 16px 44px rgba(20, 26, 34, 0.15);
+  --shadow-sm: 0 1px 1px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 2px 2px rgba(0, 0, 0, 0.04), 0 8px 16px -4px rgba(0, 0, 0, 0.08);
+  --shadow-lg: 0 4px 8px rgba(0, 0, 0, 0.06), 0 16px 32px -6px rgba(0, 0, 0, 0.12);
   --shadow-glow: none;
 
   /* 框架 — 侧栏 / 顶栏 */
-  --c-header-bg: var(--c-bg-body);
+  --c-header-bg: var(--ds-color-canvas-elevated);
 }
 
-/* 深色石墨灰（Dark · Graphite） */
+/* 深色模式（Dark · Vercel Geist） */
 :root[data-theme='dark'] {
-  --c-primary: #91b9ff;
-  --c-primary-solid: #305faa;
-  --c-primary-solid-hover: #366bbd;
-  --c-primary-solid-active: #244d91;
-  --c-error-solid: #b93228;
-  --c-primary-hover: #b6d3ff;
-  --c-primary-active: #79a8f4;
-  --c-primary-soft: rgba(145, 185, 255, 0.13);
-  --c-primary-ring: rgba(145, 185, 255, 0.24);
-  --c-primary-border-hover: rgba(145, 185, 255, 0.42);
+  --c-primary: #52a8ff;
+  --c-primary-solid: var(--ds-color-link-deep);
+  --c-primary-solid-hover: #0066db;
+  --c-primary-solid-active: #0550b0;
+  --c-error-solid: var(--ds-color-error-deep);
+  --c-primary-hover: #7cc0ff;
+  --c-primary-active: #3291ff;
+  --c-primary-soft: rgba(82, 168, 255, 0.13);
+  --c-primary-ring: rgba(82, 168, 255, 0.24);
+  --c-primary-border-hover: rgba(82, 168, 255, 0.42);
   --c-primary-glow: transparent;
 
-  --c-sider-bg: #16191e;
-  --c-sider-text: #c3c9d1;
-  --c-sider-active-bg: #303640;
-  --c-sider-hover: #252a31;
+  --c-sider-bg: #0f0f0f;
+  --c-sider-text: #cccccc;
+  --c-sider-active-bg: #262626;
+  --c-sider-hover: #1c1c1c;
 
-  /* 炭灰表面层级 */
-  --c-bg-body: #121416;
-  --c-bg-elevated: #1a1d21;
-  --c-bg-subtle: #22262b;
-  --c-bg-muted: #2d3239;
-  --c-table-head-bg: rgba(255, 255, 255, 0.024);
-  --c-border: #333940;
-  --c-border-subtle: #292e34;
-  --c-border-strong: #49505a;
+  /* 深黑表面层级 */
+  --c-bg-body: #0a0a0a;
+  --c-bg-elevated: #141414;
+  --c-bg-subtle: #1c1c1c;
+  --c-bg-muted: #262626;
+  --c-table-head-bg: rgba(255, 255, 255, 0.03);
+  --c-border: #2a2a2a;
+  --c-border-subtle: #1f1f1f;
+  --c-border-strong: #404040;
 
   /* 文字三级 */
-  --c-text: #f1f3f6;
-  --c-text-secondary: #bbc3cf;
-  --c-text-tertiary: #a0aab7;
+  --c-text: #ededed;
+  --c-text-secondary: var(--ds-color-faint);
+  --c-text-tertiary: var(--ds-color-mute);
 
   /* 语义色 */
-  --c-success: #65c69b;
-  --c-warning: #f8bc67;
-  --c-error: #ff8980;
-  --c-info: #80bafb;
-  --c-ai: #91b9ff;
+  --c-success: #46c88a;
+  --c-warning: var(--ds-color-warning);
+  --c-error: #ff6166;
+  --c-info: #52a8ff;
+  --c-ai: #bf7af0;
 
   /* 语义浅背景 */
-  --c-success-soft: rgba(101, 198, 155, 0.14);
-  --c-warning-soft: rgba(248, 188, 103, 0.14);
-  --c-error-soft: rgba(255, 137, 128, 0.14);
-  --c-info-soft: rgba(128, 186, 251, 0.14);
-  --c-ai-soft: rgba(145, 185, 255, 0.14);
+  --c-success-soft: rgba(70, 200, 138, 0.14);
+  --c-warning-soft: rgba(245, 166, 35, 0.14);
+  --c-error-soft: rgba(255, 97, 102, 0.14);
+  --c-info-soft: rgba(82, 168, 255, 0.14);
+  --c-ai-soft: rgba(191, 122, 240, 0.14);
 
   /* 毛玻璃与遮罩 */
-  --c-glass-bg: rgba(26, 29, 33, 0.94);
-  --c-glass-border: #333940;
-  --c-mask-bg: rgba(6, 8, 12, 0.56);
+  --c-glass-bg: rgba(20, 20, 20, 0.94);
+  --c-glass-border: #2a2a2a;
+  --c-mask-bg: rgba(0, 0, 0, 0.58);
 
   /* 阴影层级 */
   --shadow-xs: none;
@@ -166,7 +166,7 @@
   --shadow-glow: none;
 
   /* 框架 — 侧栏 / 顶栏 */
-  --c-header-bg: var(--c-bg-body);
+  --c-header-bg: var(--c-bg-elevated);
 }
 
 /* ---------------- 全局基础 ---------------- */

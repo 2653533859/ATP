@@ -1,0 +1,87 @@
+<template>
+  <a-modal
+    :open="open"
+    :title="t('performance.run_title')"
+    :ok-text="t('performance.run')"
+    :cancel-text="t('common.cancel')"
+    :confirm-loading="loading"
+    @update:open="emit('update:open', $event)"
+    @ok="emit('confirm')"
+  >
+    <a-form layout="vertical">
+      <a-form-item :label="t('performance.environment')">
+        <a-select
+          v-model:value="form.environment_id"
+          :options="environmentOptions"
+          allow-clear
+          :placeholder="t('performance.no_environment')"
+        />
+        <div class="field-hint">{{ t('performance.environment_hint') }}</div>
+      </a-form-item>
+      <a-form-item :label="t('performance.node')">
+        <a-select
+          v-model:value="form.performance_node_ids"
+          :options="nodeOptions"
+          allow-clear
+          mode="multiple"
+          show-search
+          option-filter-prop="label"
+          :placeholder="t('performance.no_node')"
+        />
+        <div class="field-hint">{{ t('performance.node_selector_hint') }}</div>
+      </a-form-item>
+      <a-alert
+        v-if="target?.dataset_id"
+        type="info"
+        show-icon
+        :message="t('performance.dataset_bound', { value: datasetLabel || `#${target.dataset_id}` })"
+        class="form-alert"
+      />
+      <a-form-item :label="t('performance.run_options')">
+        <PerformanceOptionsEditor
+          v-model:value="form.optionsText"
+          :executor="target?.executor"
+          compact
+          :rows="7"
+        />
+      </a-form-item>
+    </a-form>
+  </a-modal>
+</template>
+
+<script setup lang="ts">
+import { useI18n } from 'vue-i18n'
+import type { PerformanceTestItem } from '@/api'
+import PerformanceOptionsEditor from '@/components/common/PerformanceOptionsEditor.vue'
+import type { PerformanceRunForm, SelectOption } from './performanceCenterTypes'
+
+defineProps<{
+  open: boolean
+  loading: boolean
+  target: PerformanceTestItem | null
+  form: PerformanceRunForm
+  environmentOptions: SelectOption<number>[]
+  nodeOptions: SelectOption<number>[]
+  datasetLabel: string
+}>()
+
+const emit = defineEmits<{
+  'update:open': [value: boolean]
+  confirm: []
+}>()
+
+const { t } = useI18n()
+</script>
+
+<style scoped>
+.form-alert {
+  margin-bottom: var(--space-4);
+}
+
+.field-hint {
+  margin-top: var(--space-1);
+  color: var(--c-text-tertiary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+</style>
