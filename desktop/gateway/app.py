@@ -1237,6 +1237,8 @@ def create_gateway_app(
     @app.delete("/api/v1/web-recordings/{session_id}", status_code=204)
     async def local_or_proxy_delete_web_recording(request: Request, session_id: str) -> Response:
         if not local_recorder.has_session(session_id):
+            if session_id.startswith("local-"):
+                raise HTTPException(status_code=404, detail="录制会话不存在")
             return await _forward_http(request, request.url.path)
         await local_recorder.delete(session_id)
         return Response(status_code=204)

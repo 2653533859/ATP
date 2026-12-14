@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.api.v1.web_recordings import WebRecordingSession
+from app.api.v1.web_recordings import WebRecordingSession, _persist_terminal_recording
 from atp_device_engine.web_recorder import LocalWebRecordingSession
 
 
@@ -121,3 +121,22 @@ def test_idle_cleanup_renews_for_trials_and_does_not_affect_recordings(recorder,
         assert not session.steps
 
     asyncio.run(run())
+
+
+def test_trial_only_rejects_recording_interactions_and_skips_persistence(recorder):
+    session, _ = recorder
+    session.trial_only = True
+
+    assertion = asyncio.run(session.interact("insert_assertion", {"kind": "assert_text", "value": "ok"}))
+    click = asyncio.run(session.interact("click", {"x": 10, "y": 20}))
+    assert assertion["ok"] is False
+    assert click["ok"] is False
+    assert session.steps == []
+
+    if isinstance(session, WebRecordingSession):
+        session.status = "stopped"
+        db = SimpleNamespace(execute=AsyncMock(), add=lambda *_a, **_kw: None, commit=AsyncMock())
+        snapshot = asyncio.run(_persist_terminal_recording(db, session, owner_id=1, force_record_upsert=True))
+        assert snapshot["trial_only"] is True
+        db.execute.assert_not_awaited()
+        db.commit.assert_not_awaited()

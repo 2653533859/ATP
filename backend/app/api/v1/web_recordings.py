@@ -167,6 +167,7 @@ class WebRecordingSession:
     is_resuming: bool = False
     trial_only: bool = False
     _trial_timer: asyncio.TimerHandle | None = field(default=None, repr=False)
+    _trial_stop_task: asyncio.Task[Any] | None = field(default=None, repr=False)
     _replaying_prefix: bool = False
     _pending_assert_tasks: set[asyncio.Task[Any]] = field(default_factory=set, repr=False)
     _assert_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
@@ -195,13 +196,21 @@ class WebRecordingSession:
     trace_started: bool = False
     finished_at: float | None = None
 
+    def _schedule_trial_stop(self) -> asyncio.Task[Any]:
+        task = asyncio.create_task(self.stop())
+        self._trial_stop_task = task
+        task.add_done_callback(
+            lambda done: setattr(self, "_trial_stop_task", None) if self._trial_stop_task is done else None
+        )
+        return task
+
     def _renew_trial_timeout(self) -> None:
         if self._trial_timer:
             self._trial_timer.cancel()
             self._trial_timer = None
         if self.trial_only and self.status == "recording":
             # 浏览器异常关闭或退出请求丢失时也能回收资源。普通录制不启用此计时器。
-            self._trial_timer = asyncio.get_running_loop().call_later(300, lambda: asyncio.create_task(self.stop()))
+            self._trial_timer = asyncio.get_running_loop().call_later(300, self._schedule_trial_stop)
 
     async def start(self) -> None:
         if self.trial_only:

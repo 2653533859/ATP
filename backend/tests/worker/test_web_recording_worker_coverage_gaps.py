@@ -603,3 +603,57 @@ def test_expired_start_command_does_not_launch_browser(monkeypatch):
     assert result == {"ok": False, "code": "start_failed", "error": "启动录制超时"}
     assert not worker.pending_sessions
     assert not worker.sessions
+
+
+def test_run_dispatches_commands_concurrently_without_blocking_other_sessions(monkeypatch):
+    async def _register(*_args, **_kwargs):
+        return None
+
+    async def _unregister(*_args, **_kwargs):
+        return None
+
+    async def _scenario():
+        unblock = asyncio.Event()
+
+        class _SlowTrialSession(_FakeSession):
+            async def interact(self, action, params=None):
+                del action, params
+                await asyncio.wait_for(unblock.wait(), timeout=2.0)
+                return {"ok": True}
+
+        class _FastSnapshotSession(_FakeSession):
+            def snapshot(self):
+                unblock.set()
+                return super().snapshot()
+
+        worker = worker_module.WebRecordingWorker(worker_id="w-concurrent")
+        worker.sessions["s1"] = _SlowTrialSession("s1")
+        worker.sessions["s2"] = _FastSnapshotSession("s2")
+        client = _FakeClient(
+            worker,
+            items=[
+                (
+                    "queue",
+                    json.dumps(
+                        {
+                            "action": "interact",
+                            "session_id": "s1",
+                            "reply_key": "reply:1",
+                            "payload": {"action": "trial_step", "params": {"action": "wait", "params": {"ms": 30000}}},
+                        }
+                    ),
+                ),
+                ("queue", json.dumps({"action": "snapshot", "session_id": "s2", "reply_key": "reply:2"})),
+            ],
+        )
+        _run_common_patches(monkeypatch, client, _register, _unregister)
+
+        await worker.run()
+
+        assert [key for key, _ in client.pushes] == ["reply:2", "reply:1"]
+        replies = {key: json.loads(raw) for key, raw in client.pushes}
+        assert replies["reply:1"]["ok"] is True
+        assert replies["reply:2"]["ok"] is True
+        assert replies["reply:2"]["snapshot"]["session_id"] == "s2"
+
+    asyncio.run(_scenario())

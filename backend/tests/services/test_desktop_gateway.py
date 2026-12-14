@@ -628,6 +628,9 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
         trial_id = trial.json()["id"]
         assert rec_mgr.get(trial_id).trial_only
         assert client.post(f"/api/v1/web-recordings/{trial_id}/stop").status_code == 200
+        assert client.delete(f"/api/v1/web-recordings/{trial_id}").status_code == 204
+        assert client.delete(f"/api/v1/web-recordings/{trial_id}").status_code == 404
+        assert client.delete("/api/v1/web-recordings/local-missing").status_code == 404
         assert remote_calls == []
         assert rec_mgr.active_count() == 0
 

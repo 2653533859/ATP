@@ -36,11 +36,11 @@ describe('useStepRecovery', () => {
   it('redacts input overrides and iOS previews without mutating selectors or live values', () => {
     const { content, recovery, wrapper } = editor()
     const platform_overrides = {
-      ios: { text: 'private-ios', predicate: 'name == username' },
+      ios: { strategy: 'predicate', value: 'label == "username"', text: 'private-ios' },
       android: { _action: 'assert_text', text: '欢迎' },
     }
     Object.assign(content.steps[0], {
-      action: 'input', name: '输入 private-ios', platform_overrides,
+      action: 'input', name: '输入 label == "username" private-ios', platform_overrides,
       ios_preview: { action: 'input', params: { text: 'private-ios' } },
     })
     const click = {
@@ -54,7 +54,9 @@ describe('useStepRecovery', () => {
     const raw = sessionStorage.getItem(sessionStorage.key(0)!)!
     expect(raw).not.toContain('private-')
     const [first, second] = JSON.parse(raw).steps
-    expect(first.platform_overrides.ios).toEqual({ text: '', predicate: 'name == username' })
+    expect(first.platform_overrides.ios).toEqual({ strategy: 'predicate', value: 'label == "username"', text: '' })
+    expect(first.name).toContain('label == "username"')
+    expect(first.name).not.toContain('private-ios')
     expect(first.platform_overrides.android.text).toBe('欢迎')
     expect(second.platform_overrides.ios.text).toBe('')
     expect(platform_overrides.ios.text).toBe('private-ios')

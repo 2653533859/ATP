@@ -42,6 +42,7 @@ class WebRecordingWorker:
         self.pending_sessions: set[str] = set()
         self._sessions_lock = asyncio.Lock()
         self._bg_stop_tasks: set[asyncio.Task[Any]] = set()
+        self._command_tasks: set[asyncio.Task[Any]] = set()
         self.stop_event = asyncio.Event()
 
     def _prune_terminal_sessions(self) -> None:
@@ -249,6 +250,8 @@ class WebRecordingWorker:
             logger.exception("Unable to reply to Web recording command")
 
     async def close(self) -> None:
+        if self._command_tasks:
+            await asyncio.gather(*list(self._command_tasks), return_exceptions=True)
         async with self._sessions_lock:
             sessions = list(self.sessions.values())
             self.sessions.clear()
@@ -322,11 +325,15 @@ class WebRecordingWorker:
                     await asyncio.sleep(heartbeat_seconds)
                     continue
                 if item:
-                    await self._process(client, item[1])
+                    task = asyncio.create_task(self._process(client, item[1]))
+                    self._command_tasks.add(task)
+                    task.add_done_callback(self._command_tasks.discard)
         finally:
             self.stop_event.set()
             heartbeat_task.cancel()
             await asyncio.gather(heartbeat_task, return_exceptions=True)
+            if self._command_tasks:
+                await asyncio.gather(*list(self._command_tasks), return_exceptions=True)
             await self.close()
             await unregister_recording_worker(self.worker_id, client=client)
             self._clear_health_file()

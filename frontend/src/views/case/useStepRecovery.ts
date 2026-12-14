@@ -27,6 +27,7 @@ function safeCopy(source: Content, revision: string): Snapshot {
     function redactInput(action: string, source: Record<string, unknown>, target: Record<string, unknown>) {
       if (!['input', 'fill', 'type'].includes(action.trim().toLowerCase()) && !source.sensitive && !source.is_password) return
       for (const key of ['value', 'text', 'input', 'content']) {
+        if (key === 'value' && typeof source.strategy === 'string' && source.strategy) continue
         const value = source[key]
         if (value == null) continue
         if (typeof value === 'string' && value) copy.name = copy.name.split(value).join('…')
