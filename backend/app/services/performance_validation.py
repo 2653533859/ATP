@@ -31,6 +31,7 @@ from app.services.performance_grpc import GrpcPerformanceOptionsError, target_ho
 from app.services.performance_metric_boundary import PerformanceMetricBoundaryError, build_metric_boundary
 from app.services.performance_node import (
     PerformanceNodeConstraintError,
+    active_run_count,
     effective_node_status,
     node_has_capacity,
     validate_node_options,
@@ -300,6 +301,26 @@ async def resolve_performance_node(
     if not await node_has_capacity(db, node):
         raise PerformanceValidationError(status_code=409, detail="性能压测节点并发容量已满")
     return node
+
+
+async def select_ha_pool(db: AsyncSession, node_ids: list[int], count: int, options: dict, executor: str):
+    """Lock candidates in a stable order and check the largest shard against each node."""
+    from app.services.performance_circuit_breaker import select_ha_performance_nodes
+
+    candidates = []
+    for node_id in sorted(node_ids):
+        try:
+            node = await resolve_performance_node(db, node_id, options, executor)
+        except PerformanceValidationError as exc:
+            if exc.status_code == 404:
+                raise
+            continue
+        if node is not None:
+            candidates.append({"node": node, "status": "online", "active_runs": await active_run_count(db, node.id)})
+    plan = select_ha_performance_nodes(candidates, count)
+    if plan["status"] != "ready":
+        raise PerformanceValidationError(409, "满足分片负载、执行器和网络限制的在线节点不足")
+    return [item["node"] for item in plan["primaries"]], [item["node"].id for item in plan["standbys"]]
 
 
 async def resolve_performance_dataset(

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime, timezone
 from typing import Any
+
+from app.services.performance_report import build_threshold_rows
 
 
 class PerformanceShardingError(ValueError):
@@ -39,6 +42,15 @@ def aggregate_performance_summaries(summaries: list[dict[str, Any]]) -> dict[str
         "shard_count": len(summaries),
         "shards": summaries,
     }
+    # 同一阈值需要所有上报该规则的分片通过。兼容 k6 布尔值和 {ok: ...} 两种结果。
+    thresholds: dict[str, dict[str, dict[str, bool]]] = {}
+    for item in summaries:
+        for row in build_threshold_rows(item):
+            rules = thresholds.setdefault(row["metric"], {})
+            outcome = rules.setdefault(row["rule"], {"ok": True})
+            outcome["ok"] = outcome["ok"] and row["ok"]
+    if thresholds:
+        result["thresholds"] = thresholds
     for metric in ("rps", "iterations", "data_received", "data_sent"):
         values: list[float] = []
         for item in summaries:
@@ -129,3 +141,44 @@ def _positive_int(value: object) -> bool:
         return int(str(value)) > 0 if value is not None else False
     except (TypeError, ValueError):
         return False
+
+
+def aggregate_live_samples(parent_id: int, samples: list[Any], interval: float) -> list[dict[str, Any]]:
+    """按来源、采样时间窗聚合，每个分片在一个窗口只贡献一次。"""
+    interval = max(0.5, interval)
+    buckets: dict[tuple[int, str], dict[int, Any]] = {}
+    for sample in samples:
+        captured = sample.captured_at
+        if captured.tzinfo is None:
+            captured = captured.replace(tzinfo=timezone.utc)
+        key = (int(captured.timestamp() // interval), sample.source)
+        buckets.setdefault(key, {})[sample.run_id] = sample
+    results = []
+    for (bucket, source), by_run in sorted(buckets.items()):
+        captured_at = datetime.fromtimestamp(bucket * interval, tz=timezone.utc)
+        rows = list(by_run.values())
+        # 共享的 Prometheus 目标可能被所有 Pod 重复观测，资源及目标指标取峰值。
+        metrics: dict[str, float] = {}
+        for row in rows:
+            for name, value in row.metrics.items():
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    metrics[name] = max(metrics.get(name, value), value)
+        if source != "target-service-prometheus":
+            merged = aggregate_distributed_timeseries_samples(
+                [{**row.metrics, "captured_at": captured_at} for row in rows]
+            )[0]
+            merged.pop("captured_at")
+            metrics.update(merged)
+        metrics["shard_count"] = len(rows)
+        results.append(
+            {
+                "id": min(row.id for row in rows),
+                "run_id": parent_id,
+                "captured_at": captured_at,
+                "node_id": "distributed",
+                "source": source,
+                "metrics": metrics,
+                "errors": [f"{row.node_id}: {error}" for row in rows for error in row.errors],
+            }
+        )
+    return results

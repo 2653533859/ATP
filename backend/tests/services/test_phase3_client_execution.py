@@ -133,6 +133,8 @@ def test_desktop_dispatch_worker_claims_uploads_screenshot_and_finishes(tmp_path
 
     def _handler(request: httpx.Request) -> httpx.Response:
         seen_calls.append((request.method, request.url.path))
+        if request.url.path == "/api/v1/client-devices/register":
+            return httpx.Response(200, json={"node": {"owner_id": 9}})
         if request.url.path == "/api/v1/client-dispatch/claim":
             return httpx.Response(
                 200,
@@ -190,8 +192,69 @@ def test_desktop_dispatch_worker_claims_uploads_screenshot_and_finishes(tmp_path
     sync_service._auth_header = "Bearer fake-jwt"
     worker = DesktopDispatchWorker(sync_service, progress_interval_sec=5.0)
 
+    assert asyncio.run(worker.poll_and_execute_once()) == {"claimed": False, "reason": "unregistered"}
+    assert not seen_calls
+    asyncio.run(sync_service.sync_once())
     result = asyncio.run(worker.poll_and_execute_once())
     assert result == {"claimed": True, "job_id": 91, "run_id": 3001, "status": "passed"}
     assert ("POST", "/api/v1/client-runs/3001/steps/0/screenshot") in seen_calls
     assert ("POST", "/api/v1/client-runs/3001/steps") in seen_calls
     assert finished_payload.get("url") == "/api/v1/client-runs/3001/finish"
+
+
+def test_wal_sink_drops_progress_from_outbox_clears_legacy_progress_and_dead_letters(tmp_path: Path) -> None:
+    from atp_device_engine.sink import _MAX_RETRY_ATTEMPTS
+
+    outbox = LocalWalOutboxSink(tmp_path / "wal_dead_letter.db")
+    delivered: list[str] = []
+
+    class _Http400Error(RuntimeError):
+        def __init__(self, status_code: int):
+            super().__init__(f"HTTP {status_code}")
+            self.status_code = status_code
+
+    def _failing_req(_method: str, path: str, **_kwargs):
+        if "progress" in path:
+            raise RuntimeError("transient network drop")
+        delivered.append(path)
+        return {"ok": True}
+
+    proto = DesktopProtocolClient("desktop-wal-2", _failing_req)
+    sink = LocalWalHttpSink(outbox, proto, dispatch_job_id=88, lease_token="lease-88")
+
+    # 1. Failed on_progress does NOT enqueue into persistent WAL outbox
+    sink.on_progress(88, {"phase": "running", "idempotency_key": "prog-ephemeral"})
+    assert outbox.pending_count() == 0
+
+    # 2. Seed 55 legacy progress rows without lease_token + 1 real step + 1 finish
+    for i in range(55):
+        outbox.enqueue("progress", 88, f"legacy-prog-{i}", {"phase": "running"})
+    outbox.enqueue(
+        "step",
+        701,
+        "step:701:0",
+        {"step_index": 0, "name": "s0", "status": "passed", "duration_ms": 5},
+    )
+    outbox.enqueue("finish", 701, "finish:701:passed", {"status": "passed", "duration_ms": 10})
+
+    replay_sink = LocalWalHttpSink(outbox, DesktopProtocolClient("desktop-wal-2", _failing_req))
+    # First batch clears 50 legacy progress rows; second batch clears remaining 5 + flushes step & finish
+    replay_sink.flush_due(limit=50, force=True)
+    replay_sink.flush_due(limit=50, force=True)
+    assert outbox.pending_count() == 0
+    assert delivered == ["/client-runs/701/steps", "/client-runs/701/finish"]
+
+    # 3. Non-retryable 400 immediately transitions to dead_letter; transient fails dead-letter at cap
+    outbox.enqueue("round", 702, "round-400", {"round_index": 0, "status": "failed", "dispatch_job_id": 88})
+
+    def _req_400(_method: str, _path: str, **_kwargs):
+        raise _Http400Error(400)
+
+    sink_400 = LocalWalHttpSink(outbox, DesktopProtocolClient("desktop-wal-2", _req_400), dispatch_job_id=88)
+    sink_400.flush_due(force=True)
+    assert outbox.pending_count() == 0
+
+    outbox.enqueue("round", 703, "round-transient", {"round_index": 0, "status": "failed", "dispatch_job_id": 88})
+    for _ in range(_MAX_RETRY_ATTEMPTS):
+        outbox.mark_failed("round-transient", "timeout")
+    assert outbox.pending_count() == 0

@@ -4,6 +4,7 @@ import path from 'node:path'
 import {
   buildMirrorWindowUrl,
   formatTrayTooltip,
+  isSameOriginUrl,
   normalizeServerUrl,
   type MirrorWindowTarget,
 } from './core/gatewayProtocol'
@@ -23,6 +24,7 @@ let setupWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let trayRefreshTimer: ReturnType<typeof setInterval> | null = null
 let isQuitting = false
+let shutdownComplete = false
 const mirrorWindows = new Map<string, BrowserWindow>()
 
 function createTrayIcon() {
@@ -38,14 +40,29 @@ function createTrayIcon() {
 }
 
 function attachSafeNavigationGuards(win: BrowserWindow, allowedBaseUrl: string): void {
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (allowedBaseUrl && url.startsWith(allowedBaseUrl)) {
-      return { action: 'allow' }
-    }
+  const handleDisallowedUrl = (url: string) => {
     if (url.startsWith('http://') || url.startsWith('https://')) {
       void shell.openExternal(url)
     }
+  }
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isSameOriginUrl(url, allowedBaseUrl)) {
+      return { action: 'allow' }
+    }
+    handleDisallowedUrl(url)
     return { action: 'deny' }
+  })
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!isSameOriginUrl(url, allowedBaseUrl)) {
+      event.preventDefault()
+      handleDisallowedUrl(url)
+    }
+  })
+  win.webContents.on('will-redirect', (event, url) => {
+    if (!isSameOriginUrl(url, allowedBaseUrl)) {
+      event.preventDefault()
+      handleDisallowedUrl(url)
+    }
   })
 }
 
@@ -66,8 +83,7 @@ async function openMainWorkbench(): Promise<void> {
         preload: path.join(__dirname, 'preload.js'),
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: false,
-        additionalArguments: [`--atp-local-token=${runner.localToken}`],
+        sandbox: true,
       },
     })
     attachSafeNavigationGuards(mainWindow, baseUrl)
@@ -103,8 +119,7 @@ async function openServerSetupWindow(): Promise<void> {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
-      additionalArguments: [`--atp-local-token=${runner.localToken}`],
+      sandbox: true,
     },
   })
   setupWindow.on('closed', () => {
@@ -136,8 +151,7 @@ async function openFloatingMirrorWindow(target: MirrorWindowTarget): Promise<voi
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
-      additionalArguments: [`--atp-local-token=${runner.localToken}`],
+      sandbox: true,
     },
   })
   mirrorWin.setMenuBarVisibility(false)
@@ -184,7 +198,6 @@ function setupTray(): void {
     {
       label: '退出 ATP Desktop',
       click: () => {
-        isQuitting = true
         app.quit()
       },
     },
@@ -197,6 +210,14 @@ function setupTray(): void {
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.on('atp:get-local-token', (event) => {
+    const frame = event.senderFrame
+    if (frame && frame.parent === null && runner.baseUrl && isSameOriginUrl(frame.url, runner.baseUrl)) {
+      event.returnValue = runner.localToken
+      return
+    }
+    event.returnValue = ''
+  })
   ipcMain.handle('atp:get-client-info', async () => runner.requestLocalJson('/api/v1/client/info'))
   ipcMain.handle('atp:sync-now', async () =>
     runner.requestLocalJson('/api/v1/client/sync-now', { method: 'POST', body: {} }),
@@ -256,21 +277,27 @@ if (!gotSingleInstanceLock) {
   })
 
   app.on('before-quit', (event) => {
-    if (isQuitting && !runner.isRunning) {
+    if (shutdownComplete) {
       return
     }
+    event.preventDefault()
     if (!isQuitting) {
-      event.preventDefault()
       isQuitting = true
       if (trayRefreshTimer !== null) {
         clearInterval(trayRefreshTimer as unknown as number)
         trayRefreshTimer = null
       }
-      void runner.stopGracefully().finally(() => {
-        tray?.destroy()
-        tray = null
-        app.quit()
-      })
+      void runner
+        .stopGracefully()
+        .catch(() => {
+          // Best-effort gateway cleanup; proceed to quit
+        })
+        .finally(() => {
+          shutdownComplete = true
+          tray?.destroy()
+          tray = null
+          app.quit()
+        })
     }
   })
 

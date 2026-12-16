@@ -63,15 +63,15 @@ def _calc_next_run(cron_expression: str | None) -> datetime | None:
         now = datetime.now(timezone.utc)
         cron = croniter(cron_expression, now)
         return cron.get_next(datetime)
-    except Exception:
+    except (ValueError, KeyError, OverflowError):
         return None
 
 
 def _refresh_schedule_state(task: MobileSpecialTask) -> None:
-    if task.schedule_enabled and task.cron_expression:
-        task.next_run_at = _calc_next_run(task.cron_expression)
-    else:
-        task.next_run_at = None
+    next_run = _calc_next_run(task.cron_expression) if task.schedule_enabled else None
+    if task.schedule_enabled and next_run is None:
+        raise HTTPException(status_code=422, detail="启用定时任务需要可计算下次执行时间的 Cron 表达式")
+    task.next_run_at = next_run
 
 
 def _enqueue_mobile_run(run_id: int, *, worker_id: str | None = None) -> None:
@@ -547,6 +547,7 @@ async def replay_run(
         raise HTTPException(status_code=400, detail="Only Monkey stability runs support replay")
 
     config = dict(source_run.config_snapshot or {})
+    config.pop("_schedule_identity", None)
     config.pop("_expected_worker_id", None)
     config.pop("_expected_generation", None)
     config["replay_of_run_id"] = source_run.id

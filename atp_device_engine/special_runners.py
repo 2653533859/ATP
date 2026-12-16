@@ -982,10 +982,12 @@ def execute_stability_test(
         ]
 
     proc = driver.popen(*explore_args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    action_lines: list[str] = []
+    action_count = 0
+    events: list[dict[str, Any]] = []
     reader_done = threading.Event()
 
     def _drain_stdout() -> None:
+        nonlocal action_count
         if proc.stdout is None:
             reader_done.set()
             return
@@ -993,7 +995,17 @@ def execute_stability_test(
             for raw_line in iter(proc.stdout.readline, b""):
                 text = raw_line.decode("utf-8", errors="replace").strip()
                 if text and (":Sending" in text or "Fastbot" in text):
-                    action_lines.append(text[:300])
+                    action_count += 1
+                    # Match the report timeline limit, while still counting all actions in a long run.
+                    if eng == "monkey" and text.startswith(":Sending") and len(events) < 5000:
+                        events.append(
+                            {
+                                "event_type": "monkey_action",
+                                "phase": "monkey",
+                                "action": text[1:].split(":", 1)[0][:128],
+                                "parameters": {"index": action_count, "raw": text[:300]},
+                            }
+                        )
         finally:
             reader_done.set()
 
@@ -1013,7 +1025,7 @@ def execute_stability_test(
         now_t = time.monotonic()
         if now_t >= next_checkpoint:
             slice_index += 1
-            rnd = {"round_index": slice_index, "elapsed_sec": round(now_t - started, 1), "actions": len(action_lines)}
+            rnd = {"round_index": slice_index, "elapsed_sec": round(now_t - started, 1), "actions": action_count}
             round_records.append(rnd)
             target_sink.on_round(
                 run_id,
@@ -1030,7 +1042,7 @@ def execute_stability_test(
                     {
                         "phase": eng,
                         "progress": min(95, round((now_t - started) / duration * 90 + 5)),
-                        "current_step": f"{eng.capitalize()} 稳定性探索中 ({len(action_lines)} 动作)",
+                        "current_step": f"{eng.capitalize()} 稳定性探索中 ({action_count} 动作)",
                     },
                 )
             next_checkpoint = now_t + 5.0
@@ -1085,7 +1097,7 @@ def execute_stability_test(
         "monkey_seed": seed,
         "crash_count": crash_count,
         "anr_count": anr_count,
-        "completed_action_count": len(action_lines),
+        "completed_action_count": action_count,
         "rounds": round_records,
     }
     summary = RunSummary(
@@ -1094,6 +1106,7 @@ def execute_stability_test(
         summary=summary_dict,
         idempotency_key=f"special_finish:{run_id}:{final_status}",
         incidents=incidents,
+        events=events,
         rounds=round_records,
     )
     target_sink.on_finish(run_id, summary)

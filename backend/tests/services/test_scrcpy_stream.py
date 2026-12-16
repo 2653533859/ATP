@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from atp_device_engine import scrcpy as desktop_stream
 from app.device_stream import manager as device_stream_manager
 from app.device_stream.manager import (
     ANDROID_MOTION_EVENT_ACTION_DOWN,
@@ -37,14 +38,10 @@ from app.device_stream.manager import (
     ClientStreamQueue,
     DeviceInfo,
     ScrcpyDeviceManager,
-    _broadcast_video_packet,
     _build_keycode_control_packet,
     _build_text_control_packet,
     _build_touch_control_packet,
-    _collect_h264_nal_types,
-    _get_h264_init_packets,
     _sanitize_adb_input_text,
-    _update_h264_init_cache,
 )
 
 
@@ -356,29 +353,6 @@ def test_build_keycode_and_text_packets():
     assert text_pkt[5:] == expected_bytes
 
 
-def test_h264_init_cache_and_broadcast():
-    """验证 SPS/PPS 与 IDR 关键帧缓存及客户端队列分发。"""
-    dev = DeviceInfo("TEST_SERIAL", 27183)
-    q = ClientStreamQueue(maxsize=10)
-    dev.input_queues.append(q)
-
-    sps_pps = b"\x00\x00\x00\x01\x67\x42\x00\x1f\x00\x00\x00\x01\x68\xce\x3c\x80"
-    idr = b"\x00\x00\x00\x01\x65\x88\x84\x21"
-    p_frame = b"\x00\x00\x00\x01\x41\x9a\x24"
-
-    assert _collect_h264_nal_types(sps_pps) == {7, 8}
-    assert _collect_h264_nal_types(idr) == {5}
-    assert _collect_h264_nal_types(p_frame) == {1}
-
-    _broadcast_video_packet(dev, sps_pps)
-    _broadcast_video_packet(dev, idr)
-    _broadcast_video_packet(dev, p_frame)
-
-    assert len(dev.sps_pps_packets) == 1
-    assert dev.last_keyframe_packet == idr
-    assert q.qsize() == 3
-
-
 def test_sanitize_adb_input_text_escapes_shell_meta_and_converts_spaces():
     """验证 adb shell input text 安全过滤防范命令注入并将空格转换为 %s。"""
     raw_plain = "hello world"
@@ -436,97 +410,137 @@ def test_device_cleanup_releases_port():
 # ---------------------------------------------------------------------------
 
 
-def test_collect_h264_nal_types_handles_start_code_variants_and_fallbacks():
+# 服务端镜像和桌面安装包独立构建，同一组码流样本约束两套实现。
+@pytest.fixture(
+    params=[
+        (device_stream_manager, DeviceInfo, ClientStreamQueue),
+        (desktop_stream, desktop_stream.ScrcpyDeviceStreamState, desktop_stream.ScrcpyClientQueue),
+    ],
+    ids=["server", "desktop"],
+)
+def stream(request):
+    return request.param
+
+
+def test_h264_init_cache_and_broadcast(stream):
+    """验证 SPS/PPS 与 IDR 关键帧缓存及客户端队列分发。"""
+    module, make_device, make_queue = stream
+    dev = make_device("TEST_SERIAL", 27183)
+    q = make_queue(maxsize=10)
+    dev.input_queues.append(q)
+
+    sps_pps = b"\x00\x00\x00\x01\x67\x42\x00\x1f\x00\x00\x00\x01\x68\xce\x3c\x80"
+    idr = b"\x00\x00\x00\x01\x65\x88\x84\x21"
+    p_frame = b"\x00\x00\x00\x01\x41\x9a\x24"
+
+    assert module._collect_h264_nal_types(sps_pps) == {7, 8}
+    assert module._collect_h264_nal_types(idr) == {5}
+    assert module._collect_h264_nal_types(p_frame) == {1}
+
+    module._broadcast_video_packet(dev, sps_pps)
+    module._broadcast_video_packet(dev, idr)
+    module._broadcast_video_packet(dev, p_frame)
+
+    assert len(dev.sps_pps_packets) == 1
+    assert dev.last_keyframe_packet == idr
+    assert q.queue.qsize() == 3
+
+
+def test_collect_h264_nal_types_handles_start_code_variants_and_fallbacks(stream):
     """验证 3/4 字节起始码、多 NAL、无起始码回退与空数据等边界。"""
+    module, _, _ = stream
     # 单个 3 字节起始码
-    assert _collect_h264_nal_types(b"\x00\x00\x01\x65") == {5}
+    assert module._collect_h264_nal_types(b"\x00\x00\x01\x65") == {5}
     # 完全没有起始码时回退取首字节 NAL 类型
-    assert _collect_h264_nal_types(b"\x41\x9a\x24\x99") == {1}
+    assert module._collect_h264_nal_types(b"\x41\x9a\x24\x99") == {1}
     # 空数据返回空集合
-    assert _collect_h264_nal_types(b"") == set()
+    assert module._collect_h264_nal_types(b"") == set()
     # 仅以起始码结尾：nal_index 越界被跳过，最终走首字节回退
-    assert _collect_h264_nal_types(b"\x00\x00\x00\x01") == {0}
+    assert module._collect_h264_nal_types(b"\x00\x00\x00\x01") == {0}
     # 混合 4 字节与 3 字节起始码的多 NAL 数据
     multi = b"\x00\x00\x00\x01\x67" + b"\x00\x00\x00\x01\x68" + b"\x00\x00\x01\x65"
-    assert _collect_h264_nal_types(multi) == {7, 8, 5}
+    assert module._collect_h264_nal_types(multi) == {7, 8, 5}
 
 
-def test_update_h264_init_cache_resets_on_sps_and_dedupes():
+def test_update_h264_init_cache_resets_on_sps_and_dedupes(stream):
     """验证 SPS 到来时清空旧缓存、PPS 追加去重、IDR 记录关键帧。"""
-    dev = DeviceInfo("S1", 0)
+    module, make_device, _ = stream
+    dev = make_device("S1", 0)
     sps_pps = b"\x00\x00\x00\x01\x67\x42\x00\x1f\x00\x00\x00\x01\x68\xce\x3c\x80"
     idr = b"\x00\x00\x00\x01\x65\x88\x84\x21"
 
-    assert _update_h264_init_cache(dev, sps_pps) == {7, 8}
+    assert module._update_h264_init_cache(dev, sps_pps) == {7, 8}
     assert dev.sps_pps_packets == [sps_pps]
 
-    assert _update_h264_init_cache(dev, idr) == {5}
+    assert module._update_h264_init_cache(dev, idr) == {5}
     assert dev.last_keyframe_packet == idr
     assert dev.sps_pps_packets == [sps_pps]  # IDR 不进入 SPS/PPS 缓存
 
     # 重复的同一 SPS/PPS 包不重复追加
-    _update_h264_init_cache(dev, sps_pps)
+    module._update_h264_init_cache(dev, sps_pps)
     assert dev.sps_pps_packets == [sps_pps]
 
     # 新 SPS 到来重置 sps_pps 与关键帧缓存
     new_sps = b"\x00\x00\x00\x01\x67\x64\x00\x28"
-    _update_h264_init_cache(dev, new_sps)
+    module._update_h264_init_cache(dev, new_sps)
     assert dev.sps_pps_packets == [new_sps]
     assert dev.last_keyframe_packet is None
 
     # 纯 P 帧不改变任何缓存
-    assert _update_h264_init_cache(dev, b"\x00\x00\x00\x01\x41\x9a\x24") == {1}
+    assert module._update_h264_init_cache(dev, b"\x00\x00\x00\x01\x41\x9a\x24") == {1}
     assert dev.sps_pps_packets == [new_sps]
 
     # SPS 与 IDR 合并在同一包：既进 sps_pps 又成为关键帧
     comb = b"\x00\x00\x00\x01\x67\x42\x00\x1f\x00\x00\x00\x01\x65\x22"
-    assert _update_h264_init_cache(dev, comb) == {7, 5}
+    assert module._update_h264_init_cache(dev, comb) == {7, 5}
     assert dev.sps_pps_packets == [comb]
     assert dev.last_keyframe_packet == comb
 
     # 纯 PPS 包（不含 SPS）重复到达：命中"已存在则不重复追加"分支
-    dev2 = DeviceInfo("S2", 0)
+    dev2 = make_device("S2", 0)
     pps_only = b"\x00\x00\x00\x01\x68\xce\x3c\x80"
-    _update_h264_init_cache(dev2, pps_only)
-    _update_h264_init_cache(dev2, pps_only)
+    module._update_h264_init_cache(dev2, pps_only)
+    module._update_h264_init_cache(dev2, pps_only)
     assert dev2.sps_pps_packets == [pps_only]
     assert dev2.last_keyframe_packet is None
 
 
-def test_get_h264_init_packets_dedupes_and_skips_empty():
+def test_get_h264_init_packets_dedupes_and_skips_empty(stream):
     """验证初始化包去重、跳过空包且关键帧排在最后。"""
-    dev = DeviceInfo("S1", 0)
+    module, make_device, _ = stream
+    dev = make_device("S1", 0)
     sps = b"\x00\x00\x00\x01\x67\x42\x00\x1f"
     idr = b"\x00\x00\x00\x01\x65\x88\x84\x21"
 
     # 空包被跳过、重复包只保留一份、空关键帧不计入
     dev.sps_pps_packets = [b"", sps, sps]
     dev.last_keyframe_packet = b""
-    assert _get_h264_init_packets(dev) == [sps]
+    assert module._get_h264_init_packets(dev) == [sps]
 
     # 关键帧不在缓存中时追加在最后
     dev.last_keyframe_packet = idr
-    assert _get_h264_init_packets(dev) == [sps, idr]
+    assert module._get_h264_init_packets(dev) == [sps, idr]
 
     # 关键帧与缓存内已有包相同时不重复追加
     dev.last_keyframe_packet = sps
-    assert _get_h264_init_packets(dev) == [sps]
+    assert module._get_h264_init_packets(dev) == [sps]
 
     # 空设备返回空列表
-    assert _get_h264_init_packets(DeviceInfo("S2", 0)) == []
+    assert module._get_h264_init_packets(make_device("S2", 0)) == []
 
 
-def test_broadcast_video_packet_ignores_empty_and_resyncs_waiting_client():
+def test_broadcast_video_packet_ignores_empty_and_resyncs_waiting_client(stream):
     """验证空包直接丢弃；同步包为等待关键帧的客户端排空旧包并注入初始化包。"""
-    dev = DeviceInfo("S1", 0)
-    empty_q = ClientStreamQueue(maxsize=10)
+    module, make_device, make_queue = stream
+    dev = make_device("S1", 0)
+    empty_q = make_queue(maxsize=10)
     dev.input_queues.append(empty_q)
-    _broadcast_video_packet(dev, b"")
-    assert empty_q.qsize() == 0
+    module._broadcast_video_packet(dev, b"")
+    assert empty_q.queue.qsize() == 0
     assert dev.sps_pps_packets == []
 
-    q1 = ClientStreamQueue(maxsize=10)
-    q2 = ClientStreamQueue(maxsize=10)
+    q1 = make_queue(maxsize=10)
+    q2 = make_queue(maxsize=10)
     dev.input_queues.extend([q1, q2])
     sps = b"\x00\x00\x00\x01\x67\x42\x00\x1f\x00\x00\x00\x01\x68\xce\x3c\x80"
     p_frame = b"\x00\x00\x00\x01\x41\x9a\x24"
@@ -537,20 +551,20 @@ def test_broadcast_video_packet_ignores_empty_and_resyncs_waiting_client():
     q1.queue.put(b"stale_1")
     q1.queue.put(b"stale_2")
 
-    _broadcast_video_packet(dev, sps)
+    module._broadcast_video_packet(dev, sps)
     assert q1.awaiting_keyframe is False
     assert q1.get(0.1) == sps  # 旧包被排空后从关键帧重新续传
-    assert q1.qsize() == 0
+    assert q1.queue.qsize() == 0
     assert q2.get(0.1) == sps
 
-    _broadcast_video_packet(dev, p_frame)
+    module._broadcast_video_packet(dev, p_frame)
     assert q1.get(0.1) == p_frame
     assert q2.get(0.1) == p_frame
 
-    _broadcast_video_packet(dev, idr)
+    module._broadcast_video_packet(dev, idr)
     assert q1.get(0.1) == idr
     assert q2.get(0.1) == idr
-    assert [q1.qsize(), q2.qsize()] == [0, 0]
+    assert [q1.queue.qsize(), q2.queue.qsize()] == [0, 0]
     assert dev.last_keyframe_packet == idr
 
 
@@ -559,34 +573,37 @@ def test_broadcast_video_packet_ignores_empty_and_resyncs_waiting_client():
 # ---------------------------------------------------------------------------
 
 
-def test_client_stream_queue_offer_inactive_and_full():
+def test_client_stream_queue_offer_inactive_and_full(stream):
     """验证关闭后的队列拒绝入队；满队列丢弃并进入等待关键帧状态。"""
-    closed_q = ClientStreamQueue(maxsize=1)
+    _, _, make_queue = stream
+    closed_q = make_queue(maxsize=1)
     closed_q.close()
     assert closed_q.offer(b"a", {1}) is False
-    assert closed_q.qsize() == 1  # 仅剩 close 写入的哨兵 None
+    assert closed_q.queue.qsize() == 1  # 仅剩 close 写入的哨兵 None
 
-    q = ClientStreamQueue(maxsize=1)
+    q = make_queue(maxsize=1)
     assert q.offer(b"a", {1}) is True
     assert q.offer(b"b", {1}) is False
     assert q.awaiting_keyframe is True
-    assert q.qsize() == 1
+    assert q.queue.qsize() == 1
     assert q.get(timeout=0.1) == b"a"  # 第一个包保留，后续被丢弃
 
 
-def test_client_stream_queue_offer_awaiting_keyframe_drops_non_sync():
+def test_client_stream_queue_offer_awaiting_keyframe_drops_non_sync(stream):
     """验证等待关键帧期间非同步包被丢弃且状态保持不变。"""
-    q = ClientStreamQueue(maxsize=4)
+    _, _, make_queue = stream
+    q = make_queue(maxsize=4)
     q.queue.put(b"old")
     q.awaiting_keyframe = True
     assert q.offer(b"p", {1}) is False
     assert q.awaiting_keyframe is True
-    assert q.qsize() == 1  # 旧包未被排空
+    assert q.queue.qsize() == 1  # 旧包未被排空
 
 
-def test_client_stream_queue_offer_keyframe_drains_and_injects_init_packets():
+def test_client_stream_queue_offer_keyframe_drains_and_injects_init_packets(stream):
     """验证关键帧到来时排空旧包并按序注入初始化包（跳过与数据重复的包）。"""
-    q = ClientStreamQueue(maxsize=10)
+    _, _, make_queue = stream
+    q = make_queue(maxsize=10)
     for stale in (b"stale_1", b"stale_2", b"stale_3"):
         q.queue.put(stale)
     q.awaiting_keyframe = True
@@ -596,21 +613,22 @@ def test_client_stream_queue_offer_keyframe_drains_and_injects_init_packets():
 
     assert q.offer(keyframe, {5}, init_packets=[sps, keyframe, pps]) is True
     assert q.awaiting_keyframe is False
-    assert q.qsize() == 3
+    assert q.queue.qsize() == 3
     assert [q.get(0.1), q.get(0.1), q.get(0.1)] == [sps, pps, keyframe]
 
     # 无初始化包时仅重新入队关键帧本身
-    q2 = ClientStreamQueue(maxsize=4)
+    q2 = make_queue(maxsize=4)
     q2.queue.put(b"stale")
     q2.awaiting_keyframe = True
     assert q2.offer(keyframe, {5}, init_packets=None) is True
-    assert q2.qsize() == 1
+    assert q2.queue.qsize() == 1
     assert q2.get(0.1) == keyframe
 
 
-def test_client_stream_queue_offer_init_injection_stops_when_full():
+def test_client_stream_queue_offer_init_injection_stops_when_full(stream):
     """验证注入初始化包时队列已满则停止注入，最终数据包无法入队并重新等待关键帧。"""
-    q = ClientStreamQueue(maxsize=1)
+    _, _, make_queue = stream
+    q = make_queue(maxsize=1)
     q.awaiting_keyframe = True
     pkt_a = b"\x00\x00\x00\x01\x67\x01"
     pkt_b = b"\x00\x00\x00\x01\x68\x02"
@@ -618,7 +636,7 @@ def test_client_stream_queue_offer_init_injection_stops_when_full():
 
     assert q.offer(keyframe, {5}, init_packets=[pkt_a, pkt_b]) is False
     assert q.awaiting_keyframe is True
-    assert q.qsize() == 1
+    assert q.queue.qsize() == 1
     assert q.get(0.1) == pkt_a  # 只注入了第一个初始化包
 
 

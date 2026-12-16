@@ -93,6 +93,17 @@ async def import_cases(
     user: User = Depends(get_current_user),
 ):
     await assert_project_access(db, user, project_id, ProjectRole.editor)
+    try:
+        result = await stage_case_import(db, project_id, body, user)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    await _cases.invalidate_stats_cache()
+    return result
+
+
+async def stage_case_import(db: AsyncSession, project_id: int, body: CaseImportRequest, user: User) -> CaseImportOut:
     preview, existing, modules = await _preview(db, project_id, body)
     if preview.errors:
         raise HTTPException(status_code=400, detail=preview.errors)
@@ -103,66 +114,59 @@ async def import_cases(
     imported_ids: list[int] = []
     skipped_count = 0
     seen_import_keys: set[tuple[int, str]] = set()
-    try:
-        for item in body.cases:
-            key = (item.module_id, item.name.strip())
-            if key in seen_import_keys:
-                skipped_count += 1
-                continue
-            seen_import_keys.add(key)
-            target = existing.get(key)
-            if target is not None and body.conflict_policy == "skip":
-                skipped_count += 1
-                continue
-            module = modules[item.module_id]
-            dataset_id, dataset_version = await _cases._resolve_dataset_binding(
-                db, item.dataset_id, item.dataset_version, project_id
-            )
-            steps_payload = _cases._normalize_steps(item.steps, item.case_type, item.config, item.name)
-            _cases._validate_protocol_config(item.case_type, item.config)
-            if target is not None and body.conflict_policy == "replace":
-                target.description = item.description
-                target.summary = item.summary or item.description or item.name
-                target.priority = item.priority
-                target.case_level = item.case_level
-                target.tags = list(item.tags)
-                target.config = copy.deepcopy(item.config)
-                target.dataset_id = dataset_id
-                target.dataset_version = dataset_version
-                await _cases._replace_case_steps(db, target, steps_payload)
-                imported_ids.append(target.id)
-                continue
-            case = TestCase(
-                name=item.name,
-                description=item.description,
-                case_code=await _cases._generate_case_code(db, module, item.case_type),
-                summary=item.summary or item.description or item.name,
-                case_type=item.case_type,
-                status=CaseStatus.draft,
-                priority=item.priority,
-                case_level=item.case_level,
-                review_status="pending",
-                automation_status=item.automation_status,
-                tags=list(item.tags),
-                module_id=item.module_id,
-                creator_id=user.id,
-                owner_id=item.owner_id or user.id,
-                preconditions=list(item.preconditions),
-                postconditions=list(item.postconditions),
-                config=copy.deepcopy(item.config),
-                dataset_id=dataset_id,
-                dataset_version=dataset_version,
-            )
-            await _cases._replace_case_steps(db, case, steps_payload)
-            db.add(case)
-            await db.flush()
-            imported_ids.append(case.id)
-        await db.commit()
-    except Exception:
-        await db.rollback()
-        raise
-
-    await _cases.invalidate_stats_cache()
+    for item in body.cases:
+        key = (item.module_id, item.name.strip())
+        if key in seen_import_keys:
+            skipped_count += 1
+            continue
+        seen_import_keys.add(key)
+        target = existing.get(key)
+        if target is not None and body.conflict_policy == "skip":
+            skipped_count += 1
+            continue
+        module = modules[item.module_id]
+        dataset_id, dataset_version = await _cases._resolve_dataset_binding(
+            db, item.dataset_id, item.dataset_version, project_id
+        )
+        steps_payload = _cases._normalize_steps(item.steps, item.case_type, item.config, item.name)
+        _cases._validate_protocol_config(item.case_type, item.config)
+        if target is not None and body.conflict_policy == "replace":
+            target.description = item.description
+            target.summary = item.summary or item.description or item.name
+            target.priority = item.priority
+            target.case_level = item.case_level
+            target.tags = list(item.tags)
+            target.config = copy.deepcopy(item.config)
+            target.dataset_id = dataset_id
+            target.dataset_version = dataset_version
+            await _cases._replace_case_steps(db, target, steps_payload)
+            imported_ids.append(target.id)
+            continue
+        case = TestCase(
+            name=item.name,
+            description=item.description,
+            case_code=await _cases._generate_case_code(db, module, item.case_type),
+            summary=item.summary or item.description or item.name,
+            case_type=item.case_type,
+            status=CaseStatus.draft,
+            priority=item.priority,
+            case_level=item.case_level,
+            review_status="pending",
+            automation_status=item.automation_status,
+            tags=list(item.tags),
+            module_id=item.module_id,
+            creator_id=user.id,
+            owner_id=item.owner_id or user.id,
+            preconditions=list(item.preconditions),
+            postconditions=list(item.postconditions),
+            config=copy.deepcopy(item.config),
+            dataset_id=dataset_id,
+            dataset_version=dataset_version,
+        )
+        await _cases._replace_case_steps(db, case, steps_payload)
+        db.add(case)
+        await db.flush()
+        imported_ids.append(case.id)
     return CaseImportOut(
         imported=len(imported_ids),
         skipped_count=skipped_count,

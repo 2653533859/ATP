@@ -18,7 +18,14 @@
         />
         <div class="field-hint">{{ t('performance.environment_hint') }}</div>
       </a-form-item>
-      <a-form-item :label="t('performance.node')">
+      <a-form-item :label="t('performance.dispatch_mode')">
+        <a-radio-group v-model:value="form.dispatch">
+          <a-radio-button value="celery">Celery</a-radio-button>
+          <a-radio-button value="ha">{{ t('performance.ha_pool') }}</a-radio-button>
+          <a-radio-button value="kubernetes">Kubernetes Job</a-radio-button>
+        </a-radio-group>
+      </a-form-item>
+      <a-form-item v-if="form.dispatch !== 'kubernetes'" :label="t('performance.node')">
         <a-select
           v-model:value="form.performance_node_ids"
           :options="nodeOptions"
@@ -28,7 +35,14 @@
           option-filter-prop="label"
           :placeholder="t('performance.no_node')"
         />
-        <div class="field-hint">{{ t('performance.node_selector_hint') }}</div>
+        <div class="field-hint">{{ t(form.dispatch === 'ha' ? 'performance.ha_hint' : 'performance.node_selector_hint') }}</div>
+      </a-form-item>
+      <a-form-item v-if="form.dispatch !== 'celery'" :label="t('performance.shard_count')">
+        <a-input-number v-model:value="form.shards" :min="1" :max="form.dispatch === 'ha' ? 31 : 32" :precision="0" />
+      </a-form-item>
+      <a-form-item>
+        <a-checkbox v-model:checked="form.circuit_breaker">{{ t('performance.auto_breaker') }}</a-checkbox>
+        <div v-if="form.circuit_breaker" class="field-hint">{{ t('performance.breaker_hint') }}</div>
       </a-form-item>
       <a-alert
         v-if="target?.dataset_id"

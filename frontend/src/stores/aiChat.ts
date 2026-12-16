@@ -24,11 +24,11 @@ export interface ChatSession {
 const STORAGE_KEY = 'atp_ai_chat_sessions'
 const ACTIVE_KEY = 'atp_ai_chat_active_id'
 
-// 会话含项目名、粘贴的凭据等敏感内容；按用户分区，避免共享浏览器上串号。
-function storageKeys(): { sessions: string; active: string } {
+// 会话含项目名、粘贴的凭据等敏感内容；按用户分区，未登录时拒绝读写 localStorage，避免共享浏览器上串号。
+function storageKeys(): { sessions: string; active: string } | null {
   const userId = useAuthStore().user?.id
-  const suffix = userId ? `:${userId}` : ''
-  return { sessions: `${STORAGE_KEY}${suffix}`, active: `${ACTIVE_KEY}${suffix}` }
+  if (userId == null) return null
+  return { sessions: `${STORAGE_KEY}:${userId}`, active: `${ACTIVE_KEY}:${userId}` }
 }
 
 function nowTime(): string {
@@ -36,16 +36,10 @@ function nowTime(): string {
   return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}:${d.getSeconds().toString().padStart(2, '0')}`
 }
 
-function formatDate(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
-}
-
 export const useAiChatStore = defineStore('aiChat', () => {
   const sessions = ref<ChatSession[]>([])
   const currentSessionId = ref<string>('')
-  const initialized = ref(false)
+  const loadedUserId = ref<number | null | undefined>(undefined)
 
   const currentSession = computed(() => {
     return sessions.value.find((s) => s.id === currentSessionId.value) || null
@@ -55,9 +49,23 @@ export const useAiChatStore = defineStore('aiChat', () => {
     return currentSession.value?.messages || []
   })
 
+  function reset() {
+    sessions.value = []
+    currentSessionId.value = ''
+    loadedUserId.value = undefined
+  }
+
   function loadFromStorage() {
-    if (initialized.value) return
+    const currentUserId = useAuthStore().user?.id ?? null
+    if (loadedUserId.value === currentUserId) return
+    sessions.value = []
+    currentSessionId.value = ''
+    loadedUserId.value = currentUserId
     const keys = storageKeys()
+    if (!keys) {
+      createSession()
+      return
+    }
     try {
       const raw = localStorage.getItem(keys.sessions)
       if (raw) {
@@ -71,6 +79,9 @@ export const useAiChatStore = defineStore('aiChat', () => {
               typeof item.title === 'string' &&
               Array.isArray(item.messages)
           )
+          for (const session of sessions.value) {
+            if (!session.messages.length && session.title === '新对话') session.title = ''
+          }
         }
       }
 
@@ -86,14 +97,17 @@ export const useAiChatStore = defineStore('aiChat', () => {
       if (sessions.value.length === 0) {
         createSession()
       }
-    } finally {
-      initialized.value = true
     }
   }
 
   function saveToStorage() {
+    const currentUserId = useAuthStore().user?.id ?? null
+    if (loadedUserId.value === undefined || loadedUserId.value !== currentUserId) {
+      return
+    }
+    const keys = storageKeys()
+    if (!keys) return
     try {
-      const keys = storageKeys()
       localStorage.setItem(keys.sessions, JSON.stringify(sessions.value))
       localStorage.setItem(keys.active, currentSessionId.value)
     } catch {
@@ -101,7 +115,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     }
   }
 
-  function createSession(title = '新对话', projectId?: number): ChatSession {
+  function createSession(title = '', projectId?: number): ChatSession {
     const newSession: ChatSession = {
       id: `session-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       title,
@@ -137,10 +151,12 @@ export const useAiChatStore = defineStore('aiChat', () => {
     }
   }
 
-  function appendMessage(role: 'user' | 'assistant', text: string) {
-    let session = currentSession.value
+  function appendMessage(role: 'user' | 'assistant', text: string, sessionId?: string): ChatMessage | null {
+    const session = sessionId
+      ? sessions.value.find((s) => s.id === sessionId) ?? null
+      : (currentSession.value ?? createSession())
     if (!session) {
-      session = createSession()
+      return null
     }
 
     const msg: ChatMessage = {
@@ -154,8 +170,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
     session.updatedAt = new Date().toISOString()
 
     // 若是用户首次发言且为默认标题，根据问题提炼会话标题
-    if (role === 'user' && (session.title === '新对话' || !session.title)) {
-      session.title = text.slice(0, 24).trim() || '新对话'
+    if (role === 'user' && !session.title) {
+      session.title = text.slice(0, 24).trim()
     }
 
     saveToStorage()
@@ -166,7 +182,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const session = currentSession.value
     if (session) {
       session.messages = []
-      session.title = '新对话'
+      session.title = ''
       session.updatedAt = new Date().toISOString()
       saveToStorage()
     }
@@ -186,6 +202,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     currentSession,
     currentMessages,
     loadFromStorage,
+    reset,
     createSession,
     switchSession,
     deleteSession,
@@ -193,6 +210,5 @@ export const useAiChatStore = defineStore('aiChat', () => {
     clearCurrentMessages,
     setSessionProject,
     saveToStorage,
-    formatDate,
   }
 })

@@ -1,11 +1,5 @@
 """Tests for mobile_special collectors."""
 
-import sys
-from pathlib import Path
-
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
 from app.services.mobile_special.adb_client import (
     build_meminfo_cmd,
     build_gfxinfo_cmd,

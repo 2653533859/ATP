@@ -1,5 +1,7 @@
 # ATP 项目当前状态（2026-10-27）
 
+> 历史记录。当前实现与验收范围见[任务台账](../Task.md)。
+
 > 2026-11-02 发布更新：Linux 账号设置保存修复及源码 `cef6d59b` 已上线 Helm revision 68，实际镜像与 Helm 保存值一致；真实临时账号页面改密验证通过。具体见 [发布和现场验证](evidence/linux-account-save-release-2026-11-02.md) 与 [D5 现场验收记录](evidence/d5-field-acceptance-2026-11-02.md)。
 >
 > 2026-11-04 更新：D5 的按用户/项目授权与只读/读写映射已实现并完成现场验收。8 MiB 边界于 11-02 现场验证；授权矩阵、成员变化、撤销、离线屏障与重启持久性于 11-03 在生产云端与真实 Windows 节点上以 60 项断言零失败通过，见 [D5 节点授权现场验收](evidence/d5-node-grant-field-acceptance-2026-11-03.md)。同期修复既有 Windows 用户升级后本机后端因本地 SQLite 缺表拒启的发布级缺陷（本地 schema 推进至 v17，73 → 76 张表），便携包重打为 v5 并完成现场库副本升级复验。D7 MSI 已完成构建、本机安装/卸载与 0.9.0 → 1.0.0 升级链验收并于 11-03 重打包复验，见 [MSI 验收记录](evidence/windows-desktop-msi-acceptance-2026-11-02.md)；代码签名与全新电脑验收仍待外部条件。2026-10-30 单进程全量 `backend/tests` 3126 passed / 2 skipped 零失败，全量门禁闭环，见 [全量闭环证据](evidence/closeout-and-full-suite-success-2026-10-30.md)。当前本地 `main` 为 `79e05eba`，与 `origin/main` 同步。下文保留历史状态；D5/D7 表格口径与门禁结论已按上述证据就地更新。

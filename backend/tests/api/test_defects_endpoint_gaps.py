@@ -1,11 +1,13 @@
 """补齐 defects.py 端点的未覆盖分支：内部缺陷 CRUD、运行关联、外部 Issue 守卫与 Webhook。"""
 
 import asyncio
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from starlette.requests import Request
 
 from app.api.v1 import defects
 from app.models.bootstrap import load_all_models
@@ -81,15 +83,25 @@ class _FakeDB:
         self.commits += 1
 
 
-class _Request:
-    def __init__(self, payload=None, error=None):
-        self._payload = payload
-        self._error = error
+def _Request(payload=None, error=None, *, secret: str | None = "test-webhook-secret") -> Request:
+    raw = b"{invalid-json" if error is not None else json.dumps(payload if payload is not None else {}).encode("utf-8")
+    headers: list[tuple[bytes, bytes]] = [(b"content-type", b"application/json")]
+    if secret is not None:
+        headers.append((b"x-atp-webhook-secret", secret.encode("utf-8")))
 
-    async def json(self):
-        if self._error is not None:
-            raise self._error
-        return self._payload
+    async def _receive():
+        return {"type": "http.request", "body": raw, "more_body": False}
+
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/defects/webhook/5",
+            "headers": headers,
+            "client": ("127.0.0.1", 12345),
+        },
+        receive=_receive,
+    )
 
 
 def _user(user_id: int = 7, role=None):
@@ -128,7 +140,7 @@ def _defect_view(
     )
 
 
-def _tracker(*, enabled: bool = True, project_id: int = 1):
+def _tracker(*, enabled: bool = True, project_id: int = 1, webhook_secret: str = "test-webhook-secret"):
     from app.models.bug_tracker import TrackerType
 
     return SimpleNamespace(
@@ -136,7 +148,7 @@ def _tracker(*, enabled: bool = True, project_id: int = 1):
         project_id=project_id,
         name="项目 Jira",
         tracker_type=TrackerType.jira,
-        config={},
+        config={"webhook_secret": webhook_secret} if webhook_secret else {},
         field_mapping={},
         is_enabled=enabled,
     )
@@ -737,21 +749,21 @@ def test_unlink_external_issue_removes_link(monkeypatch):
 
 def test_webhook_guards_unknown_disabled_and_bad_json():
     with pytest.raises(HTTPException) as unknown:
-        asyncio.run(defects.handle_defect_external_webhook(5, _Request({}), _FakeDB()))
+        asyncio.run(defects.handle_defect_external_webhook(_Request({}), 5, _FakeDB()))
     assert unknown.value.status_code == 404
 
     disabled = _tracker(enabled=False)
     with pytest.raises(HTTPException) as off:
         asyncio.run(
-            defects.handle_defect_external_webhook(5, _Request({}), _FakeDB(objects={defects.BugTracker: disabled}))
+            defects.handle_defect_external_webhook(_Request({}), 5, _FakeDB(objects={defects.BugTracker: disabled}))
         )
     assert off.value.status_code == 409
 
     with pytest.raises(HTTPException) as bad:
         asyncio.run(
             defects.handle_defect_external_webhook(
-                5,
                 _Request(error=ValueError("bad body")),
+                5,
                 _FakeDB(objects={defects.BugTracker: _tracker()}),
             )
         )
@@ -763,7 +775,7 @@ def test_webhook_unparsed_payload_and_missing_targets():
 
     unparsed = asyncio.run(
         defects.handle_defect_external_webhook(
-            5, _Request({"unrelated": True}), _FakeDB(objects={defects.BugTracker: tracker})
+            _Request({"unrelated": True}), 5, _FakeDB(objects={defects.BugTracker: tracker})
         )
     )
     assert unparsed.success is False
@@ -771,7 +783,7 @@ def test_webhook_unparsed_payload_and_missing_targets():
 
     payload = {"issue": {"key": "ATP-21", "fields": {"status": {"name": "Done"}}}}
     no_link = asyncio.run(
-        defects.handle_defect_external_webhook(5, _Request(payload), _FakeDB(objects={defects.BugTracker: tracker}))
+        defects.handle_defect_external_webhook(_Request(payload), 5, _FakeDB(objects={defects.BugTracker: tracker}))
     )
     assert no_link.success is False
     assert "未找到" in no_link.message
@@ -780,7 +792,7 @@ def test_webhook_unparsed_payload_and_missing_targets():
         objects={defects.BugTracker: tracker, Defect: None},
         results=[_Result(scalar=_external_link(tracker))],
     )
-    missing_defect = asyncio.run(defects.handle_defect_external_webhook(5, _Request(payload), orphan))
+    missing_defect = asyncio.run(defects.handle_defect_external_webhook(_Request(payload), 5, orphan))
     assert missing_defect.success is False
     assert "已被删除" in missing_defect.message
 
@@ -1128,7 +1140,7 @@ def test_webhook_unmapped_status_keeps_internal_state(monkeypatch):
     _ok_audit(monkeypatch)
     db = _FakeDB(objects={defects.BugTracker: tracker, Defect: view}, results=[_Result(scalar=link)])
     payload = {"issue": {"key": "ATP-21", "fields": {"status": {"name": "unmapped-state-xyz"}}}}
-    result = asyncio.run(defects.handle_defect_external_webhook(5, _Request(payload), db))
+    result = asyncio.run(defects.handle_defect_external_webhook(_Request(payload), 5, db))
     assert result.success is True
     assert view.status == "in_progress"
     assert link.sync_state == "synced"

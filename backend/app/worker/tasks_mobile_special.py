@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from app.worker.celery_app import celery_app
 from app.worker.async_runner import run_async
@@ -33,17 +34,33 @@ async def _safe_publish_run_event(run_id: int, payload: dict) -> None:
 @celery_app.task(bind=True, name="run_mobile_special_task")
 def run_mobile_special_task(self, run_id: int):
     """统一执行入口，根据 task_type 路由到对应 executor"""
+    from sqlalchemy import update
+
     from app.core.database import AsyncSessionLocal
     from app.models.mobile_special import MobileSpecialRun, MobileSpecialTask, RunStatus, TaskType
 
     control_client = create_control_client()
+    claimed = False
+    headers = getattr(getattr(self, "request", None), "headers", None) or {}
+    identity = headers.get("atp_run_identity")
 
     async def _execute():
+        nonlocal claimed
         async with AsyncSessionLocal() as db:
-            run = await db.get(MobileSpecialRun, run_id)
-            if not run:
-                logger.error(f"MobileSpecialRun {run_id} not found")
+            # 已持有执行租约。与停止接口、超时清理竞争时，仅允许领取仍在排队的运行。
+            claim = (
+                update(MobileSpecialRun)
+                .where(MobileSpecialRun.id == run_id, MobileSpecialRun.status == RunStatus.pending)
+                .values(status=RunStatus.running)
+            )
+            if identity:
+                claim = claim.where(MobileSpecialRun.config_snapshot["_schedule_identity"].as_string() == identity)
+            run = await db.scalar(claim.returning(MobileSpecialRun))
+            if run is None:
+                logger.info("Skipped missing or non-pending mobile special run %s", run_id)
                 return
+            await db.commit()
+            claimed = True
             events = MobileRunEventRecorder(db, run_id)
             await events.initialize()
             await events.record(
@@ -53,7 +70,13 @@ def run_mobile_special_task(self, run_id: int):
                 parameters={"run_id": run_id},
                 result={"status": run.status.value if hasattr(run.status, "value") else str(run.status)},
             )
-            if run.status == RunStatus.stopped or is_cancel_requested(run_id, client=control_client):
+
+            async def stopped_before_execution() -> bool:
+                await db.refresh(run, attribute_names=["status", "finished_at"])
+                if run.status != RunStatus.running:
+                    return True
+                if not is_cancel_requested(run_id, client=control_client):
+                    return False
                 run.status = RunStatus.stopped
                 run.finished_at = run.finished_at or datetime.now(timezone.utc)
                 await db.commit()
@@ -63,11 +86,15 @@ def run_mobile_special_task(self, run_id: int):
                     action="cancel_before_start",
                     result={"status": RunStatus.stopped.value},
                 )
+                return True
+
+            if await stopped_before_execution():
                 return
 
             task = await db.get(MobileSpecialTask, run.task_id)
             if not task:
                 run.status = RunStatus.failed
+                run.finished_at = datetime.now(timezone.utc)
                 run.summary_json = {"error_message": "Task not found"}
                 await db.commit()
                 await events.record(
@@ -247,6 +274,7 @@ def run_mobile_special_task(self, run_id: int):
                     )
                     return
 
+            preflight_started = False
             try:
                 await _safe_publish_run_event(
                     run_id,
@@ -287,6 +315,9 @@ def run_mobile_special_task(self, run_id: int):
                 if apk is not None and not run.app_package and apk.package_name:
                     run.app_package = apk.package_name
                     run.config_snapshot["app_package"] = apk.package_name
+                if await stopped_before_execution():
+                    return
+                preflight_started = True
                 preflight_result = await run_android_preflight(
                     serial=run.device_serial or "",
                     package=run.app_package,
@@ -325,6 +356,9 @@ def run_mobile_special_task(self, run_id: int):
                     # Executors also support auto_start; avoid launching the same app twice.
                     run.config_snapshot["auto_start"] = False
                     await db.commit()
+
+                if await stopped_before_execution():
+                    return
 
                 # 路由到对应 executor
                 if task.task_type == TaskType.performance:
@@ -374,6 +408,8 @@ def run_mobile_special_task(self, run_id: int):
                     )
 
             except Exception as e:
+                if await stopped_before_execution():
+                    return
                 logger.exception(f"Mobile special run {run_id} failed: {e}")
                 run.status = RunStatus.failed
                 run.finished_at = datetime.now(timezone.utc)
@@ -413,14 +449,15 @@ def run_mobile_special_task(self, run_id: int):
                 try:
                     from app.services.mobile_special_artifacts import capture_mobile_run_artifacts
 
-                    await capture_mobile_run_artifacts(db, run, events)
+                    if preflight_started:
+                        await capture_mobile_run_artifacts(db, run, events)
                 except Exception:
                     # 设备日志/截图属于辅助证据，不能覆盖专项执行本身的成功或失败状态。
                     logger.exception("Failed to capture final Android artifacts for mobile run %s", run_id)
                 try:
                     from app.services.mobile_special.preflight import run_android_postflight
 
-                    if run.device_serial:
+                    if preflight_started and run.device_serial:
                         await run_android_postflight(
                             serial=run.device_serial,
                             package=run.app_package,
@@ -443,12 +480,13 @@ def run_mobile_special_task(self, run_id: int):
 
     try:
         try:
-            with execution_run_lease("android", run_id, self):
+            with execution_run_lease("android", run_id, self, run_identity=identity):
                 run_async(_execute())
         except ExecutionLeaseConflict as exc:
             logger.warning("Skipped duplicate Android run delivery %s: %s", run_id, exc)
     finally:
-        clear_cancel_request(run_id, client=control_client)
+        if claimed:
+            clear_cancel_request(run_id, client=control_client)
         control_client.close()
 
 
@@ -513,8 +551,12 @@ async def _get_device_serial(db, device_id: int | None) -> str | None:
 def check_mobile_special_schedules():
     """每分钟检查启用的专项任务调度，到期则触发执行"""
     from app.core.database import AsyncSessionLocal
+    from app.models.device import Device
     from app.models.mobile_special import MobileSpecialTask, MobileSpecialRun, RunStatus, TriggerType
-    from sqlalchemy import select
+    from app.services.desktop_runs import claim_server_schedule, uses_desktop_schedule
+    from app.services.execution_dispatch import record_dispatch
+    from croniter import croniter
+    from sqlalchemy import select, update
 
     async def _check():
         async with AsyncSessionLocal() as db:
@@ -540,6 +582,34 @@ def check_mobile_special_schedules():
             from app.services.execution_routing import resolve_client_device_target
 
             for task in tasks:
+                # 领取与创建 Run 在同一事务内，避免重复扫描或旧配置覆盖用户刚修改的计划。
+                claim = (
+                    update(MobileSpecialTask)
+                    .where(
+                        MobileSpecialTask.id == task.id,
+                        MobileSpecialTask.next_run_at == task.next_run_at,
+                        MobileSpecialTask.updated_at == task.updated_at,
+                        MobileSpecialTask.schedule_enabled.is_(True),
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                try:
+                    next_at = croniter(task.cron_expression, now).get_next(datetime)
+                except (ValueError, KeyError, OverflowError):
+                    await db.execute(claim.values(schedule_enabled=False, next_run_at=None))
+                    await db.commit()
+                    logger.warning("Disabled invalid mobile special schedule %s", task.id)
+                    continue
+                claimed = await db.execute(claim.values(next_run_at=next_at))
+                if claimed.rowcount != 1:
+                    await db.commit()
+                    continue
+                # 离线桌面也会按缓存触发，不能因节点不在线再创建失败记录或回退到 Worker。
+                device = await db.get(Device, task.device_id) if task.device_id is not None else None
+                if uses_desktop_schedule(task, device) or not await claim_server_schedule(db, task):
+                    await db.commit()
+                    continue
+
                 cfg_snapshot = dict(task.config_json or {})
                 target_queue: str | None = None
                 target_client_id: str | None = None
@@ -606,52 +676,51 @@ def check_mobile_special_schedules():
                     config_snapshot=cfg_snapshot,
                 )
                 db.add(run)
-                await db.commit()
-                await db.refresh(run)
-
-                # 更新下次调度时间
-                try:
-                    from croniter import croniter
-
-                    cron = croniter(task.cron_expression, now)
-                    task.next_run_at = cron.get_next(datetime)
-                except Exception:
-                    task.schedule_enabled = False
                 task.last_run_at = now
-                await db.commit()
-
                 if dispatch_error:
+                    await db.commit()
                     logger.warning("Scheduled mobile special task %s rejected: %s", task.id, dispatch_error)
-                elif target_client_id and resolved_dev_id is not None:
+                    continue
+                if target_client_id and resolved_dev_id is not None:
+                    # 仅获取运行 ID，派单函数会一起提交调度游标、运行和桌面任务。
+                    await db.flush()
                     dispatch_user = await db.get(User, client_owner_id) if client_owner_id else None
-                    if dispatch_user is None:
-                        dispatch_user = (await db.execute(select(User).limit(1))).scalar_one_or_none()
-                    if dispatch_user is not None:
-                        try:
-                            await enqueue_client_special_dispatch(
-                                db,
-                                user=dispatch_user,
-                                task=task,
-                                run=run,
-                                device_id=int(resolved_dev_id),
-                            )
-                            logger.info(
-                                "Schedule triggered task %s -> run %s for desktop client %s",
-                                task.id,
-                                run.id,
-                                target_client_id,
-                            )
-                        except ClientConflictError as exc:
-                            run.status = RunStatus.failed
-                            run.finished_at = datetime.now(timezone.utc)
-                            run.summary_json = {"error_message": str(exc)}
-                            await db.commit()
-                elif target_queue:
-                    run_mobile_special_task.apply_async(args=(run.id,), queue=target_queue)
-                    logger.info(f"Schedule triggered task {task.id} -> run {run.id} on {target_queue}")
-                else:
-                    run_mobile_special_task.delay(run.id)
-                    logger.info(f"Schedule triggered task {task.id} -> run {run.id}")
+                    try:
+                        if dispatch_user is None:
+                            raise ClientConflictError("无法确定桌面派单用户")
+                        await enqueue_client_special_dispatch(
+                            db,
+                            user=dispatch_user,
+                            task=task,
+                            run=run,
+                            device_id=int(resolved_dev_id),
+                        )
+                        logger.info(
+                            "Schedule triggered task %s -> run %s for desktop client %s",
+                            task.id,
+                            run.id,
+                            target_client_id,
+                        )
+                    except ClientConflictError as exc:
+                        run.status = RunStatus.failed
+                        run.finished_at = datetime.now(timezone.utc)
+                        run.summary_json = {"error_message": str(exc)}
+                        await db.commit()
+                    continue
+
+                # Beat 在独立进程中运行。API 投递器会轮询发现已提交的意图。
+                run.config_snapshot = {**cfg_snapshot, "_schedule_identity": uuid4().hex}
+                await db.flush()
+                record_dispatch(
+                    db,
+                    run=run,
+                    task_name="run_mobile_special_task",
+                    project_id=task.project_id,
+                    extra_vars={},
+                    queue=target_queue or "mobile_special",
+                )
+                await db.commit()
+                logger.info("Staged scheduled mobile special task %s -> run %s", task.id, run.id)
 
     run_async(_check())
 

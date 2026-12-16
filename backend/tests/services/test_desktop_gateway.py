@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import queue
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from atp_device_engine import (
     AdbDriver,
     DeviceInfo,
+    RunSummary,
     ScrcpyClientStream,
     ScrcpyDeviceStreamState,
     capture_screenshot,
@@ -79,6 +84,7 @@ class FakeScrcpyManager:
         self.texts: list[tuple[str, str]] = []
         self.touch_event = threading.Event()
         self.cleaned = False
+        self.streams: list[ScrcpyClientStream] = []
 
     def create_client_stream(self, serial: str, *, force_restart: bool = False, timeout: float = 12.0):
         state = ScrcpyDeviceStreamState(serial=serial, local_port=27299)
@@ -89,7 +95,10 @@ class FakeScrcpyManager:
         state.ready = True
         q = ScrcpyClientQueue()
         q.queue.put_nowait(b"\x00\x00\x00\x01\x67sps_fake")
-        return ScrcpyClientStream(state, q)
+        state.input_queues.append(q)
+        stream = ScrcpyClientStream(state, q)
+        self.streams.append(stream)
+        return stream
 
     def send_touch_event(self, serial: str, action: int, x: int, y: int, width=None, height=None) -> None:
         self.touches.append((serial, action, x, y))
@@ -211,7 +220,11 @@ def test_desktop_gateway_local_interception_and_reverse_proxy(tmp_path: Path) ->
         assert bad_cfg.status_code == 403
 
         # 3. Reverse proxy login rewrites Set-Cookie cleanly for http://127.0.0.1
-        login_resp = client.post("/api/v1/auth/login", json={"username": "alice", "password": "pw"})
+        login_resp = client.post(
+            "/api/v1/auth/login",
+            json={"username": "alice", "password": "pw"},
+            headers={"X-Local-Token": "secret-local-token"},
+        )
         assert login_resp.status_code == 200
         set_cookie = login_resp.headers.get("set-cookie", "")
         assert "Domain=" not in set_cookie
@@ -231,46 +244,66 @@ def test_desktop_gateway_local_interception_and_reverse_proxy(tmp_path: Path) ->
 
         remote_calls.clear()
 
+        tok_headers = {"X-Local-Token": "secret-local-token"}
+
         # 5. Local device mirror / input / UI tree stay 100% local (zero remote HTTP calls!)
-        shot_resp = client.get("/api/v1/devices/101/screenshot")
+        shot_resp = client.get("/api/v1/devices/101/screenshot", headers=tok_headers)
         assert shot_resp.status_code == 200
         assert shot_resp.headers.get("x-atp-transport") == "desktop_usb_local"
         assert shot_resp.content.startswith(b"\x89PNG")
 
-        assert client.post("/api/v1/devices/101/tap", json={"x": 100, "y": 200}).json()["success"] is True
         assert (
-            client.post("/api/v1/devices/101/swipe", json={"x1": 10, "y1": 20, "x2": 30, "y2": 40}).json()["success"]
+            client.post("/api/v1/devices/101/tap", json={"x": 100, "y": 200}, headers=tok_headers).json()["success"]
             is True
         )
-        assert client.post("/api/v1/devices/101/keyevent", json={"keycode": 3}).json()["success"] is True
-        assert client.post("/api/v1/devices/101/text", json={"text": "hello"}).json()["success"] is True
-        assert client.get("/api/v1/devices/101/ui-target?x=200&y=1250").json()["target"]["text"] == "立即登录"
-        assert client.get("/api/v1/devices/101/ui-anchors").json()["anchors"]["text"] == "立即登录"
-        assert len(client.get("/api/v1/devices/101/ui-hierarchy").json()["nodes"]) == 3
-        refresh_pkg = client.post("/api/v1/devices/101/packages/refresh")
+        assert (
+            client.post(
+                "/api/v1/devices/101/swipe", json={"x1": 10, "y1": 20, "x2": 30, "y2": 40}, headers=tok_headers
+            ).json()["success"]
+            is True
+        )
+        assert (
+            client.post("/api/v1/devices/101/keyevent", json={"keycode": 3}, headers=tok_headers).json()["success"]
+            is True
+        )
+        assert (
+            client.post("/api/v1/devices/101/text", json={"text": "hello"}, headers=tok_headers).json()["success"]
+            is True
+        )
+        assert (
+            client.get("/api/v1/devices/101/ui-target?x=200&y=1250", headers=tok_headers).json()["target"]["text"]
+            == "立即登录"
+        )
+        assert client.get("/api/v1/devices/101/ui-anchors", headers=tok_headers).json()["anchors"]["text"] == "立即登录"
+        assert len(client.get("/api/v1/devices/101/ui-hierarchy", headers=tok_headers).json()["nodes"]) == 3
+        refresh_pkg = client.post("/api/v1/devices/101/packages/refresh", headers=tok_headers)
         assert refresh_pkg.status_code == 202
         assert refresh_pkg.json()["serial"] == "USB-SERIAL-001"
-        pkgs = client.get("/api/v1/devices/101/packages").json()
+        pkgs = client.get("/api/v1/devices/101/packages", headers=tok_headers).json()
         assert pkgs["packages"] == ["com.demo.app", "com.android.settings"]
         assert pkgs["current_package"] == "com.demo.app"
         assert pkgs["stale"] is False
         step_res = client.post(
             "/api/v1/devices/101/execute-step",
             json={"action": "start_app", "params": {"package": "com.demo.app"}},
+            headers=tok_headers,
         ).json()
         assert step_res["success"] is True
-        reconnect_res = client.post("/api/v1/devices/by-id/101/stream/reconnect?force=true").json()
+        reconnect_res = client.post("/api/v1/devices/by-id/101/stream/reconnect?force=true", headers=tok_headers).json()
         assert reconnect_res["mode"] == "desktop_usb_local"
         assert remote_calls == []
 
         # 6. Non-local device (999) falls through to reverse proxy
-        remote_shot = client.get("/api/v1/devices/999/screenshot")
+        remote_shot = client.get("/api/v1/devices/999/screenshot", headers=tok_headers)
         assert remote_shot.status_code == 200
         assert remote_shot.content == b"REMOTE_DEVICE_SHOT"
         assert ("GET", "/api/v1/devices/999/screenshot") in remote_calls
 
         # 7. Local Scrcpy WS streams metadata + H.264 locally and dispatches touch
-        with client.websocket_connect("/ws/scrcpy/devices/101") as ws:
+        with client.websocket_connect(
+            "/ws/scrcpy/devices/101?local_token=secret-local-token",
+            headers={"Host": "127.0.0.1"},
+        ) as ws:
             meta = json.loads(ws.receive_text())
             assert meta["type"] == "metadata"
             assert meta["transport"] == "desktop_usb_local"
@@ -282,9 +315,13 @@ def test_desktop_gateway_local_interception_and_reverse_proxy(tmp_path: Path) ->
             assert fake_scrcpy.touch_event.wait(timeout=2.0)
 
         assert ("USB-SERIAL-001", 0, 150, 300) in fake_scrcpy.touches
+        assert not fake_scrcpy.streams[0].dev_info.input_queues
 
         # 8. Remote non-local device WS returns clear error
-        with client.websocket_connect("/ws/scrcpy/devices/999") as ws:
+        with client.websocket_connect(
+            "/ws/scrcpy/devices/999?local_token=secret-local-token",
+            headers={"Host": "127.0.0.1"},
+        ) as ws:
             err = json.loads(ws.receive_text())
             assert err["type"] == "error"
             assert err["code"] == "device_not_local"
@@ -293,6 +330,164 @@ def test_desktop_gateway_local_interception_and_reverse_proxy(tmp_path: Path) ->
         logout_resp = client.post("/api/v1/client/logout", headers={"X-Local-Token": "secret-local-token"})
         assert logout_resp.status_code == 200
         assert logout_resp.json()["logged_out_remote"] is True
+        assert fake_scrcpy.cleaned
+
+
+def test_gateway_holds_lock_until_running_schedule_stops(tmp_path: Path, monkeypatch) -> None:
+    cfg = GatewayConfig("test", "QA", "win32", outbox_db_path=tmp_path / "outbox.db")
+    started = threading.Event()
+    stopping = threading.Event()
+    finish = threading.Event()
+
+    async def no_scan():
+        return {}
+
+    def run(*, cancel_event, sink, run_id, **kwargs):
+        started.set()
+        assert cancel_event.wait(5)
+        stopping.set()
+        assert finish.wait(5)
+        summary = RunSummary(status="stopped", duration_ms=30)
+        sink.on_finish(run_id, summary)
+        return summary
+
+    async def exercise():
+        app = create_gateway_app(cfg)
+        monkeypatch.setattr(app.state.sync_service, "sync_once", no_scan)
+        monkeypatch.setattr(app.state.dispatch_worker, "_run_special_executor_sync", run)
+        app.state.sync_service.local_serials = {"USB"}
+        app.state.task_scheduler.cached_tasks = [
+            dict(task_id=1, device_id=2, device_serial="USB", schedule_enabled=True, cron_expression="* * * * *")
+        ]
+
+        async def owner():
+            async with app.router.lifespan_context(app):
+                assert await asyncio.to_thread(started.wait, 5)
+
+        task = asyncio.create_task(owner())
+        try:
+            assert await asyncio.to_thread(stopping.wait, 5)
+            contender = create_gateway_app(cfg)
+            with pytest.raises(RuntimeError, match="网关已在使用"):
+                async with contender.router.lifespan_context(contender):
+                    pytest.fail("gateway released the outbox before the device thread stopped")
+        finally:
+            finish.set()
+            await task
+
+        successor = create_gateway_app(cfg)
+        async with successor.router.lifespan_context(successor):
+            create, result = successor.state.sync_service.outbox.list_due()
+            assert create["event_kind"] == "special_create"
+            assert result["payload"]["status"] == "stopped"
+
+    asyncio.run(exercise())
+
+
+def test_gateway_process_crash_releases_lock_and_recovers_once(tmp_path: Path, repo_root: Path) -> None:
+    cfg = GatewayConfig("test", "QA", "win32", outbox_db_path=tmp_path / "outbox.db")
+    crash = """
+import asyncio, os, sys
+from desktop.gateway import GatewayConfig, create_gateway_app
+from atp_device_engine import LocalWalHttpSink
+
+async def main():
+    app = create_gateway_app(GatewayConfig('test', 'QA', 'win32', outbox_db_path=sys.argv[1]))
+    async with app.router.lifespan_context(app):
+        outbox = app.state.sync_service.outbox
+        sink = LocalWalHttpSink(outbox, sink_mode='special')
+        sink.create_special_run(outbox.next_local_run_id(), 1, idempotency_key='cron-special:1:2026-12-15T09:00')
+        os._exit(23)
+
+asyncio.run(main())
+"""
+    child = subprocess.run([sys.executable, "-c", crash, cfg.outbox_db_path], cwd=repo_root, timeout=15)
+    assert child.returncode == 23
+
+    async def restart():
+        app = create_gateway_app(cfg)
+        async with app.router.lifespan_context(app):
+            create, result = app.state.sync_service.outbox.list_due()
+            assert create["target_id"] == result["target_id"]
+            assert result["payload"]["status"] == "failed"
+
+    asyncio.run(restart())
+    asyncio.run(restart())
+
+
+@pytest.mark.parametrize("cancel_at", ["opening", "reading"])
+def test_gateway_releases_scrcpy_on_session_cancel(tmp_path: Path, cancel_at: str) -> None:
+    cfg = GatewayConfig("test", "QA", "win32", outbox_db_path=tmp_path / "outbox.db")
+    opening = threading.Event()
+    resume = threading.Event()
+    closed = threading.Event()
+
+    class DelayedManager(FakeScrcpyManager):
+        def create_client_stream(self, serial, **kwargs):
+            opening.set()
+            assert resume.wait(timeout=3.0)
+            stream = super().create_client_stream(serial, **kwargs)
+            close = stream.close
+
+            def close_stream():
+                close()
+                closed.set()
+
+            stream.close = close_stream
+            return stream
+
+    manager = DelayedManager()
+    app = create_gateway_app(
+        cfg,
+        adb_driver=FakeAdbDriver(),
+        scrcpy_manager=manager,  # type: ignore[arg-type]
+        enable_background_loop=False,
+    )
+
+    async def run_session() -> None:
+        accepted = asyncio.Event()
+        reading = asyncio.Event()
+        reader_stopped = asyncio.Event()
+
+        async def receive():
+            if not accepted.is_set():
+                return {"type": "websocket.connect"}
+            reading.set()
+            try:
+                await asyncio.Future()
+            finally:
+                reader_stopped.set()
+
+        async def send(message):
+            if message["type"] == "websocket.accept":
+                accepted.set()
+
+        scope = {
+            "type": "websocket",
+            "path": "/ws/scrcpy/USB-SERIAL-001",
+            "query_string": b"",
+            "headers": [(b"host", b"127.0.0.1"), (b"x-local-token", cfg.local_token.encode())],
+        }
+        async with app.router.lifespan_context(app):
+            session = asyncio.create_task(app(scope, receive, send))
+            assert await asyncio.to_thread(opening.wait, 3.0)
+            if cancel_at == "reading":
+                resume.set()
+                await asyncio.wait_for(reading.wait(), timeout=3.0)
+            session.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await session
+            resume.set()
+            assert await asyncio.to_thread(closed.wait, 3.0)
+            assert reader_stopped.is_set() == (cancel_at == "reading")
+            assert not manager.streams[0].dev_info.input_queues
+            assert not manager.cleaned
+        assert manager.cleaned
+
+    try:
+        asyncio.run(run_session())
+    finally:
+        app.state.sync_service.outbox.close()
 
 
 def test_gateway_remote_client_pool_and_trust_env(tmp_path: Path, monkeypatch) -> None:
@@ -400,9 +595,10 @@ def test_desktop_gateway_streams_sse_responses_incrementally(tmp_path: Path) -> 
 
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=5.0) as client:
+            tok_headers = {"X-Local-Token": "secret-local-token"}
             for _ in range(50):
                 try:
-                    if client.get("/api/v1/client/info").status_code == 200:
+                    if client.get("/api/v1/client/info", headers=tok_headers).status_code == 200:
                         break
                 except Exception:
                     import time
@@ -413,7 +609,7 @@ def test_desktop_gateway_streams_sse_responses_incrementally(tmp_path: Path) -> 
                 "POST",
                 "/api/v1/ai/chat/stream",
                 json={"query": "hello"},
-                headers={"X-Requested-With": "XMLHttpRequest"},
+                headers={"X-Requested-With": "XMLHttpRequest", **tok_headers},
             ) as resp:
                 assert resp.status_code == 200
                 it = resp.iter_bytes()
@@ -599,7 +795,30 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
     )
 
     with TestClient(app, base_url="http://127.0.0.1") as client:
-        workers = client.get("/api/v1/web-recordings/workers")
+        tok_headers = {"X-Local-Token": "secret-local-token"}
+
+        # Reject unauthenticated device / web-recorder / cross-origin / non-JSON calls
+        assert client.get("/api/v1/devices/101/screenshot").status_code == 403
+        assert client.post("/api/v1/devices/101/tap", json={"x": 1, "y": 2}).status_code == 403
+        assert client.get("/api/v1/web-recordings/workers").status_code == 403
+        assert client.post("/api/v1/web-recordings", json={"start_url": "http://localhost:5173"}).status_code == 403
+        assert client.get("/", headers={"Origin": "https://evil.example.com"}).status_code == 403
+        assert (
+            client.post(
+                "/api/v1/web-recordings",
+                content='{"start_url": "http://localhost:5173/login"}',
+                headers={**tok_headers, "Content-Type": "text/plain"},
+            ).status_code
+            == 415
+        )
+        import pytest
+        from starlette.websockets import WebSocketDisconnect
+
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect("/ws/scrcpy/USB-SERIAL-001", headers={"Host": "127.0.0.1"}):
+                pass
+
+        workers = client.get("/api/v1/web-recordings/workers", headers=tok_headers)
         assert workers.status_code == 200
         wdata = workers.json()
         assert wdata["mode"] == "desktop_local"
@@ -613,6 +832,7 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
         failed = client.post(
             "/api/v1/web-recordings",
             json={"start_url": "http://localhost:5173/unavailable", "project_id": 1, "browser": "chromium"},
+            headers=tok_headers,
         )
         assert failed.status_code == 400
         assert "target unavailable" in failed.json()["detail"]
@@ -622,15 +842,16 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
         trial = client.post(
             "/api/v1/web-recordings",
             json={"start_url": "http://localhost:5173/login", "project_id": 1, "trial_only": True},
+            headers=tok_headers,
         )
         assert trial.status_code == 200
         assert trial.json()["steps"] == []
         trial_id = trial.json()["id"]
         assert rec_mgr.get(trial_id).trial_only
-        assert client.post(f"/api/v1/web-recordings/{trial_id}/stop").status_code == 200
-        assert client.delete(f"/api/v1/web-recordings/{trial_id}").status_code == 204
-        assert client.delete(f"/api/v1/web-recordings/{trial_id}").status_code == 404
-        assert client.delete("/api/v1/web-recordings/local-missing").status_code == 404
+        assert client.post(f"/api/v1/web-recordings/{trial_id}/stop", headers=tok_headers).status_code == 200
+        assert client.delete(f"/api/v1/web-recordings/{trial_id}", headers=tok_headers).status_code == 204
+        assert client.delete(f"/api/v1/web-recordings/{trial_id}", headers=tok_headers).status_code == 404
+        assert client.delete("/api/v1/web-recordings/local-missing", headers=tok_headers).status_code == 404
         assert remote_calls == []
         assert rec_mgr.active_count() == 0
 
@@ -641,6 +862,7 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
                 "project_id": 1,
                 "replay_steps": [{"action": "unknown", "params": {}}],
             },
+            headers=tok_headers,
         )
         assert incomplete.status_code == 400
         assert "续录第 1 步" in incomplete.json()["detail"]
@@ -650,6 +872,7 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
         started = client.post(
             "/api/v1/web-recordings",
             json={"start_url": "http://localhost:5173/login", "project_id": 1, "browser": "chromium"},
+            headers=tok_headers,
         )
         assert started.status_code == 200
         sdata = started.json()
@@ -660,18 +883,20 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
         assert launch_calls and launch_calls[-1]["headless"] is False
         assert remote_calls == []  # Started locally with zero server calls!
 
-        shot = client.post(f"/api/v1/web-recordings/{sid}/screenshot")
+        shot = client.post(f"/api/v1/web-recordings/{sid}/screenshot", headers=tok_headers)
         assert shot.status_code == 200
         assert shot.content.startswith(b"\x89PNG")
         assert remote_calls == []
 
         inter = client.post(
-            f"/api/v1/web-recordings/{sid}/interact", json={"action": "click", "params": {"x": 10, "y": 20}}
+            f"/api/v1/web-recordings/{sid}/interact",
+            json={"action": "click", "params": {"x": 10, "y": 20}},
+            headers=tok_headers,
         )
         assert inter.status_code == 200
         assert inter.json()["ok"] is True
 
-        stopped = client.post(f"/api/v1/web-recordings/{sid}/stop")
+        stopped = client.post(f"/api/v1/web-recordings/{sid}/stop", headers=tok_headers)
         assert stopped.status_code == 200
         st = stopped.json()
         assert st["status"] == "stopped"
@@ -684,6 +909,7 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
         fb = client.post(
             "/api/v1/web-recordings",
             json={"start_url": "https://example.com", "project_id": 1, "browser": "firefox"},
+            headers=tok_headers,
         )
         assert fb.status_code == 200
         assert fb.json()["id"] == "srv-rec-1"
@@ -694,7 +920,7 @@ def test_desktop_gateway_local_web_recorder_and_server_fallback(tmp_path: Path, 
         srv = client.post(
             "/api/v1/web-recordings",
             json={"start_url": "https://example.com", "project_id": 1, "browser": "chromium"},
-            headers={"X-ATP-Web-Recorder-Target": "server"},
+            headers={**tok_headers, "X-ATP-Web-Recorder-Target": "server"},
         )
         assert srv.status_code == 200
         assert srv.json()["id"] == "srv-rec-1"
@@ -1017,6 +1243,7 @@ def test_desktop_gateway_web_recorder_loads_and_saves_storage_state(tmp_path):
     )
 
     with TestClient(app, base_url="http://127.0.0.1") as client:
+        client.headers.update({"X-Local-Token": "tok"})
         started = client.post(
             "/api/v1/web-recordings",
             json={
@@ -1183,8 +1410,8 @@ def test_desktop_gateway_local_image_preview_and_click_step(tmp_path: Path) -> N
         enable_background_loop=False,
     )
     with TestClient(app, base_url="http://127.0.0.1") as client:
-        client.headers.update({"Cookie": "atp_session=demo"})
-        client.post("/api/v1/client/sync-now", headers={"X-Local-Token": "tok-img"})
+        client.headers.update({"Cookie": "atp_session=demo", "X-Local-Token": "tok-img"})
+        client.post("/api/v1/client/sync-now")
 
         preview_resp = client.post(
             "/api/v1/devices/101/match-image-preview",
@@ -1335,7 +1562,11 @@ def test_desktop_gateway_local_wifi_connect_disconnect_and_worker_routing(tmp_pa
         enable_background_loop=False,
     )
     with TestClient(app, base_url="http://127.0.0.1") as client:
-        # 0. Unauthenticated local connect is rejected with 401
+        # 0. Missing local token is rejected with 403, and unauthenticated local connect is rejected with 401
+        res_no_token = client.post("/api/v1/devices/connect", json={"host": "172.16.102.247", "port": 5555})
+        assert res_no_token.status_code == 403
+
+        client.headers.update({"X-Local-Token": "tok-wifi"})
         res_unauth = client.post("/api/v1/devices/connect", json={"host": "172.16.102.247", "port": 5555})
         assert res_unauth.status_code == 401
 
@@ -1394,3 +1625,516 @@ def test_desktop_gateway_local_wifi_connect_disconnect_and_worker_routing(tmp_pa
         res_purge = client.delete("/api/v1/devices/offline/purge")
         assert res_purge.status_code == 200
         assert "172.16.102.249:5555" in driver.disconnected_targets
+
+
+def test_sync_service_defers_client_close_until_release_and_uses_header_cookies(tmp_path: Path) -> None:
+    import asyncio
+    from desktop.gateway.config import GatewayConfig
+    from desktop.gateway.sync import DesktopDeviceSyncService
+
+    seen_cookies: list[str | None] = []
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        seen_cookies.append(req.headers.get("cookie"))
+        return httpx.Response(200, json={"devices": []}, headers={"Set-Cookie": "server_pref=1; Path=/"})
+
+    cfg = GatewayConfig(
+        client_id="desktop-sync-ref",
+        machine_name="WIN-REF",
+        platform="win32",
+        server_url="https://one.example.com",
+        local_token="tok-ref",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+        frontend_dist_dir=tmp_path,
+    )
+    svc = DesktopDeviceSyncService(cfg, remote_transport=httpx.MockTransport(_handler))
+    svc.capture_request_auth(cookie_header="atp_session=demo-tok", authorization=None)
+    assert svc._remote_auth_headers()["Cookie"] == "atp_session=demo-tok"
+
+    async def _exercise() -> None:
+        async with svc.acquire_remote_client() as c1:
+            await c1.get("/api/v1/client-devices/ping", headers=svc._remote_auth_headers())
+            assert len(c1.cookies) == 0
+            cfg.server_url = "https://two.example.com"
+            async with svc.acquire_remote_client() as c2:
+                assert c2 is not c1
+                assert not c1.is_closed
+            assert not c1.is_closed
+        assert c1.is_closed
+
+    asyncio.run(_exercise())
+    assert seen_cookies == ["atp_session=demo-tok"]
+
+
+def test_sse_proxy_retains_remote_client_lease_until_stream_finishes(tmp_path: Path) -> None:
+    from desktop.gateway.config import GatewayConfig
+
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    (dist_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+
+    observed_refs_during_stream: list[int] = []
+    app_ref: dict[str, Any] = {}
+
+    class _SseStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            svc = app_ref["app"].state.sync_service
+            observed_refs_during_stream.append(sum(svc._client_refs.values()))
+            yield b'data: {"token":"ok"}\n\n'
+            observed_refs_during_stream.append(sum(svc._client_refs.values()))
+            yield b"data: [DONE]\n\n"
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_SseStream())
+
+    cfg = GatewayConfig(
+        client_id="desktop-sse-ref",
+        machine_name="SSE-PC",
+        platform="win32",
+        server_url="https://atp.example.com",
+        local_token="tok-sse",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+        frontend_dist_dir=dist_dir,
+    )
+    app = create_gateway_app(
+        cfg,
+        remote_transport=httpx.MockTransport(_handler),
+        adb_driver=FakeAdbDriver(),
+        enable_background_loop=False,
+    )
+    app_ref["app"] = app
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        with client.stream(
+            "POST",
+            "/api/v1/ai/chat/stream",
+            json={"query": "hi"},
+            headers={"X-Local-Token": "tok-sse"},
+        ) as resp:
+            assert resp.status_code == 200
+            body = b"".join(resp.iter_bytes())
+        assert b'"token":"ok"' in body
+        assert observed_refs_during_stream == [1, 1]
+        assert sum(app.state.sync_service._client_refs.values()) == 0
+
+
+def test_sync_service_concurrent_rotation_does_not_leak_client(tmp_path: Path) -> None:
+    from desktop.gateway.config import GatewayConfig
+    from desktop.gateway.sync import DesktopDeviceSyncService
+
+    cfg = GatewayConfig(
+        client_id="desktop-rot",
+        machine_name="ROT-PC",
+        platform="win32",
+        server_url="https://one.example.com",
+        local_token="tok-rot",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+        frontend_dist_dir=tmp_path,
+    )
+    svc = DesktopDeviceSyncService(cfg, driver=FakeAdbDriver())
+    closed_clients: list[int] = []
+    created_clients: list[httpx.AsyncClient] = []
+
+    def _tracked_build(*, timeout: float = 15.0) -> httpx.AsyncClient:
+        cli = DesktopDeviceSyncService.build_remote_client(svc, timeout=timeout)
+        created_clients.append(cli)
+        orig_aclose = cli.aclose
+
+        async def _slow_aclose() -> None:
+            await asyncio.sleep(0.02)
+            closed_clients.append(id(cli))
+            await orig_aclose()
+
+        cli.aclose = _slow_aclose  # type: ignore[method-assign]
+        return cli
+
+    svc.build_remote_client = _tracked_build  # type: ignore[method-assign]
+
+    async def _run() -> None:
+        async with svc.acquire_remote_client() as first:
+            assert first is created_clients[0]
+
+        cfg.server_url = "https://two.example.com"
+
+        async def _use_client() -> httpx.AsyncClient:
+            async with svc.acquire_remote_client() as c:
+                await asyncio.sleep(0.01)
+                return c
+
+        c_a, c_b = await asyncio.gather(_use_client(), _use_client())
+        assert c_a is c_b
+        assert svc._shared_client is c_a
+        assert len(created_clients) == 2  # first + single rotated client
+        assert id(created_clients[0]) in closed_clients
+        await svc.close_remote_client()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        svc.outbox.close()
+
+
+def test_dispatcher_heartbeat_cleans_up_thread_local_client_and_defers_close(tmp_path: Path) -> None:
+    from desktop.gateway.config import GatewayConfig
+    from desktop.gateway.dispatcher import DesktopDispatchWorker
+    from desktop.gateway.sync import DesktopDeviceSyncService
+
+    in_flight_entered = threading.Event()
+    allow_finish = threading.Event()
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        in_flight_entered.set()
+        assert allow_finish.wait(timeout=3.0)
+        return httpx.Response(200, json={"cancel_requested": False})
+
+    cfg = GatewayConfig(
+        client_id="desktop-hb-clean",
+        machine_name="HB-PC",
+        platform="win32",
+        server_url="https://atp.example.com",
+        local_token="tok-hb",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+        frontend_dist_dir=tmp_path,
+    )
+    svc = DesktopDeviceSyncService(cfg, driver=FakeAdbDriver(), remote_transport=httpx.MockTransport(_handler))
+    worker = DesktopDispatchWorker(svc)
+
+    def _heartbeat_thread() -> None:
+        try:
+            with worker._acquire_sync_httpx_client(timeout=3.0) as client:
+                client.post("/api/v1/client-jobs/1/progress", json={})
+        finally:
+            worker._close_thread_local_sync_client()
+
+    t = threading.Thread(target=_heartbeat_thread)
+    t.start()
+    assert in_flight_entered.wait(timeout=3.0)
+
+    # Calling close() while a heartbeat request is mid-flight must defer rather than close under the thread.
+    worker.close()
+    assert worker._all_sync_clients == []
+    assert len(worker._retired_sync_clients) == 1
+    retired_client = next(iter(worker._retired_sync_clients.values()))
+    assert not retired_client.is_closed
+
+    allow_finish.set()
+    t.join(timeout=3.0)
+
+    assert worker._retired_sync_clients == {}
+    assert worker._sync_client_refs == {}
+    assert retired_client.is_closed
+    svc.outbox.close()
+
+
+def test_gateway_security_hardening_and_error_status_mapping(tmp_path: Path) -> None:
+    from atp_device_engine import LocalWebRecorderManager
+    from desktop.gateway.config import GatewayConfig
+
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    (dist_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+
+    class _DummySession:
+        finished_at = None
+
+        def snapshot(self):
+            return {}
+
+    class _DummyPW:
+        async def start(self):
+            return None
+
+    def _remote_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.startswith("/api/v1/storage/media/"):
+            return httpx.Response(200, content=b"IMG", headers={"content-type": "image/png"})
+        return httpx.Response(200, json={"ok": True})
+
+    cfg = GatewayConfig(
+        client_id="desktop-sec-hard",
+        machine_name="SEC-PC",
+        platform="win32",
+        server_url="https://atp.example.com",
+        local_token="secret-hard",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+        frontend_dist_dir=dist_dir,
+    )
+    rec_mgr = LocalWebRecorderManager(browsers_path=tmp_path / "browsers", playwright_factory=_DummyPW)
+    rec_mgr._sessions = {}  # ensure empty
+    app = create_gateway_app(
+        cfg,
+        remote_transport=httpx.MockTransport(_remote_handler),
+        adb_driver=FakeAdbDriver(),
+        web_recorder_manager=rec_mgr,
+        enable_background_loop=False,
+    )
+    app.state.sync_service.local_devices = [DeviceInfo(serial="USB-SERIAL-001", status="device", model="Pixel")]
+    app.state.sync_service.device_id_to_serial = {101: "USB-SERIAL-001"}
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        tok = {"X-Local-Token": "secret-hard"}
+
+        # Malformed / userinfo Host and Origin return 403 cleanly (no 500 ValueError)
+        assert client.get("/health", headers={"Host": "[::1"}).status_code == 403
+        assert client.get("/health", headers={"Host": "evil.com@127.0.0.1"}).status_code == 403
+        assert client.get("/health", headers={"Origin": "http://evil.com@127.0.0.1/x"}).status_code == 403
+
+        # Client info/config & proxy control plane require X-Local-Token
+        assert client.get("/api/v1/client/info").status_code == 403
+        assert client.get("/api/v1/client/config").status_code == 403
+        assert client.post("/api/v1/auth/logout").status_code == 403
+        assert client.get("/api/v1/client/info", headers=tok).status_code == 200
+        assert client.get("/api/v1/client/config", headers=tok).status_code == 200
+
+        # Read-only media URL passes without token and never pollutes stored auth cookies
+        media_resp = client.get("/api/v1/storage/media/shots/1.png", headers={"Cookie": "atp_session=evil"})
+        assert media_resp.status_code == 200
+        assert media_resp.content == b"IMG"
+        assert app.state.sync_service._session_cookies == {}
+
+        # Dot-segment / backslash proxy path traversal rejected with 400
+        assert client.get("/api/v1/projects/..%5Csecret", headers=tok).status_code == 400
+
+        # match-image-preview rejects text/plain with 415
+        assert (
+            client.post(
+                "/api/v1/devices/101/match-image-preview",
+                content='{"project_id":1}',
+                headers={**tok, "Content-Type": "text/plain"},
+            ).status_code
+            == 415
+        )
+
+        # recording_routes invalid int/json -> 400; missing session on interact -> 404
+        assert (
+            client.post(
+                "/api/v1/web-recordings",
+                json={"start_url": "https://example.com", "project_id": "abc"},
+                headers=tok,
+            ).status_code
+            == 400
+        )
+        rec_mgr.sessions["s1"] = _DummySession()  # type: ignore[assignment]
+        assert (
+            client.post(
+                "/api/v1/web-recordings/s1/interact",
+                content="{bad-json",
+                headers={**tok, "Content-Type": "application/json"},
+            ).status_code
+            == 400
+        )
+        rec_mgr.sessions.clear()
+
+        # TOCTOU: session disappears between has_session() and get() -> 404
+        orig_has = rec_mgr.has_session
+        rec_mgr.has_session = lambda _sid: True  # type: ignore[method-assign]
+        try:
+            assert (
+                client.post(
+                    "/api/v1/web-recordings/s-gone/interact",
+                    json={"action": "click", "params": {}},
+                    headers=tok,
+                ).status_code
+                == 404
+            )
+        finally:
+            rec_mgr.has_session = orig_has  # type: ignore[method-assign]
+
+        # Single-dot storage state name is rejected
+        assert (
+            client.post(
+                "/api/v1/web-recordings",
+                json={"start_url": "https://example.com", "use_storage_state": "."},
+                headers=tok,
+            ).status_code
+            == 400
+        )
+
+
+def test_dispatcher_wait_events_once_reuses_pooled_remote_client(tmp_path: Path) -> None:
+    from desktop.gateway.config import GatewayConfig
+    from desktop.gateway.dispatcher import DesktopDispatchWorker
+    from desktop.gateway.sync import DesktopDeviceSyncService
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"woken": True, "queued_job_count": 1, "cancel_job_ids": []})
+
+    cfg = GatewayConfig(
+        client_id="desktop-wait-pool",
+        machine_name="WAIT-PC",
+        platform="win32",
+        server_url="https://atp.example.com",
+        local_token="tok-wait",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+        frontend_dist_dir=tmp_path,
+    )
+    svc = DesktopDeviceSyncService(cfg, driver=FakeAdbDriver(), remote_transport=httpx.MockTransport(_handler))
+    worker = DesktopDispatchWorker(svc)
+
+    async def _run() -> None:
+        res1 = await worker.wait_events_once()
+        c1 = svc._shared_client
+        res2 = await worker.wait_events_once()
+        assert res1["woken"] is True and res2["woken"] is True
+        assert c1 is not None and svc._shared_client is c1
+        await svc.close_remote_client()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        svc.outbox.close()
+
+
+def test_proxy_rejects_double_encoded_traversal_and_allows_head_media(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from desktop.gateway.app import create_gateway_app
+    from desktop.gateway.config import GatewayConfig
+
+    upstream_calls: list[tuple[str, str]] = []
+
+    def _remote(req: httpx.Request) -> httpx.Response:
+        upstream_calls.append((req.method, str(req.url)))
+        return httpx.Response(200, content=b"img-bytes", headers={"Content-Type": "image/png"})
+
+    cfg = GatewayConfig(
+        client_id="desktop-sec-test",
+        machine_name="SEC-PC",
+        platform="win32",
+        server_url="https://atp.example.com",
+        local_token="tok-sec",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+        frontend_dist_dir=tmp_path,
+    )
+    app = create_gateway_app(
+        cfg,
+        remote_transport=httpx.MockTransport(_remote),
+        adb_driver=FakeAdbDriver(),  # type: ignore[arg-type]
+        scrcpy_manager=FakeScrcpyManager(),  # type: ignore[arg-type]
+        enable_background_loop=False,
+    )
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        for malicious in (
+            "/api/v1/storage/media/%252e%252e/%252e%252e/users/me",
+            "/api/v1/storage/media/foo%3Fadmin=1",
+            "/api/v1/storage/media/foo%23frag",
+        ):
+            r = client.get(malicious)
+            assert r.status_code == 400
+        assert upstream_calls == []
+
+        head_resp = client.head("/api/v1/storage/media/projects/1/demo.png")
+        assert head_resp.status_code == 200
+        assert upstream_calls == [("HEAD", "https://atp.example.com/api/v1/storage/media/projects/1/demo.png")]
+
+
+def test_gateway_main_uses_af_inet6_for_ipv6_host(tmp_path: Path, monkeypatch) -> None:
+    import socket as socket_mod
+    import uvicorn
+    from desktop.gateway import __main__ as main_mod
+
+    seen: dict[str, object] = {}
+
+    class _DummySock:
+        def setsockopt(self, *_args):
+            pass
+
+        def bind(self, addr):
+            seen["bind"] = addr
+
+        def listen(self, _backlog):
+            pass
+
+        def setblocking(self, _flag):
+            pass
+
+        def getsockname(self):
+            return ("::1", 18080, 0, 0)
+
+        def close(self):
+            seen["closed"] = True
+
+    real_socket = socket_mod.socket
+
+    def _fake_socket(family, sock_type, *args, **kwargs):
+        if family == socket_mod.AF_INET6 and not args and not kwargs:
+            seen["family"] = family
+            seen["type"] = sock_type
+            return _DummySock()
+        return real_socket(family, sock_type, *args, **kwargs)
+
+    class _FakeServer:
+        def __init__(self, _cfg):
+            self.started = True
+
+        async def serve(self, sockets=None):
+            seen["sockets"] = sockets
+
+    monkeypatch.setattr(socket_mod, "socket", _fake_socket)
+    monkeypatch.setattr(
+        main_mod,
+        "create_gateway_app",
+        lambda cfg, on_ready=None: (on_ready() if on_ready else None) or object(),
+    )
+    monkeypatch.setattr(uvicorn, "Server", _FakeServer)
+
+    rc = main_mod.main(["--host", "::1", "--port", "0", "--data-dir", str(tmp_path)])
+    assert rc == 0
+    assert seen["family"] == socket_mod.AF_INET6
+    assert seen["bind"] == ("::1", 0)
+    assert seen["closed"] is True
+
+
+def test_recording_routes_map_upstream_http_error_to_502_and_missing_stop_to_404(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from atp_device_engine.web_recorder import LocalWebRecorderManager
+    from desktop.gateway.app import create_gateway_app
+    from desktop.gateway.config import GatewayConfig
+
+    def _failing_remote(_req: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("upstream down")
+
+    cfg = GatewayConfig(
+        client_id="desktop-rec-err",
+        machine_name="REC-ERR",
+        platform="win32",
+        server_url="https://atp.example.com",
+        local_token="tok-rec",
+        config_path=tmp_path / "cfg.json",
+        outbox_db_path=tmp_path / "wal.db",
+        frontend_dist_dir=tmp_path,
+    )
+    mgr = LocalWebRecorderManager(browsers_path=tmp_path)
+    app = create_gateway_app(
+        cfg,
+        remote_transport=httpx.MockTransport(_failing_remote),
+        adb_driver=FakeAdbDriver(),  # type: ignore[arg-type]
+        scrcpy_manager=FakeScrcpyManager(),  # type: ignore[arg-type]
+        web_recorder_manager=mgr,
+        enable_background_loop=False,
+    )
+    tok = {"X-Local-Token": "tok-rec"}
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        resp_502 = client.post(
+            "/api/v1/web-recordings",
+            json={
+                "start_url": "https://example.com",
+                "project_id": 1,
+                "use_storage_state": "admin",
+            },
+            headers=tok,
+        )
+        assert resp_502.status_code == 502
+
+        orig_has = mgr.has_session
+        mgr.has_session = lambda sid: sid == "s-missing" or orig_has(sid)  # type: ignore[method-assign]
+        try:
+            resp_404 = client.post("/api/v1/web-recordings/s-missing/stop", headers=tok)
+            assert resp_404.status_code == 404
+        finally:
+            mgr.has_session = orig_has  # type: ignore[method-assign]

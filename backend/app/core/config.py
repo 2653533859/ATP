@@ -189,6 +189,10 @@ class Settings(BaseSettings):
     PERFORMANCE_METRICS_ENABLED: bool = True
     PERFORMANCE_METRICS_INTERVAL_SECONDS: float = 5.0
     PERFORMANCE_METRICS_MAX_SAMPLES: int = 7200
+    PERFORMANCE_K8S_ENABLED: bool = False
+    PERFORMANCE_K8S_NAMESPACE: str = "atp-single-node"
+    PERFORMANCE_K8S_IMAGE: str = ""
+    PERFORMANCE_K8S_ENV_SECRET: str = ""
     PERFORMANCE_MINIO_INVENTORY_INTERVAL_SECONDS: int = 30
     # Performance load-injector node identity and local guardrails.
     PERFORMANCE_NODE_ENABLED: bool = True

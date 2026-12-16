@@ -161,6 +161,7 @@ class HermesSessionUpdateIn(BaseModel):
 
 
 class HermesDraftUpdateIn(BaseModel):
+    expected_revision: str | None = Field(default=None, max_length=64)
     project_id: int = Field(ge=1)
     payload: dict
 
@@ -287,6 +288,7 @@ class HermesDraftIn(BaseModel):
 
 
 class HermesDraftConfirmIn(BaseModel):
+    expected_revision: str | None = Field(default=None, max_length=64)
     project_id: int = Field(ge=1)
     draft_id: str = Field(min_length=1, max_length=64)
     confirmation: Literal["CONFIRM"]

@@ -200,4 +200,58 @@ describe('http client', () => {
 
     await expect(http.get('/cases/1/export-autojs', { responseType: 'blob' })).rejects.toMatchObject({ message: 'Auto.js 导出预检未通过', status: 400 })
   })
+
+  it('does not redirect on failed /auth/login 401 and preserves redirect query for protected routes', async () => {
+    const auth = useAuthStore()
+    auth.user = { id: 1, username: 'demo', email: 'demo@example.com', role: 'engineer' }
+    ;(router.push as ReturnType<typeof vi.fn>).mockClear()
+
+    http.defaults.adapter = (async (config: InternalAxiosRequestConfig) => {
+      throw { config, response: { status: 401, data: { detail: 'invalid credentials' }, headers: {}, config } }
+    }) as AxiosAdapter
+
+    await expect(http.post('/auth/login', { username: 'demo', password: 'bad' }))
+      .rejects.toMatchObject({ message: 'invalid credentials', status: 401 })
+    expect(router.push).not.toHaveBeenCalled()
+
+    const r = router as unknown as { currentRoute?: { value: { name?: string; fullPath: string } } }
+    r.currentRoute = { value: { name: 'cases', fullPath: '/cases?project_id=2' } }
+    try {
+      await expect(http.get('/cases')).rejects.toMatchObject({ status: 401 })
+      expect(router.push).toHaveBeenCalledWith({ name: 'login', query: { redirect: '/cases?project_id=2' } })
+    } finally {
+      delete r.currentRoute
+    }
+  })
+
+  it('skips clearSession on login route and shares concurrent 401 redirect lock', async () => {
+    const auth = useAuthStore()
+    const clearSpy = vi.spyOn(auth, 'clearSession')
+    const r = router as unknown as { currentRoute?: { value: { name?: string; fullPath: string } } }
+
+    r.currentRoute = { value: { name: 'login', fullPath: '/login' } }
+    try {
+      http.defaults.adapter = (async (config: InternalAxiosRequestConfig) => {
+        throw { config, response: { status: 401, data: { detail: 'expired' }, headers: {}, config } }
+      }) as AxiosAdapter
+
+      await expect(http.get('/cases')).rejects.toMatchObject({ status: 401 })
+      expect(clearSpy).not.toHaveBeenCalled()
+
+      ;(router.push as ReturnType<typeof vi.fn>).mockReset()
+      ;(router.push as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('nav aborted'))
+      r.currentRoute = { value: { name: 'cases', fullPath: '/cases' } }
+
+      const [res1, res2] = await Promise.allSettled([http.get('/cases'), http.get('/plans')])
+      expect(res1.status).toBe('rejected')
+      expect(res2.status).toBe('rejected')
+      if (res1.status === 'rejected') expect(res1.reason).toMatchObject({ status: 401 })
+      if (res2.status === 'rejected') expect(res2.reason).toMatchObject({ status: 401 })
+      expect(clearSpy).toHaveBeenCalledTimes(1)
+      expect(router.push).toHaveBeenCalledTimes(1)
+    } finally {
+      clearSpy.mockRestore()
+      delete r.currentRoute
+    }
+  })
 })

@@ -138,7 +138,7 @@ POST /api/v1/devices/scan
 设备状态的自动刷新：
 
 - 服务器模式：Celery Beat 每 `ADB_SCAN_INTERVAL` 秒（默认 15）投递一次 `scan_adb_devices`，过期租约由 `reclaim_expired_device_leases` 定时回收。
-- Windows 本地模式：不运行 Celery，由后端进程内的设备巡检（`backend/app/services/local_device_monitor.py`）在启动时立即扫描一次，之后每 15 秒扫描并回收过期租约。本地档案只读取白名单里的配置，`ADB_SCAN_INTERVAL`、`ADB_SCAN_MODE` 不生效；开关是 `LOCAL_DEVICE_MONITOR_ENABLED`（默认开启），档案里原有的 `ADB_SCAN_ENABLED=false` 不影响巡检。ADB 不可用时不改任何状态，并按 15、30、60、120 秒退避重试；巡检自身每轮失败只告警一次，adb 每次调用失败仍由 `adb_service` 记录一条。写库在工作线程里进行，不占用主事件循环。
+- Windows 本机 USB 接入使用 ATP-Desktop。由[桌面网关](../desktop/gateway/sync.py)扫描并上报设备。先检查本机 ADB 连接和网关状态，再检查设备所属客户端以及同步结果。旧单机巡检模块和 `LOCAL_DEVICE_MONITOR_ENABLED` 开关已[退役](legacy-tunnel-decommission.md)。
 - 设备页不会自动轮询，需要刷新页面或点“扫描”才能看到最新状态。
 
 状态判定规则（两种模式相同）：

@@ -39,6 +39,10 @@
             <a-button v-if="run.task_type === 'stability'" type="primary" ghost size="small" :disabled="!canModify" @click="replayRun">
               {{ t('mobile_special.replay_run') }}
             </a-button>
+            <ExplorationPath
+              v-if="run.task_type === 'stability' && !isLiveRun && canModify && taskInfo?.id === run.task_id"
+              :key="run.id" :run="run" :events="events" :project-id="taskInfo.project_id"
+            />
             <a-button
               v-if="canCreateInternalDefect"
               type="primary"
@@ -346,7 +350,9 @@ import {
   type DefectItem,
 } from '@/api'
 import { useAuthStore } from '@/stores/auth'
+import ExplorationPath from './ExplorationPath.vue'
 import { extractApiError } from '@/utils/apiError'
+import { downloadBlob } from '@/utils/download'
 import { canEditProjectByRole } from '@/utils/permissions'
 
 // a-table #bodyCell 的 record 是 Record<string, any>；数据源类型在此断言收窄
@@ -642,9 +648,14 @@ const latestMetricCards = computed(() => {
   })
 })
 
+let reportUnmounted = false
+
 onMounted(async () => {
+  reportUnmounted = false
   projects.value = await projectApi.list().catch(() => [])
+  if (reportUnmounted) return
   await loadAll()
+  if (reportUnmounted) return
   initTrendChart()
   startLiveStream()
   window.addEventListener('resize', handleResize)
@@ -680,6 +691,7 @@ watch(runId, async (nextId, prevId) => {
     logs: [],
   }
   await loadAll()
+  if (reportUnmounted || nextId !== runId.value) return
   if (!trendChart && trendChartRef.value) {
     initTrendChart()
   }
@@ -687,6 +699,7 @@ watch(runId, async (nextId, prevId) => {
 })
 
 onUnmounted(() => {
+  reportUnmounted = true
   loadDetailSeq += 1
   stopLiveStream()
   trendChart?.dispose()
@@ -1067,12 +1080,7 @@ async function doExportCsv() {
   if (!run.value) return
   try {
     const blob = await mobileSpecialApi.exportRunCsv(run.value.id)
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `mobile_run_${run.value.id}_metrics.csv`
-    a.click()
-    URL.revokeObjectURL(url)
+    downloadBlob(blob, `mobile_run_${run.value.id}_metrics.csv`)
     message.success(t('mobile_special.reports.msg.csv_downloaded'))
   } catch (e: unknown) {
     message.error(errorMessage(e, t('mobile_special.reports.msg.export_failed')))
@@ -1083,12 +1091,7 @@ async function doExportJson() {
   if (!run.value) return
   try {
     const blob = await mobileSpecialApi.exportRunJson(run.value.id)
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `mobile_run_${run.value.id}_report.json`
-    a.click()
-    URL.revokeObjectURL(url)
+    downloadBlob(blob, `mobile_run_${run.value.id}_report.json`)
     message.success(t('mobile_special.reports.msg.json_downloaded'))
   } catch (e: unknown) {
     message.error(errorMessage(e, t('mobile_special.reports.msg.export_failed')))

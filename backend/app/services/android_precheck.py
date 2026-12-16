@@ -173,7 +173,67 @@ async def precheck_android_execution(
 
         target_device_id, target_serial = extract_target_device_spec(merged_cfg, extra_vars)
 
-    # 2. 设备与平台诊断
+    target_device_id, target_serial = await _check_device(
+        db,
+        items,
+        target_device_id,
+        target_serial,
+        ignore_lease_owner_id=ignore_lease_owner_id,
+        ignore_lease_token=ignore_lease_token,
+        check_adb_environment=check_adb_environment,
+        strict_adb_environment=strict_adb_environment,
+        api_layer=api_layer,
+    )
+    await _check_apk(db, items, merged_cfg.get("apk_id"), project_id)
+    available_vars = await _available_variables(db, items, extra_vars, env_id, project_id)
+    android_steps = _resolve_android_steps(resolved_steps)
+    _check_variables(items, android_steps, available_vars)
+    _check_steps(items, android_steps, merged_cfg.get("strict_replay") is True, project_id)
+
+    # 6. 统计与汇总
+    total_steps = len(android_steps)
+    step_fail_indices = {
+        item.step_index for item in items if item.step_index is not None and item.status == PrecheckStatus.FAIL
+    }
+    step_warn_indices = {
+        item.step_index for item in items if item.step_index is not None and item.status == PrecheckStatus.WARNING
+    }
+    failed_steps = len(step_fail_indices)
+    warning_steps = len(step_warn_indices - step_fail_indices)
+    passed_steps = max(0, total_steps - failed_steps)
+    has_blocking_issue = any(item.status == PrecheckStatus.FAIL for item in items)
+    ok = not has_blocking_issue and total_steps > 0
+
+    summary = AndroidPrecheckSummary(
+        total_steps=total_steps,
+        passed_steps=passed_steps,
+        failed_steps=failed_steps,
+        warning_steps=warning_steps,
+        has_blocking_issue=has_blocking_issue,
+    )
+
+    return AndroidPrecheckResponse(
+        ok=ok,
+        device_id=target_device_id,
+        device_serial=target_serial,
+        platform="android",
+        summary=summary,
+        items=items,
+    )
+
+
+async def _check_device(
+    db: AsyncSession,
+    items: list[PrecheckItem],
+    target_device_id: int | None,
+    target_serial: str | None,
+    *,
+    ignore_lease_owner_id: int | None,
+    ignore_lease_token: str | None,
+    check_adb_environment: bool,
+    strict_adb_environment: bool,
+    api_layer: bool,
+) -> tuple[int | None, str | None]:
     device: Device | None = None
     if not target_device_id and not target_serial:
         items.append(
@@ -398,8 +458,10 @@ async def precheck_android_execution(
                             )
                         )
 
-    # 3. 应用映射与包名诊断
-    apk_id = merged_cfg.get("apk_id")
+    return target_device_id, target_serial
+
+
+async def _check_apk(db: AsyncSession, items: list[PrecheckItem], apk_id: Any, project_id: int | None) -> None:
     if apk_id is not None:
         try:
             apk_id_int = int(apk_id)
@@ -438,9 +500,14 @@ async def precheck_android_execution(
                 )
             )
 
-    # 执行器的应用控制动作只读取步骤 params.package，不会继承用例级 app_package。
 
-    # 4. 变量定义诊断
+async def _available_variables(
+    db: AsyncSession,
+    items: list[PrecheckItem],
+    extra_vars: dict[str, Any] | None,
+    env_id: int | None,
+    project_id: int | None,
+) -> set[str]:
     available_vars: set[str] = {"DEVICE_SERIAL"}
     if extra_vars:
         available_vars.update(str(k) for k in extra_vars.keys())
@@ -462,7 +529,10 @@ async def precheck_android_execution(
             decrypted_vars = decrypt_env_vars(env_vars_res.scalars().all())
             available_vars.update(decrypted_vars.keys())
 
-    # 4. 环境变量扫描前过滤跨端平台步骤
+    return available_vars
+
+
+def _resolve_android_steps(resolved_steps: list[dict[str, Any]]) -> list[tuple[int, dict]]:
     from app.services.ios_step_autofill import resolve_step_for_platform
 
     android_steps: list[tuple[int, dict]] = []
@@ -476,6 +546,12 @@ async def precheck_android_execution(
         if should_run:
             android_steps.append((idx, plat_step))
 
+    return android_steps
+
+
+def _check_variables(
+    items: list[PrecheckItem], android_steps: list[tuple[int, dict]], available_vars: set[str]
+) -> None:
     # 扫描步骤中的 {{VAR}}（按执行顺序预先登记前序 extract_by_ocr 产出的 save_as/var_name）
     declared_runtime_vars = set(available_vars)
     for idx, step in android_steps:
@@ -507,7 +583,10 @@ async def precheck_android_execution(
         if save_var and "{{" not in save_var:
             declared_runtime_vars.add(save_var)
 
-    # 5. 步骤与定位器诊断
+
+def _check_steps(
+    items: list[PrecheckItem], android_steps: list[tuple[int, dict]], strict_replay: bool, project_id: int | None
+) -> None:
     if not android_steps:
         items.append(
             PrecheckItem(
@@ -519,7 +598,6 @@ async def precheck_android_execution(
             )
         )
 
-    strict_replay = merged_cfg.get("strict_replay") is True
     for idx, step in android_steps:
         step_id = str(step.get("id") or idx)
         action_raw = step.get("action")
@@ -888,34 +966,3 @@ async def precheck_android_execution(
                             suggestion="请调整安全简洁的正则表达式并避免嵌套量词",
                         )
                     )
-
-    # 6. 统计与汇总
-    total_steps = len(android_steps)
-    step_fail_indices = {
-        item.step_index for item in items if item.step_index is not None and item.status == PrecheckStatus.FAIL
-    }
-    step_warn_indices = {
-        item.step_index for item in items if item.step_index is not None and item.status == PrecheckStatus.WARNING
-    }
-    failed_steps = len(step_fail_indices)
-    warning_steps = len(step_warn_indices - step_fail_indices)
-    passed_steps = max(0, total_steps - failed_steps)
-    has_blocking_issue = any(item.status == PrecheckStatus.FAIL for item in items)
-    ok = not has_blocking_issue and total_steps > 0
-
-    summary = AndroidPrecheckSummary(
-        total_steps=total_steps,
-        passed_steps=passed_steps,
-        failed_steps=failed_steps,
-        warning_steps=warning_steps,
-        has_blocking_issue=has_blocking_issue,
-    )
-
-    return AndroidPrecheckResponse(
-        ok=ok,
-        device_id=target_device_id,
-        device_serial=target_serial,
-        platform="android",
-        summary=summary,
-        items=items,
-    )

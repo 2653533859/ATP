@@ -1,12 +1,8 @@
 import asyncio
-import sys
 import types
-from pathlib import Path
 
 from starlette.responses import Response
 
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.middleware.csrf import CSRFMiddleware
 

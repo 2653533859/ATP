@@ -22,6 +22,9 @@ def build_performance_notification_summary(
 
     result_summary = dict(summary or {})
     gate_status = str((gate or {}).get("status") or "not_configured")
+    if gate_status == "failed" and (gate or {}).get("failed") == 0:
+        # 执行异常也会使总门禁失败，通知中的阈值状态单独按实际规则计算。
+        gate_status = "passed" if (gate or {}).get("total") else "not_configured"
     failed = status != "success" or gate_status == "failed" or baseline_regression or node_issue or resource_issue
     event_reasons: list[str] = []
     if status != "success":

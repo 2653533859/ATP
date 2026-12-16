@@ -1,7 +1,5 @@
 import asyncio
 import json
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -9,8 +7,6 @@ from fastapi import HTTPException
 
 from app.api.v1 import api_contracts
 from app.api.v1 import api_scenarios
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
 class _DB:

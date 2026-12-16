@@ -8,11 +8,8 @@ devices -l model 后备。模块纯 stdlib 依赖，无需 sys.modules 防御。
 
 import asyncio
 import subprocess
-import sys
 import types
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.services import adb_service as adb  # noqa: E402
 

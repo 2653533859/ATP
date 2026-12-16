@@ -78,6 +78,41 @@ function Add-AtpOptionalToolPath {
   $env:Path = ($pathEntries -join ';')
 }
 
+function Resolve-AtpWebRecorderProfile {
+  param([string]$RepoRoot, [string]$EnvFile)
+
+  if ([string]::IsNullOrWhiteSpace($EnvFile)) { $EnvFile = $env:ATP_WEB_RECORDER_ENV_FILE }
+  if ([string]::IsNullOrWhiteSpace($EnvFile)) {
+    $EnvFile = '.local-run\web-recorder.env'
+  }
+  if ([System.IO.Path]::IsPathRooted($EnvFile)) { return $EnvFile }
+  return Join-Path $RepoRoot $EnvFile
+}
+
+function Get-AtpWebRecorderEnvironment {
+  param([string]$ConfiguredEnvFile)
+
+  if (-not (Test-Path -LiteralPath $ConfiguredEnvFile -PathType Leaf)) {
+    throw "Missing selected environment file: $ConfiguredEnvFile"
+  }
+  $values = @{}
+  foreach ($line in (Get-Content -LiteralPath $ConfiguredEnvFile -Encoding UTF8)) {
+    if ($line -notmatch '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$') { continue }
+    $key = $Matches[1]
+    $value = $Matches[2]
+    if ($value.Length -ge 2 -and (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'")))) {
+      $value = $value.Substring(1, $value.Length - 2)
+    }
+    if ($key -in @('PATH', 'HOME') -and $value.StartsWith('/')) { continue }
+    $values[$key] = $value
+  }
+  $workerHost = ($env:COMPUTERNAME -replace '[^a-zA-Z0-9._-]', '-').Trim('-')
+  if ([string]::IsNullOrWhiteSpace($workerHost)) { $workerHost = 'win' }
+  $values['WEB_RECORDER_WORKER_ID'] = "web-win-$workerHost"
+  $values['WEB_RECORDER_MODE'] = 'worker'
+  return $values
+}
+
 function Push-AtpProcessEnvironment {
   param([hashtable]$Values)
 

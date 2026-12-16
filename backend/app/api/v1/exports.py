@@ -14,11 +14,17 @@ E.1 报告缓存：MinIO key reports/run-{id}/{template}-{updated_at}.html，命
 """
 
 import asyncio
+import base64
 import hashlib
 import io
+import ipaddress
 import logging
 import xml.etree.ElementTree as ET
 import zipfile
+from urllib.parse import urlparse, urlunparse
+from weakref import WeakKeyDictionary
+
+import httpx
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -29,7 +35,7 @@ from app.api.deps import assert_project_access, get_current_user
 from app.core.database import get_db
 from app.core.minio_client import read_bytes
 from app.core.object_refs import extract_object_name
-from app.core.url_security import validate_public_http_url
+from app.core.url_security import resolve_public_http_url, validate_public_http_url
 from app.models.case import StepResult, TestCase, TestRun
 from app.models.plan import PlanRun, TestPlan
 from app.models.project import Module
@@ -74,13 +80,102 @@ async def _assert_plan_run_access(db: AsyncSession, user: User, run: PlanRun) ->
     await assert_project_access(db, user, plan.project_id, ProjectRole.viewer)
 
 
-async def _validate_cover_logo_url(value: str | None) -> str | None:
-    if not isinstance(value, str):
+_PDF_RENDER_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
+_MAX_COVER_LOGO_BYTES = 512 * 1024
+_ALLOWED_LOGO_CONTENT_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+
+
+def _get_pdf_render_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _PDF_RENDER_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(2)
+        _PDF_RENDER_SEMAPHORES[loop] = sem
+    return sem
+
+
+_DEFAULT_VALIDATE_PUBLIC_HTTP_URL = validate_public_http_url
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+async def _resolve_cover_logo_target(value: str | None) -> tuple[str, str | None] | None:
+    if not isinstance(value, str) or not value.strip():
         return None
     try:
-        return await asyncio.to_thread(validate_public_http_url, value)
+        if validate_public_http_url is _DEFAULT_VALIDATE_PUBLIC_HTTP_URL:
+            safe_url, pinned_ip = await asyncio.to_thread(resolve_public_http_url, value.strip())
+            return safe_url, pinned_ip
+        safe_url = await asyncio.to_thread(validate_public_http_url, value.strip())
+        if not safe_url:
+            return None
+        return safe_url, None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"封面 Logo 地址不安全: {exc}") from exc
+
+
+async def _validate_cover_logo_url(value: str | None) -> str | None:
+    resolved = await _resolve_cover_logo_target(value)
+    return resolved[0] if resolved else None
+
+
+async def _inline_cover_logo_for_pdf(value: str | None) -> str | None:
+    """拉取公网封面 Logo 并内联为 data URI，禁止 HTTP 重定向与 DNS Rebinding 绕过 SSRF 校验。"""
+    resolved = await _resolve_cover_logo_target(value)
+    if not resolved:
+        return None
+    safe_url, pinned_ip = resolved
+    parsed = urlparse(safe_url)
+    hostname = parsed.hostname or ""
+    request_url = safe_url
+    headers: dict[str, str] = {}
+    extensions: dict[str, str] = {}
+    if pinned_ip and hostname:
+        ip_host = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+        host_header = f"[{hostname}]" if ":" in hostname else hostname
+        port_part = f":{parsed.port}" if parsed.port is not None else ""
+        request_url = urlunparse(parsed._replace(netloc=f"{ip_host}{port_part}"))
+        headers["Host"] = f"{host_header}{port_part}"
+        if parsed.scheme == "https" and not _is_ip_literal(hostname):
+            extensions["sni_hostname"] = hostname
+    try:
+        async with httpx.AsyncClient(follow_redirects=False, timeout=5.0) as client:
+            async with client.stream(
+                "GET",
+                request_url,
+                headers=headers or None,
+                extensions=extensions or None,
+            ) as resp:
+                if 300 <= resp.status_code < 400:
+                    raise HTTPException(status_code=400, detail="封面 Logo 地址不允许重定向")
+                if resp.status_code != 200:
+                    raise HTTPException(status_code=400, detail=f"封面 Logo 拉取失败 (HTTP {resp.status_code})")
+                content_type = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                if content_type not in _ALLOWED_LOGO_CONTENT_TYPES:
+                    raise HTTPException(status_code=400, detail="不支持的封面 Logo 图片类型")
+                content_length = resp.headers.get("content-length")
+                if content_length:
+                    try:
+                        if int(content_length) > _MAX_COVER_LOGO_BYTES:
+                            raise HTTPException(status_code=400, detail="封面 Logo 大小不能超过 512KB")
+                    except ValueError:
+                        pass
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    buf.extend(chunk)
+                    if len(buf) > _MAX_COVER_LOGO_BYTES:
+                        raise HTTPException(status_code=400, detail="封面 Logo 大小不能超过 512KB")
+                raw_bytes = bytes(buf)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=400, detail=f"封面 Logo 拉取失败: {exc}") from exc
+    encoded = base64.b64encode(raw_bytes).decode("ascii")
+    return f"data:{content_type};base64,{encoded}"
 
 
 @router.get("/runs/{run_id}/junit")
@@ -279,22 +374,50 @@ def _try_write_cached_report(object_name: str, html: str) -> None:
 async def _render_pdf_from_html(html: str) -> bytes:
     from playwright.async_api import async_playwright
 
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
-        page = await browser.new_page()
-        await page.set_content(html, wait_until="networkidle")
-        pdf_bytes = await page.pdf(
-            format="A4",
-            print_background=True,
-            margin={
-                "top": "20mm",
-                "bottom": "20mm",
-                "left": "15mm",
-                "right": "15mm",
-            },
-        )
-        await browser.close()
-    return pdf_bytes
+    sem = _get_pdf_render_semaphore()
+    try:
+        await asyncio.wait_for(sem.acquire(), timeout=30.0)
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=503, detail="PDF 渲染服务繁忙，请稍后重试") from exc
+
+    async def _render_once() -> bytes:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+
+                async def _block_network(route) -> None:
+                    url = str(getattr(getattr(route, "request", None), "url", "") or "").lower()
+                    if url.startswith("about:") or url.startswith("data:image/"):
+                        await route.continue_()
+                        return
+                    await route.abort()
+
+                await page.route("**/*", _block_network)
+                await page.set_content(html, wait_until="load")
+                return await page.pdf(
+                    format="A4",
+                    print_background=True,
+                    margin={
+                        "top": "20mm",
+                        "bottom": "20mm",
+                        "left": "15mm",
+                        "right": "15mm",
+                    },
+                )
+            finally:
+                try:
+                    await asyncio.wait_for(browser.close(), timeout=5.0)
+                except Exception:
+                    pass
+
+    try:
+        try:
+            return await asyncio.wait_for(_render_once(), timeout=60.0)
+        except asyncio.TimeoutError as exc:
+            raise HTTPException(status_code=504, detail="PDF 渲染超时，请稍后重试") from exc
+    finally:
+        sem.release()
 
 
 @router.get("/runs/{run_id}/export/html")
@@ -376,7 +499,7 @@ async def export_run_pdf(
     if not run:
         raise HTTPException(status_code=404, detail="执行记录不存在")
     await _assert_test_run_access(db, user, run)
-    cover_logo_url = await _validate_cover_logo_url(cover_logo_url)
+    cover_logo_url = await _inline_cover_logo_for_pdf(cover_logo_url)
 
     result = await db.execute(select(StepResult).where(StepResult.run_id == run_id).order_by(StepResult.step_index))
     steps = result.scalars().all()

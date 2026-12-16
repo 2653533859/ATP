@@ -1,2 +1,2 @@
-# Windows build tool only; do not install in the runtime image.
+# Desktop gateway packaging tool only (Windows/macOS PyInstaller); do not install in the runtime image.
 pyinstaller==6.22.3

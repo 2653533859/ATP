@@ -482,6 +482,10 @@
                     <a-select-option value="ne">{{ t('api_scenario.ui_not_equal') }}</a-select-option>
                     <a-select-option value="contains">{{ t('api_scenario.ui_contains') }}</a-select-option>
                     <a-select-option value="not_empty">{{ t('api_scenario.ui_not_empty') }}</a-select-option>
+                    <a-select-option
+                      v-if="assertItem.operator && !['eq', 'ne', 'contains', 'not_empty'].includes(assertItem.operator)"
+                      :value="assertItem.operator"
+                    >{{ assertItem.operator }}</a-select-option>
                   </a-select>
                   <a-input
                     v-if="assertItem.operator !== 'not_empty'"
@@ -1167,20 +1171,15 @@ import {
   type WorkflowDebugSnapshot,
 } from '@/api'
 import { extractApiError } from '@/utils/apiError'
-import { API_BODY_TEMPLATES } from '@/utils/smartJson'
-import { buildSchemaDerivedTemplates } from '@/utils/schemaSampleGenerator'
 import TemplatePickerPopover from '@/components/common/TemplatePickerPopover.vue'
 import ApiReferencePickerModal, {
   type RefPickPayload,
   type UpstreamFieldItem,
   type UpstreamStepSource,
 } from '@/components/common/ApiReferencePickerModal.vue'
-import { toBodyTemplatePickerItems, toKvPresetPickerItems } from '@/utils/templatePickerItems'
 import {
   ASSERTION_PRESETS,
   DYNAMIC_VARIABLE_PRESETS,
-  HEADER_PRESETS,
-  PARAM_PRESETS,
   SCENARIO_TEMPLATES,
 } from '@/utils/apiTemplates'
 import {
@@ -1188,12 +1187,16 @@ import {
   type ApiAssertionItem,
   type ApiScenarioStep,
 } from '@/types/apiScenario'
+import {
+  createOrchestratorStep,
+  normalizeAssertionForOrchestrator,
+  type OrchestratorStep,
+} from './orchestratorStep'
 
-export interface OrchestratorStep extends ApiScenarioStep {
-  uid: string
-  sourceCaseId?: number
-  sourceCaseFingerprint?: string
-}
+import { useScenarioDraft } from './useScenarioDraft'
+import { useScenarioRequestEditor } from './useScenarioRequestEditor'
+
+export type { OrchestratorStep } from './orchestratorStep'
 
 interface StepDebugResult {
   status_code: number
@@ -1226,18 +1229,6 @@ const props = withDefaults(
   },
 )
 
-const stepBodyTemplates = computed(() => [
-  ...API_BODY_TEMPLATES,
-  ...buildSchemaDerivedTemplates(props.schemaAssets, props.contractAssets),
-])
-const stepBodyPickerItems = computed(() =>
-  toBodyTemplatePickerItems(stepBodyTemplates.value, {
-    builtin: t('api_scenario.ui_builtin_template'),
-    schema: t('api_scenario.ui_schema_template'),
-  }),
-)
-const stepParamPickerItems = toKvPresetPickerItems(PARAM_PRESETS)
-const stepHeaderPickerItems = toKvPresetPickerItems(HEADER_PRESETS)
 const stepAssertionPickerItems = ASSERTION_PRESETS.map((ap) => ({
   id: ap.id,
   label: ap.label,
@@ -1263,31 +1254,16 @@ function formatVarToken(name: string) {
   return `{{${name}}}`
 }
 
-const scenarioName = ref(t('api_scenario.ui_default_scenario_name'))
-const scenarioDescription = ref('')
-const editingCaseId = ref<number | null>(null)
-const selectedEnvId = ref<number | undefined>(undefined)
-const isDirty = ref(false)
+const {
+  scenarioName, scenarioDescription, editingCaseId, editingScenarioVersion, selectedEnvId,
+  steps, selectedStepUid, isDirty, saveDraftToStorage, restoreDraftFromStorage,
+} = useScenarioDraft(() => props.projectId)
 const saving = ref(false)
 const runningScenario = ref(false)
 const debugging = ref(false)
 
-const steps = ref<OrchestratorStep[]>([])
-const selectedStepUid = ref<string | null>(null)
 const inspectorMainTab = ref<'request' | 'assertions' | 'extractions'>('request')
-const requestSubTab = ref<'params' | 'body' | 'headers' | 'auth' | 'advanced'>('body')
-const jsonEditMode = ref<'raw' | 'fields' | 'preview'>('raw')
 const responseTab = ref<'fields' | 'raw' | 'assertions'>('fields')
-
-const queryParamRows = ref<Array<{ key: string; value: string }>>([])
-const headerRows = ref<Array<{ key: string; value: string }>>([])
-const formBodyRows = ref<Array<{ key: string; value: string }>>([])
-const jsonFieldRows = ref<Array<{ key: string; value: string }>>([])
-const currentBodyType = ref<'none' | 'json' | 'form' | 'raw'>('json')
-const jsonBodyText = ref('{\n  \n}')
-const rawBodyText = ref('')
-const jsonError = ref('')
-const bearerTokenInput = ref('{{token}}')
 
 const stepDebugResults = ref<Record<string, StepDebugResult>>({})
 const suggestionLoading = ref(false)
@@ -1405,6 +1381,17 @@ const currentStep = computed<OrchestratorStep | null>(() =>
   currentStepIndex.value >= 0 ? steps.value[currentStepIndex.value] : null,
 )
 
+const {
+  stepBodyPickerItems, stepParamPickerItems, stepHeaderPickerItems,
+  requestSubTab, jsonEditMode, queryParamRows, headerRows, formBodyRows, jsonFieldRows,
+  currentBodyType, jsonBodyText, rawBodyText, jsonError, bearerTokenInput, loadStepIntoEditor,
+  addQueryParamRow, removeQueryParamRow, syncQueryParamsToStep, addHeaderRow, removeHeaderRow,
+  syncHeadersToStep, handleBodyTypeChange, syncJsonTextToStep, formatCurrentJsonBody,
+  switchToJsonFieldsMode, addJsonFieldRow, removeJsonFieldRow, setJsonFieldVar, syncJsonFieldsToStep,
+  addFormBodyRow, removeFormBodyRow, syncFormBodyToStep, syncRawBodyToStep, applyBearerTokenToHeader,
+  insertVariableIntoUrl, applyStepParamPreset, applyStepHeaderPreset, applyStepJsonBodyTemplate,
+} = useScenarioRequestEditor(currentStep, props, markDirty)
+
 const currentDebugResult = computed<StepDebugResult | null>(() =>
   currentStep.value ? stepDebugResults.value[currentStep.value.uid] ?? null : null,
 )
@@ -1451,163 +1438,14 @@ const libraryColumns = [
   { title: t('api_scenario.ui_api_name_column'), key: 'name', dataIndex: 'name' },
 ]
 
-function draftStorageKey() {
-  return `atp_api_scenario_draft_${props.projectId || 'default'}`
-}
-
-function saveDraftToStorage() {
-  try {
-    const snapshot = {
-      editingCaseId: editingCaseId.value,
-      scenarioName: scenarioName.value,
-      scenarioDescription: scenarioDescription.value,
-      selectedEnvId: selectedEnvId.value,
-      selectedStepUid: selectedStepUid.value,
-      isDirty: isDirty.value,
-      steps: steps.value,
-    }
-    window.localStorage.setItem(draftStorageKey(), JSON.stringify(snapshot))
-  } catch {}
-}
-
-function restoreDraftFromStorage(): boolean {
-  try {
-    const raw = window.localStorage.getItem(draftStorageKey())
-    if (!raw) return false
-    const parsed = JSON.parse(raw)
-    if (!parsed || !Array.isArray(parsed.steps) || !parsed.steps.length) return false
-    editingCaseId.value = parsed.editingCaseId ?? null
-    scenarioName.value = parsed.scenarioName || t('api_scenario.ui_default_scenario_name')
-    scenarioDescription.value = parsed.scenarioDescription || ''
-    if (parsed.selectedEnvId) selectedEnvId.value = parsed.selectedEnvId
-    steps.value = parsed.steps
-    const targetUid = parsed.selectedStepUid && steps.value.some((s) => s.uid === parsed.selectedStepUid)
-      ? parsed.selectedStepUid
-      : steps.value[0]?.uid ?? null
-    selectedStepUid.value = targetUid
-    loadStepIntoEditor(steps.value.find((s) => s.uid === targetUid) ?? null)
-    isDirty.value = Boolean(parsed.isDirty)
-    return true
-  } catch {
-    return false
-  }
-}
-
 function markDirty() {
   isDirty.value = true
   precheckIssues.value = []
   saveDraftToStorage()
 }
 
-function normalizeAssertionForOrchestrator(raw: Record<string, unknown>) {
-  const rawTarget = String(raw.target || 'status_code')
-  const rawOperator = String(raw.operator || 'eq')
-  const expression = String(raw.expression || '')
-  const expected = raw.expected == null ? '' : String(raw.expected)
-
-  let target = rawTarget
-  if (rawTarget === 'body') {
-    if (expression) {
-      target = 'jsonpath'
-    } else {
-      target = 'body_contains'
-    }
-  } else if (rawTarget === 'header') {
-    target = 'response_header'
-  } else if (!['status_code', 'jsonpath', 'body_contains', 'response_header'].includes(rawTarget)) {
-    target = 'body_contains'
-  }
-
-  let operator = rawOperator
-  if (rawOperator === 'exists') operator = 'not_empty'
-  else if (!['eq', 'ne', 'contains', 'not_empty'].includes(rawOperator)) operator = 'eq'
-
-  return {
-    target,
-    operator,
-    expression,
-    expected,
-    description: typeof raw.description === 'string' ? raw.description : undefined,
-  }
-}
-
 function toOrchestratorStep(raw: ApiScenarioStep, sourceCaseId?: number): OrchestratorStep {
-  return {
-    uid: nextUid(),
-    sourceCaseId: sourceCaseId ?? (typeof raw.sourceCaseId === 'number' ? raw.sourceCaseId : undefined),
-    sourceCaseFingerprint: typeof raw.sourceCaseFingerprint === 'string' ? raw.sourceCaseFingerprint : undefined,
-    name: raw.name || t('api_scenario.ui_unnamed_step'),
-    method: (raw.method || 'GET').toUpperCase(),
-    url: raw.url || '',
-    headers: { ...(raw.headers || {}) },
-    params: { ...(raw.params || {}) },
-    cookies: { ...(raw.cookies || {}) },
-    body_type: (raw.body_type as any) || 'none',
-    body: raw.body ?? '',
-    assertions: Array.isArray(raw.assertions) && raw.assertions.length
-      ? raw.assertions.map((a) => normalizeAssertionForOrchestrator(a as Record<string, unknown>))
-      : [{ target: 'status_code', operator: 'eq', expected: '200' }],
-    extractions: Array.isArray(raw.extractions) ? raw.extractions.map((e) => ({ ...e })) : [],
-    timeout: Math.min(Math.max(Number(raw.timeout || 30), 1), 60),
-  }
-}
-
-function refreshJsonFieldRowsFromStep(step: OrchestratorStep | null) {
-  if (!step || step.body_type !== 'json') {
-    jsonFieldRows.value = []
-    return
-  }
-  const source = typeof step.body === 'string'
-    ? (() => { try { return JSON.parse(step.body) } catch { return null } })()
-    : step.body
-  if (source && typeof source === 'object' && !Array.isArray(source)) {
-    jsonFieldRows.value = Object.entries(source as Record<string, unknown>).map(([key, value]) => ({
-      key,
-      value: typeof value === 'string' ? value : JSON.stringify(value),
-    }))
-  } else {
-    jsonFieldRows.value = []
-  }
-}
-
-function loadStepIntoEditor(step: OrchestratorStep | null) {
-  if (!step) return
-  queryParamRows.value = Object.entries(step.params || {}).map(([key, value]) => ({
-    key,
-    value: String(value ?? ''),
-  }))
-  headerRows.value = Object.entries(step.headers || {}).map(([key, value]) => ({
-    key,
-    value: String(value ?? ''),
-  }))
-  const bt = step.body_type || 'none'
-  currentBodyType.value = bt === 'json' || bt === 'form' || bt === 'raw' ? bt : 'none'
-  jsonEditMode.value = 'raw'
-  jsonError.value = ''
-
-  if (bt === 'json') {
-    if (typeof step.body === 'string') {
-      jsonBodyText.value = step.body || '{\n  \n}'
-    } else if (step.body && typeof step.body === 'object') {
-      jsonBodyText.value = JSON.stringify(step.body, null, 2)
-    } else {
-      jsonBodyText.value = '{\n  \n}'
-    }
-    refreshJsonFieldRowsFromStep(step)
-    requestSubTab.value = 'body'
-  } else if (bt === 'form') {
-    const obj = typeof step.body === 'object' && step.body ? (step.body as Record<string, unknown>) : {}
-    formBodyRows.value = Object.entries(obj).map(([key, value]) => ({ key, value: String(value ?? '') }))
-    jsonFieldRows.value = []
-    requestSubTab.value = 'body'
-  } else if (bt === 'raw') {
-    rawBodyText.value = typeof step.body === 'string' ? step.body : JSON.stringify(step.body ?? '')
-    jsonFieldRows.value = []
-    requestSubTab.value = 'body'
-  } else {
-    jsonFieldRows.value = []
-    requestSubTab.value = queryParamRows.value.length ? 'params' : 'body'
-  }
+  return createOrchestratorStep(raw, nextUid(), t('api_scenario.ui_unnamed_step'), sourceCaseId)
 }
 
 function selectStep(uid: string) {
@@ -1672,7 +1510,12 @@ watch(
     )
     if (projectChanged && !initChanged) {
       if (!steps.value.length) {
-        restoreDraftFromStorage()
+        if (restoreDraftFromStorage()) {
+          loadStepIntoEditor(currentStep.value)
+          void refreshStepSyncStatuses()
+        } else {
+          loadStepIntoEditor(null)
+        }
       }
       return
     }
@@ -1709,6 +1552,7 @@ watch(
       void refreshStepSyncStatuses()
     } else if (!steps.value.length) {
       if (restoreDraftFromStorage()) {
+        loadStepIntoEditor(currentStep.value)
         void refreshStepSyncStatuses()
         return
       }
@@ -1725,7 +1569,7 @@ watch(
 )
 
 watch(
-  () => [scenarioName.value, scenarioDescription.value, selectedStepUid.value],
+  [scenarioName, scenarioDescription, selectedStepUid, selectedEnvId],
   () => {
     if (steps.value.length) {
       saveDraftToStorage()
@@ -1833,217 +1677,6 @@ function handleStepAction(action: string, index: number) {
     }
     markDirty()
   }
-}
-
-function addQueryParamRow() {
-  queryParamRows.value.push({ key: '', value: '' })
-}
-function removeQueryParamRow(idx: number) {
-  queryParamRows.value.splice(idx, 1)
-  syncQueryParamsToStep()
-}
-function syncQueryParamsToStep() {
-  if (!currentStep.value) return
-  const map: Record<string, string> = {}
-  for (const r of queryParamRows.value) {
-    if (r.key.trim()) map[r.key.trim()] = r.value
-  }
-  currentStep.value.params = map
-  markDirty()
-}
-
-function addHeaderRow() {
-  headerRows.value.push({ key: '', value: '' })
-}
-function removeHeaderRow(idx: number) {
-  headerRows.value.splice(idx, 1)
-  syncHeadersToStep()
-}
-function syncHeadersToStep() {
-  if (!currentStep.value) return
-  const map: Record<string, string> = {}
-  for (const r of headerRows.value) {
-    if (r.key.trim()) map[r.key.trim()] = r.value
-  }
-  currentStep.value.headers = map
-  markDirty()
-}
-
-function handleBodyTypeChange() {
-  if (!currentStep.value) return
-  currentStep.value.body_type = currentBodyType.value
-  if (currentBodyType.value === 'none') {
-    currentStep.value.body = ''
-  } else if (currentBodyType.value === 'json') {
-    syncJsonTextToStep()
-  } else if (currentBodyType.value === 'form') {
-    syncFormBodyToStep()
-  } else {
-    syncRawBodyToStep()
-  }
-  markDirty()
-}
-
-function syncJsonTextToStep() {
-  if (!currentStep.value) return
-  try {
-    const parsed = JSON.parse(jsonBodyText.value)
-    jsonError.value = ''
-    currentStep.value.body = parsed
-  } catch (e: any) {
-    jsonError.value = t('api_scenario.ui_json_parse_error', { detail: e?.message || t('api_scenario.ui_check_brackets') })
-    currentStep.value.body = jsonBodyText.value
-  }
-  markDirty()
-}
-
-function formatCurrentJsonBody() {
-  try {
-    const parsed = JSON.parse(jsonBodyText.value)
-    jsonBodyText.value = JSON.stringify(parsed, null, 2)
-    jsonError.value = ''
-    if (currentStep.value) currentStep.value.body = parsed
-  } catch {
-    message.warning(t('api_scenario.ui_json_invalid_format'))
-  }
-}
-
-function switchToJsonFieldsMode() {
-  try {
-    const parsed = JSON.parse(jsonBodyText.value)
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      jsonFieldRows.value = Object.entries(parsed).map(([key, value]) => ({
-        key,
-        value: typeof value === 'string' ? value : JSON.stringify(value),
-      }))
-    }
-  } catch {
-    // keep existing rows
-  }
-  jsonEditMode.value = 'fields'
-}
-
-function addJsonFieldRow() {
-  jsonFieldRows.value.push({ key: '', value: '' })
-}
-function removeJsonFieldRow(idx: number) {
-  jsonFieldRows.value.splice(idx, 1)
-  syncJsonFieldsToStep()
-}
-function setJsonFieldVar(idx: number, varName: string) {
-  if (varName === '__empty') return
-  if (jsonFieldRows.value[idx]) {
-    const token = varName.startsWith('{{') && varName.endsWith('}}') ? varName : `{{${varName}}}`
-    jsonFieldRows.value[idx].value = token
-    syncJsonFieldsToStep()
-  }
-}
-function syncJsonFieldsToStep() {
-  if (!currentStep.value) return
-  const obj: Record<string, unknown> = {}
-  for (const r of jsonFieldRows.value) {
-    const k = r.key.trim()
-    if (!k) continue
-    const raw = r.value.trim()
-    if (raw === 'true') obj[k] = true
-    else if (raw === 'false') obj[k] = false
-    else if (raw === 'null') obj[k] = null
-    else if (/^-?\d+(\.\d+)?$/.test(raw)) obj[k] = Number(raw)
-    else if ((raw.startsWith('{') && raw.endsWith('}')) || (raw.startsWith('[') && raw.endsWith(']'))) {
-      try {
-        obj[k] = JSON.parse(raw)
-      } catch {
-        obj[k] = r.value
-      }
-    } else {
-      obj[k] = r.value
-    }
-  }
-  jsonBodyText.value = JSON.stringify(obj, null, 2)
-  currentStep.value.body = obj
-  markDirty()
-}
-
-function addFormBodyRow() {
-  formBodyRows.value.push({ key: '', value: '' })
-}
-function removeFormBodyRow(idx: number) {
-  formBodyRows.value.splice(idx, 1)
-  syncFormBodyToStep()
-}
-function syncFormBodyToStep() {
-  if (!currentStep.value) return
-  const map: Record<string, string> = {}
-  for (const r of formBodyRows.value) {
-    if (r.key.trim()) map[r.key.trim()] = r.value
-  }
-  currentStep.value.body = map
-  markDirty()
-}
-
-function syncRawBodyToStep() {
-  if (!currentStep.value) return
-  currentStep.value.body = rawBodyText.value
-  markDirty()
-}
-
-function applyBearerTokenToHeader() {
-  if (!currentStep.value) return
-  const tokenVal = bearerTokenInput.value.trim()
-  if (!tokenVal) return
-  const fullVal = tokenVal.toLowerCase().startsWith('bearer ') ? tokenVal : `Bearer ${tokenVal}`
-  const existing = headerRows.value.find((r) => r.key.toLowerCase() === 'authorization')
-  if (existing) {
-    existing.value = fullVal
-  } else {
-    headerRows.value.push({ key: 'Authorization', value: fullVal })
-  }
-  syncHeadersToStep()
-  requestSubTab.value = 'headers'
-  message.success(t('api_scenario.ui_auth_header_written'))
-}
-
-function insertVariableIntoUrl(varName: string) {
-  if (varName === '__none' || !currentStep.value) return
-  const token = varName.startsWith('{{') && varName.endsWith('}}') ? varName : `{{${varName}}}`
-  currentStep.value.url = `${currentStep.value.url || ''}${token}`
-  markDirty()
-}
-
-function applyKvEntriesToRows(rowsRef: { value: Array<{ key: string; value: string }> }, entries: Record<string, string>) {
-  for (const [k, v] of Object.entries(entries)) {
-    const existing = rowsRef.value.find((r) => r.key.toLowerCase() === k.toLowerCase())
-    if (existing) {
-      existing.value = v
-    } else {
-      rowsRef.value.push({ key: k, value: v })
-    }
-  }
-}
-
-function applyStepParamPreset(presetId: string) {
-  const preset = PARAM_PRESETS.find((item) => item.id === presetId)
-  if (!preset || !currentStep.value) return
-  applyKvEntriesToRows(queryParamRows, preset.entries)
-  syncQueryParamsToStep()
-  message.success(t('api_scenario.ui_preset_params_applied', { label: preset.label }))
-}
-
-function applyStepHeaderPreset(presetId: string) {
-  const preset = HEADER_PRESETS.find((item) => item.id === presetId)
-  if (!preset || !currentStep.value) return
-  applyKvEntriesToRows(headerRows, preset.entries)
-  syncHeadersToStep()
-  message.success(t('api_scenario.ui_preset_headers_applied', { label: preset.label }))
-}
-
-function applyStepJsonBodyTemplate(templateId: string) {
-  const tpl = stepBodyTemplates.value.find((item) => item.id === templateId)
-  if (!tpl || !currentStep.value) return
-  jsonBodyText.value = tpl.value
-  syncJsonTextToStep()
-  refreshJsonFieldRowsFromStep(currentStep.value)
-  message.success(t('api_scenario.ui_body_template_applied', { label: tpl.label }))
 }
 
 function applyStepAssertionPreset(presetId: string) {
@@ -3055,7 +2688,6 @@ const precheckingScenario = ref(false)
 const recheckingAssertions = ref(false)
 const batchSuggestLoading = ref(false)
 const apiDebugSessionId = ref<string | null>(null)
-const editingScenarioVersion = ref<number | undefined>(undefined)
 
 function isStepSyncStale(uid: string): boolean {
   const status = stepSyncDiffs.value[uid]?.sync_status

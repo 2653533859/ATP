@@ -369,14 +369,15 @@ async def get_remote_toolbox_overview(
     db: AsyncSession = Depends(get_db),
     _engineer=Depends(require_engineer),
 ) -> RemoteToolboxOverview:
-    postgres, redis, minio, android_checks, desktop_workers, web_check, performance_check = await asyncio.gather(
+    # SQLAlchemy AsyncSession must not be used concurrently inside asyncio.gather.
+    desktop_workers = await _load_desktop_client_workers(db)
+    performance_check = await _load_performance_check(db)
+    postgres, redis, minio, android_checks, web_check = await asyncio.gather(
         _probe_postgres(),
         _probe_redis(),
         _probe_minio(),
         _load_android_checks(),
-        _load_desktop_client_workers(db),
         _load_web_check(),
-        _load_performance_check(db),
     )
     android_checks = _merge_desktop_android_checks(android_checks, desktop_workers, perf_counter())
     web_check = _merge_desktop_web_check(web_check, desktop_workers)

@@ -72,24 +72,44 @@ def _is_remote_serial(serial: str) -> bool:
 
 
 def _collect_h264_nal_types(data: bytes) -> set[int]:
+    """Locate Annex-B start codes in C via bytes.find rather than byte-by-byte iteration."""
     nal_types: set[int] = set()
     length = len(data)
-    i = 0
-    while i < length - 3:
-        if data[i : i + 4] == b"\x00\x00\x00\x01":
-            sc_len = 4
-        elif data[i : i + 3] == b"\x00\x00\x01":
-            sc_len = 3
-        else:
-            i += 1
-            continue
-        nal_idx = i + sc_len
-        if nal_idx < length:
-            nal_types.add(data[nal_idx] & 0x1F)
-        i = nal_idx + 1
+    pos = 0
+    while True:
+        start = data.find(b"\x00\x00\x01", pos)
+        if start < 0:
+            break
+        nal_index = start + 3  # 4-byte start code 00 00 00 01 matches at +1 3-byte offset
+        if nal_index < length:
+            nal_types.add(data[nal_index] & 0x1F)
+        pos = nal_index + 1
     if not nal_types and data:
         nal_types.add(data[0] & 0x1F)
     return nal_types
+
+
+def _terminate_process(proc: Optional[subprocess.Popen[bytes]]) -> None:
+    """Terminate a child process and reap it, escalating to kill on timeout."""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=1)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    finally:
+        stderr = getattr(proc, "stderr", None)
+        if stderr is not None and not getattr(stderr, "closed", False):
+            try:
+                stderr.close()
+            except Exception:
+                pass
 
 
 class ScrcpyDeviceStreamState:
@@ -295,7 +315,14 @@ class ScrcpyStreamManager:
         return None
 
     def _release_port(self, port: int) -> None:
-        self._used_ports.discard(port)
+        with self._lock:
+            self._used_ports.discard(port)
+
+    def _remove_adb_forward(self, serial: str, local_port: int) -> None:
+        try:
+            self.adb_driver.run("-s", serial, "forward", "--remove", f"tcp:{local_port}", timeout=5)
+        except Exception:
+            pass
 
     def _deploy_scrcpy_server(self, serial: str) -> bool:
         jar_path = self.scrcpy_jar_path or resolve_scrcpy_server_jar()
@@ -357,6 +384,7 @@ class ScrcpyStreamManager:
         proc: Optional[subprocess.Popen[bytes]] = None
         video_sock: Optional[socket.socket] = None
         ctrl_sock: Optional[socket.socket] = None
+        forward_added = False
 
         try:
             if not self._deploy_scrcpy_server(serial):
@@ -376,6 +404,7 @@ class ScrcpyStreamManager:
                     self._devices[serial] = dev_info
                     self._connecting.discard(serial)
                 return
+            forward_added = True
 
             is_remote = _is_remote_serial(serial)
             max_size = DEFAULT_SCRCPY_REMOTE_MAX_SIZE if is_remote else DEFAULT_SCRCPY_MAX_SIZE
@@ -406,7 +435,7 @@ class ScrcpyStreamManager:
             proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 env=self.adb_driver._subprocess_env(),
                 creationflags=creationflags,
@@ -417,8 +446,18 @@ class ScrcpyStreamManager:
             for _ in range(12):
                 time.sleep(0.25)
                 if proc.poll() is not None:
-                    err = proc.stderr.read().decode(errors="ignore") if proc.stderr else ""
+                    err = ""
+                    if proc.stderr:
+                        try:
+                            err = proc.stderr.read().decode(errors="ignore")
+                        finally:
+                            try:
+                                proc.stderr.close()
+                            except Exception:
+                                pass
                     dev_info.error = f"scrcpy server exited: {err[:200]}"
+                    if forward_added:
+                        self._remove_adb_forward(serial, local_port)
                     self._release_port(local_port)
                     with self._lock:
                         self._devices[serial] = dev_info
@@ -441,8 +480,9 @@ class ScrcpyStreamManager:
 
             if not video_sock:
                 dev_info.error = "Scrcpy video socket connect timeout"
-                if proc:
-                    proc.terminate()
+                _terminate_process(proc)
+                if forward_added:
+                    self._remove_adb_forward(serial, local_port)
                 self._release_port(local_port)
                 with self._lock:
                     self._devices[serial] = dev_info
@@ -470,10 +510,25 @@ class ScrcpyStreamManager:
 
             dev_info.running = True
             dev_info.ready = True
-            self._start_video_reader(dev_info)
+            if proc.stderr is not None:
+
+                def _drain_stderr(pipe=proc.stderr) -> None:
+                    try:
+                        while pipe.read(4096):
+                            pass
+                    except Exception:
+                        pass
+                    finally:
+                        try:
+                            pipe.close()
+                        except Exception:
+                            pass
+
+                threading.Thread(target=_drain_stderr, daemon=True, name=f"DesktopScrcpyStderr-{serial}").start()
             with self._lock:
                 self._devices[serial] = dev_info
                 self._connecting.discard(serial)
+            self._start_video_reader(dev_info)
         except Exception as exc:
             logger.exception("Scrcpy start failed for %s", serial)
             dev_info.error = str(exc)
@@ -485,11 +540,9 @@ class ScrcpyStreamManager:
                         s.close()
                     except Exception:
                         pass
-            if proc:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
+            _terminate_process(proc)
+            if forward_added:
+                self._remove_adb_forward(serial, local_port)
             self._release_port(local_port)
             with self._lock:
                 self._devices[serial] = dev_info
@@ -499,7 +552,7 @@ class ScrcpyStreamManager:
         def _reader_loop() -> None:
             sock = dev_info.video_socket
             if not sock:
-                self.cleanup_device(dev_info.serial)
+                self.cleanup_device(dev_info.serial, expected_dev_info=dev_info)
                 return
             sock.settimeout(5)
             try:
@@ -545,7 +598,7 @@ class ScrcpyStreamManager:
             finally:
                 dev_info.ready = False
                 dev_info.running = False
-                self.cleanup_device(dev_info.serial)
+                self.cleanup_device(dev_info.serial, expected_dev_info=dev_info)
 
         thread = threading.Thread(target=_reader_loop, daemon=True, name=f"DesktopScrcpy-{dev_info.serial}")
         dev_info.reader_thread = thread
@@ -610,10 +663,22 @@ class ScrcpyStreamManager:
         if safe_text:
             self.adb_driver.run("-s", serial, "shell", "input", "text", safe_text, timeout=5)
 
-    def cleanup_device(self, serial: str) -> None:
+    def cleanup_device(
+        self,
+        serial: str,
+        *,
+        expected_dev_info: Optional[ScrcpyDeviceStreamState] = None,
+    ) -> None:
         with self._lock:
-            dev_info = self._devices.pop(serial, None)
-            self._connecting.discard(serial)
+            current = self._devices.get(serial)
+            if expected_dev_info is not None:
+                if current is expected_dev_info:
+                    self._devices.pop(serial, None)
+                    self._connecting.discard(serial)
+                dev_info = expected_dev_info
+            else:
+                dev_info = self._devices.pop(serial, None)
+                self._connecting.discard(serial)
         if not dev_info:
             return
         dev_info.running = False
@@ -626,15 +691,18 @@ class ScrcpyStreamManager:
                     pass
         dev_info.video_socket = None
         dev_info.control_socket = None
-        if dev_info.scrcpy_process:
-            try:
-                dev_info.scrcpy_process.terminate()
-            except Exception:
-                pass
-            dev_info.scrcpy_process = None
-        if dev_info.local_port:
-            self._release_port(dev_info.local_port)
-            self.adb_driver.run("-s", serial, "forward", "--remove", f"tcp:{dev_info.local_port}", timeout=5)
+        proc = dev_info.scrcpy_process
+        dev_info.scrcpy_process = None
+        local_port = dev_info.local_port
+        dev_info.local_port = 0
+        try:
+            _terminate_process(proc)
+        finally:
+            if local_port:
+                try:
+                    self._remove_adb_forward(serial, local_port)
+                finally:
+                    self._release_port(local_port)
 
     def active_serials(self) -> set[str]:
         """Return serials currently backed by a live local Scrcpy stream."""

@@ -312,4 +312,19 @@ describe('DashboardView service status', () => {
     expect(toolboxOverview).not.toHaveBeenCalled()
     expect(wrapper.text()).not.toContain('dashboard.workbench.services_title')
   })
+
+  it('does not echo a PUT update when loading saved remote dashboard layout on mount', async () => {
+    userSettingGet.mockResolvedValue({
+      key: 'dashboard.layout',
+      value: {
+        items: [{ key: 'pass_rate_trend', visible: true, span: 12 }],
+        version: 1,
+      },
+    })
+
+    mountDashboard()
+    await flushPromises()
+
+    expect(userSettingUpdate).not.toHaveBeenCalled()
+  })
 })

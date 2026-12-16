@@ -116,12 +116,41 @@ async def trigger_run(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    run, client_id = await stage_case_run(db, current_user, case_id, body)
+    await db.commit()
+    notify_case_dispatch(client_id)
+    result = await db.execute(select(TestRun).where(TestRun.id == run.id).options(selectinload(TestRun.steps)))
+    return TestRunOut.model_validate(result.scalar_one())
+
+
+def notify_case_dispatch(client_id: str | None) -> None:
+    if client_id is None:
+        wake_dispatcher()
+    else:
+        from app.services.desktop_dispatch import dispatch_notifier
+
+        dispatch_notifier.notify(client_id)
+
+
+async def stage_case_run(
+    db: AsyncSession,
+    current_user: User,
+    case_id: int,
+    body: RunTriggerRequest,
+    *,
+    android_project_id: int | None = None,
+) -> tuple[TestRun, str | None]:
+    """Return the run and the desktop client to notify after commit."""
     case = await db.get(TestCase, case_id)
     if not case:
         raise HTTPException(status_code=404, detail="用例不存在")
     module = await db.get(Module, case.module_id)
     if module is None:
         raise HTTPException(status_code=404, detail="用例所属模块不存在")
+    if android_project_id is not None and (
+        module.project_id != android_project_id or case.case_type != CaseType.android
+    ):
+        raise HTTPException(status_code=404, detail="当前项目中找不到该 Android 用例")
     await assert_project_access(db, current_user, module.project_id, ProjectRole.editor)
     _cases._assert_can_trigger_run(case)
 
@@ -181,7 +210,7 @@ async def trigger_run(
         )
 
         try:
-            await enqueue_client_case_dispatch(
+            job = await enqueue_client_case_dispatch(
                 db,
                 user=current_user,
                 case=case,
@@ -191,9 +220,11 @@ async def trigger_run(
                 device_serial=str(worker_meta.get("device_serial") or "") or None,
                 platform=str(worker_meta.get("platform") or "android"),
                 extra_vars=merged_vars,
+                commit=False,
             )
         except (ClientPermissionError, ClientNotFoundError, ClientConflictError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return run, job.target_client_id
     else:
         await stage_execution(
             db,
@@ -203,10 +234,7 @@ async def trigger_run(
             extra_vars=merged_vars,
             queue=queue_override or execution_queue_for_case_type(case.case_type),
         )
-        await db.commit()
-        wake_dispatcher()
-    result = await db.execute(select(TestRun).where(TestRun.id == run.id).options(selectinload(TestRun.steps)))
-    return TestRunOut.model_validate(result.scalar_one())
+        return run, None
 
 
 @router.post("/cases/android/precheck", response_model=AndroidPrecheckResponse)

@@ -5,6 +5,7 @@
 """
 
 from pathlib import Path
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +34,7 @@ from app.models.base import Base
 from app.core.config import settings
 from app.models.bootstrap import load_all_models
 from app.models.device import Device, DeviceLease
+from app.models.desktop_client import ClientDispatchJob, ClientNode
 from app.models.case import RunStatus, TestCase, TestRun
 from app.models.project import Module, Project
 from app.models.user import User
@@ -123,6 +125,8 @@ async def _setup_db(tmp_path: Path, *, tag: str = "base"):
         Base.metadata.tables["case_steps"],
         Device.__table__,
         DeviceLease.__table__,
+        ClientNode.__table__,
+        ClientDispatchJob.__table__,
         AndroidAgentSession.__table__,
         AndroidAgentEvent.__table__,
         Base.metadata.tables["android_agent_commands"],
@@ -541,6 +545,54 @@ async def test_api_replay_preview_requires_confirmed_initial_state(tmp_path: Pat
             assert "DEVICE_BOUND" in codes
             assert all(item.status != "fail" for item in preview.items)
             assert preview.ready is True
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_desktop_replay_uses_strict_client_job(tmp_path, monkeypatch, _stub_replay_dispatch):
+    engine, factory, user = await _setup_db(tmp_path, tag="desktop")
+    monkeypatch.setattr(settings, "ANDROID_MULTI_NODE_ENABLED", True)
+    try:
+        session_id = await _seed_session(factory)
+        async with factory() as db:
+            device = await db.get(Device, 1)
+            device.connection_mode = "client_owned"
+            device.client_id = "desktop-a"
+            device.worker_id = "client:desktop-a"
+            device.owner_id = user.id
+            db.add(
+                ClientNode(
+                    client_id="desktop-a",
+                    owner_id=user.id,
+                    machine_name="lab",
+                    platform="win32",
+                    status="online",
+                    capabilities=["android_agent"],
+                    last_heartbeat_at=datetime.now(timezone.utc),
+                )
+            )
+            await db.commit()
+            draft = await create_agent_draft(
+                project_id=1,
+                session_id=session_id,
+                payload=AgentDraftCreateRequest(),
+                db=db,
+                current_user=user,
+            )
+            handoff = await start_agent_draft_replay(
+                project_id=1,
+                draft_id=draft.id,
+                db=db,
+                current_user=user,
+                payload=AgentReplayStartRequest(initial_state_confirmed=True, module_id=1, idempotency_key="desktop-1"),
+            )
+            job = await db.get(ClientDispatchJob, 1)
+            assert job.target_client_id == "desktop-a"
+            assert job.target_run_id == handoff.run_id
+            assert job.device_id == 1
+            assert job.payload_json["config"]["strict_replay"] is True
+            assert not _stub_replay_dispatch
     finally:
         await engine.dispose()
 

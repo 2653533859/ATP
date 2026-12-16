@@ -82,15 +82,15 @@ vi.mock('@/components/common/LowcodeStepEditor.vue', () => ({
     name: 'LowcodeStepEditor',
     props: ['modelValue'],
     emits: ['update:modelValue', 'resume-recording'],
-    setup(_props, { emit }) {
-      return () => h('button', {
+    setup(_props, { emit, slots }) {
+      return () => h('div', [slots.actions?.(), h('button', {
         'data-test': 'add-web-step',
         onClick: () => emit('update:modelValue', [{
           action: 'goto',
           name: '打开登录页',
           params: { url: 'https://example.test/login' },
         }]),
-      }, 'add web step')
+      }, 'add web step')])
     },
   }),
 }))
@@ -140,6 +140,7 @@ vi.mock('@/components/common/RecordingHistoryDrawer.vue', () => ({
 vi.mock('@/components/common/WebRecorderModal.vue', () => ({
   default: defineComponent({
     name: 'WebRecorderModal',
+    props: ['open', 'replaySteps', 'initialUrl', 'source'],
     emits: ['close', 'stopped', 'recorded'],
     setup: () => () => h('div'),
   }),
@@ -241,6 +242,7 @@ beforeEach(() => {
   scriptGet.mockReset().mockResolvedValue({ exists: false, content: '' })
   scriptGetRequirements.mockReset().mockResolvedValue({ exists: false, content: '' })
   localStorage.clear()
+  sessionStorage.clear()
   recordingRecordCreate.mockResolvedValue({ id: 901 })
   recordingRecordUpdate.mockResolvedValue({ id: 901 })
 })
@@ -381,6 +383,19 @@ describe('WebCaseDrawer low-code flow', () => {
       config: expect.objectContaining({ script_path: savedPath }),
       preserve_script_files: true,
     }))
+    wrapper.unmount()
+  })
+
+  it('replays all existing steps from the toolbar and appends intentional repeated actions', async () => {
+    const click = { action: 'click', name: '增加', params: { selector: '#add' } }
+    const steps = [{ action: 'goto', name: '购物车', params: { url: 'https://example.test/cart' } }, click]
+    const wrapper = mountDrawer(null, { initialSteps: steps })
+    await wrapper.findAll('button').find(button => button.text() === 'case.studio.resume')!.trigger('click')
+    const recorder = wrapper.findComponent({ name: 'WebRecorderModal' })
+    expect(recorder.props()).toMatchObject({ open: true, initialUrl: 'https://example.test/cart', replaySteps: steps, source: 'resume' })
+    recorder.vm.$emit('recorded', [click, click])
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findComponent({ name: 'LowcodeStepEditor' }).props('modelValue')).toEqual([...steps, click, click])
     wrapper.unmount()
   })
 

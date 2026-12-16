@@ -384,7 +384,7 @@ class WebRecordingSession:
                 self.status = "stopping"
                 if not self.trial_only:
                     await self._flush_pending_assertions()
-                    if self.auto_assert:
+                    if self.auto_assert and (not self.is_resuming or self.steps):
                         await self._capture_page_assertions()
                     await self._capture_page_context()
                     await self._capture_and_save_storage_state()
@@ -842,6 +842,8 @@ class WebRecordingSession:
         }
 
     async def _capture_page_assertions(self) -> None:
+        if self.is_resuming and not self.steps:
+            return
         async with self._assert_lock:
             probed = await self._probe_dom_assertions()
             if not probed:

@@ -15,7 +15,7 @@
           :options="projectOptions"
           @change="loadPlans"
         />
-        <a-button type="primary" size="small" @click="openCreate" :disabled="!projectId">
+        <a-button type="primary" size="small" @click="openCreate" :disabled="!projectId || !canEditProject(projectId)">
           <PlusOutlined /> {{ t('plan.new') }}
         </a-button>
       </div>
@@ -44,9 +44,9 @@
     </div>
 
     <BatchOperationBar :selected-count="selectedRowKeys.length" @cancel="selectedRowKeys = []">
-      <a-button size="small" @click="handleBatchToggle(true)">{{ t('plan.batch_enable') }}</a-button>
-      <a-button size="small" @click="handleBatchToggle(false)">{{ t('plan.batch_disable') }}</a-button>
-      <a-button size="small" danger @click="confirmBatchDelete">{{ t('plan.batch_delete') }}</a-button>
+      <a-button size="small" :disabled="!canEditSelectedPlans" @click="handleBatchToggle(true)">{{ t('plan.batch_enable') }}</a-button>
+      <a-button size="small" :disabled="!canEditSelectedPlans" @click="handleBatchToggle(false)">{{ t('plan.batch_disable') }}</a-button>
+      <a-button size="small" danger :disabled="!canEditSelectedPlans" @click="confirmBatchDelete">{{ t('plan.batch_delete') }}</a-button>
     </BatchOperationBar>
 
     <div class="table-panel">
@@ -82,11 +82,11 @@
 
         <template v-if="column.key === 'action'">
           <a-space>
-            <a-button type="link" size="small" @click="openEdit(asPlan(record))">{{ t('plan.actions.edit') }}</a-button>
-            <a-button type="link" size="small" :loading="runningId === record.id" @click="handleRun(asPlan(record))">{{ t('plan.actions.run') }}</a-button>
+            <a-button type="link" size="small" :disabled="!canEditProject(record.project_id)" @click="openEdit(asPlan(record))">{{ t('plan.actions.edit') }}</a-button>
+            <a-button type="link" size="small" :disabled="!canEditProject(record.project_id)" :loading="runningId === record.id" @click="handleRun(asPlan(record))">{{ t('plan.actions.run') }}</a-button>
             <a-button type="link" size="small" @click="viewRuns(asPlan(record))">{{ t('plan.actions.records') }}</a-button>
-            <a-popconfirm :title="t('plan.confirm_delete_one')" @confirm="handleDelete(record.id)">
-              <a-button type="link" size="small" danger>{{ t('plan.actions.delete') }}</a-button>
+            <a-popconfirm :title="t('plan.confirm_delete_one')" :disabled="!canEditProject(record.project_id)" @confirm="handleDelete(record.id, record.project_id)">
+              <a-button type="link" size="small" danger :disabled="!canEditProject(record.project_id)">{{ t('plan.actions.delete') }}</a-button>
             </a-popconfirm>
           </a-space>
         </template>
@@ -445,6 +445,10 @@ import type {
 import { environmentApi, planApi, projectApi, suiteApi } from '@/api'
 import BatchOperationBar from '@/components/common/BatchOperationBar.vue'
 import GroupRecoveryPanel from '@/components/common/GroupRecoveryPanel.vue'
+import { useAuthStore } from '@/stores/auth'
+import { extractApiError } from '@/utils/apiError'
+import { downloadBlob } from '@/utils/download'
+import { canEditProjectByRole } from '@/utils/permissions'
 import { projectIdFromQuery, selectAvailableProjectId } from '@/utils/projectContext'
 import {
   buildPlanMutationPayload,
@@ -470,6 +474,7 @@ const asPlan = (record: unknown) => record as PlanItem
 
 const { t } = useI18n()
 const router = useRouter()
+const auth = useAuthStore()
 
 type SelectOption = { label: string; value: number }
 type HermesPlanDraftHandoff = {
@@ -516,8 +521,11 @@ const minuteOptions = computed(() => Array.from({ length: 60 }, (_, value) => ({
   value,
 })))
 
-function getErrorMessage(error: unknown, fallback: string) {
-  return typeof error === 'string' ? error : fallback
+function canEditProject(pid?: number | null): boolean {
+  if (auth.user?.role === 'admin') return true
+  if (!pid) return false
+  const proj = projects.value.find((p) => p.id === pid)
+  return canEditProjectByRole(auth.user?.role, proj?.current_user_role)
 }
 
 function positiveInt(value: unknown) {
@@ -554,7 +562,19 @@ const loading = ref(false)
 const selectedRowKeys = ref<number[]>([])
 const projectId = ref<number | undefined>(undefined)
 const route = useRoute()
+const projects = ref<ProjectItem[]>([])
 const projectOptions = ref<SelectOption[]>([])
+const canEditSelectedPlans = computed(() =>
+  selectedRowKeys.value.length > 0 &&
+  selectedRowKeys.value.every((id) => {
+    const plan = plans.value.find((item) => item.id === id)
+    return plan ? canEditProject(plan.project_id) : false
+  }),
+)
+
+watch(projectId, () => {
+  selectedRowKeys.value = []
+})
 
 const formOpen = ref(false)
 const hermesDraftLoaded = ref(false)
@@ -711,9 +731,10 @@ function resetCronEditor(expression?: string | null) {
 
 onMounted(async () => {
   try {
-    const projects = await projectApi.list()
-    projectOptions.value = projects.map((p: ProjectItem) => ({ label: p.name, value: p.id }))
-    projectId.value = selectAvailableProjectId(projectIdFromQuery(route.query.project_id), projects)
+    const list = await projectApi.list()
+    projects.value = list
+    projectOptions.value = list.map((p: ProjectItem) => ({ label: p.name, value: p.id }))
+    projectId.value = selectAvailableProjectId(projectIdFromQuery(route.query.project_id), list)
     await loadPlans()
     await openRequestedRun()
     applyHermesDraft()
@@ -728,7 +749,7 @@ onMounted(async () => {
       return
     }
     projectOptions.value = []
-    message.error(getErrorMessage(error, t('plan.msg.load_projects_failed')))
+    message.error(extractApiError(error, t('plan.msg.load_projects_failed')))
   }
 })
 
@@ -780,6 +801,10 @@ function applyHermesDraft() {
     clearHermesDraftMarker()
     return
   }
+  if (!canEditProject(draft.projectId)) {
+    clearHermesDraftMarker()
+    return
+  }
   openCreate()
   form.value.name = draft.name
   form.value.description = [draft.objective, ...draft.testPoints.map((point) => `• ${point}`)].filter(Boolean).join('\n')
@@ -794,22 +819,30 @@ function applyHermesDraft() {
   clearHermesDraftMarker()
 }
 
+let plansLoadSeq = 0
+
 async function loadPlans() {
-  if (!projectId.value) {
+  const seq = ++plansLoadSeq
+  const targetProjectId = projectId.value
+  selectedRowKeys.value = []
+  if (!targetProjectId) {
     plans.value = []
     return
   }
   loading.value = true
   try {
-    plans.value = await planApi.list({ project_id: projectId.value })
+    const list = await planApi.list({ project_id: targetProjectId })
+    if (seq !== plansLoadSeq || projectId.value !== targetProjectId) return
+    plans.value = list
   } catch (error: unknown) {
+    if (seq !== plansLoadSeq || projectId.value !== targetProjectId) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       plans.value = [
         {
           id: 1,
           name: '每日定时自动化回归计划 (Nightly)',
           description: '每天凌晨 02:00 自动触发全量回归并生成测试报告',
-          project_id: projectId.value || 1,
+          project_id: targetProjectId || 1,
           suite_ids: [{ suite_id: 1, sort: 0 }, { suite_id: 2, sort: 1 }],
           schedule_type: 'cron',
           cron_expression: '0 2 * * *',
@@ -823,14 +856,16 @@ async function loadPlans() {
       return
     }
     plans.value = []
-    message.error(getErrorMessage(error, t('plan.msg.load_failed')))
+    message.error(extractApiError(error, t('plan.msg.load_failed')))
   } finally {
-    loading.value = false
+    if (seq === plansLoadSeq) {
+      loading.value = false
+    }
   }
 }
 
 function confirmBatchDelete() {
-  if (!selectedRowKeys.value.length) return
+  if (!selectedRowKeys.value.length || !canEditSelectedPlans.value) return
   Modal.confirm({
     title: t('plan.confirm_delete_batch', { count: selectedRowKeys.value.length }),
     okText: t('common.delete'),
@@ -841,19 +876,19 @@ function confirmBatchDelete() {
 }
 
 async function handleBatchDelete() {
-  if (!selectedRowKeys.value.length) return
+  if (!selectedRowKeys.value.length || !canEditSelectedPlans.value) return
   try {
     const result = await planApi.batchDelete(selectedRowKeys.value)
     message.success(t('plan.msg.batch_delete_success', { processed: result.processed, requested: result.requested }))
     selectedRowKeys.value = []
     await loadPlans()
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('plan.msg.batch_delete_failed')))
+    message.error(extractApiError(error, t('plan.msg.batch_delete_failed')))
   }
 }
 
 async function handleBatchToggle(isEnabled: boolean) {
-  if (!selectedRowKeys.value.length) return
+  if (!selectedRowKeys.value.length || !canEditSelectedPlans.value) return
   try {
     const result = await planApi.batchToggle(selectedRowKeys.value, isEnabled)
     message.success(
@@ -866,7 +901,7 @@ async function handleBatchToggle(isEnabled: boolean) {
     selectedRowKeys.value = []
     await loadPlans()
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('plan.msg.batch_toggle_failed')))
+    message.error(extractApiError(error, t('plan.msg.batch_toggle_failed')))
   }
 }
 
@@ -878,7 +913,7 @@ async function loadSuites() {
     suiteOptions.value = list.map((s: SuiteItem) => ({ label: s.name, value: s.id }))
   } catch (error: unknown) {
     suiteOptions.value = []
-    message.error(getErrorMessage(error, t('plan.msg.load_suites_failed')))
+    message.error(extractApiError(error, t('plan.msg.load_suites_failed')))
   } finally {
     suitesLoading.value = false
   }
@@ -892,13 +927,14 @@ async function loadEnvs() {
     envOptions.value = list.map((e: EnvironmentItem) => ({ label: e.name, value: e.id }))
   } catch (error: unknown) {
     envOptions.value = []
-    message.error(getErrorMessage(error, t('plan.msg.load_envs_failed')))
+    message.error(extractApiError(error, t('plan.msg.load_envs_failed')))
   } finally {
     envLoading.value = false
   }
 }
 
 function openCreate() {
+  if (!canEditProject(projectId.value)) return
   isEdit.value = false
   editingPlan.value = null
   form.value = {
@@ -919,6 +955,7 @@ function openCreate() {
 }
 
 function openEdit(record: PlanItem) {
+  if (!canEditProject(record.project_id)) return
   isEdit.value = true
   editingPlan.value = record
   form.value = {
@@ -939,6 +976,8 @@ function openEdit(record: PlanItem) {
 }
 
 async function handleSave() {
+  const targetPid = isEdit.value && editingPlan.value ? editingPlan.value.project_id : projectId.value
+  if (!canEditProject(targetPid)) return
   const validationError = getPlanSaveValidationError(
     form.value,
     selectedSuiteIds.value,
@@ -972,32 +1011,35 @@ async function handleSave() {
     formOpen.value = false
     void loadPlans()
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('plan.msg.save_failed')))
+    message.error(extractApiError(error, t('plan.msg.save_failed')))
   } finally {
     saving.value = false
   }
 }
 
 async function handleRun(record: PlanItem) {
+  if (!canEditProject(record.project_id)) return
   runningId.value = record.id
   try {
     await planApi.run(record.id)
     message.success(t('plan.msg.run_started'))
     void loadPlans()
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('plan.msg.run_failed')))
+    message.error(extractApiError(error, t('plan.msg.run_failed')))
   } finally {
     runningId.value = null
   }
 }
 
-async function handleDelete(id: number) {
+async function handleDelete(id: number, targetProjectId?: number) {
+  const pid = targetProjectId ?? plans.value.find((p) => p.id === id)?.project_id ?? projectId.value
+  if (!canEditProject(pid)) return
   try {
     await planApi.delete(id)
     message.success(t('plan.msg.delete_success'))
     void loadPlans()
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('plan.msg.delete_failed')))
+    message.error(extractApiError(error, t('plan.msg.delete_failed')))
   }
 }
 
@@ -1010,7 +1052,7 @@ async function viewRuns(record: PlanItem) {
     planRuns.value = await planApi.listRuns({ plan_id: record.id })
   } catch (error: unknown) {
     planRuns.value = []
-    message.error(getErrorMessage(error, t('plan.msg.load_runs_failed')))
+    message.error(extractApiError(error, t('plan.msg.load_runs_failed')))
   } finally {
     runsLoading.value = false
   }
@@ -1026,7 +1068,7 @@ async function openRequestedRun() {
     await viewRuns(plan)
     expandedRunKeys.value = [runId]
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('plan.msg.load_runs_failed')))
+    message.error(extractApiError(error, t('plan.msg.load_runs_failed')))
   }
 }
 
@@ -1038,24 +1080,13 @@ function onRunExpand(expanded: boolean, record: PlanRunItem) {
   expandedRunKeys.value = expandedRunKeys.value.filter(id => id !== record.id)
 }
 
-function downloadBlob(blob: Blob, filename: string) {
-  const url = window.URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = filename
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-  window.URL.revokeObjectURL(url)
-}
-
 async function handleExportPlanRunHtml(runId: number) {
   exportingPlanRunHtmlId.value = runId
   try {
     const blob = await planApi.exportRunHtml(runId)
     downloadBlob(blob, `plan-run-${runId}-report.html`)
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('plan.msg.export_html_failed')))
+    message.error(extractApiError(error, t('plan.msg.export_html_failed')))
   } finally {
     exportingPlanRunHtmlId.value = null
   }
@@ -1067,7 +1098,7 @@ async function handleExportPlanRunPdf(runId: number) {
     const blob = await planApi.exportRunPdf(runId)
     downloadBlob(blob, `plan-run-${runId}-report.pdf`)
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('plan.msg.export_pdf_failed')))
+    message.error(extractApiError(error, t('plan.msg.export_pdf_failed')))
   } finally {
     exportingPlanRunPdfId.value = null
   }
@@ -1079,7 +1110,7 @@ async function handleExportPlanRunJunit(runId: number) {
     const blob = await planApi.exportRunJunit(runId)
     downloadBlob(blob, `plan-run-${runId}-junit.xml`)
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('plan.msg.export_junit_failed')))
+    message.error(extractApiError(error, t('plan.msg.export_junit_failed')))
   } finally {
     exportingPlanRunJunitId.value = null
   }

@@ -10,12 +10,10 @@ import inspect
 import sys
 import types
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tests.api.conftest import fake_require_engineer as _fake_require_engineer
 

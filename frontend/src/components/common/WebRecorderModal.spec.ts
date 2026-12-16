@@ -159,6 +159,42 @@ describe('WebRecorderModal', () => {
     wrapper.unmount()
   })
 
+  it('resolves navigation placeholders for resume without modifying the original steps', async () => {
+    const replaySteps = ['/login', '/cart'].map(path => ({ action: 'goto', params: { url: `{{web_base_url}}${path}` } }))
+    const wrapper = mountRecorder()
+    await wrapper.setProps({ initialUrl: replaySteps[0].params.url, replaySteps, initialStorageState: 'member', viewportWidth: 900, viewportHeight: 600 })
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.reset()
+    await vm.startRecording()
+    expect(recordingStart).not.toHaveBeenCalled()
+    expect(vm.error).toBe('case.drawer.web.recorder.resume_environment')
+    vm.environments = [{ id: 2, web_base_url: 'https://example.com/qa/' }]
+    vm.handleRecorderEnvChange(2)
+    recordingStart.mockResolvedValueOnce({ id: 'resume', status: 'recording', steps: [], replayed_step_count: 2 })
+    await vm.startRecording()
+    expect(recordingStart).toHaveBeenCalledWith(expect.objectContaining({
+      start_url: 'https://example.com/qa/login', use_storage_state: 'member', viewport_width: 900, viewport_height: 600,
+      replay_steps: ['/login', '/cart'].map(path => ({ action: 'goto', params: { url: `https://example.com/qa${path}` } })),
+    }))
+    expect(replaySteps[0].params.url).toBe('{{web_base_url}}/login')
+    wrapper.unmount()
+  })
+
+  it('opens the start URL before a prefix without navigation', async () => {
+    const wrapper = mountRecorder()
+    const click = { action: 'click', params: { selector: '#buy' } }
+    await wrapper.setProps({ replaySteps: [click] })
+    const vm = wrapper.vm as any
+    vm.startUrl = 'https://example.com'
+    recordingStart.mockResolvedValueOnce({ id: 'resume', status: 'recording', steps: [], replayed_step_count: 2 })
+    await vm.startRecording()
+    expect(recordingStart).toHaveBeenCalledWith(expect.objectContaining({
+      replay_steps: [{ action: 'goto', params: { url: 'https://example.com/' } }, click],
+    }))
+    wrapper.unmount()
+  })
+
   it('rejects a partial resume snapshot from an older recorder', async () => {
     const wrapper = mountRecorder()
     await wrapper.setProps({ replaySteps: [{ action: 'goto' }, { action: 'click' }] })
@@ -475,6 +511,31 @@ describe('WebRecorderModal', () => {
     await flushPromises()
     const emittedSteps = wrapper.emitted('recorded')?.[0]?.[0] as Array<{ action: string; params: Record<string, unknown> }>
     expect(emittedSteps[0].params.url).toBe('{{web_base_url}}/login')
+    wrapper.unmount()
+  })
+
+  it('preserves pathname and query on env switch for concrete initialUrl and replaces repeated base placeholders', async () => {
+    environmentList.mockResolvedValueOnce([
+      { id: 8, name: 'Stage', project_id: 1, base_url: 'https://api-stg.example.com', web_base_url: 'https://web-stg.example.com' },
+    ])
+    const wrapper = mount(WebRecorderModal, {
+      props: {
+        open: true,
+        projectId: 1,
+        initialUrl: 'https://old.example.com/checkout/pay?from=cart',
+      },
+      global: {
+        stubs: Object.fromEntries([
+          'AModal', 'AForm', 'AFormItem', 'AInput', 'ASelect', 'ASelectOption', 'ASwitch', 'AAlert', 'AEmpty', 'AList', 'AListItem', 'AButton', 'ATag',
+        ].map((name) => [name, Passthrough])),
+      },
+    })
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.handleRecorderEnvChange(8)
+    expect(vm.startUrl).toBe('https://web-stg.example.com/checkout/pay?from=cart')
+    const resolved = vm.resolveRecordingUrl('{{web_base_url}}/login?next={{web_base_url}}/home')
+    expect(resolved).toBe('https://web-stg.example.com/login?next=https://web-stg.example.com/home')
     wrapper.unmount()
   })
 })

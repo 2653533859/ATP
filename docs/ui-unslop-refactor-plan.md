@@ -1,5 +1,7 @@
 # ATP 界面去 Slop（Unslopping）系统化改造开发文档
 
+> 历史记录。当前实现与验收范围见[Geist 双主题规范](ui-design-theme-spec.md)。
+
 ## 一、改造背景与定位
 
 根据对当前 ATP 前端代码的深入审计，界面存在较为典型的 Vibecoded / AI 模板化问题（如紫粉渐变色块、全局扩散发光 Glow、大写加宽字距 Uppercase wide tracking、散落的装饰 Emoji、多色彩虹卡片边框、以及带刘海和彩色方块 App 的虚假 CSS 手机模型）。

@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 sys.modules["app.core.database"] = types.SimpleNamespace(get_db=lambda: None)
 _minio = sys.modules.setdefault("app.core.minio_client", types.SimpleNamespace())

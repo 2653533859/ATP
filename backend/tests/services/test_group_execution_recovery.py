@@ -20,6 +20,7 @@ from app.models.bootstrap import load_all_models
 from app.models.execution_dispatch import ExecutionDispatch
 from app.models.execution_run_lease import ExecutionRunLease
 from app.models.group_run_child import GroupRunChild
+from app.models.mobile_special import DeviceScopeType, MobileSpecialRun, MobileSpecialTask, TaskType, TriggerType
 from app.models.plan import PlanRun, TestPlan
 from app.models.suite import SuiteRun, SuiteRunStatus, TestSuite
 from app.services import execution_dispatch as dispatch
@@ -47,6 +48,8 @@ def store(tmp_path, monkeypatch):
         ExecutionDispatch,
         ExecutionRunLease,
         GroupRunChild,
+        MobileSpecialTask,
+        MobileSpecialRun,
     ]
     Base.metadata.create_all(engine, tables=[model.__table__ for model in tables])
     sessions = sessionmaker(engine, expire_on_commit=False)
@@ -99,6 +102,54 @@ def test_commit_before_wakeup_survives_restart_and_enqueues_once(store):
     assert intent(store).attempt_count == 1
 
 
+@pytest.mark.parametrize("change", [None, "stopped", "replaced", "moved"])
+def test_scheduled_mobile_dispatch_survives_restart_and_rechecks_target(store, change):
+    assert dispatch.process_next_dispatch()  # Drain the fixture's suite intent.
+    store.sent_tasks.clear()
+    with store.sessions.begin() as db:
+        task = MobileSpecialTask(
+            name="Startup",
+            project_id=1,
+            task_type=TaskType.performance,
+            device_scope_type=DeviceScopeType.single_device,
+        )
+        db.add(task)
+        db.flush()
+        run = MobileSpecialRun(
+            task_id=task.id,
+            task_type=task.task_type,
+            trigger_type=TriggerType.schedule,
+            config_snapshot={"_schedule_identity": "a" * 32},
+        )
+        db.add(run)
+        db.flush()
+        row = dispatch.record_dispatch(
+            db, run=run, task_name="run_mobile_special_task", project_id=1, extra_vars={}, queue="android-node-1"
+        )
+    with store.sessions.begin() as db:
+        if change == "stopped":
+            db.get(MobileSpecialRun, run.id).status = "stopped"
+        if change == "replaced":
+            db.get(MobileSpecialRun, run.id).config_snapshot = {}
+        if change == "moved":
+            db.get(MobileSpecialTask, task.id).project_id = 2
+
+    assert dispatch.process_next_dispatch()
+    assert not dispatch.process_next_dispatch()
+    with store.sessions() as db:
+        status = db.get(ExecutionDispatch, row.id).status
+    if change:
+        assert status == ("skipped" if change == "stopped" else "blocked")
+        assert not store.sent_tasks
+    else:
+        assert status == "submitted"
+        [(names, options)] = store.sent_tasks
+        assert names == ("run_mobile_special_task",)
+        assert options["args"] == (run.id,)
+        assert options["queue"] == "android-node-1"
+        assert options["headers"]["atp_run_identity"] == "a" * 32
+
+
 def test_simultaneous_duplicates_accept_one_and_only_one(store):
     dispatch.process_next_dispatch()
 
@@ -111,6 +162,33 @@ def test_simultaneous_duplicates_accept_one_and_only_one(store):
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert sum(pool.map(accept, range(8))) == 1
+
+
+def test_stale_mobile_delivery_cannot_claim_or_recover_a_replacement(store):
+    from app.services.execution_run_leases import ExecutionLeaseConflict, acquire_execution_run_lease
+
+    with store.sessions() as db:
+        run = MobileSpecialRun(task_id=1, task_type=TaskType.performance, config_snapshot={"_schedule_identity": "new"})
+        db.add(run)
+        db.commit()
+        now = datetime.now(timezone.utc)
+        options = dict(
+            task_type="android",
+            run_id=run.id,
+            lease_token="lease",
+            worker_id="a",
+            celery_task_id=None,
+            ttl_seconds=60,
+            now=now,
+        )
+        with pytest.raises(ExecutionLeaseConflict):
+            acquire_execution_run_lease(db, run_identity="old", **options)
+        acquire_execution_run_lease(db, run_identity="new", **options)
+        run.config_snapshot = {"_schedule_identity": "replacement"}
+        db.commit()
+        counts = reconcile_expired_execution_run_leases(db, now=now + timedelta(minutes=2))
+        assert counts["leases"] == 1 and counts["android"] == 0
+        assert run.status == "pending"
 
 
 def test_expired_publication_remains_uncertain_without_retry(store):

@@ -39,8 +39,8 @@ make frontend         # vite dev server at :5173
 
 ```bash
 make test-backend            # pytest backend/tests -q, excluding integration
-make test-frontend-build     # cd frontend && npm run type-check && npm run build
-make lint                    # ruff check backend/app backend/tests + the scripts listed in LINT_SCRIPTS (not all of scripts/)
+make test-frontend-build     # cd frontend && npm run build
+make lint                    # Ruff scope follows [tool.ruff].include in pyproject.toml
 make format-check            # ruff format --check
 make mypy                    # mypy over core/ schemas/ services/ only (progressive baseline)
 make pre-commit              # all pre-commit hooks over all files
@@ -58,7 +58,7 @@ Frontend type-check must be run from `frontend/` (`npm run type-check`). Backend
 ### Targeted tests
 
 ```bash
-python -m pytest backend/tests/api/test_auth.py -q          # single file
+python -m pytest backend/tests/api/test_auth_routes.py -q          # single file
 python -m pytest backend/tests -q -k "suite and not plan"   # by expression
 cd frontend && npm run test                                  # vitest unit tests
 cd frontend && npx vitest run src/path/to/Foo.spec.ts        # single vitest file

@@ -2,12 +2,9 @@
 payload 组装、鉴权、去重匹配与错误路径全部走真实现。"""
 
 import asyncio
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.services import bug_reporter
 

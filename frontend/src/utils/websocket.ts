@@ -97,6 +97,7 @@ export function createRunWebSocket(
     }
 
     ws.onmessage = (e) => {
+      if (closed) return
       try {
         const msg: WsMessage = JSON.parse(e.data)
         onMessage(msg)
@@ -110,12 +111,12 @@ export function createRunWebSocket(
     }
 
     ws.onclose = (e) => {
+      if (closed) return
       if (e.code === 1000) {
         // 正常关闭
         onClose?.()
         return
       }
-      if (closed) return
       if (retries < MAX_RETRIES) {
         retries++
         reconnectTimer = setTimeout(connect, 1000 * retries)
@@ -132,7 +133,10 @@ export function createRunWebSocket(
       // 禁止重连，并取消已排队的重连，否则卸载后仍会建立新连接
       closed = true
       retries = MAX_RETRIES
-      if (reconnectTimer !== undefined) clearTimeout(reconnectTimer)
+      if (reconnectTimer !== undefined) {
+        clearTimeout(reconnectTimer)
+        reconnectTimer = undefined
+      }
       ws?.close(1000)
     },
   }

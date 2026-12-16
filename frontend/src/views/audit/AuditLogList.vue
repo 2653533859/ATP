@@ -81,6 +81,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
+import { downloadBlob } from '@/utils/download'
 import type { Dayjs } from 'dayjs'
 import { auditLogApi, type AuditLogItem } from '@/api'
 
@@ -186,12 +187,7 @@ async function exportLogs() {
       created_to: dateRange.value?.[1]?.toISOString(),
       limit: 5000,
     })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `audit-logs-${new Date().toISOString().slice(0, 10)}.csv`
-    link.click()
-    URL.revokeObjectURL(url)
+    downloadBlob(blob, `audit-logs-${new Date().toISOString().slice(0, 10)}.csv`)
     message.success(t('audit_logs.export_success'))
   } catch (e: unknown) {
     message.error(errorMessage(e, t('audit_logs.export_failed')))

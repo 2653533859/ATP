@@ -46,6 +46,7 @@
           :options="caseTypeOptions"
         />
         <a-select v-model:value="days" class="period-filter" :options="dayOptions" />
+        <a-select v-model:value="aggregate" class="period-filter" :options="aggregateOptions" />
         <a-button @click="settingsOpen = true">
           <SettingOutlined class="settings-icon" /> {{ t('dashboard.layout_settings') }}
         </a-button>
@@ -245,7 +246,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch, type ComponentPublicInstance } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch, type ComponentPublicInstance } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
@@ -259,6 +260,7 @@ import { useAuthStore } from '@/stores/auth'
 import { hasAnyRole } from '@/utils/permissions'
 import { supportsFeature } from '@/runtimeMode'
 import { formatLocalDateTime } from '@/utils/dateTime'
+import { downloadBlob } from '@/utils/download'
 import {
   cloneDefaultDashboardLayout,
   fillTrendGaps,
@@ -272,9 +274,9 @@ const { chartTheme } = useChartTheme()
 const auth = useAuthStore()
 
 type DashboardCaseType = 'api' | 'graphql' | 'websocket' | 'grpc' | 'web' | 'android' | 'ios'
-type Aggregate = 'daily' | 'weekly'
+type Aggregate = 'daily' | 'weekly' | 'monthly'
 type DashboardScope = 'global' | 'project'
-type ExportChartKey = 'pass_rate_trend' | 'duration_trend' | 'failure_top' | 'executor_top' | 'trigger_type' | 'plan_trend' | 'suite_trend' | 'case_type_distribution'
+type ExportChartKey = 'pass_rate_trend' | 'duration_trend' | 'failure_top' | 'executor_top' | 'trigger_type' | 'plan_trend' | 'suite_trend' | 'case_type_distribution' | 'module_defects'
 type ExportAction = 'png' | 'csv'
 type MenuClickInfo = { key: string | number }
 type LayoutChartKey = ExportChartKey
@@ -432,6 +434,7 @@ const triggerTypeChartRef = ref<ChartRef | null>(null)
 const planTrendChartRef = ref<ChartRef | null>(null)
 const suiteTrendChartRef = ref<ChartRef | null>(null)
 const caseTypeDistributionChartRef = ref<ChartRef | null>(null)
+const moduleDefectsChartRef = ref<ChartRef | null>(null)
 const applyingRemoteLayout = ref(false)
 const scopeOptions = computed(() => [
   { label: t('dashboard.scope_global'), value: 'global' },
@@ -461,7 +464,14 @@ const triggerTypeLabel = (type: string) => {
   return translated === key ? type : translated
 }
 
-const effectiveAggregate = computed<Aggregate>(() => (days.value > 90 ? 'weekly' : 'daily'))
+const aggregate = ref<Aggregate | 'auto'>('auto')
+const aggregateOptions = computed(() => ['auto', 'daily', 'weekly', 'monthly'].map(value => ({
+  value, label: t(`dashboard.aggregate.${value}`),
+})))
+const effectiveAggregate = computed<Aggregate>(() => {
+  if (aggregate.value !== 'auto') return aggregate.value
+  return days.value > 90 ? 'weekly' : 'daily'
+})
 const effectiveProjectId = computed(() => dashboardScope.value === 'project' ? projectId.value : undefined)
 
 const emptyDescription = computed(() => {
@@ -485,7 +495,7 @@ function fillPassRateGaps(data: PassRateTrendItem[], numDays: number): PassRateT
     data,
     numDays,
     (date) => ({ date, total: 0, passed: 0, rate: 0 }),
-    { weekly: effectiveAggregate.value === 'weekly' },
+    { aggregate: effectiveAggregate.value },
   )
 }
 
@@ -494,7 +504,7 @@ function fillDurationGaps(data: DurationTrendItem[], numDays: number): DurationT
     data,
     numDays,
     (date) => ({ date, avg_duration_ms: 0, max_duration_ms: 0, run_count: 0 }),
-    { weekly: effectiveAggregate.value === 'weekly' },
+    { aggregate: effectiveAggregate.value },
   )
 }
 
@@ -505,7 +515,7 @@ function buildPassRateOption(data: PassRateTrendItem[] = []) {
     legend: { top: 0, right: 0, itemWidth: 14, itemHeight: 8, data: [t('dashboard.charts.pass_rate'), t('dashboard.charts.run_count')] },
     xAxis: {
       type: 'category' as const,
-      data: data.map(item => item.date),
+      data: data.map(item => effectiveAggregate.value === 'monthly' ? item.date.slice(0, 7) : item.date),
       axisLabel: { formatter: (date: string) => date.replace(/^\d{4}-/, '').replace('-', '/') },
     },
     yAxis: [
@@ -536,7 +546,7 @@ function buildDurationOption(data: DurationTrendItem[] = []) {
     legend: { top: 0, data: [t('dashboard.charts.avg_duration'), t('dashboard.charts.max_duration')] },
     xAxis: {
       type: 'category' as const,
-      data: data.map(item => item.date),
+      data: data.map(item => effectiveAggregate.value === 'monthly' ? item.date.slice(0, 7) : item.date),
       axisLabel: { formatter: (date: string) => date.replace(/^\d{4}-/, '').replace('-', '/') },
     },
     yAxis: { type: 'value' as const, name: t('dashboard.charts.duration_y') },
@@ -624,6 +634,23 @@ function caseTypeLabelForPie(value: string): string {
   return t(`dashboard.case_types.${value}`, value)
 }
 
+function buildModuleDefectsOption(data: Awaited<ReturnType<typeof statisticsApi.moduleDefects>> = []) {
+  return {
+    tooltip: { trigger: 'item' as const, renderMode: 'richText' as const },
+    legend: { type: 'scroll' as const, bottom: 0 },
+    series: [{
+      name: t('dashboard.charts.module_defects'),
+      type: 'pie' as const,
+      radius: ['45%', '70%'],
+      data: data.map(item => {
+        const project = effectiveProjectId.value ? '' : `#${item.project_id} / `
+        const module = item.module_id ? `${item.module_name} #${item.module_id}` : t('dashboard.unassigned')
+        return { name: project + module, value: item.total }
+      }),
+    }],
+  }
+}
+
 function buildCaseTypeDistributionOption(data: StatisticsCaseTypeDistributionItem[] = []) {
   return {
     tooltip: {
@@ -662,7 +689,7 @@ function buildAggregateTrendOption(data: AggregateTrendItem[] = [], label: strin
     legend: { top: 0, data: [`${label} ${t('dashboard.charts.pass_rate_suffix')}`, `${label} ${t('dashboard.charts.run_count_suffix')}`] },
     xAxis: {
       type: 'category' as const,
-      data: data.map(item => item.date),
+      data: data.map(item => effectiveAggregate.value === 'monthly' ? item.date.slice(0, 7) : item.date),
       axisLabel: { formatter: (date: string) => date.replace(/^\d{4}-/, '').replace('-', '/') },
     },
     yAxis: [
@@ -776,6 +803,7 @@ function chartRefFor(chart: ExportChartKey) {
     plan_trend: planTrendChartRef,
     suite_trend: suiteTrendChartRef,
     case_type_distribution: caseTypeDistributionChartRef,
+    module_defects: moduleDefectsChartRef,
   }[chart]
 }
 
@@ -825,9 +853,7 @@ async function downloadChartCsv(chart: ExportChartKey) {
       aggregate: effectiveAggregate.value,
       top: 10,
     })
-    const url = URL.createObjectURL(blob)
-    downloadUrl(url, chartFilename(chart, 'csv'))
-    URL.revokeObjectURL(url)
+    downloadBlob(blob, chartFilename(chart, 'csv'))
   } catch {
     message.error(t('dashboard.export_failed'))
   }
@@ -879,6 +905,7 @@ async function loadDashboardLayoutSetting() {
   } catch {
     // 未配置或未登录时继续使用 localStorage 降级。
   } finally {
+    await nextTick()
     applyingRemoteLayout.value = false
   }
 }
@@ -915,10 +942,11 @@ const triggerTypeOption = ref(buildTriggerTypeOption())
 const planTrendOption = ref(buildAggregateTrendOption([], t('dashboard.charts.plan')))
 const suiteTrendOption = ref(buildAggregateTrendOption([], t('dashboard.charts.suite')))
 const caseTypeDistributionOption = ref(buildCaseTypeDistributionOption())
+const moduleDefectsOption = ref(buildModuleDefectsOption())
 
 const loadedCharts = ref(new Set<string>())
 
-type ChartKey = 'passRate' | 'duration' | 'failure' | 'executor' | 'trigger' | 'plan' | 'suite' | 'caseTypeDist'
+type ChartKey = 'passRate' | 'duration' | 'failure' | 'executor' | 'trigger' | 'plan' | 'suite' | 'caseTypeDist' | 'moduleDefects'
 
 function resetOverview() {
   Object.assign(overview, createEmptyOverview())
@@ -958,6 +986,7 @@ const chartLoaders: Record<ChartKey, (generation?: number) => Promise<void>> = {
   plan: (generation) => loadPlanTrend(generation),
   suite: (generation) => loadSuiteTrend(generation),
   caseTypeDist: (generation) => loadCaseTypeDistribution(generation),
+  moduleDefects: (generation) => loadModuleDefects(generation),
 }
 
 function chartTitle(key: LayoutChartKey): string {
@@ -970,6 +999,7 @@ function chartTitle(key: LayoutChartKey): string {
     plan_trend: t('dashboard.charts.plan_trend'),
     suite_trend: t('dashboard.charts.suite_trend'),
     case_type_distribution: t('dashboard.charts.case_type_distribution'),
+    module_defects: t('dashboard.charts.module_defects'),
   }[key]
 }
 
@@ -1042,6 +1072,16 @@ const chartDefinitions = computed(() => ({
     loader: loadSuiteTrend,
     exportKey: 'suite_trend' as const,
     option: suiteTrendOption,
+    span: 12,
+  },
+  module_defects: {
+    key: 'module_defects' as const,
+    title: chartTitle('module_defects'),
+    dataAttr: 'module_defects',
+    lazyKey: 'moduleDefects' as const,
+    loader: loadModuleDefects,
+    exportKey: 'module_defects' as const,
+    option: moduleDefectsOption,
     span: 12,
   },
   case_type_distribution: {
@@ -1300,7 +1340,16 @@ async function loadCaseTypeDistribution(generation = loadGeneration) {
   }
 }
 
-watch([dashboardScope, projectId, days, caseType], async () => {
+async function loadModuleDefects(generation = loadGeneration) {
+  try {
+    const data = await statisticsApi.moduleDefects({ project_id: effectiveProjectId.value, days: days.value })
+    if (isCurrentLoad(generation)) moduleDefectsOption.value = buildModuleDefectsOption(data)
+  } catch {
+    if (isCurrentLoad(generation)) moduleDefectsOption.value = buildModuleDefectsOption()
+  }
+}
+
+watch([dashboardScope, projectId, days, caseType, aggregate], async () => {
   const generation = ++loadGeneration
   await loadFirstScreen(generation)
   if (!isCurrentLoad(generation)) return

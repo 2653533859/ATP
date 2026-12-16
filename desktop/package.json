@@ -1,6 +1,6 @@
 {
   "name": "atp-desktop",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "author": "ATP Team",
   "description": "ATP-Desktop Electron shell + local 127.0.0.1 Python Android engine gateway",
   "private": true,
@@ -41,24 +41,42 @@
       {
         "from": "resources/gateway-bin",
         "to": "gateway-bin",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "resources/bin",
         "to": "bin",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "resources",
         "to": ".",
-        "filter": ["scrcpy-server.jar", "frontend-dist/**/*", "playwright-browsers/**/*"]
+        "filter": [
+          "scrcpy-server.jar",
+          "frontend-dist/**/*",
+          "playwright-browsers/**/*"
+        ]
       }
     ],
     "win": {
       "icon": "resources/icon.ico",
       "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "msi", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "msi",
+          "arch": [
+            "x64"
+          ]
+        }
       ]
     },
     "nsis": {
@@ -69,8 +87,20 @@
       "icon": "resources/icon.png",
       "category": "public.app-category.developer-tools",
       "target": [
-        { "target": "dmg", "arch": ["x64", "arm64"] },
-        { "target": "zip", "arch": ["x64", "arm64"] }
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
       ]
     }
   }

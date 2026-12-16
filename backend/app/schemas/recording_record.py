@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 RecordingKind = Literal["web", "android"]
-RecordingSource = Literal["workbench", "case_drawer", "resume", "assets", "mirror", "visual_editor"]
+RecordingSource = Literal["workbench", "case_drawer", "resume", "assets", "mirror", "visual_editor", "exploration"]
 RecordingStatus = Literal["draft", "saved", "stopped", "error"]
 
 

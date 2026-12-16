@@ -17,9 +17,19 @@ export function getRuntimeMode(): RuntimeMode | null {
   return runtimeMode
 }
 
+function desktopTokenHeaders(): Record<string, string> | undefined {
+  const token = typeof window !== 'undefined' ? window.__ATP_DESKTOP__?.localToken : undefined
+  return token ? { 'X-Local-Token': token } : undefined
+}
+
 async function probeDesktopClientInfo(): Promise<void> {
   try {
-    const resp = await fetch('/api/v1/client/info', { credentials: 'include', cache: 'no-store' })
+    const headers = desktopTokenHeaders()
+    const resp = await fetch('/api/v1/client/info', {
+      credentials: 'include',
+      cache: 'no-store',
+      ...(headers ? { headers } : {}),
+    })
     if (!resp.ok) return
     const payload = (await resp.json()) as DesktopClientRuntimeInfo
     if (payload && typeof payload.is_client === 'boolean') {
@@ -31,10 +41,16 @@ async function probeDesktopClientInfo(): Promise<void> {
 }
 
 export async function verifyRuntimeMode(): Promise<void> {
-  const response = await fetch('/api/v1/runtime', { credentials: 'include', cache: 'no-store' })
+  const headers = desktopTokenHeaders()
+  const fetchInit: RequestInit = {
+    credentials: 'include',
+    cache: 'no-store',
+    ...(headers ? { headers } : {}),
+  }
+  const response = await fetch('/api/v1/runtime', fetchInit)
   if (response.status === 404) {
     // Deployed server releases predating the runtime endpoint remain usable.
-    const legacyAuth = await fetch('/api/v1/auth/me', { credentials: 'include', cache: 'no-store' })
+    const legacyAuth = await fetch('/api/v1/auth/me', fetchInit)
     if (![200, 401].includes(legacyAuth.status)) {
       throw new Error('无法确认旧版服务器 API，请检查服务器页面地址。')
     }

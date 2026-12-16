@@ -197,7 +197,9 @@ async def execute_case_run(
                 cancel_sent = False
                 deadline = asyncio.get_running_loop().time() + max(1, settings.SUITE_CHILD_TASK_TIMEOUT_SECONDS)
                 while asyncio.get_running_loop().time() < deadline:
-                    if not cancel_sent and is_group_cancelled("suite", suite_run.id, suite_run.identity_token):
+                    if not cancel_sent and await asyncio.to_thread(
+                        is_group_cancelled, "suite", suite_run.id, suite_run.identity_token
+                    ):
                         cancel_sent = True
                         await request_cancel_dispatch_job(db, job.id)
                     await asyncio.sleep(0.2)
@@ -211,6 +213,7 @@ async def execute_case_run(
                     }:
                         break
                 else:
+                    timed_out = True
                     await request_cancel_dispatch_job(db, job.id)
                     case_run.status = RunStatus.error
                     case_run.error_message = "桌面端执行超时，请检查目标电脑 ATP-Desktop 是否在线"
@@ -233,8 +236,24 @@ async def execute_case_run(
                     )
                 else:
                     enqueue_case_run(run_case_task, case_run.id, dispatch_vars, suite_run.trace_id, case.case_type)
+                child_cancel_sent = False
                 deadline = asyncio.get_running_loop().time() + max(1, settings.SUITE_CHILD_TASK_TIMEOUT_SECONDS)
                 while asyncio.get_running_loop().time() < deadline:
+                    if await asyncio.to_thread(is_group_cancelled, "suite", suite_run.id, suite_run.identity_token):
+                        if not child_cancel_sent:
+                            from app.services.web_run_control import request_cancel as request_case_run_cancel
+
+                            try:
+                                await asyncio.to_thread(request_case_run_cancel, case_run.id)
+                            except Exception:
+                                logger.warning("套件取消通知子任务 %s 失败", case_run.id, exc_info=True)
+                            child_cancel_sent = True
+                        await db.refresh(case_run)
+                        if case_run.status in {RunStatus.pending, RunStatus.running}:
+                            case_run.status = RunStatus.cancelled
+                            case_run.error_message = "套件已取消"
+                            await db.commit()
+                        break
                     await asyncio.sleep(0.2)
                     await db.refresh(case_run)
                     if case_run.status in {
@@ -368,9 +387,11 @@ async def execute_suite_cases(
     teardown_summary: list[dict] = []
     fixture_error: str | None = None
     try:
-        if not is_cancelled_fn("suite", suite_run.id, suite_run.identity_token):
-            setup_summary = execute_api_hooks(
-                fixtures.get("setup") if isinstance(fixtures, dict) else None, fixture_context
+        if not await asyncio.to_thread(is_cancelled_fn, "suite", suite_run.id, suite_run.identity_token):
+            setup_summary = await asyncio.to_thread(
+                execute_api_hooks,
+                fixtures.get("setup") if isinstance(fixtures, dict) else None,
+                fixture_context,
             )
     except ApiHookError as exc:
         fixture_error = f"Suite Fixture setup 失败: {exc}"
@@ -475,7 +496,7 @@ async def execute_suite_cases(
         return await execute_case_fn(case_db, suite_run, case, extra_case_vars)
 
     async def run_one(item: dict) -> dict:
-        if is_cancelled_fn("suite", suite_run.id, suite_run.identity_token):
+        if await asyncio.to_thread(is_cancelled_fn, "suite", suite_run.id, suite_run.identity_token):
             return {"case_id": item.get("case_id"), "run_id": None, "status": "skipped", "error": "用户请求取消"}
         if suite_config["execution_mode"] == "parallel" and hasattr(db, "run_sync"):
             async with new_parallel_session_fn() as case_db:
@@ -501,6 +522,7 @@ async def execute_suite_cases(
             suite_config["min_pass_rate"],
         )
 
+    consumed_idx = 0
     if fixture_error:
         for fixture_index, item in enumerate(case_items):
             case_id = item.get("case_id")
@@ -513,11 +535,12 @@ async def execute_suite_cases(
                 counts[status_value] += 1
     elif suite_config["execution_mode"] == "parallel":
         for start in range(0, total_cases, suite_config["max_workers"]):
-            if is_cancelled_fn("suite", suite_run.id, suite_run.identity_token):
+            if await asyncio.to_thread(is_cancelled_fn, "suite", suite_run.id, suite_run.identity_token):
                 break
             batch = case_items[start : start + suite_config["max_workers"]]
             for result in await asyncio.gather(*(run_one(item) for item in batch)):
                 await consume_result(result)
+            consumed_idx = min(total_cases, start + len(batch))
             if suite_run_should_stop(
                 counts,
                 total_cases,
@@ -527,33 +550,37 @@ async def execute_suite_cases(
                 break
     else:
         for item in case_items:
-            if is_cancelled_fn("suite", suite_run.id, suite_run.identity_token):
+            if await asyncio.to_thread(is_cancelled_fn, "suite", suite_run.id, suite_run.identity_token):
                 break
             should_stop = await consume_result(await run_one(item))
+            consumed_idx += 1
             if should_stop:
                 break
 
-    skipped_items = [] if fixture_error else case_items[counts["total"] :]
-    for item in skipped_items:
-        case_id = item.get("case_id")
-        if not case_id:
-            continue
-        case_run_results.append(
-            {
-                "case_id": case_id,
-                "run_id": None,
-                "status": "skipped",
-                "error": "用户请求取消"
-                if is_cancelled_fn("suite", suite_run.id, suite_run.identity_token)
-                else "已根据套件失败策略提前停止",
-            }
-        )
-        counts["total"] += 1
-        counts["skipped"] += 1
+    skipped_items = [] if fixture_error else case_items[consumed_idx:]
+    if skipped_items:
+        stop_cancelled = await asyncio.to_thread(is_cancelled_fn, "suite", suite_run.id, suite_run.identity_token)
+        stop_reason = "用户请求取消" if stop_cancelled else "已根据套件失败策略提前停止"
+        for item in skipped_items:
+            case_id = item.get("case_id")
+            if not case_id:
+                continue
+            case_run_results.append(
+                {
+                    "case_id": case_id,
+                    "run_id": None,
+                    "status": "skipped",
+                    "error": stop_reason,
+                }
+            )
+            counts["total"] += 1
+            counts["skipped"] += 1
 
     try:
-        teardown_summary = execute_api_hooks(
-            fixtures.get("teardown") if isinstance(fixtures, dict) else None, fixture_context
+        teardown_summary = await asyncio.to_thread(
+            execute_api_hooks,
+            fixtures.get("teardown") if isinstance(fixtures, dict) else None,
+            fixture_context,
         )
     except ApiHookError as exc:
         fixture_error = f"Suite Fixture teardown 失败: {exc}"
@@ -561,7 +588,7 @@ async def execute_suite_cases(
 
     all_passed = counts["failed"] == 0 and counts["error"] == 0
     suite_run.status = SuiteRunStatus.passed if all_passed else SuiteRunStatus.failed
-    if is_cancelled_fn("suite", suite_run.id, suite_run.identity_token):
+    if await asyncio.to_thread(is_cancelled_fn, "suite", suite_run.id, suite_run.identity_token):
         suite_run.status = SuiteRunStatus.error
         suite_run.error_message = "套件已请求停止或执行归属无法确认；已启动子任务/批次已结束，后续用例未继续执行"
     elif all_passed and not counts["passed"]:

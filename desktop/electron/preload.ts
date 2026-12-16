@@ -1,15 +1,18 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
-function readLocalTokenArg(): string {
-  const prefix = '--atp-local-token='
-  const hit = process.argv.find((arg) => arg.startsWith(prefix))
-  return hit ? hit.slice(prefix.length) : ''
+function readLocalTokenIpc(): string {
+  try {
+    const token = ipcRenderer.sendSync('atp:get-local-token')
+    return typeof token === 'string' ? token : ''
+  } catch {
+    return ''
+  }
 }
 
 contextBridge.exposeInMainWorld('__ATP_DESKTOP__', {
   isDesktop: true,
   platform: process.platform,
-  localToken: readLocalTokenArg(),
+  localToken: readLocalTokenIpc(),
   getClientInfo: () => ipcRenderer.invoke('atp:get-client-info'),
   updateServerUrl: (serverUrl: string) => ipcRenderer.invoke('atp:update-server-url', serverUrl),
   openSetupWindow: () => ipcRenderer.invoke('atp:open-setup-window'),

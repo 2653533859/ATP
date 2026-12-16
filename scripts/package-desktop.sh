@@ -19,7 +19,7 @@ if [[ "${SKIP_FRONTEND_BUILD:-0}" != "1" ]]; then
   npm --prefix "$REPO_ROOT/frontend" run build
 fi
 
-EXTRA_ARGS=("--python" "$PYTHON_BIN" "--include-frontend-dist")
+EXTRA_ARGS=("--python" "$PYTHON_BIN" "--include-frontend-dist" "--include-playwright-browsers")
 if [[ "$STAGE_ONLY" == "1" ]]; then
   EXTRA_ARGS+=("--stage-only")
 fi

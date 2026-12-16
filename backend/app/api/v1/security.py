@@ -133,7 +133,7 @@ async def create_api_key_endpoint(
 async def get_api_key_audit_report_endpoint(
     project_id: int | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
-    _user: User = Depends(require_engineer),
+    _user: User = Depends(require_admin),
 ):
     """导出格式化的 API Key / 租户令牌安全合规审计与使用统计报表。"""
     return await export_api_key_audit_report(db, project_id=project_id)

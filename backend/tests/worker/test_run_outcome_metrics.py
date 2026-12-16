@@ -1,10 +1,7 @@
 from enum import Enum
-import sys
-from pathlib import Path
 
 from prometheus_client import CollectorRegistry, Counter
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.core import metrics
 from app.worker import tasks

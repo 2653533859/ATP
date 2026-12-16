@@ -1,12 +1,9 @@
 """Tests for app.services.ai_case.llm_client + prompts."""
 
 import asyncio
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.services.ai_case.llm_client import LLMRequest, call_llm, stream_llm, stream_llm_events
 from app.services.ai_case.prompts import build_user_prompt, parse_llm_json_array

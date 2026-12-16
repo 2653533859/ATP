@@ -11,7 +11,7 @@ import re
 
 COV_GATE_PATTERN = re.compile(r"--cov-fail-under=(\d+)")
 DEV_PIN_PATTERN = re.compile(r"^(?P<name>[A-Za-z0-9_.\-]+)==(?P<version>[A-Za-z0-9_.\-]+)\s*$")
-SCRIPT_PATTERN = re.compile(r"scripts/[A-Za-z0-9_.\-]+\.py")
+
 
 # 这些工具在 pre-commit 里隔离安装，版本必须与 requirements-dev 一致，
 # 否则本地钩子和 CI 会给出不同结论。
@@ -49,13 +49,6 @@ def _mypy_hook_dependencies(repo_file) -> list[str]:
             break
         deps.append(stripped[2:].strip())
     return deps
-
-
-def _lint_scripts(repo_file) -> set[str]:
-    makefile = repo_file("Makefile")
-    declaration = re.search(r"^LINT_SCRIPTS = (.+)$", makefile, re.MULTILINE)
-    assert declaration, "Makefile 必须用 LINT_SCRIPTS 声明受检脚本清单"
-    return set(SCRIPT_PATTERN.findall(declaration.group(1)))
 
 
 def test_backend_coverage_gate_is_identical_in_makefile_and_ci(repo_file):
@@ -174,36 +167,29 @@ def test_ci_lint_job_installs_runtime_requirements(repo_file):
     assert "pip install -r backend/requirements-dev.txt" in lint_job
 
 
-def test_ruff_covers_the_same_scripts_everywhere(repo_file):
-    """脚本会被 CI 真正执行，但 ruff 的受检范围曾只写在 Makefile 里。
+def test_ruff_covers_the_same_sources_everywhere(repo_file):
+    import tomllib
 
-    `scripts/pytest-standalone-sweep.py` 在 CI 里执行；若 ruff 门禁
-    （`F821`/`F822`/`F823`，正是未定义名称类错误）不覆盖它，写错一个变量名会是
-    lint 绿、钩子绿，跑到该步骤才 NameError 崩。
-    """
-    expected = _lint_scripts(repo_file)
-    assert expected, "LINT_SCRIPTS 不应为空"
+    ruff = tomllib.loads(repo_file("pyproject.toml"))["tool"]["ruff"]
+    for root in ("backend/app", "backend/tests", "desktop/gateway", "atp_device_engine", "scripts"):
+        assert f"{root}/**/*.py" in ruff["include"]
+    assert "scripts/archive" in ruff["extend-exclude"]
+    for name in ("Makefile", ".github/workflows/ci.yml", ".pre-commit-config.yaml"):
+        lines = repo_file(name).splitlines()
+        for command in ("ruff check .", "ruff format --check ."):
+            assert any(line.endswith(command) for line in lines), (name, command)
 
-    makefile = repo_file("Makefile")
-    for target in ("lint:", "format:", "format-check:"):
-        body = makefile.split(f"\n{target}", 1)[1].split("\n\n", 1)[0]
-        assert "$(LINT_SCRIPTS)" in body, f"Makefile 的 {target} 未使用 LINT_SCRIPTS"
 
+def test_frontend_build_runs_typecheck_once(repo_file):
+    import json
+
+    scripts = json.loads(repo_file("frontend/package.json"))["scripts"]
+    assert scripts["build"] == "npm run type-check && npm run build:assets"
+    assert scripts["build:assets"] == "vite build"
+    assert "cd frontend && npm run build" in repo_file("Makefile")
     ci = repo_file(".github/workflows/ci.yml")
-    for step in ("python -m ruff check ", "python -m ruff format --check "):
-        line = next((entry for entry in ci.splitlines() if step in entry), None)
-        assert line, f"ci.yml 缺少 `{step.strip()}` 步骤"
-        assert (
-            set(SCRIPT_PATTERN.findall(line)) == expected
-        ), f"ci.yml 的 `{step.strip()}` 覆盖的脚本与 LINT_SCRIPTS 不一致"
-
-    config = repo_file(".pre-commit-config.yaml")
-    for entry in ("entry: ruff check ", "entry: ruff format --check "):
-        line = next((item for item in config.splitlines() if entry in item), None)
-        assert line, f".pre-commit-config.yaml 缺少 `{entry.strip()}` 钩子"
-        assert (
-            set(SCRIPT_PATTERN.findall(line)) == expected
-        ), f".pre-commit-config.yaml 的 `{entry.strip()}` 覆盖的脚本与 LINT_SCRIPTS 不一致"
+    assert "run: npm run type-check" in ci
+    assert "run: npm run build:assets" in ci
 
 
 def test_setup_installs_dev_tooling_and_the_git_hook(repo_file):

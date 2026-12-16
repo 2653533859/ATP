@@ -1,29 +1,8 @@
 """
-Android UI 低代码执行器（uiautomator2 API 调用）
+Android UI 低代码执行器（ADB 与严格回放）
 
-支持的操作类型：
-  - click: 点击元素（text/resourceId/xpath/坐标）
-  - long_click: 长按元素
-  - swipe: 滑动（方向或坐标）
-  - input: 输入文本
-  - press_key: 按下按键（home/back/enter 等）
-  - screenshot: 手动截图
-  - assert_text: 断言文本存在
-  - assert_element: 断言元素存在
-  - wait: 等待指定时间
-  - start_app: 启动应用
-  - stop_app: 停止应用
-  - rotate: 切换屏幕方向
-  - grant_permission/revoke_permission: 授予或撤销应用权限
-  - network_profile: 切换 Wi-Fi/移动网络/飞行模式
-  - background/foreground: 切换应用前后台
-
-步骤数据结构（存储在 config.steps 数组中）:
-  {
-    "action": "click",
-    "name": "点击登录按钮",
-    "params": { "text": "登录" }
-  }
+执行配置中的 steps 数组，每步含 action、name 和 params。
+矩阵派发由 android_device_matrix 管理，步骤结果由 android_step_report 归一化。
 """
 
 import asyncio
@@ -37,11 +16,9 @@ import tempfile
 from defusedxml import ElementTree as ET
 import time
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
 
 from app.core.minio_client import read_bytes, upload_bytes, upload_file, presigned_url
 from app.services.strict_image_matcher import (
@@ -53,8 +30,7 @@ from app.services.visual_assertion import parse_image_template_bytes
 from app.services.adb_service import adb_subprocess_kwargs
 from app.services.gif_recorder import generate_and_upload_run_gif
 from app.models.apk import Apk
-from app.models.case import RunStatus, StepResult, TestCase, TestRun
-from app.models.device import Device
+from app.models.case import RunStatus, TestCase, TestRun
 from app.models.project import Module
 from app.schemas.android_precheck import PrecheckStatus
 from app.services.adb_service import sanitize_adb_input_text
@@ -65,7 +41,7 @@ from app.services.android_agent.strict_replay import (
     connect_strict_engine,
 )
 from app.services.android_precheck import precheck_android_execution
-from app.services.device_compatibility import DeviceCompatibilityError, build_android_device_matrix
+from app.worker.executors.android_device_matrix import is_matrix_parent, run_device_matrix
 from app.services.device_leases import (
     DeviceLeaseConflict,
     acquire_device_lease,
@@ -73,7 +49,8 @@ from app.services.device_leases import (
     release_device_lease,
 )
 from app.services.device_resolution import DeviceResolutionError, resolve_device_async
-from app.services.dataset_execution import redact_execution_evidence
+from app.services.ios_step_autofill import resolve_step_for_platform
+from app.worker.executors.android_step_report import AndroidStepOutcome, step_outcome, step_payload
 from app.services.mobile_special.preflight import AndroidPreflightError, run_android_preflight
 from app.services.direct_server_sink import DirectServerSink, ExecutionSink, RunSummary, StepEvent
 from app.worker.executors.events import safe_publish_run_event as _safe_publish
@@ -82,8 +59,6 @@ from app.services.step_outcome import (
     SKIP_REASON_UPSTREAM_ABORTED,
     SKIP_REASON_USER_CANCELLED,
     build_synthetic_skipped_step,
-    evaluate_step_failure_outcome,
-    normalize_error_strategy,
 )
 from app.services.step_result_collector import StepResultBatchCollector
 from app.services.step_retry import execute_ui_step_with_retry, parse_ui_retry_count
@@ -216,7 +191,7 @@ def _replace_vars(text: str, context: dict[str, str]) -> str:
 
 
 def _replace_vars_in_params(params: dict, context: dict[str, str]) -> dict:
-    result = {}
+    result: dict[str, Any] = {}
     for k, v in params.items():
         if isinstance(v, str):
             result[k] = _replace_vars(v, context)
@@ -301,8 +276,7 @@ def _start_screen_recording(serial: str, remote_path: str, max_seconds: int):
         return None
 
 
-async def _finish_screen_recording(serial: str, process, remote_path: str, run_id: int) -> str | None:
-    """Stop, pull and upload a device recording, always cleaning the remote file."""
+async def _stop_screen_recording(process) -> None:
     try:
         process.terminate()
         await asyncio.to_thread(process.wait, 10)
@@ -311,19 +285,17 @@ async def _finish_screen_recording(serial: str, process, remote_path: str, run_i
             process.kill()
         except Exception:
             pass
+
+
+async def _finish_screen_recording(serial: str, process, remote_path: str, run_id: int) -> str | None:
+    """Stop, pull and upload a device recording, always cleaning the remote file."""
+    await _stop_screen_recording(process)
     temp_file = tempfile.NamedTemporaryFile(prefix="atp-android-recording-", suffix=".mp4", delete=False)
     temp_file.close()
     local_path = Path(temp_file.name)
     try:
-        pulled = await asyncio.to_thread(
-            subprocess.run,
-            ["adb", "-s", serial, "pull", remote_path, str(local_path)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            **adb_subprocess_kwargs(),
-        )
-        if pulled.returncode != 0 or not local_path.exists() or local_path.stat().st_size > 200_000_000:
+        pulled, _ = await asyncio.to_thread(_adb_cmd, serial, "pull", remote_path, str(local_path), timeout=30)
+        if not pulled or not local_path.exists() or local_path.stat().st_size > 200_000_000:
             return None
         object_name = f"android-artifacts/runs/{run_id}/screen-recording.mp4"
         await asyncio.to_thread(upload_file, object_name, local_path, "video/mp4")
@@ -332,15 +304,7 @@ async def _finish_screen_recording(serial: str, process, remote_path: str, run_i
         logger.warning("Android screen recording upload failed for run %s: %s", run_id, exc)
         return None
     finally:
-        try:
-            await asyncio.to_thread(
-                subprocess.run,
-                ["adb", "-s", serial, "shell", "rm", remote_path],
-                timeout=10,
-                **adb_subprocess_kwargs(),
-            )
-        except Exception:
-            pass
+        await asyncio.to_thread(_adb_cmd, serial, "shell", "rm", remote_path, timeout=10)
         try:
             local_path.unlink(missing_ok=True)
         except OSError:
@@ -400,25 +364,27 @@ def _scale_swipe_coordinates(
     params: dict,
 ) -> tuple[int, int, int, int]:
     """将录制坐标缩放到当前设备；没有录制尺寸时保持历史行为。"""
+    x1, y1, x2, y2 = coordinates
+    unscaled = (round(x1), round(y1), round(x2), round(y2))
     recorded_width = params.get("screenWidth", params.get("screen_width"))
     recorded_height = params.get("screenHeight", params.get("screen_height"))
     try:
         recorded_width = float(recorded_width)
         recorded_height = float(recorded_height)
     except (TypeError, ValueError):
-        return tuple(int(round(value)) for value in coordinates)
+        return unscaled
     if recorded_width <= 0 or recorded_height <= 0:
-        return tuple(int(round(value)) for value in coordinates)
+        return unscaled
 
     current_size = _device_screen_size(serial)
     if not current_size:
-        return tuple(int(round(value)) for value in coordinates)
+        return unscaled
     current_width, current_height = current_size
     scaled = (
-        round(coordinates[0] * current_width / recorded_width),
-        round(coordinates[1] * current_height / recorded_height),
-        round(coordinates[2] * current_width / recorded_width),
-        round(coordinates[3] * current_height / recorded_height),
+        round(x1 * current_width / recorded_width),
+        round(y1 * current_height / recorded_height),
+        round(x2 * current_width / recorded_width),
+        round(y2 * current_height / recorded_height),
     )
     return (
         max(0, min(current_width - 1, scaled[0])),
@@ -465,7 +431,7 @@ def _find_ui_bounds(dump: str, attribute: str, value: str) -> tuple[int, int, in
                     continue
                 match = _UI_BOUNDS_RE.fullmatch(node.attrib.get("bounds", ""))
                 if match:
-                    return tuple(int(item) for item in match.groups())
+                    return int(match[1]), int(match[2]), int(match[3]), int(match[4])
         except ET.ParseError:
             pass
 
@@ -477,7 +443,7 @@ def _find_ui_bounds(dump: str, attribute: str, value: str) -> tuple[int, int, in
     for pattern in patterns:
         match = re.search(pattern, dump)
         if match:
-            return tuple(int(item) for item in match.groups())
+            return int(match[1]), int(match[2]), int(match[3]), int(match[4])
     return None
 
 
@@ -617,6 +583,18 @@ def _bounded_int(raw: Any, default: int, *, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, ival))
 
 
+def _bounded_float(raw: Any, default: float, *, minimum: float, maximum: float) -> float:
+    try:
+        if isinstance(raw, bool):
+            raise ValueError("bool is not valid float")
+        val = float(raw)
+        if not math.isfinite(val):
+            return default
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, val))
+
+
 def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]:
     """同步执行单个步骤"""
 
@@ -647,11 +625,11 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
 
     elif action == "swipe":
         direction = params.get("direction")
+        swipe_duration = str(_bounded_int(params.get("duration", 300), 300, minimum=50, maximum=10000))
         if direction:
             coords = _direction_coordinates(serial, str(direction).lower())
             if coords:
-                duration = str(_bounded_int(params.get("duration", 300), 300, minimum=50, maximum=10000))
-                ok, out = _adb_cmd(serial, "shell", "input", "swipe", *(str(value) for value in coords), duration)
+                ok, out = _adb_cmd(serial, "shell", "input", "swipe", *(str(value) for value in coords), swipe_duration)
                 return {"success": ok, "error": out if not ok else None}
             return {"success": False, "error": f"未知滑动方向: {direction}"}
         # 自定义坐标滑动
@@ -668,9 +646,8 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
                 return {"success": False, "error": "滑动坐标参数必须为数值"}
             if not all(math.isfinite(f) for f in (fx1, fy1, fx2, fy2)):
                 return {"success": False, "error": "滑动坐标参数不能为 NaN 或 Inf"}
-            duration = str(_bounded_int(params.get("duration", 300), 300, minimum=50, maximum=10000))
             coords = _scale_swipe_coordinates(serial, (fx1, fy1, fx2, fy2), params)
-            ok, out = _adb_cmd(serial, "shell", "input", "swipe", *(str(value) for value in coords), duration)
+            ok, out = _adb_cmd(serial, "shell", "input", "swipe", *(str(value) for value in coords), swipe_duration)
             return {"success": ok, "error": out if not ok else None}
         return {"success": False, "error": "滑动需要 direction 或坐标参数"}
 
@@ -692,9 +669,7 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
             target_result = _find_and_click(serial, target_params)
             if not target_result["success"]:
                 return target_result
-            import time as _time
-
-            _time.sleep(0.3)
+            time.sleep(0.3)
         if clear:
             _clear_input_text(serial)
         escaped = sanitize_adb_input_text(raw_text)
@@ -775,8 +750,8 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
         }.get(profile)
         if commands is None:
             return {"success": False, "error": f"未知网络配置: {profile}"}
-        for command in commands:
-            ok, out = _adb_cmd(serial, "shell", *command)
+        for network_command in commands:
+            ok, out = _adb_cmd(serial, "shell", *network_command)
             if not ok:
                 return {"success": False, "error": out}
         return {"success": True}
@@ -845,10 +820,8 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
 
     elif action == "wait":
         ms = _bounded_int(params.get("ms", 1000), 1000, minimum=0, maximum=60000)
-        import time as _time
-
         if ms > 0:
-            _time.sleep(ms / 1000)
+            time.sleep(ms / 1000)
         return {"success": True}
 
     elif action == "screenshot":
@@ -975,15 +948,8 @@ async def _run_android_lowcode_with_lease(
     from app.services.device_resolution import extract_target_device_spec
 
     device_id, device_serial = extract_target_device_spec(cfg, extra_vars)
-    is_matrix_parent = bool(
-        cfg.get("device_matrix")
-        and not cfg.get("_device_matrix_variant")
-        and not (extra_vars or {}).get("_device_matrix_variant")
-        and not (extra_vars or {}).get("device_id")
-        and not (extra_vars or {}).get("device_serial")
-    )
     # Keep validation errors in the core so they do not require a database lookup.
-    if not steps or (device_id is None and not device_serial) or is_matrix_parent:
+    if not steps or (device_id is None and not device_serial) or is_matrix_parent(cfg, extra_vars):
         await _run_android_lowcode_steps(db, run, case, extra_vars, sink=sink)
         return
 
@@ -1098,7 +1064,7 @@ WAIT_SLICE_MS = 1000
 
 def _cancellable_wait(serial: str, params: dict, control: AndroidRunControl) -> dict[str, Any]:
     """把长等待切成不超过 1 秒的片段，片段之间检查取消。"""
-    remaining = int(params.get("ms", 1000))
+    remaining = _bounded_int(params.get("ms", 1000), 1000, minimum=0, maximum=60000)
     while True:
         chunk = min(WAIT_SLICE_MS, max(0, remaining))
         result = _execute_step_sync(serial, "wait", {**params, "ms": chunk})
@@ -1119,6 +1085,254 @@ def _run_controlled_step(serial: str, action: str, params: dict, control: Androi
     return _execute_step_sync(serial, action, params)
 
 
+async def _load_template_bytes(params: dict, project_id: int | None) -> bytes:
+    obj_name = str(params.get("image_object_name") or params.get("image_path") or "").strip()
+    if obj_name and not obj_name.startswith("data:image/"):
+        safe_obj = validate_visual_template_object_name(obj_name, project_id)
+        return await asyncio.to_thread(read_bytes, safe_obj)
+    raw_tpl = params.get("template_base64") or params.get("image_base64") or params.get("template") or ""
+    if not raw_tpl:
+        raise ValueError("缺少视觉模板（image_object_name 或 template_base64）")
+    return parse_image_template_bytes(str(raw_tpl))
+
+
+async def _execute_image_step(
+    device_serial: str,
+    action: str,
+    params: dict,
+    control: AndroidRunControl,
+    project_id: int | None,
+    deadline: float,
+) -> dict[str, Any]:
+    try:
+        tpl_bytes = await _load_template_bytes(params, project_id)
+    except Exception as exc:
+        return {"success": False, "error": f"加载图像模板失败: {exc}"}
+
+    async def capture() -> bytes | None:
+        return await asyncio.to_thread(_adb_screenshot, device_serial)
+
+    remaining_timeout = max(0.2, deadline - time.monotonic())
+    img_opts = params.get("image_options") if isinstance(params.get("image_options"), dict) else None
+    if action == "click_image":
+        diag = await locate_image_two_frame_stable(
+            capture,
+            tpl_bytes,
+            image_options=img_opts,
+            platform="android",
+            timeout_seconds=remaining_timeout,
+            check_cancel=control.check_cancel,
+        )
+        if diag.get("status") != "matched" or not diag.get("point"):
+            return {
+                "success": False,
+                "error": f"{diag.get('error_code') or 'E2005_IMAGE_NOT_MATCHED'}: {diag.get('reason') or '图像点击定位失败'}",
+                "data": {"image_match": diag},
+            }
+        pt = diag["point"]
+        control.assert_write_allowed()
+        diag["tap_submitted"] = True
+        ok_tap, tap_out = await asyncio.to_thread(
+            _adb_cmd, device_serial, "shell", "input", "tap", str(pt[0]), str(pt[1]), timeout=10
+        )
+        if not ok_tap:
+            return {
+                "success": False,
+                "tap_submitted": True,
+                "error": f"图像点击提交失败: {tap_out}",
+                "data": {"image_match": diag},
+            }
+        return {"success": True, "data": {"image_match": diag, "clicked_point": pt}}
+    match_mode: Literal["exists", "not_exists"] = (
+        "not_exists" if str(params.get("match_mode") or "exists") == "not_exists" else "exists"
+    )
+    passed_img, diag = await assert_image_strict(
+        capture,
+        tpl_bytes,
+        match_mode=match_mode,
+        image_options=img_opts,
+        platform="android",
+        timeout_seconds=remaining_timeout,
+        check_cancel=control.check_cancel,
+    )
+    if not passed_img:
+        return {
+            "success": False,
+            "error": f"{diag.get('error_code') or 'E2004_ASSERT_IMAGE_FAILED'}: {diag.get('reason') or '图像断言失败'}",
+            "data": {"image_match": diag},
+        }
+    return {"success": True, "data": {"image_match": diag}}
+
+
+async def _execute_android_step(
+    device_serial: str,
+    step: dict,
+    params: dict,
+    context_vars: dict[str, str],
+    *,
+    control: AndroidRunControl,
+    strict_engine: StrictReplayEngine | None,
+    project_id: int | None,
+) -> AndroidStepOutcome:
+    """图像动作共享单步重试预算。调用方统一处理取消、失租及剩余步骤。"""
+    action = step.get("action", "")
+    deadline = None
+
+    async def attempt() -> dict[str, Any]:
+        if deadline is not None:
+            return await _execute_image_step(device_serial, action, params, control, project_id, deadline)
+        if strict_engine is not None and action in STRICT_ACTIONS:
+            return await asyncio.to_thread(
+                strict_engine.execute,
+                action,
+                params,
+                assert_write_allowed=control.assert_write_allowed,
+                check_cancel=control.check_cancel,
+            )
+        if strict_engine is not None and action not in STRICT_PASSTHROUGH_ACTIONS and action != "extract_by_ocr":
+            return {"success": False, "error": f"严格回放不支持步骤类型: {action}"}
+        if action == "wait_until":
+            return {"success": False, "error": "wait_until 仅在严格回放模式下可用"}
+        return await asyncio.to_thread(_run_controlled_step, device_serial, action, params, control)
+
+    try:
+        if action in {"click_image", "assert_image"}:
+            raw_timeout = step.get("timeout") or params.get("timeout") or 10.0
+            deadline = time.monotonic() + _bounded_float(raw_timeout, 10.0, minimum=0.2, maximum=300.0)
+        result, retry = await execute_ui_step_with_retry(
+            attempt,
+            retry_count=parse_ui_retry_count(step),
+            check_cancel=control.check_cancel,
+            deadline=deadline,
+        )
+    except (AndroidRunCancelled, AndroidLeaseLost):
+        raise
+    except Exception as exc:
+        return step_outcome(step, {}, {}, context_vars, exc=exc)
+    return step_outcome(step, result, retry, context_vars)
+
+
+async def _capture_step_frame(
+    serial: str,
+    run_id: int,
+    index: int,
+    name: str,
+    status: RunStatus,
+    frames: list[tuple[bytes, str | None]],
+) -> str | None:
+    screenshot = await _take_screenshot(serial, run_id, index)
+    if not isinstance(screenshot, tuple):
+        return screenshot
+    url, data = screenshot
+    if data:
+        frames.append((data, f"步骤 {index + 1}: {name} [{status.value}]"))
+    return url
+
+
+async def _collect_android_artifacts(
+    device_serial: str,
+    run_id: int,
+    cfg: dict,
+    *,
+    all_passed: bool,
+    recording_process,
+) -> dict[str, str]:
+    artifact_urls: dict[str, str] = {}
+    if cfg.get("collect_device_artifacts", True):
+        device_info_url = await _capture_android_text_artifact(
+            device_serial,
+            run_id,
+            "device-info",
+            ("shell", "getprop"),
+        )
+        if device_info_url:
+            artifact_urls["device_info"] = device_info_url
+        logcat_url = await _capture_android_text_artifact(
+            device_serial,
+            run_id,
+            "logcat",
+            ("shell", "logcat", "-d", "-v", "time", "-t", "10000"),
+        )
+        if logcat_url:
+            artifact_urls["logcat"] = logcat_url
+    if recording_process is not None:
+        recording_url = await _finish_screen_recording(
+            device_serial, recording_process, f"/sdcard/atp-{run_id}.mp4", run_id
+        )
+        if recording_url:
+            artifact_urls["screen_recording"] = recording_url
+        else:
+            artifact_urls["screen_recording_error"] = "设备未生成可上传的录屏文件"
+    elif cfg.get("record_video"):
+        artifact_urls["screen_recording_error"] = "设备不支持或无法启动录屏"
+
+    if not all_passed:
+        from app.services.scrcpy_ring_recorder import rolling_scrcpy_recorder
+
+        if rolling_scrcpy_recorder.is_active(str(device_serial)):
+            snap = await asyncio.to_thread(rolling_scrcpy_recorder.export_snapshot, str(device_serial))
+            if snap.status == "captured" and snap.file_path:
+                snap_path = Path(snap.file_path)
+                try:
+                    obj_name = f"android-artifacts/runs/{run_id}/{snap.filename}"
+                    await asyncio.to_thread(upload_file, obj_name, snap_path, snap.media_type)
+                    artifact_urls["rolling_replay"] = presigned_url(obj_name)
+                except Exception as exc:
+                    logger.warning("Rolling replay upload failed for run %s: %s", run_id, exc)
+                finally:
+                    snap_path.unlink(missing_ok=True)
+
+    return artifact_urls
+
+
+async def _prepare_android_run(
+    db: AsyncSession,
+    run: TestRun,
+    case: TestCase,
+    device_serial: str,
+    control: AndroidRunControl,
+) -> tuple[StrictReplayEngine | None, str | None]:
+    cfg = case.config or {}
+    apk_object_name, apk_package = await _resolve_lowcode_apk(db, case, cfg)
+
+    if apk_object_name:
+        await asyncio.to_thread(control.assert_write_allowed)
+        preflight_config = {**cfg, "install_apk": True}
+        try:
+            preflight_result = await run_android_preflight(
+                serial=str(device_serial),
+                package=cfg.get("app_package") or apk_package,
+                config=preflight_config,
+                apk_object_name=apk_object_name,
+            )
+        except AndroidPreflightError as exc:
+            raise AndroidPreflightError(f"Android APK 前置操作失败: {exc}") from exc
+        await _safe_publish(
+            run.id,
+            {
+                "type": "step_progress",
+                "run_id": run.id,
+                "message": "APK 已安装，开始执行低代码步骤",
+                "actions": preflight_result.get("actions", []),
+            },
+        )
+
+    strict_engine: StrictReplayEngine | None = None
+    strict_package: str | None = None
+    if cfg.get("strict_replay") is True:
+        strict_package = _strict_replay_package(cfg, cfg["steps"], apk_package)
+        if not strict_package:
+            raise AndroidPreflightError("严格回放需要目标应用包名：请配置 app_package、绑定 APK 或添加 start_app 步骤")
+        await asyncio.to_thread(control.assert_write_allowed)
+        try:
+            strict_engine = await asyncio.to_thread(connect_strict_engine, str(device_serial), strict_package)
+        except Exception as exc:
+            logger.warning("Strict replay connection failed for run %s: %s", run.id, type(exc).__name__)
+            raise AndroidPreflightError(f"严格回放无法连接设备 UIAutomator 服务（{type(exc).__name__}）") from exc
+
+    return strict_engine, strict_package
+
+
 async def _run_android_lowcode_steps(
     db: AsyncSession,
     run: TestRun,
@@ -1132,14 +1346,7 @@ async def _run_android_lowcode_steps(
     active_sink: ExecutionSink = sink if sink is not None else DirectServerSink(run_id=run.id)
     cfg = case.config or {}
     evidence_redact_fields = cfg.get("dataset_redact_fields") or []
-    is_matrix_parent = bool(
-        cfg.get("device_matrix")
-        and not cfg.get("_device_matrix_variant")
-        and not (extra_vars or {}).get("_device_matrix_variant")
-        and not (extra_vars or {}).get("device_id")
-        and not (extra_vars or {}).get("device_serial")
-    )
-    if is_matrix_parent:
+    if is_matrix_parent(cfg, extra_vars):
         await _run_android_device_matrix(db, run, case, extra_vars)
         return
     steps = cfg.get("steps", [])
@@ -1165,64 +1372,10 @@ async def _run_android_lowcode_steps(
     context_vars: dict[str, str] = {**extra_vars, "DEVICE_SERIAL": device_serial}
     total_start = time.monotonic()
     all_passed = True
-    artifact_urls: dict[str, str] = {}
     recording_process = None
-    recording_error: str | None = None
-    recording_remote_path = f"/sdcard/atp-{run.id}.mp4"
-
-    try:
-        apk_object_name, apk_package = await _resolve_lowcode_apk(db, case, cfg)
-    except (LookupError, PermissionError) as exc:
-        await _mark_run_error(db, run, str(exc))
-        return
-
-    if apk_object_name:
-        preflight_config = {**cfg, "install_apk": True}
-        try:
-            preflight_result = await run_android_preflight(
-                serial=str(device_serial),
-                package=cfg.get("app_package") or apk_package,
-                config=preflight_config,
-                apk_object_name=apk_object_name,
-            )
-        except AndroidPreflightError as exc:
-            await _mark_run_error(db, run, f"Android APK 前置操作失败: {exc}")
-            return
-        await _safe_publish(
-            run.id,
-            {
-                "type": "step_progress",
-                "run_id": run.id,
-                "message": "APK 已安装，开始执行低代码步骤",
-                "actions": preflight_result.get("actions", []),
-            },
-        )
 
     strict_engine: StrictReplayEngine | None = None
     strict_package: str | None = None
-    if strict_replay:
-        strict_package = _strict_replay_package(cfg, steps, apk_package)
-        if not strict_package:
-            await _mark_run_error(
-                db, run, "严格回放需要目标应用包名：请配置 app_package、绑定 APK 或添加 start_app 步骤"
-            )
-            return
-        try:
-            strict_engine = await asyncio.to_thread(connect_strict_engine, str(device_serial), strict_package)
-        except Exception as exc:
-            logger.warning("Strict replay connection failed for run %s: %s", run.id, type(exc).__name__)
-            await _mark_run_error(db, run, f"严格回放无法连接设备 UIAutomator 服务（{type(exc).__name__}）")
-            return
-
-    if cfg.get("record_video"):
-        recording_process = _start_screen_recording(
-            device_serial,
-            recording_remote_path,
-            int(cfg.get("record_video_max_seconds", 600)),
-        )
-        if recording_process is None:
-            recording_error = "设备不支持或无法启动录屏"
-
     cancelled_at_step: int | None = None
     lease_lost_message: str | None = None
     executed_steps = 0
@@ -1230,399 +1383,187 @@ async def _run_android_lowcode_steps(
     retried_step_count = 0
     non_skipped_step_count = 0
     abort_skip_reason: str | None = None
-    next_unexecuted_idx = len(steps)
+    case_project_id = getattr(case, "project_id", None)
     start_step_index = _parse_start_step_index(cfg, extra_vars)
     step_collector = StepResultBatchCollector(db)
     gif_frames: list[tuple[bytes, str | None]] = []
     try:
         for idx, step_def in enumerate(steps):
-            # 每步开始前：先看取消，再续期租约；续期失败即视为失去设备控制权。
+            # 同一控制边界覆盖首次安装、严格回放、录屏、执行和截图。
+            started = False
+            screenshot_url = None
+            outcome = None
             try:
                 await asyncio.to_thread(control.check_cancel)
                 await control.refresh(db)
-            except AndroidRunCancelled:
-                cancelled_at_step = idx
-                abort_skip_reason = SKIP_REASON_USER_CANCELLED
-                next_unexecuted_idx = idx
-                break
-            except AndroidLeaseLost as exc:
-                lease_lost_message = str(exc)
-                all_passed = False
-                abort_skip_reason = SKIP_REASON_LEASE_LOST
-                next_unexecuted_idx = idx
-                break
-
-            step_start = time.monotonic()
-            from app.services.ios_step_autofill import resolve_step_for_platform
-
-            should_run_android, resolved_step_def = resolve_step_for_platform(step_def, "android")
-            action = resolved_step_def.get("action", "")
-            step_name = resolved_step_def.get("name", f"{action}_{idx}")
-            if idx < start_step_index:
-                skip_step = build_synthetic_skipped_step(
-                    run_id=run.id,
-                    step_index=idx,
-                    step_name=step_name,
-                    reason=f"从第 {start_step_index + 1} 步续跑，跳过前置步骤",
-                )
-                await step_collector.add(skip_step)
-                continue
-            if _is_step_disabled(step_def) or _is_step_disabled(resolved_step_def):
-                skip_step = build_synthetic_skipped_step(
-                    run_id=run.id,
-                    step_index=idx,
-                    step_name=step_name,
-                    reason="步骤已禁用",
-                )
-                await step_collector.add(skip_step)
-                continue
-            if not should_run_android:
-                skip_step = build_synthetic_skipped_step(
-                    run_id=run.id,
-                    step_index=idx,
-                    step_name=step_name,
-                    reason="按平台配置跳过（execute_on 不包含 android）",
-                )
-                await step_collector.add(skip_step)
-                continue
-            raw_params = resolved_step_def.get("params", {})
-            params = _replace_vars_in_params(raw_params, context_vars)
-            error_strategy = normalize_error_strategy(resolved_step_def)
-            retry_count = parse_ui_retry_count(resolved_step_def)
-
-            status = RunStatus.passed
-            error_message = None
-            response_data: dict | None = None
-            should_abort = False
-
-            case_project_id: int | None = getattr(case, "project_id", None)
-            if (
-                case_project_id is None
-                and getattr(case, "module_id", None) is not None
-                and callable(getattr(db, "get", None))
-            ):
-                mod_obj = await db.get(Module, case.module_id)
-                case_project_id = getattr(mod_obj, "project_id", None) if mod_obj is not None else None
-
-            async def _load_template_bytes() -> bytes:
-                obj_name = str(params.get("image_object_name") or params.get("image_path") or "").strip()
-                if obj_name and not obj_name.startswith("data:image/"):
-                    safe_obj = validate_visual_template_object_name(obj_name, case_project_id)
-                    return await asyncio.to_thread(read_bytes, safe_obj)
-                raw_tpl = params.get("template_base64") or params.get("image_base64") or params.get("template") or ""
-                if not raw_tpl:
-                    raise ValueError("缺少视觉模板（image_object_name 或 template_base64）")
-                return parse_image_template_bytes(str(raw_tpl))
-
-            is_image_step = action in {"click_image", "assert_image"}
-            image_budget = float(step_def.get("timeout") or params.get("timeout") or 10.0)
-            image_deadline = (time.monotonic() + image_budget) if is_image_step else None
-
-            async def _attempt_once() -> dict[str, Any]:
-                if is_image_step:
+                if idx == 0:
                     try:
-                        tpl_bytes = await _load_template_bytes()
-                    except Exception as exc:
-                        return {"success": False, "error": f"加载图像模板失败: {exc}"}
-
-                    async def _cap() -> bytes | None:
-                        return await asyncio.to_thread(_adb_screenshot, device_serial)
-
-                    remaining_timeout = (
-                        max(0.2, image_deadline - time.monotonic()) if image_deadline is not None else image_budget
+                        strict_engine, strict_package = await _prepare_android_run(
+                            db, run, case, device_serial, control
+                        )
+                    except (LookupError, PermissionError, AndroidPreflightError) as exc:
+                        await _mark_run_error(db, run, str(exc))
+                        return
+                    if cfg.get("record_video"):
+                        await asyncio.to_thread(control.assert_write_allowed)
+                        recording_process = _start_screen_recording(
+                            device_serial,
+                            f"/sdcard/atp-{run.id}.mp4",
+                            _bounded_int(cfg.get("record_video_max_seconds", 600), 600, minimum=1, maximum=1800),
+                        )
+                step_start = time.monotonic()
+                should_run_android, resolved = resolve_step_for_platform(step_def, "android")
+                action = resolved.get("action", "")
+                step_name = resolved.get("name", f"{action}_{idx}")
+                skip_reason = None
+                if idx < start_step_index:
+                    skip_reason = f"从第 {start_step_index + 1} 步续跑，跳过前置步骤"
+                elif _is_step_disabled(step_def) or _is_step_disabled(resolved):
+                    skip_reason = "步骤已禁用"
+                elif not should_run_android:
+                    skip_reason = "按平台配置跳过（execute_on 不包含 android）"
+                if skip_reason:
+                    await step_collector.add(
+                        build_synthetic_skipped_step(
+                            run_id=run.id,
+                            step_index=idx,
+                            step_name=step_name,
+                            reason=skip_reason,
+                        )
                     )
-                    img_opts = params.get("image_options") if isinstance(params.get("image_options"), dict) else None
-                    if action == "click_image":
-                        diag = await locate_image_two_frame_stable(
-                            _cap,
-                            tpl_bytes,
-                            image_options=img_opts,
-                            platform="android",
-                            timeout_seconds=remaining_timeout,
-                            check_cancel=control.check_cancel,
-                        )
-                        if diag.get("status") != "matched" or not diag.get("point"):
-                            return {
-                                "success": False,
-                                "error": f"{diag.get('error_code') or 'E2005_IMAGE_NOT_MATCHED'}: {diag.get('reason') or '图像点击定位失败'}",
-                                "data": {"image_match": diag},
-                            }
-                        pt = diag["point"]
-                        control.assert_write_allowed()
-                        diag["tap_submitted"] = True
-                        ok_tap, tap_out = await asyncio.to_thread(
-                            _adb_cmd, device_serial, "shell", "input", "tap", str(pt[0]), str(pt[1]), timeout=10
-                        )
-                        if not ok_tap:
-                            return {
-                                "success": False,
-                                "tap_submitted": True,
-                                "error": f"图像点击提交失败: {tap_out}",
-                                "data": {"image_match": diag},
-                            }
-                        return {"success": True, "data": {"image_match": diag, "clicked_point": pt}}
-                    else:
-                        match_mode = (
-                            "not_exists" if str(params.get("match_mode") or "exists") == "not_exists" else "exists"
-                        )
-                        passed_img, diag = await assert_image_strict(
-                            _cap,
-                            tpl_bytes,
-                            match_mode=match_mode,
-                            image_options=img_opts,
-                            platform="android",
-                            timeout_seconds=remaining_timeout,
-                            check_cancel=control.check_cancel,
-                        )
-                        if not passed_img:
-                            return {
-                                "success": False,
-                                "error": f"{diag.get('error_code') or 'E2004_ASSERT_IMAGE_FAILED'}: {diag.get('reason') or '图像断言失败'}",
-                                "data": {"image_match": diag},
-                            }
-                        return {"success": True, "data": {"image_match": diag}}
+                    continue
 
-                if strict_engine is not None and action in STRICT_ACTIONS:
-                    return await asyncio.to_thread(
-                        strict_engine.execute,
-                        action,
-                        params,
-                        assert_write_allowed=control.assert_write_allowed,
-                        check_cancel=control.check_cancel,
-                    )
+                params = _replace_vars_in_params(resolved.get("params", {}), context_vars)
                 if (
-                    strict_engine is not None
-                    and action not in STRICT_PASSTHROUGH_ACTIONS
-                    and action != "extract_by_ocr"
+                    action in {"click_image", "assert_image"}
+                    and case_project_id is None
+                    and getattr(case, "module_id", None) is not None
                 ):
-                    return {"success": False, "error": f"严格回放不支持步骤类型: {action}"}
-                if action == "wait_until":
-                    return {"success": False, "error": "wait_until 仅在严格回放模式下可用"}
-                return await asyncio.to_thread(_run_controlled_step, device_serial, action, params, control)
+                    module = await db.get(Module, case.module_id)
+                    case_project_id = getattr(module, "project_id", None)
 
-            try:
-                result, retry_meta = await execute_ui_step_with_retry(
-                    _attempt_once,
-                    retry_count=retry_count,
-                    check_cancel=control.check_cancel,
-                    deadline=image_deadline,
+                started = True
+                outcome = await _execute_android_step(
+                    device_serial,
+                    resolved,
+                    params,
+                    context_vars,
+                    control=control,
+                    strict_engine=strict_engine,
+                    project_id=case_project_id,
                 )
-                raw_data = result.get("data")
-                response_data = (
-                    dict(raw_data)
-                    if isinstance(raw_data, dict)
-                    else ({"value": raw_data} if raw_data is not None else {})
-                )
-                if retry_meta.get("retried") or retry_count > 0:
-                    response_data["retry"] = retry_meta
-                if result.get("success"):
-                    if retry_meta.get("retried"):
-                        retried_step_count += 1
-                    non_skipped_step_count += 1
-                    if (
-                        isinstance(raw_data, dict)
-                        and raw_data.get("save_as")
-                        and raw_data.get("extracted_text") is not None
-                    ):
-                        context_vars[str(raw_data["save_as"]).strip()] = str(raw_data["extracted_text"])
-                else:
-                    raw_error = str(result.get("error") or "步骤执行失败")
-                    status, should_abort, affects_pass, outcome_meta = evaluate_step_failure_outcome(
-                        strategy=error_strategy,
-                        error_message=raw_error,
-                        action=action,
-                        platform="android",
-                    )
-                    response_data["outcome"] = outcome_meta
-                    if outcome_meta.get("ignored_failure"):
-                        has_ignored_failure = True
-                        error_message = outcome_meta["skip_reason"]
-                    else:
-                        error_message = raw_error
-                        non_skipped_step_count += 1
-                    if affects_pass:
-                        all_passed = False
-                if not response_data:
-                    response_data = None
-            except AndroidRunCancelled:
-                status = RunStatus.cancelled
-                error_message = "用户取消执行，本步骤未完成"
-                cancelled_at_step = idx
-                should_abort = True
-                abort_skip_reason = SKIP_REASON_USER_CANCELLED
-            except AndroidLeaseLost as exc:
-                status = RunStatus.error
-                error_message = str(exc)
-                lease_lost_message = str(exc)
-                all_passed = False
-                should_abort = True
-                abort_skip_reason = SKIP_REASON_LEASE_LOST
-            except Exception as e:
-                raw_error = str(e)[:2000]
-                status, should_abort, affects_pass, outcome_meta = evaluate_step_failure_outcome(
-                    strategy=error_strategy,
-                    error_message=raw_error,
-                    action=action,
-                    platform="android",
-                    exc=e,
-                )
-                response_data = {"outcome": outcome_meta}
-                if outcome_meta.get("ignored_failure"):
+                if outcome.status == RunStatus.skipped:
                     has_ignored_failure = True
-                    error_message = outcome_meta["skip_reason"]
                 else:
-                    error_message = raw_error
                     non_skipped_step_count += 1
-                if affects_pass:
-                    all_passed = False
-            executed_steps += 1
-
-            # 每步截图；失租/取消后设备可能已属于其他 run，禁止再截屏上传。
-            if lease_lost_message is None and status != RunStatus.cancelled:
-                screenshot_res = await _take_screenshot(device_serial, run.id, idx)
-                if isinstance(screenshot_res, tuple):
-                    screenshot_url, screenshot_bytes = screenshot_res
+                if outcome.retried:
+                    retried_step_count += 1
+                await asyncio.to_thread(control.assert_write_allowed)
+                screenshot_url = await _capture_step_frame(
+                    device_serial,
+                    run.id,
+                    idx,
+                    step_name,
+                    outcome.status,
+                    gif_frames,
+                )
+            except (AndroidRunCancelled, AndroidLeaseLost) as exc:
+                # 执行前中止时本步补 SKIP，执行中中止时记录中断，截图前中止时保留本步结果。
+                if isinstance(exc, AndroidRunCancelled):
+                    cancelled_at_step = idx + 1 if outcome else idx
+                    abort_skip_reason = SKIP_REASON_USER_CANCELLED
+                    if outcome is None:
+                        outcome = AndroidStepOutcome(
+                            RunStatus.cancelled, error="用户取消执行，本步骤未完成", abort=True
+                        )
                 else:
-                    screenshot_url, screenshot_bytes = screenshot_res, None
-                if screenshot_bytes:
-                    status_tag = f" [{status.value}]"
-                    gif_frames.append((screenshot_bytes, f"步骤 {idx + 1}: {step_name}{status_tag}"))
-            else:
-                screenshot_url, screenshot_bytes = None, None
+                    lease_lost_message = str(exc)
+                    all_passed = False
+                    abort_skip_reason = SKIP_REASON_LEASE_LOST
+                    if outcome is None:
+                        outcome = AndroidStepOutcome(RunStatus.error, error=lease_lost_message, abort=True)
+                if not started:
+                    next_unexecuted_idx = idx
+                    break
 
-            duration_ms = int((time.monotonic() - step_start) * 1000)
-            persisted_request_data = redact_execution_evidence(
-                {"action": action, "params": params}, evidence_redact_fields
-            )
-            persisted_response_data = redact_execution_evidence(response_data, evidence_redact_fields)
+            executed_steps += 1
+            if outcome.affects_pass:
+                all_passed = False
 
-            step_result = StepResult(
+            step_result = outcome.as_step_result(
                 run_id=run.id,
-                step_index=idx,
+                index=idx,
                 name=step_name,
-                status=status,
-                duration_ms=duration_ms,
-                request_data=persisted_request_data,
-                response_data=persisted_response_data,
-                error_message=error_message,
+                action=action,
+                params=params,
+                duration_ms=int((time.monotonic() - step_start) * 1000),
                 screenshot_url=screenshot_url,
+                redact_fields=evidence_redact_fields,
             )
             await step_collector.add(step_result)
-            active_sink.on_step(
-                run.id,
-                StepEvent(
-                    step_index=idx,
-                    name=step_name,
-                    status=status.value,
-                    duration_ms=duration_ms,
-                    request_data=persisted_request_data,
-                    response_data=persisted_response_data,
-                    screenshot_url=screenshot_url,
-                    error_message=error_message,
-                ),
-            )
-
-            await _safe_publish(
-                run.id,
-                {
-                    "type": "step_result",
-                    "run_id": run.id,
-                    "step": {
-                        "step_index": idx,
-                        "name": step_name,
-                        "status": status.value,
-                        "duration_ms": duration_ms,
-                        "request_data": step_result.request_data,
-                        "response_data": persisted_response_data,
-                        "error_message": error_message,
-                        "screenshot_url": screenshot_url,
-                    },
-                },
-            )
-
-            # 取消、失租或 abort 失败后停止后续步骤并补齐剩余 SKIP 记录
-            if should_abort:
+            payload = step_payload(step_result)
+            active_sink.on_step(run.id, StepEvent(**payload))
+            await _safe_publish(run.id, {"type": "step_result", "run_id": run.id, "step": payload})
+            if outcome.abort or abort_skip_reason:
                 abort_skip_reason = abort_skip_reason or SKIP_REASON_UPSTREAM_ABORTED
                 next_unexecuted_idx = idx + 1
                 break
 
-        if abort_skip_reason and next_unexecuted_idx < len(steps):
+        if abort_skip_reason:
             for skip_idx in range(next_unexecuted_idx, len(steps)):
                 skip_def = steps[skip_idx]
-                skip_name = skip_def.get("name", f"{skip_def.get('action', '')}_{skip_idx}")
                 synthetic = build_synthetic_skipped_step(
                     run_id=run.id,
                     step_index=skip_idx,
-                    step_name=skip_name,
+                    step_name=skip_def.get("name", f"{skip_def.get('action', '')}_{skip_idx}"),
                     reason=abort_skip_reason,
                 )
                 await step_collector.add(synthetic)
-                await _safe_publish(
-                    run.id,
-                    {
-                        "type": "step_result",
-                        "run_id": run.id,
-                        "step": {
-                            "step_index": skip_idx,
-                            "name": skip_name,
-                            "status": RunStatus.skipped.value,
-                            "duration_ms": 0,
-                            "request_data": None,
-                            "response_data": synthetic.response_data,
-                            "error_message": abort_skip_reason,
-                            "screenshot_url": None,
-                        },
-                    },
-                )
+                await _safe_publish(run.id, {"type": "step_result", "run_id": run.id, "step": step_payload(synthetic)})
 
+    except asyncio.CancelledError:
+        if recording_process is not None:
+            await _stop_screen_recording(recording_process)
+        raise
     except Exception as e:
         logger.exception("android_lowcode run %s error: %s", run.id, e)
         all_passed = False
         run.error_message = str(e)[:500]
     finally:
-        await step_collector.flush()
+        try:
+            await step_collector.flush()
+        except Exception:
+            if recording_process is not None:
+                await _stop_screen_recording(recording_process)
+            raise
 
-    if cfg.get("collect_device_artifacts", True):
-        device_info_url = await _capture_android_text_artifact(
-            device_serial,
-            run.id,
-            "device-info",
-            ("shell", "getprop"),
-        )
-        if device_info_url:
-            artifact_urls["device_info"] = device_info_url
-        logcat_url = await _capture_android_text_artifact(
-            device_serial,
-            run.id,
-            "logcat",
-            ("shell", "logcat", "-d", "-v", "time", "-t", "10000"),
-        )
-        if logcat_url:
-            artifact_urls["logcat"] = logcat_url
-    if recording_process is not None:
-        recording_url = await _finish_screen_recording(device_serial, recording_process, recording_remote_path, run.id)
-        if recording_url:
-            artifact_urls["screen_recording"] = recording_url
-        else:
-            artifact_urls["screen_recording_error"] = "设备未生成可上传的录屏文件"
-    elif recording_error:
-        artifact_urls["screen_recording_error"] = recording_error
-
-    if not all_passed and device_serial:
-        from app.services.scrcpy_ring_recorder import rolling_scrcpy_recorder
-
-        if rolling_scrcpy_recorder.is_active(str(device_serial)):
-            snap = await asyncio.to_thread(rolling_scrcpy_recorder.export_snapshot, str(device_serial))
-            if snap.status == "captured" and snap.file_path:
-                snap_path = Path(snap.file_path)
+    # 取消或失租后设备可能已经转交其他运行，禁止继续读取设备或导出滚动录像。
+    if cancelled_at_step is not None or lease_lost_message is not None:
+        artifact_urls = {}
+        if recording_process is not None:
+            await _stop_screen_recording(recording_process)
+            # 仅在用户主动取消（非失租）时尽力清理设备端临时录屏文件，避免失租后跨运行误删。
+            if cancelled_at_step is not None and lease_lost_message is None:
                 try:
-                    obj_name = f"android-artifacts/runs/{run.id}/{snap.filename}"
-                    await asyncio.to_thread(upload_file, obj_name, snap_path, snap.media_type)
-                    artifact_urls["rolling_replay"] = presigned_url(obj_name)
-                except Exception as exc:
-                    logger.warning("Rolling replay upload failed for run %s: %s", run.id, exc)
-                finally:
-                    snap_path.unlink(missing_ok=True)
+                    await asyncio.to_thread(
+                        _adb_cmd,
+                        device_serial,
+                        "shell",
+                        "rm",
+                        "-f",
+                        f"/sdcard/atp-{run.id}.mp4",
+                        timeout=5,
+                    )
+                except Exception:
+                    pass
+    else:
+        artifact_urls = await _collect_android_artifacts(
+            device_serial,
+            run.id,
+            cfg,
+            all_passed=all_passed,
+            recording_process=recording_process,
+        )
 
     total_ms = int((time.monotonic() - total_start) * 1000)
     gif_url = None
@@ -1635,7 +1576,10 @@ async def _run_android_lowcode_steps(
             logger.warning("GIF recording failed for run %s: %s", run.id, e)
     if cancelled_at_step is not None:
         run.status = RunStatus.cancelled
-        run.error_message = f"用户取消执行（共 {len(steps)} 步，停止于第 {cancelled_at_step + 1} 步）"
+        if cancelled_at_step >= len(steps):
+            run.error_message = f"用户取消执行（共 {len(steps)} 步，步骤已执行完毕并在收尾阶段中止）"
+        else:
+            run.error_message = f"用户取消执行（共 {len(steps)} 步，停止于第 {cancelled_at_step + 1} 步）"
     elif lease_lost_message:
         run.status = RunStatus.error
         run.error_message = lease_lost_message[:500]
@@ -1688,271 +1632,10 @@ async def _run_android_lowcode_steps(
     )
 
 
-async def _run_android_device_matrix(
-    db: AsyncSession,
-    parent_run: TestRun,
-    case: TestCase,
-    extra_vars: dict,
-) -> None:
-    """Run one isolated child per compatible registered device and aggregate results."""
-    config = case.config or {}
-    requested = config.get("device_matrix") or []
-    device_ids = [
-        item.get("device_id") for item in requested if isinstance(item, dict) and item.get("device_id") is not None
-    ]
-    serials = [item if isinstance(item, str) else item.get("serial") for item in requested if item]
-    conditions = []
-    if device_ids:
-        conditions.append(Device.id.in_([int(did) for did in device_ids]))
-    if serials:
-        conditions.append(Device.serial.in_([str(serial) for serial in serials if serial]))
-    if conditions:
-        from sqlalchemy import or_
-
-        result = await db.execute(select(Device).where(or_(*conditions)))
-        matched_devices = result.scalars().all()
-    else:
-        matched_devices = []
-    available = [
-        {
-            "id": item.id,
-            "serial": item.serial,
-            "worker_id": getattr(item, "worker_id", None),
-            "model": item.model,
-            "brand": item.brand,
-            "os_version": item.os_version,
-            "sdk_version": item.sdk_version,
-            "resolution": item.resolution,
-        }
-        for item in matched_devices
-    ]
-    try:
-        variants = build_android_device_matrix(requested, available_devices=available)
-    except DeviceCompatibilityError as exc:
-        parent_run.status = RunStatus.error
-        parent_run.error_message = str(exc)
-        parent_run.result_summary = {**(parent_run.result_summary or {}), "device_matrix_error": str(exc)}
-        await db.commit()
-        await _safe_publish(parent_run.id, {"type": "completed", "run_id": parent_run.id, "status": "error"})
-        return
-
-    parent_run.status = RunStatus.running
-    parent_run.result_summary = {
-        **(parent_run.result_summary or {}),
-        "device_matrix_total": len(variants),
-        "device_matrix_variants": variants,
-        "device_matrix_passed": 0,
-        "device_matrix_failed": 0,
-        "device_matrix_error": 0,
-    }
-    await db.commit()
-    await _safe_publish(parent_run.id, {"type": "run_status", "run_id": parent_run.id, "status": "running"})
-
-    child_specs: list[tuple[int, int, dict[str, Any]]] = []
-    for index, variant in enumerate(variants):
-        child = TestRun(
-            case_id=case.id,
-            triggered_by=parent_run.triggered_by,
-            trace_id=parent_run.trace_id,
-            status=RunStatus.pending,
-            environment=parent_run.environment,
-            iteration_index=index,
-            iteration_data=variant,
-            parent_run_id=parent_run.id,
-        )
-        db.add(child)
-        await db.commit()
-        await db.refresh(child)
-        child_specs.append((child.id, index, variant))
-
-    from app.core.config import settings
-
-    if settings.ANDROID_MULTI_NODE_ENABLED:
-        matrix_results = await _dispatch_multi_node_matrix_children(
-            db,
-            parent_run=parent_run,
-            case=case,
-            extra_vars=extra_vars,
-            child_specs=child_specs,
-        )
-    else:
-        semaphore = asyncio.Semaphore(max(1, int(settings.MATRIX_MAX_CONCURRENCY)))
-
-        async def _bounded(coro):
-            async with semaphore:
-                return await coro
-
-        matrix_results = await asyncio.gather(
-            *(
-                _bounded(
-                    _run_android_device_matrix_variant(
-                        child_id=child_id,
-                        case_id=case.id,
-                        module_id=getattr(case, "module_id", None),
-                        base_config=config,
-                        extra_vars=extra_vars,
-                        index=index,
-                        variant=variant,
-                        owner_id=parent_run.triggered_by,
-                    )
-                )
-                for child_id, index, variant in child_specs
-            )
-        )
-    counts = {"passed": 0, "failed": 0, "error": 0, "cancelled": 0}
-    for item in matrix_results:
-        status_value = item["status"]
-        counts[status_value if status_value in counts else "error"] += 1
-
-    if counts["cancelled"]:
-        parent_run.status = RunStatus.cancelled
-        parent_run.error_message = parent_run.error_message or "用户取消执行"
-    elif counts["failed"] == 0 and counts["error"] == 0:
-        parent_run.status = RunStatus.passed
-    else:
-        parent_run.status = RunStatus.failed
-    parent_run.result_summary = {
-        **(parent_run.result_summary or {}),
-        "device_matrix_passed": counts["passed"],
-        "device_matrix_failed": counts["failed"],
-        "device_matrix_error": counts["error"],
-        "device_matrix_cancelled": counts["cancelled"],
-        "device_matrix_results": matrix_results,
-    }
-    await db.commit()
-    await _safe_publish(
-        parent_run.id,
-        {"type": "completed", "run_id": parent_run.id, "status": parent_run.status.value},
+async def _run_android_device_matrix(db: AsyncSession, parent_run: TestRun, case: TestCase, extra_vars: dict) -> None:
+    await run_device_matrix(
+        db, parent_run, case, extra_vars, run_variant=_run_android_device_matrix_variant, publish=_safe_publish
     )
-
-
-async def _dispatch_multi_node_matrix_children(
-    db: AsyncSession,
-    *,
-    parent_run: TestRun,
-    case: TestCase,
-    extra_vars: dict,
-    child_specs: list[tuple[int, int, dict[str, Any]]],
-) -> list[dict[str, Any]]:
-    """Route each matrix variant to its own Android Worker queue and aggregate child outcomes."""
-    from app.core.config import settings
-    from app.services.execution_routing import enqueue_case_run, resolve_android_device_dispatch
-    from app.worker.tasks import run_test_case
-
-    dispatched_ids: list[tuple[int, int, dict[str, Any]]] = []
-    results_by_child: dict[int, dict[str, Any]] = {}
-
-    for child_id, index, variant in child_specs:
-        child = await db.get(TestRun, child_id)
-        if child is None:
-            results_by_child[child_id] = {
-                "run_id": child_id,
-                "index": index,
-                "serial": variant.get("serial"),
-                "device_id": variant.get("device_id"),
-                "status": RunStatus.error.value,
-                "duration_ms": None,
-                "error": "设备矩阵子运行不存在",
-            }
-            continue
-
-        try:
-            queue, worker_meta = await resolve_android_device_dispatch(
-                db,
-                device_id=variant.get("device_id"),
-                device_serial=variant.get("serial"),
-            )
-        except DeviceResolutionError as exc:
-            err_text = f"{exc.code}: {exc.message}"
-            child.status = RunStatus.error
-            child.error_message = err_text
-            await db.commit()
-            results_by_child[child_id] = {
-                "run_id": child_id,
-                "index": index,
-                "serial": variant.get("serial"),
-                "device_id": variant.get("device_id"),
-                "status": RunStatus.error.value,
-                "duration_ms": None,
-                "error": err_text,
-            }
-            continue
-
-        child_vars = {
-            **(extra_vars or {}),
-            **worker_meta,
-            "_device_matrix_variant": True,
-            "device_id": worker_meta.get("device_id") or variant.get("device_id"),
-            "device_serial": worker_meta.get("device_serial") or variant.get("serial"),
-        }
-        enqueue_case_run(
-            run_test_case,
-            child_id,
-            child_vars,
-            parent_run.trace_id,
-            getattr(case, "case_type", "android"),
-            queue_override=queue,
-        )
-        dispatched_ids.append((child_id, index, variant))
-
-    terminal = {
-        RunStatus.passed,
-        RunStatus.failed,
-        RunStatus.error,
-        RunStatus.skipped,
-        RunStatus.cancelled,
-    }
-    deadline = asyncio.get_running_loop().time() + max(1, int(settings.SUITE_CHILD_TASK_TIMEOUT_SECONDS))
-    pending = {cid for cid, _idx, _var in dispatched_ids}
-
-    while pending and asyncio.get_running_loop().time() < deadline:
-        if await asyncio.to_thread(is_cancel_requested, parent_run.id):
-            from app.services.web_run_control import request_cancel
-
-            for cid in list(pending):
-                try:
-                    await asyncio.to_thread(request_cancel, cid)
-                except Exception:
-                    pass
-        await asyncio.sleep(0.2)
-        for cid, idx, variant in dispatched_ids:
-            if cid not in pending:
-                continue
-            child = await db.get(TestRun, cid)
-            if child is not None:
-                await db.refresh(child)
-                if child.status in terminal:
-                    pending.discard(cid)
-                    results_by_child[cid] = {
-                        "run_id": cid,
-                        "index": idx,
-                        "serial": variant.get("serial"),
-                        "device_id": variant.get("device_id"),
-                        "status": child.status.value if hasattr(child.status, "value") else str(child.status),
-                        "duration_ms": child.duration_ms,
-                        "error": child.error_message,
-                    }
-
-    for cid, idx, variant in dispatched_ids:
-        if cid not in pending:
-            continue
-        child = await db.get(TestRun, cid)
-        timeout_err = "专用 Worker 执行矩阵子任务超时，请检查目标节点是否在线"
-        if child is not None:
-            child.status = RunStatus.error
-            child.error_message = timeout_err
-            await db.commit()
-        results_by_child[cid] = {
-            "run_id": cid,
-            "index": idx,
-            "serial": variant.get("serial"),
-            "device_id": variant.get("device_id"),
-            "status": RunStatus.error.value,
-            "duration_ms": None,
-            "error": timeout_err,
-        }
-
-    return [results_by_child[cid] for cid, _idx, _var in child_specs]
 
 
 async def _run_android_device_matrix_variant(
@@ -1991,7 +1674,7 @@ async def _run_android_device_matrix_variant(
         child_config["device_serial"] = variant["serial"]
         if variant.get("device_id") is not None:
             child_config["device_id"] = int(variant["device_id"])
-        child_case = SimpleNamespace(id=case_id, module_id=module_id, config=child_config)
+        child_case = TestCase(id=case_id, module_id=module_id, config=child_config)
         lease_token: str | None = None
         try:
             device_id = variant.get("device_id")
@@ -2008,7 +1691,8 @@ async def _run_android_device_matrix_variant(
             lease_token = lease.lease_token
             await child_db.commit()
             # 子运行既响应自身取消，也响应父运行（矩阵整体）的取消。
-            parent_ids = (child.parent_run_id,) if getattr(child, "parent_run_id", None) else ()
+            parent_id = getattr(child, "parent_run_id", None)
+            parent_ids = (parent_id,) if parent_id else ()
             control = AndroidRunControl(
                 child.id,
                 cancel_run_ids=parent_ids,

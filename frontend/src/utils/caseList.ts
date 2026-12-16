@@ -16,6 +16,7 @@ export function countFlakyCases(cases: CaseSummaryItem[]): number {
 }
 
 export interface CaseListFilterValues {
+  tags?: string
   keyword: string
   type?: string | null
   priority?: string | null
@@ -32,7 +33,7 @@ export function collectActiveFilters(filters: CaseListFilterValues): Array<{ key
   const active: Array<{ key: CaseListFilterKey; value: string }> = []
   const keyword = filters.keyword.trim()
   if (keyword) active.push({ key: 'keyword', value: keyword })
-  for (const key of ['type', 'priority', 'level', 'status', 'review_status', 'automation_status'] as const) {
+  for (const key of ['type', 'priority', 'level', 'status', 'review_status', 'automation_status', 'tags'] as const) {
     const value = filters[key]
     if (value) active.push({ key, value })
   }

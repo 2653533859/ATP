@@ -89,6 +89,7 @@ from .crud import (
 )
 from .batch import (
     _serialize_case_for_zip,
+    batch_copy_cases,
     batch_delete_cases,
     batch_export_cases,
     batch_export_cases_zip,
@@ -133,6 +134,7 @@ __all__ = [
     "autofill_case_ios",
     "export_case_autojs_bundle",
     "_resolve_dataset_binding",
+    "batch_copy_cases",
     "batch_delete_cases",
     "batch_move_cases",
     "batch_export_cases",

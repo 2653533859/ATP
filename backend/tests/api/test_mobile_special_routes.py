@@ -10,11 +10,8 @@ import json
 import sys
 import types
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
 async def _noop_async(*_a, **_kw):
@@ -216,6 +213,33 @@ def test_refresh_schedule_state_sets_and_clears_next_run():
     task.schedule_enabled = False
     ms._refresh_schedule_state(task)
     assert task.next_run_at is None
+
+
+@pytest.mark.parametrize("expression", [None, "*/0 * * * *", "0 9 31 2 *"])
+def test_reject_invalid_enabled_schedule_on_create_and_update(access_recorder, expression):
+    task = _task(schedule_enabled=True, cron_expression="0 9 * * MON-FRI")
+    db = _FakeDB({("MobileSpecialTask", 1): task})
+    create = MobileSpecialTaskCreate(
+        project_id=5,
+        name="专项定时",
+        task_type=TaskType.performance,
+        device_scope_type=DeviceScopeType.single_device,
+        schedule_enabled=True,
+        cron_expression=expression,
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ms.create_task(create, db=db, current_user=_user()))
+    assert exc.value.status_code == 422
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ms.update_task(1, MobileSpecialTaskUpdate(cron_expression=expression), db=db, current_user=_user()))
+    assert exc.value.status_code == 422
+    assert db.commits == 0 and not db.added
+
+    task.cron_expression = expression
+    disabled = asyncio.run(
+        ms.update_task(1, MobileSpecialTaskUpdate(schedule_enabled=False), db=db, current_user=_user())
+    )
+    assert not disabled.schedule_enabled and disabled.next_run_at is None
 
 
 def test_mobile_stats_cache_key_is_order_stable_and_safe(monkeypatch):
@@ -784,7 +808,7 @@ def test_replay_run_preserves_monkey_seed_and_enqueues(access_recorder, monkeypa
         types.SimpleNamespace(run_mobile_special_task=types.SimpleNamespace(delay=lambda rid: delayed.append(rid))),
     )
     task = _task(config_json={"duration_seconds": 30, "monkey_seed": 2468})
-    source = _run(config_snapshot={"duration_seconds": 30, "monkey_seed": 2468})
+    source = _run(config_snapshot={"duration_seconds": 30, "monkey_seed": 2468, "_schedule_identity": "old"})
     db = _FakeDB(
         {
             ("MobileSpecialRun", 10): source,
@@ -795,6 +819,7 @@ def test_replay_run_preserves_monkey_seed_and_enqueues(access_recorder, monkeypa
     replay = asyncio.run(ms.replay_run(10, db=db, current_user=_user()))
 
     assert replay.config_snapshot["monkey_seed"] == 2468
+    assert "_schedule_identity" not in replay.config_snapshot
     assert replay.config_snapshot["replay_of_run_id"] == 10
     assert replay.device_serial == source.device_serial
     assert delayed == [replay.id]

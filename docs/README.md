@@ -8,8 +8,8 @@
 | --- | --- |
 | [`../README.md`](../README.md) | 项目总览、构建/测试命令、CI 说明 |
 | [`../PRD.md`](../PRD.md) | 产品目标与原始分期（非任务状态表） |
-| [`../Task.md`](../Task.md) | 任务台账与交付记录（按时间追加） |
-| [`project-status-2026-10-26.md`](project-status-2026-10-26.md) | 截至该日的代码状态与验收边界 |
+| [Task.md](../Task.md) | 当前进度、最新验收与发布待办 |
+| [执行可靠性改造](execution-reliability-plan-2026-12-12.md) | 投递、回退、回归结果与发布顺序 |
 | [`desktop-client-refactor-plan.md`](desktop-client-refactor-plan.md) | **当前客户端模式**（ATP-Desktop + 纯 HTTPS 控制面）路线图与验收状态 |
 | [`legacy-tunnel-decommission.md`](legacy-tunnel-decommission.md) | 已退役架构清单（反向隧道、单机双模、`cloud_sync`）与文档去向 |
 
@@ -29,9 +29,13 @@
 
 [`domain-boundaries.md`](domain-boundaries.md) · [`multi-android-worker-contract.md`](multi-android-worker-contract.md) · [`command-dispatch-contract-2026-10-07.md`](command-dispatch-contract-2026-10-07.md) · [`frontend-bundle-decision.md`](frontend-bundle-decision.md) · [`ai-governance.md`](ai-governance.md) · [`dataset-v2.md`](dataset-v2.md) · [`mock-standalone.md`](mock-standalone.md) · [`web-recording-worker.md`](web-recording-worker.md)
 
+- [性能压测中心](performance-testing-thin-slice.md) · [性能环境验收](performance-environment-acceptance.md)
+- [Geist 设计基准](../DESIGN.md) · [ATP 双主题与动效](ui-design-theme-spec.md)
+
 ## 4. 历史记录（不要照着执行）
 
-- [`evidence/`](evidence/) — 274 份现场/验收证据，按审计要求原样保留；`evidence-index-2026-10-15.md` 是其中一份索引。
+- [历史任务台账](archive/task-history-2026.md) · [10 月状态快照](project-status-2026-10-26.md) · [早期界面改造](ui-unslop-refactor-plan.md)
+- [evidence/](evidence/) — 274 份现场/验收证据，按审计要求原样保留；`evidence-index-2026-10-15.md` 是其中一份索引。
 - 能力基线：`capability-baseline-2026-08-07.md`、`current-capability-baseline-2026-10-07.md`、`current-capability-baseline-2026-10-15.md`
 - 季度/阶段计划：`implementation-plan-2026-Q*.md`、`optimization-roadmap-2026*.md`、`development-plan-2026-08-25.md`、`development-plan-2026-09-08.md`、`development-task-plan-2026-10-07.md`
 - 已归档的产品/状态快照：`product-navigation-roadmap-2026-08-24.md`、`status-2026-08-11.md`、`release-status-2026-08-25.md`、`q18-*.md`

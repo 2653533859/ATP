@@ -27,15 +27,19 @@ python scripts/ios-appium-acceptance.py \
 
 Appium URL 不允许用户名、密码、查询参数或片段。真实验收还必须记录 macOS/Xcode/Appium/XCUITest/WDA 版本、设备类型、签名/Provisioning Profile 状态、`ios` 队列、设备租约和最终 ATP run 结果；Windows/Linux 上的协议桩或 status-only 结果不能替代真实 macOS/iPhone/Simulator 证据。
 
-## macOS Worker 启动前检查
+## macOS 执行入口
 
-仓库提供 `scripts/macos-ios-worker.sh`，把 Appium/XCUITest 前置检查和 Celery 队列隔离固化为一个入口：
+### 服务端 Appium
+
+在 Mac 上确认 Xcode、Appium 2 和 XCUITest Driver 可用，真机还需信任开发者证书并完成 WebDriverAgent 签名。配置应用所需数据库、Redis 和对象存储连接，安装后端依赖，激活虚拟环境。在仓库根目录先运行上面的 `--session-smoke` 验证目标，然后从 `backend/` 启动专用 Worker。
 
 ```sh
-cp config/startup-profiles/macos-ios-worker.env.example .env.ios-worker
-set -a; . ./.env.ios-worker; set +a
-sh scripts/macos-ios-worker.sh doctor
-sh scripts/macos-ios-worker.sh start
+cd backend
+python -m celery -A app.worker.celery_app worker --loglevel=info --pool=solo -Q ios
 ```
 
-`doctor` 会检查 Python、Celery、Appium、Xcode、`xcrun` 和已安装的 XCUITest Driver，并列出可用模拟器；`start` 只监听 `ios` 队列，不会启动 ADB 或性能任务。真实 iPhone 仍需信任开发者证书、可用 WebDriverAgent 和签名应用后再执行 `--session-smoke`。
+确认该节点消费 `ios` 队列，触发一条 ATP iOS 用例并记录运行编号、设备租约、步骤截图和终态。其他 Worker 的队列分配见[队列配置](celery-queues.md)。
+
+### ATP-Desktop 直连 WDA
+
+在 Mac 上连接 USB 设备并启动已签名的 WebDriverAgent，使用 ATP-Desktop 同步设备。确认目标归属于当前客户端，触发用例后核对 `ios_case_run` 领取、WDA 执行、步骤截图回传、断线恢复与最终状态。此路径由[桌面网关](../desktop/gateway/dispatcher.py)调用本机 WDA，需独立保存实机证据。复验项见[任务台账](../Task.md)。

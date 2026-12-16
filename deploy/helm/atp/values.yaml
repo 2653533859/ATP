@@ -46,7 +46,7 @@ flower:
 worker:
   # Empty inherits image.worker.tag. Set an immutable tag to update only the
   # ordinary Worker Deployment without changing Beat/Flower/other worker images.
-  imageTag: "5e2173dd-site-runmetrics"
+  imageTag: ""
   # 每个 worker 子进程暴露 Prometheus /metrics 的端口；与 backend:8000/metrics 区分。
   # 设为 0 可关闭（仅当 Prometheus 不抓取 worker 时）
   metricsPort: 9091
@@ -70,7 +70,7 @@ performanceWorker:
   # Enable a dedicated Celery worker Deployment for HTTP performance tests.
   # When enabled, consider removing "performance" from config.CELERY_QUEUES.
   # Empty inherits image.worker.tag; set a dedicated tag for a bounded performance Worker rollout.
-  imageTag: "5e2173dd-site-heartbeat"
+  imageTag: ""
   enabled: false
   replicas: 1
   queues: performance

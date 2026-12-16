@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import types
 from typing import Any
+
+import pytest
 
 from app.mcp import TOOLS_MANIFEST
 from app.mcp.server import METHOD_NOT_FOUND, MCPServer
 from app.models.bootstrap import load_all_models
-from app.models.case import CaseType, RunStatus, TestCase
+from app.models.case import CaseStatus, CaseType, RunStatus, TestCase, TestRun
 from app.models.project import Module
 from app.models.user import User, UserRole
 
@@ -254,3 +257,89 @@ def test_mcp_api_router_status():
 
     tools_data = list_mcp_tools(_=_admin_user())
     assert len(tools_data["tools"]) == len(TOOLS_MANIFEST)
+
+
+def test_mcp_run_case_rejects_unready_case_and_stages_with_env(monkeypatch):
+    from fastapi import HTTPException
+    from app.mcp import tools as mcp_tools
+
+    user = _admin_user()
+    module = Module(id=1, project_id=7, name="基础模块")
+
+    unready_case = TestCase(
+        id=51,
+        name="草稿用例",
+        case_type=CaseType.api,
+        module_id=1,
+        priority="P1",
+        status=CaseStatus.draft,
+        review_status="draft",
+        automation_status="manual",
+        config={},
+    )
+    db_unready = _FakeDB({TestCase: {51: unready_case}, Module: {1: module}})
+    with pytest.raises(ValueError, match="未就绪"):
+        asyncio.run(mcp_tools.handle_run_case(db_unready, user, {"case_id": 51}))
+
+    ready_case = TestCase(
+        id=52,
+        name="就绪用例",
+        case_type=CaseType.api,
+        module_id=1,
+        priority="P1",
+        status=CaseStatus.active,
+        review_status="approved",
+        automation_status="auto",
+        config={},
+    )
+    db_ready = _FakeDB({TestCase: {52: ready_case}, Module: {1: module}})
+    captured: dict[str, Any] = {"staged": [], "woken": 0}
+
+    async def fake_request_ctx(_db, project_id, env_id, extra_vars, *, auto_login=False):
+        captured["ctx"] = (project_id, env_id, extra_vars, auto_login)
+        return types.SimpleNamespace(variables={"BASE_URL": "https://staging.local"}, environment="staging")
+
+    async def fake_stage_execution(_db, **kwargs):
+        run = kwargs["run"]
+        run.id = 888
+        captured["staged"].append(kwargs)
+
+    monkeypatch.setattr(mcp_tools, "request_execution_context", fake_request_ctx)
+    monkeypatch.setattr(mcp_tools, "stage_execution", fake_stage_execution)
+    monkeypatch.setattr(mcp_tools, "wake_dispatcher", lambda: captured.__setitem__("woken", captured["woken"] + 1))
+
+    res = asyncio.run(mcp_tools.handle_run_case(db_ready, user, {"case_id": 52, "env_id": 5}))
+    assert res["run_id"] == 888
+    assert captured["ctx"] == (7, 5, {}, True)
+    assert len(captured["staged"]) == 1
+    assert captured["staged"][0]["run"].environment == "staging"
+    assert captured["staged"][0]["extra_vars"]["BASE_URL"] == "https://staging.local"
+    assert captured["woken"] == 1
+
+    # diagnose_failure requires ProjectRole.editor; create_defect rejects cross-project run_id
+    run_obj = TestRun(id=601, case_id=52, triggered_by=1, status=RunStatus.failed)
+
+    class _DiagDB(_FakeDB):
+        async def execute(self, statement):
+            res = await super().execute(statement)
+            if self.entities.get(TestRun):
+                items = list(self.entities[TestRun].values())
+                res._items = items
+            return res
+
+    db_cross = _DiagDB({TestRun: {601: run_obj}, TestCase: {52: ready_case}, Module: {1: module}})
+
+    async def fake_deny_viewer(_db, _user, _pid, min_role):
+        from app.models.user_project import ProjectRole
+
+        if min_role == ProjectRole.editor:
+            raise HTTPException(status_code=403, detail="editor required")
+
+    monkeypatch.setattr(mcp_tools, "assert_project_access", fake_deny_viewer)
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(mcp_tools.handle_diagnose_failure(db_cross, user, {"run_id": 601}))
+    assert exc_info.value.status_code == 403
+
+    monkeypatch.setattr(mcp_tools, "assert_project_access", lambda *_a, **_kw: asyncio.sleep(0))
+    with pytest.raises(ValueError, match="执行记录不属于目标项目"):
+        asyncio.run(mcp_tools.handle_create_defect(db_cross, user, {"project_id": 999, "title": "Bug", "run_id": 601}))

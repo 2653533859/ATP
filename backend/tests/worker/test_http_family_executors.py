@@ -7,14 +7,11 @@
 
 import asyncio
 import json
-import sys
 import types
-from pathlib import Path
 
 import httpx
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.models.bootstrap import load_all_models  # noqa: E402
 from app.models.case import RunStatus  # noqa: E402

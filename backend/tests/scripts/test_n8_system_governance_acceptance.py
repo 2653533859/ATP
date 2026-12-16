@@ -142,5 +142,6 @@ def test_acceptance_contract_is_wired_to_quality_gates_and_runbook():
     assert "n8-system-governance-acceptance.py" in runbook
     assert "n8-system-governance-acceptance" in makefile
     assert "n8-system-governance-acceptance.py" in makefile
-    assert "n8-system-governance-acceptance.py" in ci
-    assert "n8-system-governance-acceptance.py" in pre_commit
+    assert "python -m ruff check ." in ci
+    assert "entry: ruff check ." in pre_commit
+    assert "scripts/**/*.py" in (ROOT / "pyproject.toml").read_text(encoding="utf-8")

@@ -31,8 +31,8 @@ def validate_http_url_syntax(value: str) -> str:
     return normalized
 
 
-def validate_public_http_url(value: str) -> str:
-    """解析主机的全部地址，任一地址非公网时拒绝请求。"""
+def resolve_public_http_url(value: str) -> tuple[str, str]:
+    """解析主机的全部地址并校验均为公网 IP，返回规范化 URL 与首个已校验 IP。"""
     normalized = validate_http_url_syntax(value)
     hostname = urlparse(normalized).hostname
     assert hostname is not None
@@ -44,4 +44,9 @@ def validate_public_http_url(value: str) -> str:
         raise ValueError("地址域名无法解析")
     for address in addresses:
         _assert_public_ip(address)
-    return normalized
+    return normalized, sorted(addresses)[0]
+
+
+def validate_public_http_url(value: str) -> str:
+    """解析主机的全部地址，任一地址非公网时拒绝请求。"""
+    return resolve_public_http_url(value)[0]

@@ -4,11 +4,15 @@
 
 > 2026-10-25 状态：v2.7.0 的 T1.1～T1.3 已按 [`development-task-plan-v2.7.0.md`](development-task-plan-v2.7.0.md) 完成研发与专项测试。本文件下方的分阶段方案保留早期设计背景；真实 iOS 环境验收仍以本文件的环境边界和 [`ios-appium-acceptance.md`](ios-appium-acceptance.md) 为准。
 
-## 当前代码状态（2026-08-13）
+## 现行验收入口
+
+服务端 Appium 与 ATP-Desktop 直连 WDA 的前置条件、执行方式和证据要求见 [iOS 实机验收手册](ios-appium-acceptance.md)。下文保留最初的 Appium 方案和阶段规划。
+
+## Appium 阶段记录（2026-08-13）
 
 - 已实现：`IosDevice`/`IosApp` 资产及项目权限隔离、iOS 专用任务路由、设备租约获取/心跳/释放、Appium W3C session、XCUITest capabilities、点击/输入/断言/等待/截图/滑动等受控步骤。
 - 已实现：iOS 用例统一结果、截图/录屏/syslog 附件和大小/时长限制；`scripts/ios-appium-acceptance.py` 支持 `/status` 检查，显式 `--session-smoke` 才创建真实会话。
-- 待环境验收：macOS Worker、Xcode/签名证书、Appium 2/XCUITest Driver、WebDriverAgent、真实 iPhone/Simulator、IPA 安装与完整任务回传；仓库提供 `scripts/macos-ios-worker.sh doctor/start` 固化前置检查和 `ios` 队列隔离。
+- 待环境验收：macOS Worker、Xcode/签名证书、Appium 2/XCUITest Driver、WebDriverAgent、真实 iPhone/Simulator、IPA 安装与完整任务回传。
 - Windows/Linux 只适合运行 status-only 或代码回归，不应将其结果作为真实 iOS 执行通过证据。
 
 ## 目标

@@ -64,6 +64,7 @@ class PlanRunTrigger(BaseModel):
 
 class WebhookTriggerRequest(BaseModel):
     plan_id: int
+    env_id: int | None = Field(default=None, ge=1)
     extra_vars: dict = Field(default_factory=dict)
 
 

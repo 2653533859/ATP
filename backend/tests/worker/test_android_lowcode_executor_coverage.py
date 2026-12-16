@@ -1,7 +1,4 @@
-"""android_lowcode_executor 覆盖率补齐：adb 辅助函数分支 + 低代码主流程/设备矩阵（全 fake）。
-
-仅新建文件，不改动源码与既有测试；所有 adb/子进程/MinIO/Redis 调用均以 fake 隔离。
-"""
+"""使用测试替身验证 Android 低代码步骤、设备矩阵分派和报告。"""
 
 import asyncio
 import types
@@ -111,8 +108,8 @@ def _install_recording_env(monkeypatch, *, pull_returncode=0, upload_error=None,
         if "pull" in cmd:
             if pull_returncode == 0:
                 Path(cmd[-1]).write_bytes(b"mp4-data")
-            return types.SimpleNamespace(returncode=pull_returncode)
-        return types.SimpleNamespace(returncode=0)
+            return types.SimpleNamespace(returncode=pull_returncode, stdout=b"", stderr=b"")
+        return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(ale.subprocess, "run", fake_run)
 
@@ -833,7 +830,7 @@ class _MatrixDB:
         self.devices = devices or []
         self.added = []
         self.commits = 0
-        self.refreshed = []
+        self.committed_children = []
         self._next_id = 500
 
     async def execute(self, stmt):
@@ -847,9 +844,7 @@ class _MatrixDB:
 
     async def commit(self):
         self.commits += 1
-
-    async def refresh(self, obj):
-        self.refreshed.append(obj)
+        self.committed_children.append([child.id for child in self.added])
 
 
 def _matrix_parent():
@@ -905,8 +900,8 @@ def test_run_android_device_matrix_aggregates_child_results(monkeypatch):
 
     monkeypatch.setattr(ale, "_safe_publish", _publish)
     db = _MatrixDB([_device(1, "S1"), _device(2, "S2")])
-    variants = [{"serial": "S1", "device_id": 1}, {"serial": "S2", "device_id": 2}]
-    monkeypatch.setattr(ale, "build_android_device_matrix", lambda requested, available_devices: variants)
+    metadata = {"model": "m", "brand": "b", "os_version": "14", "sdk_version": 34, "resolution": "1080x1920"}
+    variants = [{"serial": "S1", "device_id": 1, **metadata}, {"serial": "S2", "device_id": 2, **metadata}]
 
     async def _variant(**kwargs):
         calls.append(kwargs)
@@ -931,7 +926,8 @@ def test_run_android_device_matrix_aggregates_child_results(monkeypatch):
     assert [child.iteration_index for child in db.added] == [0, 1]
     assert [child.iteration_data for child in db.added] == variants
     assert all(child.parent_run_id == 99 for child in db.added)
-    assert len(db.refreshed) == 2
+    assert db.committed_children == [[501, 502], [501, 502]]
+    assert [call["child_id"] for call in calls] == [501, 502]
     assert calls[0]["case_id"] == 7 and calls[0]["module_id"] == 22
     assert calls[0]["owner_id"] == 1 and calls[0]["base_config"] is case.config
     assert published[0]["type"] == "run_status"
@@ -946,9 +942,6 @@ def test_run_android_device_matrix_all_passed(monkeypatch):
 
     monkeypatch.setattr(ale, "_safe_publish", _publish)
     db = _MatrixDB([_device(1, "S1")])
-    monkeypatch.setattr(
-        ale, "build_android_device_matrix", lambda requested, available_devices: [{"serial": "S1", "device_id": 1}]
-    )
 
     async def _variant(**kwargs):
         return {
@@ -967,6 +960,51 @@ def test_run_android_device_matrix_all_passed(monkeypatch):
     assert run.status == RunStatus.passed
     assert run.result_summary["device_matrix_results"][0]["status"] == "passed"
     assert published[-1]["status"] == "passed"
+
+
+def test_remote_matrix_keeps_order_and_cancels_only_dispatched_children(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from app.services import execution_routing, web_run_control
+    from app.services.device_resolution import DeviceResolutionError
+    from app.worker.executors import android_device_matrix
+
+    class _RemoteMatrixDB(_MatrixDB):
+        async def get(self, model, child_id):
+            return next(item for item in self.added if item.id == child_id)
+
+        async def refresh(self, child):
+            child.status = RunStatus.cancelled
+
+    db = _RemoteMatrixDB([_device(1, "S1"), _device(2, "S2")])
+    run, case = _matrix_parent()
+    enqueue = Mock()
+    cancel = Mock()
+    route = AsyncMock(
+        side_effect=[("worker-a", {"_expected_worker_id": "a"}), DeviceResolutionError("offline", "离线")]
+    )
+    monkeypatch.setattr(settings, "ANDROID_MULTI_NODE_ENABLED", True)
+    monkeypatch.setattr(execution_routing, "enqueue_case_run", enqueue)
+    monkeypatch.setattr(execution_routing, "resolve_android_device_dispatch", route)
+    monkeypatch.setattr(android_device_matrix, "is_cancel_requested", lambda rid: rid == run.id)
+    monkeypatch.setattr(web_run_control, "request_cancel", cancel)
+    monkeypatch.setattr(ale, "_safe_publish", AsyncMock())
+
+    asyncio.run(ale.run_android_lowcode(db, run, case, {}))
+
+    assert run.status == RunStatus.cancelled
+    enqueue.assert_called_once()
+    assert enqueue.call_args.kwargs["queue_override"] == "worker-a"
+    assert enqueue.call_args.args[2] == {
+        "_expected_worker_id": "a",
+        "_device_matrix_variant": True,
+        "device_id": 1,
+        "device_serial": "S1",
+    }
+    cancel.assert_called_once_with(501)
+    results = run.result_summary["device_matrix_results"]
+    assert [(item["run_id"], item["status"]) for item in results] == [(501, "cancelled"), (502, "error")]
+    assert results[1]["error"] == "offline: 离线"
 
 
 class _ChildSession:
@@ -1370,8 +1408,7 @@ def test_finish_screen_recording_kill_and_cleanup_failures(monkeypatch):
             raise OSError("rm failed")
         if "pull" in cmd:
             Path(cmd[-1]).write_bytes(b"mp4-data")
-            return types.SimpleNamespace(returncode=0)
-        return types.SimpleNamespace(returncode=0)
+        return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(ale.subprocess, "run", fake_run)
     result = asyncio.run(ale._finish_screen_recording("S1", process, "/sdcard/a.mp4", 9))

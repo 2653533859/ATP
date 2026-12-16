@@ -1,8 +1,3 @@
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
 from app.core.object_refs import collect_run_artifact_object_names, extract_object_name
 from app.core.tracing import build_trace_context, reset_trace_id, set_trace_id
 

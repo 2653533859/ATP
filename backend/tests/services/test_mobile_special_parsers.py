@@ -1,10 +1,5 @@
 """Tests for mobile_special parsers."""
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
 from app.services.mobile_special.parsers import (
     parse_batterystats,
     parse_cpuinfo,

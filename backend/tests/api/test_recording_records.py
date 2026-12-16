@@ -88,6 +88,35 @@ async def _setup_db(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_exploration_path_is_a_frozen_recording(tmp_path):
+    engine, sessions, ctx = await _setup_db(tmp_path)
+    try:
+        async with sessions() as db:
+            snapshot = await recording_records.create_recording_record(
+                RecordingRecordCreate(
+                    project_id=ctx["project_a_id"],
+                    kind="android",
+                    source="exploration",
+                    status="saved",
+                    steps=[{"action": "click", "params": {"x": 17, "y": 42}}],
+                    summary={"run_id": 12},
+                ),
+                db,
+                ctx["editor"],
+            )
+            assert snapshot.source == "exploration" and snapshot.summary["run_id"] == 12
+            with pytest.raises(HTTPException) as conflict:
+                await recording_records.patch_recording_record(
+                    snapshot.id, RecordingRecordUpdate(steps=[]), db, ctx["editor"]
+                )
+            assert conflict.value.status_code == 409
+            restored = await recording_records.get_recording_record(snapshot.id, db, ctx["viewer"])
+            assert restored.steps[0]["params"] == {"x": 17, "y": 42}
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_recording_record_crud_redaction_and_upsert(tmp_path):
     engine, sessions, ctx = await _setup_db(tmp_path)
     try:

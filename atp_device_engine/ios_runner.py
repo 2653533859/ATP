@@ -8,7 +8,12 @@ import xml.etree.ElementTree as ET
 from typing import Any, Callable
 
 from atp_device_engine.ios_driver import IosWdaClient, IosWdaError
-from atp_device_engine.lowcode_runner import AndroidRunCancelledError, _bounded_int, replace_vars_in_params
+from atp_device_engine.lowcode_runner import (
+    AndroidRunCancelledError,
+    _bounded_int,
+    replace_vars_in_params,
+    resolve_device_step,
+)
 from atp_device_engine.models import RunSummary, StepEvent
 from atp_device_engine.sink import ExecutionSink
 
@@ -68,10 +73,18 @@ def _execute_ios_step(
     *,
     cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    if action == "click":
+    if action in {"click", "input", "assert_element"} and params.get("strategy"):
+        element = client.find_element(str(params["strategy"]), str(params.get("value") or ""))
+        if action == "click":
+            client.click_element(element)
+        if action == "input":
+            client.fill_element(element, str(params.get("text") or ""), clear=bool(params.get("clear", True)))
+        return {"success": True}
+
+    if action in {"click", "tap"}:
         center = (
             _find_ios_element_center(client.source(), params)
-            if any(params.get(k) for k in ("text", "label", "name", "resourceId", "resource_id"))
+            if action == "click" and any(params.get(k) for k in ("text", "label", "name", "resourceId", "resource_id"))
             else None
         )
         if center is None:
@@ -85,13 +98,13 @@ def _execute_ios_step(
         return {"success": True}
 
     if action == "swipe":
-        x1 = _parse_finite_int(params.get("x1", params.get("startX", 200)))
-        y1 = _parse_finite_int(params.get("y1", params.get("startY", 600)))
-        x2 = _parse_finite_int(params.get("x2", params.get("endX", 200)))
-        y2 = _parse_finite_int(params.get("y2", params.get("endY", 200)))
+        x1 = _parse_finite_int(params.get("x", params.get("x1", params.get("startX", 200))))
+        y1 = _parse_finite_int(params.get("y", params.get("y1", params.get("startY", 600))))
+        x2 = _parse_finite_int(params.get("to_x", params.get("x2", params.get("endX", 200))))
+        y2 = _parse_finite_int(params.get("to_y", params.get("y2", params.get("endY", 200))))
         if None in (x1, y1, x2, y2):
             return {"success": False, "error": "滑动坐标必须为有限数值"}
-        duration_ms = _bounded_int(params.get("duration", 300), 300, minimum=100, maximum=10000)
+        duration_ms = _bounded_int(params.get("duration_ms", params.get("duration")), 300, minimum=100, maximum=10000)
         assert x1 is not None and y1 is not None and x2 is not None and y2 is not None
         client.swipe(x1, y1, x2, y2, duration_ms=duration_ms)
         return {"success": True}
@@ -151,7 +164,8 @@ def _execute_ios_step(
         return {"success": False, "error": f"iOS 页面未找到元素: {name}"}
 
     if action == "wait":
-        remaining = _bounded_int(params.get("ms", 1000), 1000, minimum=0, maximum=60000)
+        duration = float(params["seconds"]) * 1000 if params.get("seconds") is not None else params.get("ms", 1000)
+        remaining = _bounded_int(duration, 1000, minimum=0, maximum=60000)
         while remaining > 0:
             if cancel_check and cancel_check():
                 raise AndroidRunCancelledError("用户取消等待")
@@ -190,6 +204,21 @@ def execute_ios_lowcode_case(
                 cancelled_at = idx
                 break
 
+            resolved = resolve_device_step(step_def, "ios")
+            if resolved is None:
+                sink.on_step(
+                    run_id,
+                    StepEvent(
+                        step_index=idx,
+                        name=str(step_def.get("name") or f"step_{idx}"),
+                        status="skipped",
+                        duration_ms=0,
+                        idempotency_key=f"client-step:{run_id}:{idx}",
+                    ),
+                )
+                executed_steps += 1
+                continue
+            step_def = resolved
             action = str(step_def.get("action") or "").strip().lower()
             step_name = str(step_def.get("name") or f"{action or 'step'}_{idx}")
             params = replace_vars_in_params(dict(step_def.get("params") or {}), context_vars)

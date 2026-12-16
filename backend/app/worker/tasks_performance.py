@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import asyncio
 from datetime import datetime, timezone
 
 import redis
@@ -11,9 +12,10 @@ from sqlalchemy import select, update
 from app.core.config import settings
 from app.core.encryption import decrypt
 from app.models.bootstrap import load_all_models
-from app.models.performance import PerformanceRun
+from app.models.performance import PerformanceMetricSample, PerformanceRun
 from app.models.performance_node import PerformanceNode
 from app.services.execution_run_leases import ExecutionLeaseConflict, execution_run_lease
+from app.services.performance_circuit_breaker import trip_circuit_breaker_if_saturated
 from app.services.performance_control import clear_cancel_request, create_control_client, is_cancel_requested
 from app.services.performance_dataset import (
     load_dataset_rows,
@@ -104,8 +106,22 @@ async def _notify_performance_run(db, run, test, metric_samples: list[dict]) -> 
                 baseline_regression = any(item.get("direction") == "regression" for item in comparison["metrics"])
 
         gate = build_performance_gate(run.status, run.summary)
-        node_issue = bool(run.error_message and "节点" in run.error_message)
-        resource_issue = any(bool(sample.get("errors")) for sample in metric_samples)
+        summary = run.summary or {}
+        node_issue = bool(summary.get("node_issue") or (run.error_message and "节点" in run.error_message))
+        resource_issue = bool(summary.get("circuit_breaker")) or any(
+            bool(sample.get("errors")) for sample in metric_samples
+        )
+        if summary.get("sharded"):
+            # 先完成的分片可能由其他 worker 执行。只查是否存在采集错误，避免加载全部样本。
+            result = await db.execute(
+                select(PerformanceMetricSample.id)
+                .join(PerformanceRun, PerformanceRun.id == PerformanceMetricSample.run_id)
+                .where(
+                    PerformanceRun.parent_run_id == run_id, PerformanceMetricSample.errors[0].as_string().is_not(None)
+                )
+                .limit(1)
+            )
+            resource_issue = resource_issue or result.scalar_one_or_none() is not None
         notification = build_performance_notification_summary(
             test_name=getattr(test, "name", None) or f"Run #{run.id}",
             run_id=run.id,
@@ -120,16 +136,24 @@ async def _notify_performance_run(db, run, test, metric_samples: list[dict]) -> 
         await send_notifications(db, run.project_id, notification)
     except Exception:
         logger.exception("Failed to send performance notification for run %s", run_id)
+        await db.rollback()
         await _release_performance_notification(db, run_id)
 
 
 async def _finish_and_notify_performance_run(db, run, test, *, status: str, error_message: str) -> None:
-    """Persist an early terminal state and keep it on the same notification path as normal runs."""
+    """Persist an early terminal state, aggregate parent shard state, and keep notifications consistent."""
 
     run.status = status
     run.error_message = error_message
     run.finished_at = datetime.now(timezone.utc)
     await db.commit()
+    parent_run_id = getattr(run, "parent_run_id", None)
+    if parent_run_id:
+        await _aggregate_sharded_run(db, parent_run_id)
+        parent = await db.get(type(run), parent_run_id)
+        if parent is not None and parent.status in {"success", "failed", "cancelled"}:
+            await _notify_performance_run(db, parent, test, [])
+        return
     await _notify_performance_run(db, run, test, [])
 
 
@@ -229,13 +253,28 @@ async def _aggregate_sharded_run(db, parent_run_id: int) -> None:
     parent.finished_at = max((shard.finished_at for shard in shards if shard.finished_at), default=parent.finished_at)
     parent.duration_ms = max((shard.duration_ms or 0 for shard in shards), default=0)
     parent.error_message = next((shard.error_message for shard in shards if shard.error_message), None)
+    if any("节点" in (shard.error_message or "") for shard in shards):
+        parent.summary["node_issue"] = True
+    for shard in ordered:
+        if (shard.summary or {}).get("circuit_breaker"):
+            parent.summary["circuit_breaker"] = shard.summary["circuit_breaker"]
+            parent.error_message = shard.error_message
+            break
     await db.commit()
 
 
+def _persist_live_samples(run_id: int, samples: list[dict]) -> None:
+    from app.core.database import sync_session_factory
+
+    with sync_session_factory() as db:
+        db.add_all(PerformanceMetricSample(run_id=run_id, **sample) for sample in samples)
+        db.commit()
+
+
 @celery_app.task(bind=True, name="run_performance_test")
-def run_performance_test(self, run_id: int):
+def run_performance_test(self, run_id: int, expected_node_id: int | None = None):
     from app.core.database import AsyncSessionLocal
-    from app.models.performance import PerformanceMetricSample, PerformanceRun, PerformanceRunStatus, PerformanceTest
+    from app.models.performance import PerformanceRun, PerformanceRunStatus, PerformanceTest
     from app.services.performance import PerformanceRunCancelled
     from app.services.performance_metrics import PerformanceResourceSampler
     from app.services.performance_target_metrics import build_target_metric_sampler
@@ -259,6 +298,8 @@ def run_performance_test(self, run_id: int):
                 run = await db.get(PerformanceRun, run_id)
             if run is None:
                 logger.error("PerformanceRun %s not found", run_id)
+                return
+            if run.status in {"success", "failed", "cancelled"}:
                 return
 
             test = await db.get(PerformanceTest, run.performance_test_id)
@@ -328,10 +369,20 @@ def run_performance_test(self, run_id: int):
                     return
 
             control_client = create_control_client()
-            if run.status in {
-                PerformanceRunStatus.cancelled.value,
-                PerformanceRunStatus.cancelling.value,
-            } or is_cancel_requested(run_id, client=control_client):
+
+            def cancelled() -> bool:
+                return is_cancel_requested(run_id, client=control_client) or bool(
+                    parent_run_id and is_cancel_requested(parent_run_id, client=control_client)
+                )
+
+            if (
+                run.status
+                in {
+                    PerformanceRunStatus.cancelled.value,
+                    PerformanceRunStatus.cancelling.value,
+                }
+                or cancelled()
+            ):
                 try:
                     await _finish_and_notify_performance_run(
                         db,
@@ -348,6 +399,15 @@ def run_performance_test(self, run_id: int):
             run.status = PerformanceRunStatus.running.value
             run.started_at = datetime.now(timezone.utc)
             await db.commit()
+            if parent_run_id:
+                parent = await db.get(PerformanceRun, parent_run_id)
+                if parent is not None and parent.status == "pending" and (parent.summary or {}).get("sharded"):
+                    await db.execute(
+                        update(PerformanceRun)
+                        .where(PerformanceRun.id == parent_run_id, PerformanceRun.status == "pending")
+                        .values(status="running", started_at=run.started_at)
+                    )
+                    await db.commit()
 
             try:
                 runtime_options = dict(run.options_snapshot or {})
@@ -402,6 +462,8 @@ def run_performance_test(self, run_id: int):
         # DB session is closed during long-running load execution to avoid holding pool connections
         # or failing on idle connection drops when persisting final metrics.
         metric_samples: list[dict] = []
+        saved_count = 0
+        breaker: dict = {}
         final_status = PerformanceRunStatus.failed.value
         final_summary: dict | None = None
         final_raw_object_name: str | None = None
@@ -410,28 +472,55 @@ def run_performance_test(self, run_id: int):
 
         try:
             if prep_error is None:
-                resource_sampler = PerformanceResourceSampler() if settings.PERFORMANCE_METRICS_ENABLED else None
-                target_metric_sampler = build_target_metric_sampler(
-                    runtime_options,
-                    allowed_hosts=target_metric_allowlist,
+                breaker_enabled = shard_metadata.get("shard_circuit_breaker") is True
+                resource_sampler = (
+                    PerformanceResourceSampler() if settings.PERFORMANCE_METRICS_ENABLED or breaker_enabled else None
                 )
+
+                def record_sample(sample: dict) -> None:
+                    nonlocal saved_count, breaker
+                    metric_samples.append(sample)
+                    if breaker_enabled and not breaker:
+                        prefix = "target_" if sample["source"] == "target-service-prometheus" else "generator_"
+                        observed = {
+                            key if key.startswith(prefix) else prefix + key: val
+                            for key, val in sample["metrics"].items()
+                        }
+                        evaluation = trip_circuit_breaker_if_saturated(parent_run_id or run_id, observed)
+                        if evaluation["tripped"]:
+                            breaker = evaluation
+                    if parent_run_id:
+                        try:
+                            _persist_live_samples(run_id, metric_samples[saved_count:])
+                            saved_count = len(metric_samples)
+                        except Exception:
+                            logger.warning("Live samples buffered for performance run %s", run_id, exc_info=True)
 
                 def collect_metric_sample() -> None:
                     if resource_sampler is not None:
-                        metric_samples.append(resource_sampler.sample())
-                    if target_metric_sampler is not None:
+                        record_sample(resource_sampler.sample())
+                    if target_metric_sampler is not None and not breaker:
                         target_sample = target_metric_sampler()
                         target_sample["captured_at"] = datetime.now(timezone.utc)
                         target_sample["node_id"] = worker_node_id()
-                        metric_samples.append(target_sample)
+                        record_sample(target_sample)
 
                 try:
+                    target_metric_sampler = build_target_metric_sampler(
+                        runtime_options,
+                        allowed_hosts=target_metric_allowlist,
+                    )
                     summary, raw_object_name, duration_ms = run_performance_executor(
                         executor=executor,
                         run_id=run_id,
                         script_object_name=script_object_name,
                         options=runtime_options,
-                        cancel_check=lambda: is_cancel_requested(run_id, client=control_client),
+                        cancel_check=lambda: bool(breaker) or cancelled(),
+                        **(
+                            {"live_callback": record_sample}
+                            if parent_run_id and executor == "k6" and resource_sampler
+                            else {}
+                        ),
                         metric_callback=collect_metric_sample
                         if resource_sampler is not None or target_metric_sampler is not None
                         else None,
@@ -444,7 +533,7 @@ def run_performance_test(self, run_id: int):
                     final_summary = merged_summary
                     final_raw_object_name = raw_object_name
                     final_duration_ms = duration_ms
-                    if is_cancel_requested(run_id, client=control_client):
+                    if cancelled():
                         final_status = PerformanceRunStatus.cancelled.value
                         final_error = "用户已停止压测"
                     else:
@@ -466,6 +555,10 @@ def run_performance_test(self, run_id: int):
                     logger.exception("Performance run %s failed", run_id)
                     final_status = PerformanceRunStatus.failed.value
                     final_error = str(exc)[:1000]
+                if breaker:
+                    final_status = PerformanceRunStatus.failed.value
+                    final_error = breaker["reason"]
+                    final_summary = {**(final_summary or shard_metadata), "circuit_breaker": breaker}
         finally:
             if control_client is not None:
                 clear_cancel_request(run_id, client=control_client)
@@ -485,7 +578,7 @@ def run_performance_test(self, run_id: int):
                 run.duration_ms = final_duration_ms
             run.status = final_status
             run.error_message = final_error
-            for sample in metric_samples:
+            for sample in metric_samples[saved_count:]:
                 db.add(
                     PerformanceMetricSample(
                         run_id=run.id,
@@ -512,10 +605,49 @@ def run_performance_test(self, run_id: int):
                 await _notify_performance_run(db, run, test, metric_samples)
 
     try:
-        with execution_run_lease("performance", run_id, self):
+        lease_options = {"run_identity": str(expected_node_id)} if expected_node_id is not None else {}
+        with execution_run_lease("performance", run_id, self, **lease_options):
             run_async(_execute())
     except ExecutionLeaseConflict as exc:
         logger.warning("Skipped duplicate performance run delivery %s: %s", run_id, exc)
+
+
+@celery_app.task(name="reconcile_performance_dispatch")
+def reconcile_performance_dispatch(parent_id: int | None = None):
+    from app.core.database import AsyncSessionLocal
+    from app.models.performance import PerformanceTest
+    from app.services.performance_dispatch import plan_dispatch, submit_pending
+
+    async def _reconcile():
+        async with AsyncSessionLocal() as db:
+            query = select(PerformanceRun.id).where(
+                PerformanceRun.status.in_(["pending", "running"]),
+                PerformanceRun.summary["dispatch"].as_string().in_(["kubernetes", "ha"]),
+            )
+            if parent_id is not None:
+                query = query.where(PerformanceRun.id == parent_id)
+            ids = (await db.execute(query)).scalars().all()
+            for run_id in ids:
+                try:
+                    entries = await plan_dispatch(db, run_id)
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    logger.exception("Performance dispatch planning failed for parent %s", run_id)
+                    continue
+                # Do not hold a database lock during broker/cluster I/O.
+                failures = await asyncio.gather(*(submit_pending(entry, run_performance_test) for entry in entries))
+                for entry, reason in zip(entries, failures, strict=True):
+                    if reason:
+                        child = await db.get(PerformanceRun, entry["id"], with_for_update=True, populate_existing=True)
+                        if child is not None and child.status == "pending":
+                            test = await db.get(PerformanceTest, child.performance_test_id)
+                            await _finish_and_notify_performance_run(
+                                db, child, test, status="failed", error_message=reason
+                            )
+                        await db.commit()
+
+    run_async(_reconcile())
 
 
 @celery_app.task(bind=True, name="heartbeat_performance_node")
@@ -586,6 +718,8 @@ def check_performance_schedules():
             )
             tests = result.scalars().all()
 
+            dirty = False
+            pending_dispatches: list[tuple[int, PerformanceRun, str | None]] = []
             for test in tests:
                 if not test.cron_expression:
                     continue
@@ -605,7 +739,7 @@ def check_performance_schedules():
                 )
                 if active_result.scalar_one_or_none() is not None:
                     test.next_run_at = next_schedule_time(test.cron_expression, test.schedule_timezone, now)
-                    await db.commit()
+                    dirty = True
                     continue
 
                 try:
@@ -618,7 +752,7 @@ def check_performance_schedules():
                 except PerformanceValidationError as exc:
                     logger.warning("Scheduled performance test %s failed validation (%s)", test.id, exc.status_code)
                     test.next_run_at = next_schedule_time(test.cron_expression, test.schedule_timezone, now)
-                    await db.commit()
+                    dirty = True
                     continue
                 run = PerformanceRun(
                     performance_test_id=test.id,
@@ -635,9 +769,24 @@ def check_performance_schedules():
                 db.add(run)
                 test.last_scheduled_run_at = now
                 test.next_run_at = next_schedule_time(test.cron_expression, test.schedule_timezone, now)
+                dirty = True
+                pending_dispatches.append((test.id, run, node.queue_name if node else None))
+
+            # 等全部到期任务处理完后再统一提交，避免循环内 commit 过早释放 FOR UPDATE SKIP LOCKED 行锁。
+            if dirty:
                 await db.commit()
-                await db.refresh(run)
-                enqueue_performance_run(run_performance_test, run.id, node.queue_name if node else None)
-                logger.info("Scheduled performance test %s -> run %s", test.id, run.id)
+            for test_id, run, queue_name in pending_dispatches:
+                try:
+                    await db.refresh(run)
+                    enqueue_performance_run(run_performance_test, run.id, queue_name)
+                    logger.info("Scheduled performance test %s -> run %s", test_id, run.id)
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to enqueue scheduled performance run %s for test %s", run.id, test_id, exc_info=True
+                    )
+                    run.status = "failed"
+                    run.error_message = f"任务入队失败: {str(exc)[:300]}"
+                    run.finished_at = datetime.now(timezone.utc)
+                    await db.commit()
 
     run_async(_check())

@@ -3,7 +3,6 @@ import importlib
 import sys
 import types
 import xml.etree.ElementTree as ET
-from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -11,7 +10,6 @@ from starlette.requests import Request
 
 _REAL_TRACING = importlib.import_module("app.core.tracing")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 sys.modules["app.core.database"] = types.SimpleNamespace(get_db=lambda: None)
 

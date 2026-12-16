@@ -20,7 +20,6 @@ import shutil
 import subprocess
 import tempfile
 from datetime import datetime, timezone
-from pathlib import Path
 
 try:
     from celery.utils.log import get_task_logger
@@ -31,23 +30,6 @@ except Exception:  # 测试环境未装 celery 时退化为标准 logger
 
 from app.core.config import settings
 from app.worker.celery_app import celery_app
-
-_BACKUP_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "backup-postgres.sh"
-
-
-def _run_backup_script(kind: str) -> dict:
-    """同步调用备份脚本，返回 stdout/stderr/code。"""
-    if not _BACKUP_SCRIPT.exists():
-        raise FileNotFoundError(f"backup script missing: {_BACKUP_SCRIPT}")
-    env = {"BACKUP_KIND": kind}
-    proc = subprocess.run(
-        ["sh", str(_BACKUP_SCRIPT)],
-        env={**__import__("os").environ, **env},
-        capture_output=True,
-        text=True,
-        timeout=1800,
-    )
-    return {"code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
 
 
 def _run_python_backup(kind: str) -> dict:

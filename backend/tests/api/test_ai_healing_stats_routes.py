@@ -1,8 +1,5 @@
 import asyncio
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.api.v1 import ai_healing_stats
 from app.schemas.ai_healing_stats import AIHealingProductionFeedback, AIHealingStatsOut

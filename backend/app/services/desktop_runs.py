@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from croniter import croniter  # type: ignore[import-untyped]
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +27,7 @@ from app.models.mobile_special import (
     MobileRunEvent,
     MobileSpecialRun,
     MobileSpecialTask,
+    TriggerType,
 )
 from app.models.mobile_special import (
     RunStatus as MobileRunStatus,
@@ -633,20 +635,91 @@ async def finish_client_run(db: AsyncSession, user: User, run_id: int, payload: 
     return response
 
 
+async def claim_server_schedule(db: AsyncSession, task: MobileSpecialTask) -> bool:
+    """扫描器已锁住任务行。与桌面共用分钟键，随运行和投递一起提交或回滚。"""
+    minute = _as_utc(task.next_run_at)
+    if minute is None or len((task.cron_expression or "").split()) != 5:
+        return True
+    scope = f"client_special_create:{task.id}"
+    key = f"cron-special:{task.id}:{minute:%Y-%m-%dT%H:%M}"
+    if await _get_idempotent_response(db, scope, key) is not None:
+        return False
+    await _save_idempotent_response(db, scope, key, {"_server_scheduled": True})
+    return True
+
+
 async def create_client_special_run(db: AsyncSession, user: User, payload: ClientSpecialCreateIn) -> dict[str, Any]:
     await _get_client_node_or_raise(db, payload.client_id, user)
     scope = f"client_special_create:{payload.task_id}"
+    prefix = f"cron-special:{payload.task_id}:"
+    scheduled_at = None
+    if payload.idempotency_key and payload.idempotency_key.startswith(prefix):
+        try:
+            scheduled_at = datetime.strptime(payload.idempotency_key[len(prefix) :], "%Y-%m-%dT%H:%M").replace(
+                tzinfo=timezone.utc
+            )
+        except ValueError as exc:
+            raise ClientConflictError("无效的专项调度时间") from exc
+        if payload.idempotency_key != f"{prefix}{scheduled_at:%Y-%m-%dT%H:%M}":
+            raise ClientConflictError("无效的专项调度时间")
+    # 同一任务的并发补报先按任务串行化，再查幂等表。
+    task = None
+    if scheduled_at:
+        task = await db.get(MobileSpecialTask, payload.task_id, with_for_update=True, populate_existing=True)
     if payload.idempotency_key:
         cached = await _get_idempotent_response(db, scope, payload.idempotency_key)
         if cached is not None:
+            if cached.get("_server_scheduled"):
+                raise ClientConflictError("该分钟专项任务已由服务端调度")
+            if scheduled_at and (
+                cached.get("_claim_id") != payload.claim_id
+                or cached.get("_client_id", payload.client_id) != payload.client_id
+            ):
+                raise ClientConflictError("该分钟的专项任务已被其他执行记录领取")
+            cached.pop("_claim_id", None)
+            cached.pop("_client_id", None)
             cached["deduplicated"] = True
             return cached
 
-    task = await db.get(MobileSpecialTask, payload.task_id)
+    if not scheduled_at:
+        task = await db.get(MobileSpecialTask, payload.task_id)
     if task is None:
         raise ClientNotFoundError("移动专项任务不存在")
-
     now = _now()
+    if scheduled_at:
+        current_minute = now.replace(second=0, microsecond=0)
+        if scheduled_at > current_minute:
+            raise ClientConflictError("专项调度时间不能晚于服务端当前分钟")
+        # 当分钟的新领取必须仍属于当前桌面。历史 WAL 补报允许任务已暂停或迁移。
+        if scheduled_at == current_minute:
+            device = await db.get(Device, task.device_id) if task.device_id is not None else None
+            if (
+                not task.schedule_enabled
+                or device is None
+                or not uses_desktop_schedule(task, device)
+                or device.client_id != payload.client_id
+                or device.id != payload.device_id
+                or device.serial != payload.device_serial
+                or not croniter.match(task.cron_expression, scheduled_at)
+            ):
+                raise ClientConflictError("专项任务调度归属已变更，请重新同步")
+        # 旧版服务端没有分钟键。离线补报也要检查当时已派发的运行。
+        existing = await db.scalar(
+            select(MobileSpecialRun.id)
+            .where(
+                MobileSpecialRun.task_id == task.id,
+                MobileSpecialRun.trigger_type == TriggerType.schedule,
+                MobileSpecialRun.created_at >= scheduled_at,
+                MobileSpecialRun.created_at < scheduled_at + timedelta(minutes=1),
+                MobileSpecialRun.triggered_by.is_(None),
+            )
+            .limit(1)
+        )
+        if existing is not None:
+            raise ClientConflictError("该分钟专项任务已由服务端调度")
+        last_run_at = _as_utc(task.last_run_at)
+        if last_run_at is None or last_run_at < scheduled_at:
+            task.last_run_at = scheduled_at
     run = MobileSpecialRun(
         task_id=task.id,
         task_type=task.task_type,
@@ -655,7 +728,8 @@ async def create_client_special_run(db: AsyncSession, user: User, payload: Clien
         device_serial=payload.device_serial,
         apk_id=task.apk_id,
         app_package=task.app_package,
-        started_at=now,
+        started_at=scheduled_at or now,
+        trigger_type=TriggerType.schedule if scheduled_at else TriggerType.manual,
         config_snapshot=dict(task.config_json or {}),
         triggered_by=user.id,
     )
@@ -682,7 +756,10 @@ async def create_client_special_run(db: AsyncSession, user: User, payload: Clien
         "deduplicated": False,
     }
     if payload.idempotency_key:
-        await _save_idempotent_response(db, scope, payload.idempotency_key, response)
+        record = dict(response)
+        if scheduled_at:
+            record.update(_claim_id=payload.claim_id, _client_id=payload.client_id)
+        await _save_idempotent_response(db, scope, payload.idempotency_key, record)
     await db.commit()
     return response
 
@@ -697,9 +774,15 @@ async def finish_client_special_run(
         cached["deduplicated"] = True
         return cached
 
-    run = await db.get(MobileSpecialRun, run_id)
+    run = await db.get(MobileSpecialRun, run_id, with_for_update=True, populate_existing=True)
     if run is None:
         raise ClientNotFoundError("专项执行记录不存在")
+    if run.status not in (MobileRunStatus.pending, MobileRunStatus.running):
+        cached = await _get_idempotent_response(db, scope, payload.idempotency_key)
+        if cached is not None:
+            cached["deduplicated"] = True
+            return cached
+        raise ClientConflictError("专项执行记录已结束")
 
     now = _now()
     run.status = MobileRunStatus(payload.status)
@@ -805,6 +888,20 @@ async def record_client_special_artifact(
     return response
 
 
+def uses_desktop_schedule(task: MobileSpecialTask, device: Device | None) -> bool:
+    """仅明确绑定的分钟级任务可由本地缓存独立调度，包括客户端离线期间。"""
+    fields = (task.cron_expression or "").lower().split()
+    return (
+        device is not None
+        and task.device_id == device.id
+        and device.connection_mode == "client_owned"
+        and bool((device.client_id or "").strip())
+        and len(fields) == 5
+        # croniter 每次解析 R 字段都会重新随机取值，只有服务端保留已算出的 next_run_at。
+        and not any(field.startswith("r") for field in fields)
+    )
+
+
 async def list_client_scheduled_tasks(db: AsyncSession, user: User, client_id: str) -> list[dict[str, Any]]:
     await _get_client_node_or_raise(db, client_id, user)
     devices = list((await db.execute(select(Device).where(Device.client_id == client_id))).scalars().all())
@@ -840,4 +937,5 @@ async def list_client_scheduled_tasks(db: AsyncSession, user: User, client_id: s
             "config": dict(task.config_json or {}),
         }
         for task in tasks
+        if uses_desktop_schedule(task, device_map.get(task.device_id) if task.device_id is not None else None)
     ]

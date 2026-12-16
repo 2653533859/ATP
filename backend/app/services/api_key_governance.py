@@ -9,6 +9,7 @@ Provides:
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
 import ipaddress
@@ -16,11 +17,57 @@ import logging
 import secrets
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.api_key import ApiKey
 
 logger = logging.getLogger(__name__)
+_TELEMETRY_TASKS: set[asyncio.Task[Any]] = set()
+
+
+async def _persist_api_key_usage(
+    api_key_id: int,
+    key_prefix: str,
+    used_at: datetime,
+    ip_str: str | None,
+) -> None:
+    try:
+        from app.core.database import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as telemetry_db:
+            await telemetry_db.execute(
+                update(ApiKey)
+                .where(ApiKey.id == api_key_id)
+                .values(
+                    last_used_at=used_at,
+                    last_used_ip=ip_str,
+                    total_calls=func.coalesce(ApiKey.total_calls, 0) + 1,
+                )
+            )
+            await telemetry_db.commit()
+    except Exception:
+        logger.debug("Non-fatal API key usage update skip for %s", key_prefix, exc_info=True)
+
+
+def _schedule_api_key_usage_update(
+    api_key_id: int,
+    key_prefix: str,
+    used_at: datetime,
+    ip_str: str | None,
+) -> None:
+    try:
+        task = asyncio.create_task(_persist_api_key_usage(api_key_id, key_prefix, used_at, ip_str))
+    except RuntimeError:
+        return
+    _TELEMETRY_TASKS.add(task)
+    task.add_done_callback(_TELEMETRY_TASKS.discard)
+
+
+async def flush_api_key_telemetry() -> None:
+    """Await any pending background API-key telemetry tasks (primarily for tests/shutdown)."""
+    if _TELEMETRY_TASKS:
+        await asyncio.gather(*list(_TELEMETRY_TASKS), return_exceptions=True)
 
 
 def is_ip_allowed(client_ip: str | None, allowlist: list[str]) -> bool:
@@ -122,11 +169,27 @@ async def validate_api_key(
         )
         return None
 
-    # Track usage
-    api_key.last_used_at = now
-    api_key.last_used_ip = str(client_ip)[:64] if client_ip else None
-    api_key.total_calls = (api_key.total_calls or 0) + 1
-    await db.flush()
+    # Track usage asynchronously after validate_api_key returns so holding `db`
+    # never checks out a second simultaneous pool connection and self-deadlocks.
+    next_calls = (api_key.total_calls or 0) + 1
+    ip_str = str(client_ip)[:64] if client_ip else None
+    if isinstance(db, AsyncSession):
+        _schedule_api_key_usage_update(api_key.id, api_key.key_prefix, now, ip_str)
+        # Detach from the caller's session before updating in-memory telemetry fields so a
+        # subsequent commit() on `db` does not flush stale values back over `api_keys`.
+        try:
+            if api_key in db:
+                db.expunge(api_key)
+        except Exception:
+            pass
+        api_key.last_used_at = now
+        api_key.last_used_ip = ip_str
+        api_key.total_calls = next_calls
+    else:
+        api_key.last_used_at = now
+        api_key.last_used_ip = ip_str
+        api_key.total_calls = next_calls
+        await db.flush()
     return api_key
 
 

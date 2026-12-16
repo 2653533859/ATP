@@ -25,7 +25,10 @@ vi.mock('@/components/common/ModuleTree.vue', () => ({ default: defineComponent(
 vi.mock('@/components/common/CaseFormDrawer.vue', () => ({ default: defineComponent({ name: 'CaseFormDrawer', setup: () => () => h('div') }) }))
 vi.mock('@/views/case/WebCaseDrawer.vue', () => ({ default: defineComponent({ name: 'WebCaseDrawer', setup: () => () => h('div') }) }))
 vi.mock('@/views/case/AndroidCaseDrawer.vue', () => ({ default: defineComponent({ name: 'AndroidCaseDrawer', setup: () => () => h('div') }) }))
-vi.mock('@/views/case/CaseHistoryDrawer.vue', () => ({ default: defineComponent({ name: 'CaseHistoryDrawer', setup: () => () => h('div') }) }))
+vi.mock('@/views/case/CaseHistoryDrawer.vue', () => ({
+  __esModule: true,
+  default: defineComponent({ name: 'CaseHistoryDrawer', setup: () => () => h('div') }),
+}))
 vi.mock('@/views/case/AIGenerateDrawer.vue', () => ({ default: defineComponent({ name: 'AIGenerateDrawer', setup: () => () => h('div') }) }))
 vi.mock('@/api', () => ({
   caseApi: { list: caseList, batchDelete: vi.fn().mockResolvedValue({ processed: 1, requested: 1 }), run: vi.fn(), copy: vi.fn(), workflow: vi.fn() },
@@ -126,6 +129,28 @@ beforeEach(() => {
 })
 
 describe('CaseList mount', () => {
+  it('loads only the requested drawer and keeps its instance across close and reopen', async () => {
+    const wrapper = mountCaseList()
+    await flushPromises()
+    const history = () => wrapper.findComponent({ name: 'CaseHistoryDrawer' })
+    expect(history().exists()).toBe(false)
+    const vm = wrapper.vm as unknown as { openHistory: (id: number) => void }
+    vm.openHistory(100)
+    await vi.waitFor(() => expect(history().exists()).toBe(true))
+    expect(history().attributes('case-id')).toBe('100')
+    expect(history().attributes('open')).toBe('true')
+    expect(wrapper.findComponent({ name: 'WebCaseDrawer' }).exists()).toBe(false)
+    const first = history().vm
+    first.$emit('close')
+    await flushPromises()
+    expect(history().attributes('open')).toBe('false')
+    vm.openHistory(101)
+    await flushPromises()
+    expect(history().vm).toBe(first)
+    expect(history().attributes('case-id')).toBe('101')
+    wrapper.unmount()
+  })
+
   it('loads default project modules and cases', async () => {
     const wrapper = mountCaseList()
     await flushPromises()

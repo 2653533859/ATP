@@ -376,6 +376,9 @@ const props = defineProps<{
   open: boolean
   initialUrl?: string
   initialBrowser?: 'chromium' | 'firefox' | 'webkit'
+  initialStorageState?: string
+  viewportWidth?: number
+  viewportHeight?: number
   projectId?: number | null
   showCapture?: boolean
   autoApply?: boolean
@@ -416,7 +419,9 @@ async function insertCheck() {
   } catch (err) {
     if (epoch === sessionEpoch && !unmounted) message.error(recordingErrorMessage(err, t('case.drawer.web.recorder.error')))
   } finally {
-    checking.value = false
+    if (epoch === sessionEpoch && !unmounted) {
+      checking.value = false
+    }
   }
 }
 const environments = ref<EnvironmentItem[]>([])
@@ -677,7 +682,7 @@ function reset() {
   autoAssert.value = true
   selectedEnvId.value = undefined
   parameterizeBaseUrl.value = true
-  useStorageState.value = undefined
+  useStorageState.value = props.initialStorageState
   saveStorageState.value = ''
   recordingId.value = null
   recordingRecordId.value = null
@@ -692,6 +697,8 @@ function reset() {
   starting.value = false
   stopping.value = false
   capturing.value = false
+  checking.value = false
+  checkValue.value = ''
   workerStatus.value = null
   workerStatusError.value = ''
   workerStatusLoading.value = false
@@ -848,10 +855,15 @@ async function startRecording() {
   steps.value = []
   checkValue.value = ''
   try {
-    try {
-      startUrl.value = normalizeRecordingUrl(startUrl.value)
-    } catch {
-      throw new Error(t('case.drawer.web.recorder.start_url_invalid'))
+    startUrl.value = resolveRecordingUrl(startUrl.value)
+    const replaySteps = props.replaySteps?.map((step, index) => {
+      if (step.action !== 'goto') return step
+      const params = step.params as Record<string, unknown> | undefined
+      const url = index === 0 ? startUrl.value : resolveRecordingUrl(String(params?.url || ''))
+      return { ...step, params: { ...params, url } }
+    })
+    if (replaySteps?.length && replaySteps[0].action !== 'goto') {
+      replaySteps.unshift({ action: 'goto', params: { url: startUrl.value } })
     }
     const useState = useStorageState.value?.trim()
     const saveState = saveStorageState.value.trim()
@@ -859,7 +871,9 @@ async function startRecording() {
       start_url: startUrl.value.trim(),
       project_id: props.projectId,
       browser: browser.value,
-      replay_steps: props.replaySteps,
+      replay_steps: replaySteps,
+      ...(props.viewportWidth ? { viewport_width: props.viewportWidth } : {}),
+      ...(props.viewportHeight ? { viewport_height: props.viewportHeight } : {}),
       ...(props.showCapture ? {} : { auto_assert: autoAssert.value }),
       ...(recordingSource.value ? { source: recordingSource.value } : {}),
       ...(useState ? { use_storage_state: useState } : {}),
@@ -993,6 +1007,7 @@ async function captureScreenshot() {
 }
 
 async function loadRecorderPresets() {
+  const epoch = sessionEpoch
   const projectId = props.projectId
   if (!projectId) {
     environments.value = []
@@ -1002,32 +1017,71 @@ async function loadRecorderPresets() {
   try {
     const listEnvs = environmentApi?.list
     if (typeof listEnvs === 'function') {
-      environments.value = await listEnvs(projectId)
+      const envList = await listEnvs(projectId)
+      if (epoch !== sessionEpoch || projectId !== props.projectId || unmounted) return
+      environments.value = envList
     }
   } catch {
+    if (epoch !== sessionEpoch || projectId !== props.projectId || unmounted) return
     environments.value = []
   }
   try {
     const listStates = webAssetsApi?.listStorageStates
     if (typeof listStates === 'function') {
-      storageStates.value = await listStates(projectId)
+      const stateList = await listStates(projectId)
+      if (epoch !== sessionEpoch || projectId !== props.projectId || unmounted) return
+      storageStates.value = stateList
     }
   } catch {
+    if (epoch !== sessionEpoch || projectId !== props.projectId || unmounted) return
     storageStates.value = []
   }
 }
 
-function handleRecorderEnvChange(envId: unknown) {
-  const chosen = environments.value.find((e) => e.id === Number(envId))
-  const target = (chosen?.web_base_url || chosen?.base_url || '').trim()
-  if (target) {
-    startUrl.value = target
+const selectedEnvironmentBase = computed(() => {
+  const chosen = environments.value.find((env) => env.id === selectedEnvId.value)
+  return (chosen?.web_base_url || chosen?.base_url || '').trim().replace(/\/+$/, '')
+})
+
+function resolveRecordingUrl(raw: string) {
+  const base = selectedEnvironmentBase.value
+  if (raw.includes(webBaseUrlSyntax) && !base) {
+    throw new Error(t('case.drawer.web.recorder.resume_environment'))
+  }
+  try {
+    return normalizeRecordingUrl(raw.split(webBaseUrlSyntax).join(base))
+  } catch {
+    throw new Error(t('case.drawer.web.recorder.start_url_invalid'))
   }
 }
 
+function handleRecorderEnvChange(envId: unknown) {
+  selectedEnvId.value = typeof envId === 'number' ? envId : undefined
+  const target = selectedEnvironmentBase.value
+  if (!target) return
+  if (props.initialUrl?.includes(webBaseUrlSyntax)) {
+    startUrl.value = props.initialUrl.split(webBaseUrlSyntax).join(target)
+    return
+  }
+  const currentUrl = (startUrl.value || props.initialUrl || '').trim()
+  if (currentUrl) {
+    try {
+      const targetOrigin = new URL(target).origin
+      const existing = new URL(currentUrl)
+      startUrl.value = `${targetOrigin}${existing.pathname}${existing.search}${existing.hash}`
+      return
+    } catch {
+      if (currentUrl.startsWith('/')) {
+        startUrl.value = `${target}${currentUrl}`
+        return
+      }
+    }
+  }
+  startUrl.value = target
+}
+
 function rewriteGotoWithEnvBase(rawSteps: WebRecordingStep[]): WebRecordingStep[] {
-  const chosen = selectedEnvId.value ? environments.value.find((e) => e.id === selectedEnvId.value) : null
-  const basePrefix = (chosen?.web_base_url || chosen?.base_url || '').trim().replace(/\/+$/, '')
+  const basePrefix = selectedEnvironmentBase.value
   if (!parameterizeBaseUrl.value || !basePrefix) {
     return rawSteps.map((step) => ({ ...step, params: { ...step.params } }))
   }

@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import re
 from collections import deque
@@ -148,11 +149,43 @@ def _render_template_text(template: str | None, request_data: dict) -> str:
     return re.sub(r"\{\{\s*(query|headers|body)\.([\w.-]+)\s*\}\}", replacer, template)
 
 
+_CACHE_EXCLUDED_HEADERS = frozenset(
+    {
+        "authorization",
+        "cookie",
+        "proxy-authorization",
+        "x-api-key",
+        "host",
+        "connection",
+        "content-length",
+        "user-agent",
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "date",
+        "x-request-id",
+        "x-trace-id",
+        "x-forwarded-for",
+        "x-forwarded-proto",
+        "x-real-ip",
+    }
+)
+
+
 def _cache_key(project_id: int, normalized: str, candidate_methods: list[MockMethod], request_data: dict) -> str:
-    return (
-        f"atp:mock:{project_id}:{candidate_methods[0].value}:{normalized}:"
-        f"{json.dumps(request_data, sort_keys=True, ensure_ascii=False)}"
-    )
+    filtered_headers = {
+        k: v for k, v in (request_data.get("headers") or {}).items() if str(k).lower() not in _CACHE_EXCLUDED_HEADERS
+    }
+    canonical_request = {
+        "query": request_data.get("query") or {},
+        "headers": filtered_headers,
+        "body": request_data.get("body") or {},
+    }
+    path_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+    req_hash = hashlib.sha256(
+        json.dumps(canonical_request, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+    ).hexdigest()[:32]
+    return f"atp:mock:{project_id}:{candidate_methods[0].value}:{path_hash}:{req_hash}"
 
 
 def _rule_matches_request(

@@ -741,6 +741,22 @@ def test_session_path_and_render_params_edge_cases():
     assert _render_params(["a", {"b": "{{K}}"}, 3], {"K": "v"}) == ["a", {"b": "v"}, 3]
 
 
+def test_run_ios_case_skips_disabled_platform_steps(ios_env):
+    db, run, case = _env(
+        [
+            {"action": "click", "disabled": True},
+            {"action": "tap", "platform_overrides": {"ios": {"disabled": True}}},
+            {"action": "click", "execute_on": ["android"]},
+            {"action": "wait", "params": {"seconds": 1}},
+        ],
+        config={"ios_device_id": 3},
+        device=DEVICE,
+    )
+    asyncio.run(ios.run_ios_case(db, run, case, {}))
+    assert _FakeAppiumClient.instances[-1].executed == [("wait", {"seconds": 1})]
+    assert [step.status for step in db.added] == [RunStatus.skipped] * 3 + [RunStatus.passed]
+
+
 def test_run_ios_case_without_device_skips_lease_and_optional_artifacts(ios_env):
     _FakeAppiumClient.stop_recording_value = ""
     _FakeAppiumClient.syslog_value = ""

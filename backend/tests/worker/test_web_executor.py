@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # 其它测试可能把 app.core.minio_client 换成缺字段的 stub；导入执行器前补齐所需符号
 _minio = sys.modules.setdefault("app.core.minio_client", types.SimpleNamespace())

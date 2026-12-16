@@ -312,6 +312,42 @@ def test_aggregate_sharded_run_returns_without_parent(perf_task):
     assert session.execute_queue == []
 
 
+def test_parent_notification_uses_all_shards_and_only_sends_once(perf_task, monkeypatch):
+    sent = []
+
+    async def fake_send(db, project_id, notification):
+        sent.append(notification)
+
+    monkeypatch.setattr(importlib.import_module("app.services.notifier"), "send_notifications", fake_send)
+    parent = _run(42)
+    first = _run(
+        51,
+        status="failed",
+        performance_node_id=17,
+        error_message="boom",
+        summary={"thresholds": {"latency": {"p(95)<100": True}}},
+    )
+    second = _run(
+        52,
+        status="failed",
+        performance_node_id=18,
+        error_message="节点不可用",
+        summary={"thresholds": {"latency": {"p(95)<100": {"ok": True}}}},
+    )
+    session = _GapSession(
+        {"PerformanceRun": {42: parent}},
+        [_Result([first, second]), _Result(rowcount=1), _Result(scalar=123), _Result(rowcount=0)],
+    )
+    asyncio.run(perf_task._aggregate_sharded_run(session, 42))
+    asyncio.run(perf_task._notify_performance_run(session, parent, _test(), []))
+    asyncio.run(perf_task._notify_performance_run(session, parent, _test(), []))
+
+    assert parent.summary["thresholds"]["latency"]["p(95)<100"] == {"ok": False}
+    assert len(sent) == 1
+    assert sent[0]["performance_run_id"] == 42
+    assert sent[0]["performance_event_reasons"] == ["run_failed", "threshold_failed", "node_issue", "resource_issue"]
+
+
 def test_aggregate_sharded_run_skips_unfinished_shards(perf_task):
     parent = _run(42, status="running", summary={})
     shard = _run(51, status="running", summary={})
@@ -557,6 +593,59 @@ def test_run_performance_test_rejects_invalid_environment_snapshot(perf_task, mo
     assert run.error_message == "压测环境快照格式无效"
     assert session.commits == 2
     assert notified[0][3] == []
+
+
+def test_shard_breaker_stops_siblings_and_persists_once_when_redis_fails(perf_task, monkeypatch):
+    from app.services import performance_circuit_breaker, performance_metrics
+    from app.services.performance import PerformanceRunCancelled
+
+    parent = _run(42, status="running", summary={"sharded": True})
+    child = _run(7, parent_run_id=42, performance_node_id=None, summary={"shard_circuit_breaker": True})
+    session = _install_session(
+        monkeypatch,
+        _GapSession(
+            {
+                "PerformanceRun": {7: child, 42: parent},
+                "SimpleNamespace": {42: parent},
+                "PerformanceTest": {3: _test()},
+            },
+            [_Result([child])],
+        ),
+    )
+    observed = []
+    persisted = []
+
+    def cancel(run_id):
+        observed.append(run_id)
+        raise redis.RedisError()
+
+    def execute(**kwargs):
+        kwargs["metric_callback"]()
+        assert kwargs["cancel_check"]()
+        assert len(persisted) == 1
+        raise PerformanceRunCancelled()
+
+    monkeypatch.setattr(performance_circuit_breaker, "request_cancel", cancel)
+    monkeypatch.setattr(
+        performance_metrics.PerformanceResourceSampler,
+        "sample",
+        lambda self: {
+            "source": "performance-worker",
+            "metrics": {"cpu_percent": 91.0},
+            "errors": [],
+            "node_id": "node-1",
+            "captured_at": datetime.now(timezone.utc),
+        },
+    )
+    monkeypatch.setattr(perf_task, "_persist_live_samples", lambda run_id, rows: persisted.extend(rows))
+    monkeypatch.setattr(perf_task, "run_performance_executor", execute)
+    _install_notify_recorder(monkeypatch, perf_task)
+    perf_task.run_performance_test(None, 7)
+    assert observed == [42]
+    assert not session.added
+    assert parent.status == child.status == "failed"
+    assert parent.summary["circuit_breaker"]["tripped"]
+    assert "熔断" in parent.error_message
 
 
 def test_run_performance_test_injects_legacy_environment_variables(perf_task, monkeypatch):

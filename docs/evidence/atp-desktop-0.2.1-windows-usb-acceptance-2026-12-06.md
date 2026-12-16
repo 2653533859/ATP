@@ -121,14 +121,14 @@
 
 | 能力 | 实现位置 |
 | --- | --- |
-| `client_owned` 路由到 `client:<id>` 队列 | [execution_routing.py](../backend/app/services/execution_routing.py) |
-| 派发任务入队 / 原子 claim / 取消置位 | [desktop_client_service.py](../backend/app/services/desktop_client_service.py)（`enqueue_client_*`、`claim_next_dispatch_job`、`request_cancel_dispatch_job`） |
+| `client_owned` 路由到 `client:<id>` 队列 | [execution_routing.py](../../backend/app/services/execution_routing.py) |
+| 派发任务入队 / 原子 claim / 取消置位 | [desktop_client_service.py](../../backend/app/services/desktop_client_service.py)（`enqueue_client_*`、`claim_next_dispatch_job`、`request_cancel_dispatch_job`） |
 | 长轮询返回 `cancel_job_ids` | `GET /api/v1/client-dispatch/events` |
-| 客户端 15 s 长轮询 + `trigger_cancel` 置 `Event` | [dispatcher.py](../desktop/gateway/dispatcher.py) |
-| `cancel_check` 传入各 runner | [atp_device_engine/lowcode_runner.py](../atp_device_engine/lowcode_runner.py)、`ios_runner.py` |
+| 客户端 15 s 长轮询 + `trigger_cancel` 置 `Event` | [dispatcher.py](../../desktop/gateway/dispatcher.py) |
+| `cancel_check` 传入各 runner | [atp_device_engine/lowcode_runner.py](../../atp_device_engine/lowcode_runner.py)、`ios_runner.py` |
 | 步骤截图上传 MinIO | `POST /api/v1/client-runs/{run_id}/steps/{i}/screenshot` |
 
-自动化测试已有等价覆盖：[test_phase3_dispatch_and_runs_api.py](../backend/tests/api/test_phase3_dispatch_and_runs_api.py) 断言了派发路由、截图上传、通知与 `cancel_requested` 传播；[test_desktop_client_protocol_api.py](../backend/tests/api/test_desktop_client_protocol_api.py) 覆盖并发 claim、取消、过期与幂等 `recover`。本轮补的是**真机现场证据**。
+自动化测试已有等价覆盖：[test_phase3_dispatch_and_runs_api.py](../../backend/tests/api/test_phase3_dispatch_and_runs_api.py) 断言了派发路由、截图上传、通知与 `cancel_requested` 传播；[test_desktop_client_protocol_api.py](../../backend/tests/api/test_desktop_client_protocol_api.py) 覆盖并发 claim、取消、过期与幂等 `recover`。本轮补的是**真机现场证据**。
 
 ### 3.7 内置 Playwright 本机 Web 录制
 
@@ -142,7 +142,7 @@
 
 ### 4.1 验收过程中的权限边界（重要）
 
-`_assert_client_access`（[desktop_client_service.py](../backend/app/services/desktop_client_service.py)）只允许 `admin` 或节点 `owner_id` 本人操作客户端节点。本机网关节点归属 `parado`（`owner_id=1`），因此**普通 engineer 账号会被 403 拒绝**（"无权操作其他用户的桌面客户端节点"）。这不是缺陷，是设计：客户端节点与设备绑定给具体用户。
+`_assert_client_access`（[desktop_client_service.py](../../backend/app/services/desktop_client_service.py)）只允许 `admin` 或节点 `owner_id` 本人操作客户端节点。本机网关节点归属 `parado`（`owner_id=1`），因此**普通 engineer 账号会被 403 拒绝**（"无权操作其他用户的桌面客户端节点"）。这不是缺陷，是设计：客户端节点与设备绑定给具体用户。
 
 结论：任何非 `parado` 的账号要驱动这台桌面端，必须使用 `admin` 角色，或由 `parado` 本人操作。生产上若要让多名工程师共用同一台桌面端，需要另行设计节点共享授权，当前代码不支持。
 

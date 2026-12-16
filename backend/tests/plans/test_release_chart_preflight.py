@@ -110,6 +110,9 @@ def test_worker_image_override_changes_only_ordinary_worker_manifest():
     baseline = module._manifest_index(
         subprocess.run(command, check=True, capture_output=True, text=True, encoding="utf-8").stdout
     )
+    for name in ("worker", "performance-worker"):
+        identity = f"Deployment/atp-single-node-atp-{name}"
+        assert module._image_tags(baseline[identity]) == ((name, "single-node-CHANGE-ME"),)
     candidate = module._manifest_index(
         subprocess.run(
             [*command, "--set-string", "worker.imageTag=b1828220"],

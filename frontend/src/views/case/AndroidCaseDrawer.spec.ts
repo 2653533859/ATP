@@ -762,9 +762,8 @@ describe('AndroidCaseDrawer low-code flow', () => {
         },
       },
     })
-    await wrapper.setProps({ open: false })
-    await wrapper.setProps({ open: true })
     await flushPromises()
+    expect(caseGet).toHaveBeenCalledExactlyOnceWith(405)
 
     const vm = wrapper.vm as unknown as {
       editorLease: { lease_token?: string } | null

@@ -7,14 +7,16 @@
 4. 服务器模式下保留 parallel 并发配置与 Worker 路由。
 """
 
+import types
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.models.bootstrap import load_all_models
-from app.models.case import CaseStatus, CaseType, TestCase
+from app.models.case import CaseStatus, CaseType, RunStatus, TestCase, TestRun
 from app.models.plan import PlanRun, PlanRunStatus, TestPlan
+from app.models.project import Module
 from app.models.suite import SuiteRun, SuiteRunStatus, TestSuite
 
 load_all_models()
@@ -333,6 +335,80 @@ async def test_cancellation_converges_immediately_without_deadlock():
     # 循环退出，子项全量 skipped
     assert suite_run.result_summary["skipped"] == 2
     assert suite_run.status == SuiteRunStatus.error
+
+
+@pytest.mark.asyncio
+async def test_route_to_worker_exits_early_when_group_cancelled(monkeypatch):
+    from unittest.mock import patch
+    from app.services import execution_routing, suite_orchestrator
+
+    suite_run = SuiteRun(
+        id=99,
+        suite_id=12,
+        triggered_by=1,
+        status=SuiteRunStatus.running,
+        identity_token="suite-tok-99",
+    )
+    case = TestCase(
+        id=401,
+        name="Android Worker Case",
+        case_type=CaseType.android,
+        module_id=1,
+        status=CaseStatus.active,
+        review_status="approved",
+        automation_status="auto",
+        config={},
+    )
+    case_run = TestRun(id=701, case_id=401, triggered_by=1, status=RunStatus.running)
+
+    class _WorkerCancelDB:
+        def __init__(self):
+            self.commits = 0
+
+        async def get(self, model, pk):
+            if model is Module:
+                return types.SimpleNamespace(id=1, project_id=7)
+            return None
+
+        def add(self, obj):
+            if getattr(obj, "id", None) is None:
+                obj.id = 701
+
+        async def flush(self):
+            pass
+
+        async def commit(self):
+            self.commits += 1
+
+        async def refresh(self, _obj):
+            pass
+
+    monkeypatch.setattr(suite_orchestrator, "is_group_cancelled", lambda *_a: True)
+    monkeypatch.setattr(
+        execution_routing,
+        "resolve_android_case_dispatch_target",
+        AsyncMock(return_value=("android.worker-1", {"device_id": 1})),
+    )
+    monkeypatch.setattr(execution_routing, "enqueue_case_run", lambda *_a, **_kw: None)
+
+    db = _WorkerCancelDB()
+    with (
+        patch.object(suite_orchestrator.settings, "SUITE_CHILD_TASK_TIMEOUT_SECONDS", 60),
+        patch.object(suite_orchestrator, "create_case_run", AsyncMock(return_value=case_run)),
+    ):
+        result = await suite_orchestrator.execute_case_run(
+            db,
+            suite_run,
+            case,
+            {},
+            route_to_worker=True,
+            run_case_task=object(),
+            record_outcome_fn=lambda *_a: None,
+        )
+
+    assert result["status"] == "cancelled"
+    assert case_run.status == RunStatus.cancelled
+    assert db.commits >= 1
 
 
 # ==================== 5. 服务器模式保留并发与 Worker 路由配置 ====================

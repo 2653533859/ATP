@@ -2,14 +2,11 @@ import asyncio
 import importlib
 import sys
 import types
-from pathlib import Path
 
 _REAL_BOOTSTRAP = importlib.import_module("app.models.bootstrap")
 _REAL_TRACING = importlib.import_module("app.core.tracing")
 _REAL_CASE_DISPATCH = importlib.import_module("app.worker.case_dispatch")
 _REAL_ENCRYPTION = importlib.import_module("app.core.encryption")
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
 class FakeCeleryApp:

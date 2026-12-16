@@ -13,7 +13,9 @@ from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import ValidationError
-from sqlalchemy import and_, or_, select
+from app.schemas.case_import import CaseImportRequest
+from app.schemas.case import RunTriggerRequest
+from sqlalchemy import and_, inspect as sa_inspect, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -21,7 +23,7 @@ from app.api.deps import assert_project_access, get_current_user
 from app.core.encryption import decrypt
 from app.core.database import get_db
 from app.models.ai_llm_config import AILLMConfig
-from app.models.case import TestCase
+from app.models.case import TestCase, TestRun
 from app.models.hermes import HermesSession
 from app.models.bootstrap import load_all_models
 from app.models.knowledge import KnowledgeEntry
@@ -303,7 +305,16 @@ async def execute_hermes_tool(
     finally:
         # rollback expires ORM instances, including the authenticated user reused
         # by the next tool or the enclosing orchestration session write.
-        await db.refresh(user)
+        # API-key callers construct a transient User principal, which cannot be refreshed.
+        user_state = sa_inspect(user, raiseerr=False)
+        try:
+            if user_state is not None:
+                if user_state.persistent:
+                    await db.refresh(user)
+            elif not isinstance(db, AsyncSession):
+                await db.refresh(user)
+        except Exception:  # noqa: BLE001
+            logger.warning("Failed to refresh Hermes user after rollback", exc_info=True)
 
     return HermesToolOut(
         project_id=body.project_id,
@@ -1238,7 +1249,71 @@ async def hermes_evaluation_set(user: User = Depends(get_current_user)):
     }
 
 
-_CONFIRMABLE_DRAFT_TYPES = {"test_plan", "record", "repair", "defect", "knowledge"}
+def _parse_positive_int_id(raw_value: Any, field_name: str) -> int:
+    if isinstance(raw_value, bool):
+        raise HTTPException(status_code=422, detail=f"{field_name} 必须为正整数")
+    if isinstance(raw_value, int):
+        parsed = raw_value
+    elif isinstance(raw_value, str) and raw_value.strip().isdigit():
+        parsed = int(raw_value.strip())
+    else:
+        raise HTTPException(status_code=422, detail=f"{field_name} 必须为正整数")
+    if parsed < 1:
+        raise HTTPException(status_code=422, detail=f"{field_name} 必须为正整数")
+    return parsed
+
+
+def _validated_action_payload(kind: str, payload: dict) -> dict:
+    if kind == "api":
+        raw = payload.get("cases", [payload])
+        if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
+            raise HTTPException(422, "接口草稿需要用例列表")
+        try:
+            request = CaseImportRequest(cases=[{"case_type": "api", **item} for item in raw])
+        except ValidationError as exc:
+            raise HTTPException(422, "请检查接口用例的名称、模块和步骤") from exc
+        for item in request.cases:
+            steps = item.config.get("steps", [item.config])
+            if item.case_type != "api" or not item.name.strip() or len(item.name) > 256:
+                raise HTTPException(422, "请检查接口用例类型和名称")
+            if (
+                not isinstance(steps, list)
+                or not steps
+                or not all(
+                    isinstance(step, dict) and isinstance(step.get("url"), str) and step["url"].strip()
+                    for step in steps
+                )
+            ):
+                raise HTTPException(422, "接口草稿缺少请求地址")
+        return {"cases": request.model_dump(mode="json")["cases"]}
+    if kind == "regression":
+        name = payload.get("name") or payload.get("title")
+        ids = payload.get("case_ids") or payload.get("caseIds")
+        if not isinstance(name, str) or not name.strip() or len(name) > 256:
+            raise HTTPException(422, "请填写回归套件名称")
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 500 or any(type(i) is not int or i < 1 for i in ids):
+            raise HTTPException(422, "请选择回归用例")
+        if len(set(ids)) != len(ids):
+            raise HTTPException(422, "套件中包含重复用例")
+        return {
+            "name": name.strip(),
+            "case_ids": ids,
+            "description": str(payload.get("description") or payload.get("content") or ""),
+        }
+    if kind == "android":
+        case_id = payload.get("case_id", payload.get("caseId"))
+        env_id = payload.get("env_id")
+        if type(case_id) is not int or case_id < 1 or (env_id is not None and (type(env_id) is not int or env_id < 1)):
+            raise HTTPException(422, "请检查 Android 用例和环境编号")
+        return {"case_id": case_id, "env_id": env_id}
+    if kind == "summary":
+        content = payload.get("content") or payload.get("summary")
+        if not isinstance(content, str) or not content.strip():
+            raise HTTPException(422, "请填写测试总结")
+        return {"title": str(payload.get("title") or "Hermes 测试总结")[:256], "content": content.strip()}
+    if kind not in {"test_plan", "record", "repair", "defect", "knowledge"}:
+        raise HTTPException(422, "未知的草稿类型")
+    return payload
 
 
 @router.post("/hermes/sessions/{session_id}/drafts")
@@ -1250,12 +1325,11 @@ async def create_hermes_draft(
 ):
     await assert_project_access(db, user, body.project_id, ProjectRole.editor)
     session = await _owned_session(db, user, session_id, body.project_id)
-    if body.draft_type not in _CONFIRMABLE_DRAFT_TYPES:
-        raise HTTPException(status_code=422, detail="该类型草稿暂不支持确认")
+    normalized_payload = _validated_action_payload(body.draft_type, body.payload)
     draft = {
         "id": uuid.uuid4().hex,
         "draft_type": body.draft_type,
-        "payload": body.payload,
+        "payload": normalized_payload,
         "sources": body.sources,
         "status": "pending_confirmation",
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -1263,6 +1337,11 @@ async def create_hermes_draft(
     session.drafts = [*(session.drafts or []), draft][-20:]
     await _commit_hermes_state(db)
     return draft
+
+
+def _check_draft_revision(draft: dict, expected_revision: str | None) -> None:
+    if expected_revision is not None and expected_revision != (draft.get("updated_at") or draft.get("created_at")):
+        raise HTTPException(409, "草稿内容已更新，请重新打开草稿核对")
 
 
 @router.patch("/hermes/sessions/{session_id}/drafts/{draft_id}")
@@ -1280,9 +1359,11 @@ async def update_hermes_draft(
     if target_idx is None:
         raise HTTPException(status_code=404, detail="Hermes 草稿不存在")
     draft = dict(drafts[target_idx])
+    _check_draft_revision(draft, body.expected_revision)
     if draft.get("status") != "pending_confirmation":
         raise HTTPException(status_code=409, detail="仅待确认状态的草稿可修改")
-    draft["payload"] = body.payload
+    normalized_payload = _validated_action_payload(draft.get("draft_type", "test_plan"), body.payload)
+    draft["payload"] = normalized_payload
     draft["updated_at"] = datetime.now(timezone.utc).isoformat()
     drafts[target_idx] = draft
     session.drafts = drafts
@@ -1358,13 +1439,12 @@ async def confirm_hermes_draft(
 ):
     await assert_project_access(db, user, body.project_id, ProjectRole.editor)
     session = await _owned_session(db, user, session_id, body.project_id)
-    drafts = list(session.drafts or [])
+    # JSON 字段需复制字典，原地修改会导致 ORM 丢失已确认状态。
+    drafts = [dict(item) for item in session.drafts or []]
     draft = next((item for item in drafts if item.get("id") == body.draft_id), None)
     if draft is None:
         raise HTTPException(status_code=409, detail="Hermes 草稿不存在")
     draft_type = draft.get("draft_type", "test_plan")
-    if draft_type not in _CONFIRMABLE_DRAFT_TYPES:
-        raise HTTPException(status_code=422, detail="该类型草稿暂不支持确认")
     if draft.get("status") == "confirmed":
         return {
             "draft_id": draft["id"],
@@ -1372,12 +1452,49 @@ async def confirm_hermes_draft(
             "plan_id": draft.get("plan_id"),
             "resource_id": draft.get("resource_id") or draft.get("plan_id"),
             "resource_type": draft.get("resource_type", "test_plan"),
+            **({"resource_ids": draft["resource_ids"]} if "resource_ids" in draft else {}),
         }
     if draft.get("status") != "pending_confirmation":
         raise HTTPException(status_code=409, detail="Hermes 草稿已处理或不可确认")
 
+    _check_draft_revision(draft, body.expected_revision)
     payload = draft.get("payload") if isinstance(draft.get("payload"), dict) else {}
-    if draft_type == "defect":
+    payload = _validated_action_payload(draft_type, payload)
+    if draft_type == "api":
+        from app.api.v1.cases.importing import stage_case_import
+
+        result = await stage_case_import(db, body.project_id, CaseImportRequest(**payload), user)
+        draft.update(resource_type="case", resource_id=result.case_ids[0], resource_ids=result.case_ids)
+    elif draft_type == "regression":
+        from app.api.v1.suites import _validate_suite_case_ids
+
+        items = [{"case_id": cid, "sort": i} for i, cid in enumerate(payload["case_ids"])]
+        suite = TestSuite(
+            project_id=body.project_id,
+            name=payload["name"],
+            description=payload["description"],
+            case_ids=await _validate_suite_case_ids(db, body.project_id, items),
+            config={"execution_mode": "sequential", "fail_strategy": "continue"},
+            creator_id=user.id,
+        )
+        db.add(suite)
+        await db.flush()
+        draft.update(resource_type="suite", resource_id=suite.id)
+    elif draft_type == "android":
+        from app.api.v1.cases.runs import notify_case_dispatch, stage_case_run
+
+        run, client_id = await stage_case_run(
+            db,
+            user,
+            payload["case_id"],
+            RunTriggerRequest(env_id=payload["env_id"]),
+            android_project_id=body.project_id,
+        )
+        draft.update(resource_type="run", resource_id=run.id)
+    elif draft_type == "summary":
+        # 总结只供下载，在原会话内保存最终文本。
+        draft.update(resource_type="summary", resource_id=session_id, payload=payload)
+    elif draft_type == "defect":
         title = str(payload.get("title") or "").strip()
         if not title:
             raise HTTPException(status_code=422, detail="缺陷草稿缺少标题")
@@ -1396,21 +1513,16 @@ async def confirm_hermes_draft(
         )
         db.add(defect)
         await db.flush()
-        run_id = payload.get("run_id") or payload.get("runId")
-        if run_id:
-            db.add(DefectRunLink(defect_id=defect.id, run_type="case", run_id=int(run_id), linked_by=user.id))
-        draft["status"] = "confirmed"
-        draft["resource_id"] = defect.id
-        draft["resource_type"] = "defect"
-        draft["confirmed_at"] = datetime.now(timezone.utc).isoformat()
-        session.drafts = drafts
-        await _commit_hermes_state(db)
-        return {
-            "draft_id": draft["id"],
-            "status": "confirmed",
-            "resource_id": defect.id,
-            "resource_type": "defect",
-        }
+        raw_run_id = payload.get("run_id") if "run_id" in payload else payload.get("runId")
+        if raw_run_id is not None and raw_run_id != "":
+            parsed_run_id = _parse_positive_int_id(raw_run_id, "run_id")
+            run_obj = await db.get(TestRun, parsed_run_id)
+            run_case = await db.get(TestCase, run_obj.case_id) if run_obj is not None else None
+            run_module = await db.get(Module, run_case.module_id) if run_case is not None else None
+            if run_obj is None or run_case is None or run_module is None or run_module.project_id != body.project_id:
+                raise HTTPException(status_code=404, detail="目标运行记录不存在或不属于当前项目")
+            db.add(DefectRunLink(defect_id=defect.id, run_type="case", run_id=parsed_run_id, linked_by=user.id))
+        draft.update(resource_type="defect", resource_id=defect.id)
 
     elif draft_type == "knowledge":
         title = str(payload.get("title") or "").strip()
@@ -1430,24 +1542,14 @@ async def confirm_hermes_draft(
         )
         db.add(entry)
         await db.flush()
-        draft["status"] = "confirmed"
-        draft["resource_id"] = entry.id
-        draft["resource_type"] = "knowledge"
-        draft["confirmed_at"] = datetime.now(timezone.utc).isoformat()
-        session.drafts = drafts
-        await _commit_hermes_state(db)
-        return {
-            "draft_id": draft["id"],
-            "status": "confirmed",
-            "resource_id": entry.id,
-            "resource_type": "knowledge",
-        }
+        draft.update(resource_type="knowledge", resource_id=entry.id)
 
     elif draft_type in {"record", "repair"}:
-        case_id = payload.get("case_id") or payload.get("caseId")
-        if not case_id:
+        raw_case_id = payload.get("case_id") if "case_id" in payload else payload.get("caseId")
+        if raw_case_id is None or raw_case_id == "":
             raise HTTPException(status_code=422, detail="用例草稿缺少用例编号")
-        case = await db.get(TestCase, int(case_id))
+        parsed_case_id = _parse_positive_int_id(raw_case_id, "case_id")
+        case = await db.get(TestCase, parsed_case_id)
         if case is None:
             raise HTTPException(status_code=404, detail="目标用例不存在")
         module = await db.get(Module, case.module_id)
@@ -1460,18 +1562,7 @@ async def confirm_hermes_draft(
         new_config = payload.get("config")
         if isinstance(new_config, dict):
             case.config = new_config
-        draft["status"] = "confirmed"
-        draft["resource_id"] = case.id
-        draft["resource_type"] = "case"
-        draft["confirmed_at"] = datetime.now(timezone.utc).isoformat()
-        session.drafts = drafts
-        await _commit_hermes_state(db)
-        return {
-            "draft_id": draft["id"],
-            "status": "confirmed",
-            "resource_id": case.id,
-            "resource_type": "case",
-        }
+        draft.update(resource_type="case", resource_id=case.id)
 
     elif draft_type == "test_plan":
         name = str(payload.get("name") or "").strip()
@@ -1505,20 +1596,25 @@ async def confirm_hermes_draft(
         )
         db.add(plan)
         await db.flush()
-        draft["status"] = "confirmed"
-        draft["plan_id"] = plan.id
-        draft["resource_id"] = plan.id
-        draft["resource_type"] = "test_plan"
-        draft["confirmed_at"] = datetime.now(timezone.utc).isoformat()
-        session.drafts = drafts
-        await _commit_hermes_state(db)
-        return {
-            "draft_id": draft["id"],
-            "status": "confirmed",
-            "plan_id": plan.id,
-            "resource_id": plan.id,
-            "resource_type": "test_plan",
-        }
+        draft.update(resource_type="test_plan", resource_id=plan.id, plan_id=plan.id)
+
+    draft.update(status="confirmed", confirmed_at=datetime.now(timezone.utc).isoformat())
+    session.drafts = drafts
+    await _commit_hermes_state(db)
+    if draft_type == "android":
+        notify_case_dispatch(client_id)
+    if draft_type == "api":
+        from app.api.v1.statistics import invalidate_stats_cache
+
+        await invalidate_stats_cache()
+    return {
+        "draft_id": draft["id"],
+        **{
+            key: draft[key]
+            for key in ("status", "resource_type", "resource_id", "resource_ids", "plan_id")
+            if key in draft
+        },
+    }
 
 
 @router.post("/hermes/sessions/{session_id}/feedback")

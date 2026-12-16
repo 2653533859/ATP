@@ -50,6 +50,23 @@ class _LeaseSession:
         return self.runs.get((model, run_id))
 
 
+def test_late_performance_delivery_cannot_lease_reassigned_shard():
+    session = _LeaseSession()
+    with pytest.raises(ExecutionLeaseConflict, match="reassigned"):
+        acquire_execution_run_lease(
+            session,
+            task_type="performance",
+            run_id=12,
+            lease_token="first",
+            worker_id="a",
+            celery_task_id=None,
+            ttl_seconds=30,
+            run_identity="6",
+        )
+    assert session.commits == 0
+    assert session.lease is None
+
+
 def test_existing_lease_rejects_duplicate_delivery_and_expired_lease_requires_new_run():
     now = datetime(2026, 9, 8, 10, 0, tzinfo=timezone.utc)
     session = _LeaseSession()
@@ -488,3 +505,115 @@ def test_worker_cannot_commit_late_success(tmp_path, scenario):
             "reconciled": CaseRunStatus.error,
             "cancelled": CaseRunStatus.cancelled,
         }.get(scenario, CaseRunStatus.running)
+
+
+def test_recover_sharded_performance_run_aggregates_parent():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.base import Base
+    from app.services.execution_run_leases import _recover_run
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+    with SessionLocal() as session:
+        parent = PerformanceRun(
+            id=100,
+            performance_test_id=1,
+            project_id=1,
+            status=PerformanceRunStatus.pending.value,
+            options_snapshot={},
+            summary={},
+        )
+        shard_ok = PerformanceRun(
+            id=101,
+            performance_test_id=1,
+            parent_run_id=100,
+            project_id=1,
+            status=PerformanceRunStatus.success.value,
+            options_snapshot={},
+            summary={"shard_index": 0, "rps": 50.0, "p95_ms": 120.0, "p99_ms": 200.0, "error_rate": 0.0},
+        )
+        shard_dead = PerformanceRun(
+            id=102,
+            performance_test_id=1,
+            parent_run_id=100,
+            project_id=1,
+            status=PerformanceRunStatus.running.value,
+            duration_ms=420,
+            options_snapshot={},
+            summary={"shard_index": 1},
+        )
+        session.add_all([parent, shard_ok, shard_dead])
+        session.commit()
+
+        assert _recover_run(session, "performance", 102) is True
+        session.commit()
+        session.refresh(parent)
+        assert parent.status == PerformanceRunStatus.failed.value
+        assert parent.finished_at is not None
+        assert parent.duration_ms == 420
+        assert parent.error_message is not None
+
+
+def test_recover_run_tolerates_none_mobile_config_snapshot():
+    from app.services.execution_run_leases import _recover_run
+
+    mobile_run = MobileSpecialRun(
+        id=99,
+        task_id=1,
+        task_type=TaskType.performance,
+        status=MobileRunStatus.running,
+        summary_json={},
+        config_snapshot=None,
+    )
+    session = _RecoverySession([], {(MobileSpecialRun, 99): mobile_run})
+    assert _recover_run(session, "android", 99, run_identity="sched-1") is False
+
+
+def test_recover_run_with_force_skips_terminal_and_reassigned_performance_shard():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.base import Base
+    from app.services.execution_run_leases import _recover_run
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+    with SessionLocal() as session:
+        done_perf = PerformanceRun(
+            id=201,
+            performance_test_id=1,
+            project_id=1,
+            performance_node_id=11,
+            status=PerformanceRunStatus.success.value,
+            options_snapshot={},
+            summary={},
+        )
+        reassigned_perf = PerformanceRun(
+            id=202,
+            performance_test_id=1,
+            project_id=1,
+            performance_node_id=22,
+            status=PerformanceRunStatus.running.value,
+            options_snapshot={},
+            summary={},
+        )
+        session.add_all([done_perf, reassigned_perf])
+        session.commit()
+
+        # force=True must never clobber a terminal success run or another node's reassigned shard
+        assert _recover_run(session, "performance", 201, force=True, run_identity="11") is False
+        assert _recover_run(session, "performance", 202, force=True, run_identity="11") is False
+        session.commit()
+
+        session.refresh(done_perf)
+        session.refresh(reassigned_perf)
+        assert done_perf.status == PerformanceRunStatus.success.value
+        assert reassigned_perf.status == PerformanceRunStatus.running.value
+        assert _recover_run(session, "performance", 202, force=True, run_identity="22") is True
+        session.commit()
+        session.refresh(reassigned_perf)
+        assert reassigned_perf.status == PerformanceRunStatus.failed.value

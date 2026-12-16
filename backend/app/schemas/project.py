@@ -132,7 +132,7 @@ class ModuleCreate(BaseModel):
     module_code: str | None = None
     project_id: int
     parent_id: int | None = None
-    sort_order: int = 0
+    sort_order: int | None = None
 
 
 class ModuleUpdate(BaseModel):
@@ -156,3 +156,13 @@ class ModuleOut(BaseModel):
 
 class ModuleTree(ModuleOut):
     children: list["ModuleTree"] = []
+
+
+class ModuleReorderItem(BaseModel):
+    id: int
+    parent_id: int | None = None
+    sort_order: int = Field(..., ge=0)
+
+
+class ModuleReorderRequest(BaseModel):
+    items: list[ModuleReorderItem] = Field(..., min_length=1)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """逐个运行后端测试文件，确保每个文件都能单独跑通（Q15-02）。
 
-CLAUDE.md 把 `pytest backend/tests/api/test_auth.py` 列为文档化的入口，但只有整
+CLAUDE.md 把 `pytest backend/tests/api/test_auth_routes.py` 列为文档化的入口，但只有整
 套按序运行时才成立的测试会让这个入口静默失效：文件 A 顺带把 `backend/` 插进
 `sys.path`、或顺带把某个 stub 补全，文件 B 才恰好能导入成功。全套绿灯掩盖了这
 类耦合，只有逐文件跑才暴露。
@@ -16,7 +16,6 @@ CLAUDE.md 把 `pytest backend/tests/api/test_auth.py` 列为文档化的入口�
 from __future__ import annotations
 
 import argparse
-import hashlib
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -43,22 +42,23 @@ def discover(targets: list[Path]) -> list[Path]:
 
 def run_one(path: Path, timeout: int) -> tuple[Path, int, str]:
     relative = path.relative_to(REPO_ROOT).as_posix()
-    key = hashlib.sha256(relative.encode("utf-8")).hexdigest()[:16]
     # 放在系统临时目录：Windows 工作区常被实时防护逐文件扫描，逐文件并发跑
     # 时 SQLite DDL 会退化成分钟级等待，导致与测试本身无关的超时。
-    basetemp = Path(tempfile.gettempdir()) / "atp-pytest-standalone" / key
-    basetemp.parent.mkdir(parents=True, exist_ok=True)
-    command = [sys.executable, "-m", "pytest", relative, "-q", "-p", "no:cacheprovider", "--basetemp", str(basetemp)]
-    try:
-        completed = subprocess.run(
-            command,
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
-        return path, 1, f"timed out after {timeout}s"
+    root = Path(tempfile.gettempdir()) / "atp-pytest-standalone"
+    root.mkdir(parents=True, exist_ok=True)
+    # 同一测试文件也可能被两个工作区同时运行，pytest 会清空指定的 basetemp。
+    with tempfile.TemporaryDirectory(dir=root) as basetemp:
+        command = [sys.executable, "-m", "pytest", relative, "-q", "-p", "no:cacheprovider", "--basetemp", basetemp]
+        try:
+            completed = subprocess.run(
+                command,
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return path, 1, f"timed out after {timeout}s"
     if completed.returncode == 0:
         return path, 0, ""
     return path, completed.returncode, _first_signal(completed.stdout + completed.stderr)

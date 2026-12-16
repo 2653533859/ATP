@@ -1,6 +1,7 @@
 import asyncio
 import inspect
 import json
+import logging
 import os
 import time
 from typing import Annotated, Any
@@ -8,7 +9,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -20,6 +21,8 @@ from app.schemas.device import (
     DeviceClaimIn,
     DeviceGroupOut,
     DeviceGroupSave,
+    DeviceMetricsBatchIn,
+    DeviceMetricsOut,
     DeviceOut,
     DeviceScanItemOut,
     DeviceScanOut,
@@ -62,6 +65,7 @@ from app.services.device_leases import (
 )
 
 router = APIRouter(tags=["设备管理"])
+logger = logging.getLogger(__name__)
 
 
 def _lease_error(exc: DeviceLeaseConflict) -> HTTPException:
@@ -898,6 +902,171 @@ async def list_android_worker_status(
         return await list_android_workers()
     except AndroidWorkerRegistryError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+async def _maintenance_operation(device: Device, operation: str, token: str | None = None) -> dict:
+    from app.api.v1.device_mirror import _dispatch_for_device, _ensure_server_reachable_device, _use_android_worker
+    from app.services.adb_service import _run_adb
+    from app.services.device_maintenance import collect_metrics, reboot
+
+    if getattr(device, "client_id", None):
+        from app.services.android_agent.node_dispatch import dispatch_desktop
+
+        try:
+            result = await dispatch_desktop(
+                {
+                    "id": uuid4().hex,
+                    "action": operation,
+                    "serial": device.serial,
+                    "client_id": device.client_id,
+                    "device_id": device.id,
+                    "owner_id": device.owner_id,
+                    "worker_id": device.worker_id,
+                    "lease_token": token,
+                    "package": "",
+                    "params": {},
+                    "deadline": time.time() + 14,
+                },
+                timeout=16,
+            )
+        except Exception:
+            raise HTTPException(503, "桌面设备操作超时或结果未知，请刷新状态") from None
+        if not result.get("ok"):
+            raise HTTPException(503, "桌面设备操作失败，请检查设备连接")
+        return result
+    _ensure_server_reachable_device(device)
+    if _use_android_worker():
+        return await _dispatch_for_device(device, operation, {"lease_token": token}, timeout_seconds=12)
+    task = collect_metrics if operation == "metrics" else reboot
+    result = await asyncio.to_thread(task, _run_adb, device.serial)
+    if not result["ok"]:
+        raise HTTPException(503, result["error"])
+    return result
+
+
+@router.post("/devices/metrics/batch", response_model=list[DeviceMetricsOut])
+async def collect_device_metrics(
+    body: DeviceMetricsBatchIn, db: AsyncSession = Depends(get_db), current_user: User = Depends(require_engineer)
+):
+    rows = (await db.execute(select(Device).where(Device.id.in_(body.device_ids)))).scalars().all()
+    devices = {row.id: row for row in rows}
+    unavailable_clients = {}
+    for row in rows:
+        if getattr(row, "client_id", None):
+            try:
+                await _check_desktop_access(db, row, current_user)
+            except HTTPException as exc:
+                unavailable_clients[row.id] = str(exc.detail)
+    limit = asyncio.Semaphore(6)
+
+    async def sample(device_id: int) -> DeviceMetricsOut:
+        device = devices.get(device_id)
+        if device is None or device.status == DeviceStatus.offline:
+            return DeviceMetricsOut(device_id=device_id, error="设备离线或不存在")
+        if device_id in unavailable_clients:
+            return DeviceMetricsOut(device_id=device_id, error=unavailable_clients[device_id])
+        try:
+            async with limit:
+                result = await _maintenance_operation(device, "metrics")
+            return DeviceMetricsOut(device_id=device_id, **result["metrics"])
+        except HTTPException as exc:
+            return DeviceMetricsOut(device_id=device_id, error=str(exc.detail))
+        except (KeyError, TypeError, ValueError):
+            return DeviceMetricsOut(device_id=device_id, error="指标格式无效")
+
+    return await asyncio.gather(*(sample(device_id) for device_id in body.device_ids))
+
+
+async def _check_desktop_access(db: AsyncSession, device: Device, user: User) -> None:
+    from app.services.desktop_common import ClientNotFoundError, ClientPermissionError, verify_client_ownership
+
+    if not device.client_id or device.worker_id != f"client:{device.client_id}":
+        raise HTTPException(409, "client_device_unsupported: 桌面设备归属不一致")
+    try:
+        node = await verify_client_ownership(db, device.client_id, user)
+    except ClientPermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ClientNotFoundError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if node.status != "online" or node.owner_id != device.owner_id or "android_agent" not in node.capabilities:
+        raise HTTPException(409, "client_device_unsupported: 请升级并连接支持 Android Agent 的桌面客户端")
+
+
+@router.post("/devices/{device_id}/reboot")
+async def reboot_device(
+    device_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    device = await db.get(Device, device_id, with_for_update=True)
+    if device is None:
+        raise HTTPException(404, "设备不存在")
+    if device.status != DeviceStatus.online:
+        raise HTTPException(409, "仅可重启在线且空闲的设备")
+    if getattr(device, "client_id", None):
+        await _check_desktop_access(db, device, current_user)
+    try:
+        lease = await acquire_device_lease(
+            db, device_id, owner_id=current_user.id, owner_label="device.reboot", ttl_seconds=60
+        )
+    except DeviceLeaseConflict as exc:
+        raise _lease_error(exc) from exc
+    token = lease.lease_token
+    worker_label = device.worker_id or "local"
+    await db.commit()
+    reboot_ok = False
+    reboot_error: str | None = None
+    try:
+        await _maintenance_operation(device, "reboot", token)
+        reboot_ok = True
+    except Exception as exc:
+        reboot_error = str(exc)[:200]
+        raise
+    finally:
+        cleanup_committed = False
+        try:
+            await release_device_lease(db, device_id, token)
+            if reboot_ok:
+                await db.execute(
+                    update(Device)
+                    .where(Device.id == device_id, Device.status == DeviceStatus.online)
+                    .values(status=DeviceStatus.offline)
+                )
+            await db.commit()
+            cleanup_committed = True
+        except Exception:
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+            if reboot_ok:
+                raise
+            logger.warning("设备 %s 重启失败后的租约/状态提交异常", device_id, exc_info=True)
+        if cleanup_committed:
+            try:
+                detail = f"worker={worker_label}; result={'ok' if reboot_ok else 'failed'}"
+                if reboot_error:
+                    detail = f"{detail}; error={reboot_error}"
+                await write_audit_log(
+                    db,
+                    action="device.reboot",
+                    resource_type="device",
+                    resource_id=device_id,
+                    user_id=current_user.id,
+                    username=current_user.username,
+                    detail=detail,
+                    raise_on_error=reboot_ok,
+                )
+                await db.commit()
+            except Exception:
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+                if reboot_ok:
+                    raise
+                logger.warning("设备 %s 重启失败后的审计日志写入异常", device_id, exc_info=True)
+    return {"device_id": device_id, "status": "reboot_requested"}
 
 
 @router.get("/devices/{device_id}", response_model=DeviceOut)

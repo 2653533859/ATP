@@ -6,6 +6,8 @@ import DeviceList from './DeviceList.vue'
 
 const {
   deviceList,
+  collectMetrics,
+  reboot,
   deviceWorkers,
   deviceScan,
   deviceScanStatus,
@@ -22,6 +24,8 @@ const {
   authState,
 } = vi.hoisted(() => ({
   deviceList: vi.fn(),
+  collectMetrics: vi.fn(),
+  reboot: vi.fn(),
   deviceWorkers: vi.fn(),
   deviceScan: vi.fn(),
   deviceScanStatus: vi.fn(),
@@ -51,6 +55,8 @@ vi.mock('@/utils/localAndroidWorker', () => ({
 vi.mock('@/api', () => ({
   deviceApi: {
     list: deviceList,
+    collectMetrics,
+    reboot,
     workers: deviceWorkers,
     scan: deviceScan,
     scanStatus: deviceScanStatus,
@@ -154,6 +160,27 @@ beforeEach(() => {
 })
 
 describe('DeviceList mount', () => {
+  it('collects visible online and busy device metrics and confirms reboot for idle devices', async () => {
+    collectMetrics.mockResolvedValue([{ device_id: 1, battery_pct: 0 }, { device_id: 3, error: 'timeout' }])
+    const wrapper = mountDeviceList()
+    await flushPromises()
+    await wrapper.findAll('button').find(btn => btn.text().includes('device.collect_metrics'))!.trigger('click')
+    await flushPromises()
+    expect(collectMetrics).toHaveBeenCalledWith([1, 3])
+    await wrapper.findAll('button').find(btn => btn.text() === 'device.reboot')!.trigger('click')
+    expect(reboot).not.toHaveBeenCalled()
+    await modalConfirm.mock.calls[0][0].onOk()
+    expect(reboot).toHaveBeenCalledWith(1)
+  })
+
+  it('hides administrative reboot controls for engineers', async () => {
+    authState.user.role = 'engineer'
+    const wrapper = mountDeviceList()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('device.reboot')
+    expect(wrapper.text()).toContain('device.collect_metrics')
+  })
+
   it('loads devices on mount and renders status stats and badges', async () => {
     const wrapper = mountDeviceList()
     await flushPromises()

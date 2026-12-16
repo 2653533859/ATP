@@ -123,23 +123,19 @@ def _require_android_agent_enabled() -> None:
 
 def _require_android_agent_interactive_allowed() -> None:
     _require_android_agent_enabled()
-    if settings.ANDROID_MULTI_NODE_ENABLED:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="multi_node_feature_disabled: 多节点模式下暂不支持交互式 Android Agent，已编排草稿仍可回放与发布",
-        )
 
 
-def _assert_agent_device_supported(device: Device | None) -> None:
+async def _assert_agent_device_supported(db: AsyncSession, user: User, device: Device | None) -> None:
     if device is None:
         return
     conn_mode = str(getattr(device, "connection_mode", "") or "").strip()
     worker_id = str(getattr(device, "worker_id", "") or "").strip()
-    if conn_mode == "client_owned" or worker_id.startswith("client:"):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="client_device_unsupported: 桌面端直连设备暂不支持自然语言 Agent，请使用低代码录制或机房节点设备",
-        )
+    if conn_mode == "client_owned" or worker_id.startswith("client:") or device.client_id:
+        from app.api.v1.devices import _check_desktop_access
+
+        await _check_desktop_access(db, device, user)
+    elif settings.ANDROID_MULTI_NODE_ENABLED and not worker_id:
+        raise HTTPException(409, "device_unclaimed: 请先为设备认领节点")
 
 
 async def _record_agent_audit(
@@ -267,7 +263,7 @@ async def create_agent_session(
     await assert_project_access(db, current_user, project_id, ProjectRole.editor)
     _require_android_agent_interactive_allowed()
     target_device = await db.get(Device, payload.device_id)
-    _assert_agent_device_supported(target_device)
+    await _assert_agent_device_supported(db, current_user, target_device)
     norm_key = idempotency_key.strip() if isinstance(idempotency_key, str) else ""
     if norm_key:
         cache_tuple = (project_id, int(current_user.id), norm_key)
@@ -304,7 +300,7 @@ async def start_agent_session(
     _require_android_agent_interactive_allowed()
     session_obj = await _get_project_session(db, project_id, session_id)
     if session_obj.device_id is not None:
-        _assert_agent_device_supported(await db.get(Device, session_obj.device_id))
+        await _assert_agent_device_supported(db, current_user, await db.get(Device, session_obj.device_id))
     try:
         session = await coordinator.start_session(db, session_id)
         await db.commit()
@@ -446,6 +442,8 @@ async def control_agent_session(
     session = await _lock_agent_session(db, session_id)
     if payload.action.value in {"resume", "takeover"}:
         _require_android_agent_interactive_allowed()
+        if session.device_id:
+            await _assert_agent_device_supported(db, current_user, await db.get(Device, session.device_id))
     if payload.action.value == "resume":
         await _require_no_manual_dispatch(db, session_id)
 
@@ -522,6 +520,8 @@ async def manual_action_agent_session(
         # Serialize manual dispatches on the session row. An in-flight or
         # interrupted command must never be silently sent a second time.
         session = await _lock_agent_session(db, session_id)
+        if session.device_id:
+            await _assert_agent_device_supported(db, current_user, await db.get(Device, session.device_id))
         if payload.idempotency_key:
             existing = (
                 await db.execute(
@@ -640,8 +640,6 @@ async def _execute_manual_action(
         async def check(self, captured_epoch: int) -> None:
             if not settings.ANDROID_AGENT_ENABLED:
                 raise ControlRejected("android_agent_disabled")
-            if settings.ANDROID_MULTI_NODE_ENABLED:
-                raise ControlRejected("multi_node_feature_disabled")
             await super().check(captured_epoch)
             async with self.session_factory() as check_db:
                 current = await check_db.get(AndroidAgentSession, session_id)
@@ -660,7 +658,7 @@ async def _execute_manual_action(
             device = await lookup_db.get(Device, device_id)
             if device is None or device.status == DeviceStatus.offline:
                 return "failed", "device_unavailable"
-            adapter = await asyncio.to_thread(_build_device_adapter, device, package_name)
+            adapter = await _session_adapter(device, session_id, epoch, lease_token, package_name, manual=True)
         allow = gate.sync_check(epoch, asyncio.get_running_loop())
         resource_id = params.get("resource_id")
         if action in ("tap", "input") and (not isinstance(resource_id, str) or not resource_id):
@@ -712,6 +710,17 @@ async def _build_llm_request(db: AsyncSession, session: AndroidAgentSession) -> 
         prompt="",
         endpoint=config.endpoint,
     )
+
+
+async def _session_adapter(
+    device: Device, session_id: int, epoch: int, lease_token: str, package: str, *, manual: bool
+) -> Any:
+    from app.api.v1.device_mirror import _use_android_worker
+    from app.services.android_agent.node_dispatch import routed_adapter
+
+    if device.client_id or _use_android_worker():
+        return routed_adapter(device, session_id, epoch, lease_token, package, manual=manual)
+    return await asyncio.to_thread(_build_device_adapter, device, package)
 
 
 def _build_device_adapter(device: Device, package_name: str) -> Any:
@@ -816,14 +825,16 @@ async def run_agent_session_endpoint(
     if session.device_id is None:
         raise HTTPException(status_code=409, detail="device_unavailable: 会话未绑定设备")
     device = await db.get(Device, session.device_id)
-    _assert_agent_device_supported(device)
+    await _assert_agent_device_supported(db, current_user, device)
     if device is None or device.status == DeviceStatus.offline:
         raise HTTPException(status_code=409, detail="device_offline: 所选设备不在线")
 
     llm_request = await _build_llm_request(db, session)
     if not session.lease_token or not await get_active_device_lease(db, device.id, session.lease_token):
         raise HTTPException(status_code=409, detail="lease_lost: 会话未持有有效的设备租约")
-    adapter = await asyncio.to_thread(_build_device_adapter, device, session.package_name)
+    adapter = await _session_adapter(
+        device, session_id, session.control_epoch, session.lease_token, session.package_name, manual=False
+    )
     values = {key: str(value) for key, value in (session.context_values or {}).items()}
 
     async def _execute_loop() -> None:
@@ -1227,6 +1238,7 @@ async def start_agent_draft_replay(
     resolved_device_id: int | None = payload.device_id if payload.device_id is not None else session.device_id
     device_serial: str | None = None
     queue_override: str | None = None
+    device = None
     if payload.device_id is not None:
         device = await db.get(Device, payload.device_id)
         if device is None:
@@ -1234,11 +1246,14 @@ async def start_agent_draft_replay(
         resolved_device_id = int(device.id)
         device_serial = device.serial
     elif session.device_id is not None:
-        session_device = await db.get(Device, session.device_id)
-        if session_device is not None:
-            device_serial = session_device.serial
+        device = await db.get(Device, session.device_id)
+        if device is not None:
+            device_serial = device.serial
 
-    if resolved_device_id is not None and settings.ANDROID_MULTI_NODE_ENABLED:
+    if device is not None:
+        await _assert_agent_device_supported(db, current_user, device)
+    desktop = device is not None and device.connection_mode == "client_owned"
+    if not desktop and resolved_device_id is not None and settings.ANDROID_MULTI_NODE_ENABLED:
         try:
             checked_dev = await resolve_device_async(
                 db,
@@ -1289,6 +1304,31 @@ async def start_agent_draft_replay(
                 "case_id": replay.case_id,
                 "run_id": replay.run_id,
             },
+        )
+    if desktop:
+        from app.services.desktop_common import ClientConflictError, ClientNotFoundError
+        from app.services.desktop_dispatch import enqueue_client_case_dispatch
+
+        try:
+            replay.status = "queued"
+            replay.error_code = None
+            await enqueue_client_case_dispatch(
+                db,
+                user=current_user,
+                case=case,
+                run=run,
+                project_id=project_id,
+                device_id=resolved_device_id,
+                device_serial=device_serial,
+            )
+        except (ClientConflictError, ClientNotFoundError) as exc:
+            await db.rollback()
+            raise HTTPException(409, str(exc)) from exc
+        return AgentReplayHandoffResponse(
+            replay=AgentReplayResponse.model_validate(replay),
+            case_id=case.id,
+            run_id=run.id,
+            frozen_snapshot=replay.environment_snapshot,
         )
     await db.commit()
     await db.refresh(replay)

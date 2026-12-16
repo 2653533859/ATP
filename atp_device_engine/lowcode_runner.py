@@ -56,6 +56,24 @@ def replace_vars_in_params(params: dict[str, Any], context: dict[str, str]) -> d
     return out
 
 
+def resolve_device_step(step: dict[str, Any], platform: str) -> dict[str, Any] | None:
+    """Resolve the same per-platform overrides as the server, without mutating the case."""
+    targets = step.get("execute_on")
+    if isinstance(targets, list) and targets and platform not in {str(item).strip().lower() for item in targets}:
+        return None
+    params = dict(step.get("params") or {})
+    if step.get("disabled") or params.get("disabled"):
+        return None
+    overrides = step.get("platform_overrides")
+    override = overrides.get(platform) if isinstance(overrides, dict) else None
+    if not isinstance(override, dict):
+        return step
+    if override.get("disabled"):
+        return None
+    params.update({key: value for key, value in override.items() if key != "_action" and value is not None})
+    return {**step, "action": override.get("_action") or step.get("action"), "params": params}
+
+
 def _bounded_int(val: Any, default: int, *, minimum: int, maximum: int) -> int:
     try:
         if isinstance(val, bool):
@@ -445,6 +463,21 @@ def execute_lowcode_case(
             cancelled_at = idx
             break
 
+        resolved = resolve_device_step(step_def, "android")
+        if resolved is None:
+            sink.on_step(
+                run_id,
+                StepEvent(
+                    step_index=idx,
+                    name=str(step_def.get("name") or f"step_{idx}"),
+                    status="skipped",
+                    duration_ms=0,
+                    idempotency_key=f"client-step:{run_id}:{idx}",
+                ),
+            )
+            executed_steps += 1
+            continue
+        step_def = resolved
         action = str(step_def.get("action") or "").strip().lower()
         step_name = str(step_def.get("name") or f"{action or 'step'}_{idx}")
         params = replace_vars_in_params(dict(step_def.get("params") or {}), context_vars)

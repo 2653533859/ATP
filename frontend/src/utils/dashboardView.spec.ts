@@ -66,6 +66,8 @@ describe('dashboard view helpers', () => {
 
     // weekly 不补零，原样返回
     expect(fillTrendGaps(data, 3, makeZero, { today, weekly: true })).toBe(data)
+    const monthly = [{ ...data[0], date: '2026-07-01' }]
+    expect(fillTrendGaps(monthly, 90, makeZero, { today, aggregate: 'monthly' })).toBe(monthly)
     // 空数据直接返回空
     expect(fillTrendGaps([], 3, makeZero, { today })).toEqual([])
   })

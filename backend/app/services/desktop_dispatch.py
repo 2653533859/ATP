@@ -487,6 +487,7 @@ async def enqueue_client_case_dispatch(
     device_serial: str | None = None,
     platform: str = "android",
     extra_vars: dict[str, Any] | None = None,
+    commit: bool = True,
 ) -> ClientDispatchJob:
     """Create a queued ``ClientDispatchJob`` for Android, client iOS, or client Web cases."""
     from app.worker.dispatch import is_web_lowcode_config
@@ -541,8 +542,9 @@ async def enqueue_client_case_dispatch(
         summary_patch["device_id"] = job.device_id
         summary_patch["device_serial"] = job.device_serial
     run.result_summary = {**(run.result_summary or {}), **summary_patch}
-    await _commit_client_job(db, job)
-    await db.refresh(run)
+    if commit:
+        await _commit_client_job(db, job)
+        await db.refresh(run)
     return job
 
 

@@ -4,9 +4,7 @@ generate_failure_diagnosis 只 fake DB 与 LLM 调用边界。"""
 import asyncio
 import sys
 import types
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.models.bootstrap import load_all_models
 

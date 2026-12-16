@@ -4,9 +4,7 @@ import asyncio
 import sys
 import types
 from datetime import datetime, timezone
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # 用 setdefault stub 底层依赖（与 test_mock_server.py 兼容），不替换 mock_server 本身
 _db_stub = sys.modules.setdefault(

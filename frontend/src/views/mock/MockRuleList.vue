@@ -362,6 +362,7 @@ import { getBackendOrigin } from '@/api/http'
 import { buildCasesQuery } from '@/utils/caseNavigation'
 import { projectIdFromQuery, selectAvailableProjectId } from '@/utils/projectContext'
 import { extractApiError } from '@/utils/apiError'
+import { downloadBlob } from '@/utils/download'
 import { canEditProjectByRole } from '@/utils/permissions'
 import { useAuthStore } from '@/stores/auth'
 import { MOCK_BODY_TEMPLATES } from '@/utils/smartJson'
@@ -520,12 +521,7 @@ function parseJsonObject(text: string, fieldName: string) {
 
 function downloadJson(content: object, filename: string) {
   const blob = new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
+  downloadBlob(blob, filename)
 }
 
 onMounted(async () => {

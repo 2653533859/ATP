@@ -31,3 +31,17 @@ def test_performance_notification_reports_multiple_operational_signals():
 
     assert summary["status"] == "failed"
     assert summary["performance_event_reasons"] == ["baseline_regression", "node_issue", "resource_issue"]
+
+
+def test_node_failure_does_not_report_a_threshold_breach():
+    summary = build_performance_notification_summary(
+        test_name="API",
+        run_id=8,
+        status="failed",
+        duration_ms=20,
+        summary={},
+        gate={"status": "failed", "failed": 0, "total": 0},
+        node_issue=True,
+    )
+    assert summary["threshold_status"] == "not_configured"
+    assert summary["performance_event_reasons"] == ["run_failed", "node_issue"]

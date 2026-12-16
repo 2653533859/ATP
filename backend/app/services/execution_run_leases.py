@@ -56,7 +56,33 @@ def acquire_execution_run_lease(
     """Claim a run, rejecting a duplicate delivery while its lease is live."""
     _validate_task_type(task_type)
     current_time = now or _utcnow()
-    if run_identity is not None:
+    if task_type == "android" and run_identity is not None:
+        from app.models.mobile_special import MobileSpecialRun
+
+        same_run = session.scalar(
+            select(MobileSpecialRun.id).where(
+                MobileSpecialRun.id == run_id,
+                MobileSpecialRun.config_snapshot["_schedule_identity"].as_string() == run_identity,
+            )
+        )
+        if same_run is None:
+            raise ExecutionLeaseConflict("mobile schedule changed before lease acquisition")
+    elif task_type == "performance" and run_identity is not None:
+        # HA 改派与抢占租约锁定同一分片，旧队列的延迟消息不能抢走新节点的执行权。
+        from app.models.performance import PerformanceRun
+
+        assigned = session.scalar(
+            select(PerformanceRun.id)
+            .where(
+                PerformanceRun.id == run_id,
+                PerformanceRun.status == "pending",
+                PerformanceRun.performance_node_id == int(run_identity),
+            )
+            .with_for_update()
+        )
+        if assigned is None:
+            raise ExecutionLeaseConflict("performance shard already started or reassigned")
+    elif run_identity is not None:
         from app.models.suite import SuiteRun
         from app.models.plan import PlanRun
 
@@ -236,7 +262,7 @@ def _recover_run(
             return getattr(result, "rowcount", 0) == 1
         suite_run = session.get(SuiteRun, run_id)
         suite_active = {SuiteRunStatus.pending, SuiteRunStatus.running}
-        if suite_run is None or (not force and suite_run.status not in suite_active):
+        if suite_run is None or suite_run.status not in suite_active:
             return False
         suite_run.status = SuiteRunStatus.error
         suite_run.error_message = _LOST_WORKER_ERROR
@@ -257,7 +283,7 @@ def _recover_run(
             return getattr(result, "rowcount", 0) == 1
         plan_run = session.get(PlanRun, run_id)
         plan_active = {PlanRunStatus.pending, PlanRunStatus.running}
-        if plan_run is None or (not force and plan_run.status not in plan_active):
+        if plan_run is None or plan_run.status not in plan_active:
             return False
         plan_run.status = PlanRunStatus.error
         plan_run.error_message = _LOST_WORKER_ERROR
@@ -266,7 +292,9 @@ def _recover_run(
 
         mobile_run = session.get(MobileSpecialRun, run_id)
         mobile_active = {MobileRunStatus.pending, MobileRunStatus.running}
-        if mobile_run is None or (not force and mobile_run.status not in mobile_active):
+        if mobile_run is None or mobile_run.status not in mobile_active:
+            return False
+        if run_identity is not None and (mobile_run.config_snapshot or {}).get("_schedule_identity") != run_identity:
             return False
         mobile_run.status = MobileRunStatus.failed
         mobile_run.finished_at = now
@@ -280,8 +308,15 @@ def _recover_run(
             PerformanceRunStatus.running.value,
             PerformanceRunStatus.cancelling.value,
         }
-        if performance_run is None or (not force and performance_run.status not in performance_active):
+        if performance_run is None or performance_run.status not in performance_active:
             return False
+        if run_identity is not None:
+            try:
+                expected_node_id = int(run_identity)
+            except (TypeError, ValueError):
+                return False
+            if getattr(performance_run, "performance_node_id", None) != expected_node_id:
+                return False
         performance_run.status = (
             PerformanceRunStatus.cancelled.value
             if performance_run.status == PerformanceRunStatus.cancelling.value
@@ -289,7 +324,66 @@ def _recover_run(
         )
         performance_run.finished_at = now
         performance_run.error_message = _LOST_WORKER_ERROR
+        parent_run_id = getattr(performance_run, "parent_run_id", None)
+        if parent_run_id:
+            session.flush()
+            _aggregate_sharded_performance_parent(session, parent_run_id, now)
     return True
+
+
+def _aggregate_sharded_performance_parent(session: Session, parent_run_id: int, now: datetime) -> None:
+    """Finalize a sharded parent PerformanceRun if all shards reached a terminal state during recovery."""
+    from app.models.performance import PerformanceRun, PerformanceRunStatus
+    from app.services.performance_sharding import aggregate_performance_summaries
+
+    parent = session.get(PerformanceRun, parent_run_id, with_for_update=True)
+    if parent is None:
+        return
+    shards = session.scalars(
+        select(PerformanceRun).where(PerformanceRun.parent_run_id == parent_run_id).with_for_update()
+    ).all()
+    terminal = {
+        PerformanceRunStatus.success.value,
+        PerformanceRunStatus.failed.value,
+        PerformanceRunStatus.cancelled.value,
+    }
+    if not shards or any(shard.status not in terminal for shard in shards):
+        return
+    ordered = sorted(
+        shards,
+        key=lambda shard: (shard.summary or {}).get(
+            "shard_index", (shard.summary or {}).get("__shard_index", shard.id)
+        ),
+    )
+    parent.summary = aggregate_performance_summaries(
+        [
+            {
+                "run_id": shard.id,
+                "node_id": shard.performance_node_id,
+                "status": shard.status,
+                **(shard.summary or {}),
+            }
+            for shard in ordered
+        ]
+    )
+    parent.status = (
+        PerformanceRunStatus.failed.value
+        if any(shard.status == PerformanceRunStatus.failed.value for shard in shards)
+        else PerformanceRunStatus.cancelled.value
+        if any(shard.status == PerformanceRunStatus.cancelled.value for shard in shards)
+        else PerformanceRunStatus.success.value
+    )
+    parent.started_at = min((shard.started_at for shard in shards if shard.started_at), default=parent.started_at)
+    parent.finished_at = max((shard.finished_at for shard in shards if shard.finished_at), default=now)
+    parent.duration_ms = max((shard.duration_ms or 0 for shard in shards), default=0)
+    parent.error_message = next((shard.error_message for shard in shards if shard.error_message), None)
+    if any("节点" in (shard.error_message or "") for shard in shards):
+        parent.summary["node_issue"] = True
+    for shard in ordered:
+        if (shard.summary or {}).get("circuit_breaker"):
+            parent.summary["circuit_breaker"] = shard.summary["circuit_breaker"]
+            parent.error_message = shard.error_message
+            break
 
 
 def _release_android_case_device_lease(session: Session, case_run: Any) -> bool:

@@ -10,6 +10,7 @@ export type DashboardChartKey =
   | 'plan_trend'
   | 'suite_trend'
   | 'case_type_distribution'
+  | 'module_defects'
 
 export interface DashboardLayoutItem {
   key: DashboardChartKey
@@ -25,6 +26,7 @@ export const DEFAULT_DASHBOARD_LAYOUT: DashboardLayoutItem[] = [
   { key: 'plan_trend', visible: true },
   { key: 'suite_trend', visible: true },
   { key: 'case_type_distribution', visible: true },
+  { key: 'module_defects', visible: true },
 ]
 
 export function cloneDefaultDashboardLayout(): DashboardLayoutItem[] {
@@ -79,10 +81,10 @@ export function fillTrendGaps<T extends { date: string }>(
   data: T[],
   numDays: number,
   makeZero: (date: string) => T,
-  options: { weekly?: boolean; today?: Date } = {},
+  options: { weekly?: boolean; aggregate?: 'daily' | 'weekly' | 'monthly'; today?: Date } = {},
 ): T[] {
   if (data.length === 0) return []
-  if (options.weekly) return data
+  if (options.weekly || options.aggregate === 'weekly' || options.aggregate === 'monthly') return data
 
   const today = options.today ?? new Date()
   const start = new Date(today)

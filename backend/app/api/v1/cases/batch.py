@@ -24,6 +24,7 @@ from app.models.project import Module
 from app.models.user import User
 from app.models.user_project import ProjectRole
 from app.schemas.case import (
+    CaseBatchCopyIn,
     CaseBatchDeleteIn,
     CaseBatchImportOut,
     CaseBatchImportPreviewItem,
@@ -85,6 +86,46 @@ async def _assert_cases_access(
     for project_id in project_ids:
         await assert_project_access(db, user, project_id, role)
     return project_ids
+
+
+@router.post("/cases/batch/copy", response_model=CaseBatchOpOut, status_code=201)
+async def batch_copy_cases(
+    body: CaseBatchCopyIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from .crud import stage_case_copy
+
+    ids = list(dict.fromkeys(body.case_ids))
+    query = (
+        select(TestCase)
+        .options(selectinload(TestCase.module), selectinload(TestCase.steps))
+        .where(TestCase.id.in_(ids))
+    )
+    cases = {row.id: row for row in (await db.execute(query)).scalars().all()}
+    projects = await _assert_cases_access(db, current_user, list(cases.values()), ProjectRole.editor)
+    if len(projects) > 1:
+        raise HTTPException(400, "一次只能复制同一项目下的用例")
+    modules = {}
+    for module_id in sorted({case.module_id for case in cases.values()}):
+        modules[module_id] = await _cases._get_module_for_case_code(db, module_id)
+    for case_id in ids:
+        if source := cases.get(case_id):
+            await stage_case_copy(db, source, modules[source.module_id], current_user)
+            await db.flush()
+    if cases:
+        await _cases.write_audit_log(
+            db,
+            action="batch_copy",
+            resource_type="test_case",
+            resource_id=0,
+            user_id=current_user.id,
+            username=getattr(current_user, "username", ""),
+            detail=f"批量复制用例 {len(cases)} 个: {list(cases)}",
+        )
+        await db.commit()
+        await _cases.invalidate_stats_cache()
+    return CaseBatchOpOut(requested=len(ids), processed=len(cases), skipped_ids=[i for i in ids if i not in cases])
 
 
 @router.post("/cases/batch/delete", response_model=CaseBatchOpOut)

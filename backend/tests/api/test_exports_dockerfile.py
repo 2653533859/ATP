@@ -1,8 +1,3 @@
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
 from tests._paths import repo_path
 
 
@@ -35,4 +30,5 @@ def test_backend_dockerignore_excludes_local_virtualenvs():
     content = repo_path("backend/.dockerignore").read_text(encoding="utf-8")
 
     assert "venv/" in content
-    assert ".venv/" in content
+    assert ".venv*/" in content
+    assert ".local-data/" in content

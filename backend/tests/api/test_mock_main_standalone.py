@@ -9,9 +9,7 @@
 import asyncio
 import sys
 import types
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # stub 底层依赖避免真实 DB / MinIO / OTel
 _minio_stub = sys.modules.setdefault(

@@ -371,7 +371,13 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
             should_run_ios, resolved_step = resolve_step_for_platform(step, "ios")
             action = str(resolved_step.get("action", ""))
             name = str(resolved_step.get("name") or f"{action}_{index}")
-            if not should_run_ios:
+            disabled = (
+                step.get("disabled")
+                or (step.get("params") or {}).get("disabled")
+                or (resolved_step.get("params") or {}).get("disabled")
+            )
+            if not should_run_ios or disabled:
+                skip_reason = "步骤已禁用" if disabled else "按平台配置跳过（execute_on 不包含 ios）"
                 db.add(
                     StepResult(
                         run_id=run.id,
@@ -379,7 +385,7 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                         name=name,
                         status=RunStatus.skipped,
                         duration_ms=0,
-                        error_message="按平台配置跳过（execute_on 不包含 ios）",
+                        error_message=skip_reason,
                     )
                 )
                 await db.commit()
@@ -393,7 +399,7 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                             "name": name,
                             "status": RunStatus.skipped.value,
                             "duration_ms": 0,
-                            "error_message": "按平台配置跳过（execute_on 不包含 ios）",
+                            "error_message": skip_reason,
                             "screenshot_url": None,
                         },
                     },

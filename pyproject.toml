@@ -16,8 +16,16 @@ timeout = 300
 [tool.ruff]
 target-version = "py312"
 line-length = 120
+include = [
+    "backend/app/**/*.py",
+    "backend/tests/**/*.py",
+    "desktop/gateway/**/*.py",
+    "atp_device_engine/**/*.py",
+    "scripts/**/*.py",
+]
 extend-exclude = [
     "backend/alembic/versions",
+    "scripts/archive",
 ]
 
 [tool.ruff.lint]

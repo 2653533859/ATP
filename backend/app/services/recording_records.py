@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 _ALLOWED_ARTIFACT_PREFIXES = ("traces/recordings/", "reports/recordings/")
 _ALLOWED_ARTIFACT_KINDS = ("trace", "har", "report")
-_VALID_SOURCES = {"workbench", "case_drawer", "resume", "assets", "mirror", "visual_editor"}
+_VALID_SOURCES = {"workbench", "case_drawer", "resume", "assets", "mirror", "visual_editor", "exploration"}
 _VALID_STATUSES = {"draft", "saved", "stopped", "error"}
 _MAX_STEPS = 500
 

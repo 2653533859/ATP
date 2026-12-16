@@ -84,13 +84,18 @@ require_engineer = require_roles(UserRole.admin, UserRole.engineer)
 
 
 async def get_project_role(db: AsyncSession, user: User, project_id: int) -> ProjectRole | None:
-    """全局 admin → owner；否则查 user_projects；缺则 None。"""
+    """全局 admin → owner；否则查 user_projects；全局 viewer（含只读 API Key）最高封顶 viewer；缺则 None。"""
     if user.role == UserRole.admin:
         return ProjectRole.owner
     result = await db.execute(
         select(UserProject.role).where(UserProject.user_id == user.id, UserProject.project_id == project_id)
     )
-    return result.scalar_one_or_none()
+    role = result.scalar_one_or_none()
+    if role is None:
+        return None
+    if user.role == UserRole.viewer:
+        return ProjectRole.viewer
+    return role
 
 
 def require_project_access(min_role: ProjectRole = ProjectRole.viewer):

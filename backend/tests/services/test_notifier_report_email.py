@@ -1,14 +1,11 @@
 """P1.2 定时报告邮件：notifier 接受 report_html + email_html_report_enabled 检查。"""
 
 import asyncio
-import sys
 from email.mime.multipart import MIMEMultipart
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # Keep SQLAlchemy's registry complete when this service test is executed alone.
 from app.models.bootstrap import load_all_models

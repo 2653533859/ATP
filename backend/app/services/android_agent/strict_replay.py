@@ -14,8 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from app.services.android_agent.device_adapter import AndroidDeviceAdapter, DeviceAdapterError
-from app.services.android_agent.observation import UiNode
+from .device_adapter import AndroidDeviceAdapter, DeviceAdapterError
+from .observation import UiNode
 
 # 严格模式下由本模块接管的动作；其余动作仍走执行器原有 ADB 路径。
 STRICT_ACTIONS = frozenset({"click", "input", "wait_until", "assert_element", "assert_text"})
@@ -338,7 +338,7 @@ def connect_strict_engine(serial: str, package: str) -> StrictReplayEngine:
     import uiautomator2 as u2
     from uiautomator2._selector import Selector
 
-    from app.services.android_agent.device_adapter import UiautomatorTransport
+    from .device_adapter import UiautomatorTransport
 
     device = u2.connect(serial)
     transport = UiautomatorTransport(device)

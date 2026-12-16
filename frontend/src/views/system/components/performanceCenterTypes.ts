@@ -51,6 +51,9 @@ export interface PerformanceNodeForm {
 export interface PerformanceRunForm {
   environment_id?: number
   performance_node_ids: number[]
+  dispatch: 'celery' | 'ha' | 'kubernetes'
+  shards: number
+  circuit_breaker: boolean
   idempotency_key: string
   optionsText: string
 }

@@ -28,10 +28,15 @@ import './styles/page-shell.css'
 
 import App from './App.vue'
 import router from './router'
-import { i18n } from './locales'
+import { i18n, initI18n } from './locales'
 import { verifyRuntimeMode } from './runtimeMode'
 
-void verifyRuntimeMode().then(() => {
+void Promise.all([
+  verifyRuntimeMode(),
+  initI18n().catch((err: unknown) => {
+    throw new Error(`语言资源加载失败: ${err instanceof Error ? err.message : String(err)}`)
+  }),
+]).then(() => {
   const app = createApp(App)
   app.use(createPinia())
   app.use(router)
@@ -41,7 +46,7 @@ void verifyRuntimeMode().then(() => {
   const target = document.getElementById('app')
   if (target) {
     const message = document.createElement('p')
-    message.textContent = error instanceof Error ? error.message : '无法确认后端运行模式。'
+    message.textContent = error instanceof Error ? error.message : '应用初始化失败，请刷新页面或检查服务连接。'
     message.style.cssText = 'margin:3rem auto;max-width:40rem;padding:1.5rem;color:#9f2d20;font:16px sans-serif'
     target.replaceChildren(message)
   }

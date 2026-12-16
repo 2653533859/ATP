@@ -20,6 +20,7 @@ from app.models.api_key import ApiKey
 from app.models.bootstrap import load_all_models
 from app.services.api_key_governance import (
     export_api_key_audit_report,
+    flush_api_key_telemetry,
     generate_api_key,
     is_ip_allowed,
     revoke_api_key,
@@ -191,3 +192,89 @@ async def test_export_api_key_audit_report():
     assert item["is_active"] is True
     assert item["is_expired"] is False
     assert "atp_sec_" in item["key_prefix"]
+
+
+def test_audit_report_route_requires_admin():
+    from app.api.deps import require_admin, require_engineer
+    from app.api.v1 import security as security_router
+
+    target_route = next(
+        route
+        for route in security_router.router.routes
+        if getattr(route, "path", "").endswith("/api-keys/audit-report")
+    )
+    dep_calls = [dep.call for dep in target_route.dependant.dependencies]
+    assert require_admin in dep_calls
+    assert require_engineer not in dep_calls
+
+
+@pytest.mark.asyncio
+async def test_validate_api_key_async_session_detaches_to_prevent_dirty_overwrite(monkeypatch):
+    import app.core.database as database_mod
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    updated_values = {}
+
+    class _FakeTelemetrySession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def execute(self, stmt):
+            updated_values["stmt"] = stmt
+
+        async def commit(self):
+            updated_values["committed"] = True
+
+    monkeypatch.setattr(database_mod, "AsyncSessionLocal", lambda: _FakeTelemetrySession())
+
+    key_obj = ApiKey(
+        id=9,
+        name="Async Key",
+        key_prefix="atp_sec_as...",
+        key_hash=None,
+        user_id=1,
+        project_id=1,
+        role="engineer",
+        ip_allowlist=[],
+        total_calls=4,
+        is_active=True,
+    )
+    key_obj.key_hash = __import__("hashlib").sha256(b"atp_sec_async_demo").hexdigest()
+
+    class _FakeAsyncSession(AsyncSession):
+        def __init__(self):
+            self.expunged = []
+            self._dirty = {key_obj}
+
+        @property
+        def dirty(self):
+            return self._dirty
+
+        async def execute(self, _stmt):
+            return _Result(key_obj)
+
+        def __contains__(self, item):
+            return item in self._dirty
+
+        def expunge(self, instance):
+            self.expunged.append(instance)
+            self._dirty.discard(instance)
+
+        async def flush(self):
+            raise AssertionError("AsyncSession path must not flush primary session")
+
+    fake_db = _FakeAsyncSession()
+    validated = await validate_api_key(fake_db, "atp_sec_async_demo", client_ip="10.0.0.5")
+
+    assert validated is key_obj
+    # Telemetry must not open a second DB session synchronously before validate_api_key returns
+    assert updated_values.get("committed") is None
+    await flush_api_key_telemetry()
+    assert updated_values.get("committed") is True
+    assert key_obj in fake_db.expunged
+    assert key_obj not in fake_db.dirty
+    assert validated.total_calls == 5
+    assert validated.last_used_ip == "10.0.0.5"

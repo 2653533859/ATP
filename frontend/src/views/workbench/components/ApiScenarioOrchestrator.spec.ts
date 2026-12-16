@@ -4,6 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ApiScenarioOrchestrator from './ApiScenarioOrchestrator.vue'
 
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({ user: { id: 1, role: 'admin' } }),
+}))
+
 const {
   getVariables,
   previewRequest,
@@ -131,6 +135,7 @@ const globalStubs = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  window.localStorage.clear()
   getVariables.mockResolvedValue([
     { key: 'base_url', value: 'https://stg.example.com' },
     { key: 'api_ver', value: 'v2' },
@@ -144,6 +149,71 @@ beforeEach(() => {
 })
 
 describe('ApiScenarioOrchestrator regressions', () => {
+  const baseProps = { projectId: 1, moduleId: 10, canModify: true, cases: [], environments: [] }
+
+  it('opens a saved scenario directly and preserves its version when restoring the draft', async () => {
+    const initialScenario = {
+      id: 90, name: '订单查询', version: 7, project_id: 1, scenario_code: 'SC-90',
+      steps: [{ name: '列表', method: 'GET', url: '/orders' }],
+      step_count: 1, description: '', created_at: '', updated_at: '',
+    }
+    const first = mount(ApiScenarioOrchestrator, {
+      props: { ...baseProps, initialScenario }, global: { stubs: globalStubs },
+    })
+    await flushPromises()
+    first.unmount()
+
+    const restored = mount(ApiScenarioOrchestrator, { props: baseProps, global: { stubs: globalStubs } })
+    const vm = restored.vm as unknown as { handleSaveScenario: () => Promise<number> }
+    await vm.handleSaveScenario()
+    expect(apiScenarioUpdate).toHaveBeenCalledWith(90, expect.objectContaining({ name: '订单查询', version: 7 }))
+    restored.unmount()
+  })
+
+  it('restores a legacy draft and falls back to the first step if its selected step disappeared', async () => {
+    window.localStorage.setItem('atp_api_scenario_draft_1_1', JSON.stringify({
+      scenarioName: '旧草稿', editingCaseId: 90, selectedStepUid: 'deleted',
+      steps: [{ uid: 'step1', method: 'POST', body_type: 'json', body: { count: 1 } }],
+    }))
+    const wrapper = mount(ApiScenarioOrchestrator, { props: baseProps, global: { stubs: globalStubs } })
+    const vm = wrapper.vm as unknown as {
+      selectedStepUid: string
+      jsonBodyText: string
+      handleSaveScenario: () => Promise<number>
+    }
+    expect(vm.selectedStepUid).toBe('step1')
+    expect(JSON.parse(vm.jsonBodyText)).toEqual({ count: 1 })
+    await vm.handleSaveScenario()
+    expect(apiScenarioUpdate.mock.calls[0][1]).not.toHaveProperty('version')
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['json', { count: 10 }, {}],
+    ['form', { start: 'a' }, {}],
+    ['raw', 'content', ''],
+  ] as const)('isolates %s editor contents when switching steps', (bodyType, body, empty) => {
+    const wrapper = mount(ApiScenarioOrchestrator, {
+      props: {
+        ...baseProps,
+        initialSteps: [{ body_type: bodyType, body }, { body_type: 'none' }],
+      },
+      global: { stubs: globalStubs },
+    })
+    const vm = wrapper.vm as unknown as {
+      steps: Array<{ uid: string; body: unknown }>
+      currentBodyType: string
+      selectStep: (uid: string) => void
+      handleBodyTypeChange: () => void
+    }
+    vm.selectStep(vm.steps[1].uid)
+    vm.currentBodyType = bodyType
+    vm.handleBodyTypeChange()
+    expect(vm.steps[1].body).toEqual(empty)
+    expect(vm.steps[0].body).toEqual(body)
+    wrapper.unmount()
+  })
+
   it('loads environment variables, extracts regex values, and evaluates negative status assertions', async () => {
     const wrapper = mount(ApiScenarioOrchestrator, {
       props: {
@@ -250,7 +320,7 @@ describe('ApiScenarioOrchestrator regressions', () => {
     wrapper.unmount()
   })
 
-  it('includes schema and contract derived body templates inside stepBodyTemplates', async () => {
+  it('includes schema and contract derived body templates in the request picker', async () => {
     const wrapper = mount(ApiScenarioOrchestrator, {
       props: {
         projectId: 1,
@@ -281,12 +351,12 @@ describe('ApiScenarioOrchestrator regressions', () => {
     await flushPromises()
 
     const vm = wrapper.vm as unknown as {
-      stepBodyTemplates: Array<{ id: string }>
+      stepBodyPickerItems: Array<{ id: string }>
       jsonBodyText: string
       applyStepJsonBodyTemplate: (id: string) => void
     }
 
-    expect(vm.stepBodyTemplates.some((item) => item.id === 'schema_asset_5')).toBe(true)
+    expect(vm.stepBodyPickerItems.some((item) => item.id === 'schema_asset_5')).toBe(true)
     vm.applyStepJsonBodyTemplate('schema_asset_5')
     expect(JSON.parse(vm.jsonBodyText)).toEqual({
       email: '{{$random_email}}',

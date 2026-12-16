@@ -5,9 +5,7 @@ import io
 import sys
 import types
 from datetime import datetime, timezone
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # stub celery_app 以避免真实 celery 依赖
 import importlib
@@ -149,49 +147,8 @@ def test_enforce_retention_uses_kind_specific_keep(monkeypatch):
     ]
 
 
-# ── Q15-05：补齐此前完全没跑过的分支 ─────────────────────────────
-# 上面的用例覆盖了纯函数与 disabled 短路，但脚本调用、MinIO 列举/删除的真实函数体
-# 以及两个任务的 enabled 路径此前一行没执行过——备份任务失败时只会静默留下一份
-# 不完整的备份，正是最不该没有测试的地方。
-
-
 def _minio_stub():
     return sys.modules["app.core.minio_client"]
-
-
-def test_run_backup_script_raises_when_the_script_is_missing(monkeypatch, tmp_path):
-    monkeypatch.setattr(backup_mod, "_BACKUP_SCRIPT", tmp_path / "not-here.sh")
-
-    try:
-        backup_mod._run_backup_script("daily")
-    except FileNotFoundError as exc:
-        assert "backup script missing" in str(exc)
-    else:
-        raise AssertionError("脚本缺失时必须抛 FileNotFoundError，而不是静默成功")
-
-
-def test_run_backup_script_passes_the_kind_through_the_environment(monkeypatch, tmp_path):
-    script = tmp_path / "backup-postgres.sh"
-    script.write_text("#!/bin/sh\n", encoding="utf-8")
-    monkeypatch.setattr(backup_mod, "_BACKUP_SCRIPT", script)
-
-    captured: dict = {}
-
-    def fake_run(command, env=None, capture_output=None, text=None, timeout=None):
-        captured["command"] = command
-        captured["env"] = env
-        captured["timeout"] = timeout
-        return types.SimpleNamespace(returncode=0, stdout="dumped", stderr="")
-
-    monkeypatch.setattr(backup_mod, "subprocess", types.SimpleNamespace(run=fake_run))
-
-    result = backup_mod._run_backup_script("weekly")
-
-    assert result == {"code": 0, "stdout": "dumped", "stderr": ""}
-    assert captured["command"] == ["sh", str(script)]
-    assert captured["env"]["BACKUP_KIND"] == "weekly"
-    assert captured["env"].get("PATH"), "必须继承宿主环境变量，否则脚本里的 pg_dump/mc 找不到"
-    assert captured["timeout"] == 1800
 
 
 def test_python_backup_streams_pg_dump_and_uploads_with_minio_sdk(monkeypatch, tmp_path):

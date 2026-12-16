@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { authApi } from '@/api'
 
+import { useAiChatStore } from './aiChat'
 import { useAuthStore } from './auth'
 
 vi.mock('@/api', () => ({
@@ -66,6 +67,41 @@ describe('auth store', () => {
 
     const store = useAuthStore()
     expect(await store.fetchMe()).toBe(false)
+    expect(store.user).toBeNull()
+  })
+
+  it('resets aiChat store when fetchMe switches directly to another user id', async () => {
+    localStorage.clear()
+    const auth = useAuthStore()
+    const chat = useAiChatStore()
+
+    mockedAuthApi.me.mockResolvedValueOnce({ id: 7, username: 'alice', email: 'a@example.com', role: 'engineer' })
+    await auth.fetchMe()
+    chat.loadFromStorage()
+    chat.appendMessage('user', 'user 7 secret')
+    expect(chat.sessions[0].messages).toHaveLength(1)
+
+    mockedAuthApi.me.mockResolvedValueOnce({ id: 8, username: 'bob', email: 'b@example.com', role: 'engineer' })
+    await auth.fetchMe()
+    expect(chat.sessions).toEqual([])
+    expect(chat.currentSessionId).toBe('')
+  })
+
+  it('ignores stale fetchMe response if clearSession runs while request is in flight', async () => {
+    const store = useAuthStore()
+    let resolveMe!: (u: { id: number; username: string; email: string; role: string }) => void
+    mockedAuthApi.me.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveMe = resolve
+        }),
+    )
+
+    const pending = store.fetchMe()
+    store.clearSession()
+    resolveMe({ id: 9, username: 'late', email: 'late@example.com', role: 'engineer' })
+
+    expect(await pending).toBe(false)
     expect(store.user).toBeNull()
   })
 })

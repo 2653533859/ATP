@@ -11,9 +11,7 @@
 import asyncio
 import sys
 import types
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # stub redis / minio 以防 deps 链触发
 sys.modules.setdefault(
@@ -196,6 +194,12 @@ def test_get_project_role_returns_none_when_not_member():
     db = _FakeDB({(10, 5): ProjectRole.editor})
     user = _user(uid=10)
     assert asyncio.run(deps.get_project_role(db, user, project_id=999)) is None
+
+
+def test_get_project_role_caps_readonly_api_key_at_viewer():
+    db = _FakeDB({(10, 5): ProjectRole.owner})
+    readonly_principal = _user(role=UserRole.viewer, uid=10)
+    assert asyncio.run(deps.get_project_role(db, readonly_principal, project_id=5)) == ProjectRole.viewer
 
 
 def test_require_project_access_passes_for_admin():

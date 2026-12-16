@@ -460,6 +460,9 @@ const testForm = ref<PerformanceTestForm>({
 const runForm = ref<PerformanceRunForm>({
   environment_id: undefined,
   performance_node_ids: [],
+  dispatch: 'celery',
+  shards: 1,
+  circuit_breaker: false,
   idempotency_key: '',
   optionsText: '{}',
 })
@@ -664,8 +667,12 @@ async function loadRuns(options: { silent?: boolean } = {}) {
     runs.value = items
     selectedRunIds.value = selectedRunIds.value.filter((id) => runs.value.some((run) => run.id === id))
     if (selectedRun.value) {
+      const wasActive = isActivePerformanceStatus(selectedRun.value.status)
       selectedRun.value = runs.value.find((run) => run.id === selectedRun.value?.id)
         || (selectedRun.value.project_id === currentProjectId ? selectedRun.value : null)
+      if (wasActive && detailOpen.value && selectedRun.value) {
+        await loadResourceMetrics(selectedRun.value, true)
+      }
     }
   } catch (error) {
     if (!options.silent && sequence === runsSequence && projectId.value === currentProjectId) {
@@ -1039,6 +1046,9 @@ function openRun(record: PerformanceTestItem) {
   runForm.value = {
     environment_id: undefined,
     performance_node_ids: [],
+    dispatch: 'celery',
+    shards: 1,
+    circuit_breaker: false,
     idempotency_key: createPerformanceIdempotencyKey('performance'),
     optionsText: '{}',
   }
@@ -1049,11 +1059,19 @@ async function triggerRun() {
   if (!runTarget.value || !canModify.value) return
   const options = parseJsonObject(runForm.value.optionsText, t('performance.msg.options_invalid'))
   if (!options) return
+  const { dispatch, shards, performance_node_ids, circuit_breaker } = runForm.value
+  if (dispatch !== 'celery' && (!Number.isInteger(shards) || shards < 1 || (dispatch === 'ha' && shards >= performance_node_ids.length))) {
+    message.warning(t('performance.invalid_shards'))
+    return
+  }
   triggering.value = true
   try {
     const run = await performanceApi.triggerRun(runTarget.value.id, {
       environment_id: runForm.value.environment_id ?? null,
-      performance_node_ids: runForm.value.performance_node_ids,
+      performance_node_ids: dispatch === 'kubernetes' ? [] : performance_node_ids,
+      ha_shards: dispatch === 'ha' ? shards : undefined,
+      kubernetes_shards: dispatch === 'kubernetes' ? shards : undefined,
+      circuit_breaker,
       idempotency_key: runForm.value.idempotency_key,
       options,
     })
@@ -1140,8 +1158,8 @@ async function loadBaselineComparison(record: PerformanceRunItem) {
   }
 }
 
-async function loadResourceMetrics(record: PerformanceRunItem) {
-  metricSamples.value = []
+async function loadResourceMetrics(record: PerformanceRunItem, silent = false) {
+  if (!silent) metricSamples.value = []
   try {
     const samples = await performanceApi.getMetrics(record.id)
     if (selectedRun.value?.id !== record.id) return
@@ -1160,7 +1178,7 @@ async function loadResourceMetrics(record: PerformanceRunItem) {
     }
   } catch {
     if (selectedRun.value?.id !== record.id) return
-    message.error(t('performance.msg.load_resource_metrics_failed'))
+    if (!silent) message.error(t('performance.msg.load_resource_metrics_failed'))
   }
 }
 

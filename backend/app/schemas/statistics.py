@@ -50,6 +50,13 @@ class AggregateTrendItem(BaseModel):
     rate: float
 
 
+class ModuleDefectItem(BaseModel):
+    project_id: int
+    module_id: int | None
+    module_name: str | None
+    total: int
+
+
 class CaseTypeDistributionItem(BaseModel):
     case_type: str
     total: int

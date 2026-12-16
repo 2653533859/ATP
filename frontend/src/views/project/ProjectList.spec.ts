@@ -243,18 +243,25 @@ describe('ProjectList', () => {
     await vm.handleCopy()
     expect(projectCopy).toHaveBeenCalledWith(1, { name: 'Core copy' })
 
-    const anchor = { href: '', download: '', click: vi.fn() }
-    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:project')
-    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
-    const createElement = vi.spyOn(document, 'createElement').mockReturnValue(anchor as unknown as HTMLElement)
-    await vm.handleExport(PROJECTS[0])
-    expect(anchor.download).toBe('Core-project.json')
-    expect(anchor.click).toHaveBeenCalledOnce()
-    expect(createUrl).toHaveBeenCalledOnce()
-    expect(revokeUrl).toHaveBeenCalledWith('blob:project')
-    createElement.mockRestore()
-    createUrl.mockRestore()
-    revokeUrl.mockRestore()
+    vi.useFakeTimers()
+    try {
+      const anchor = { href: '', download: '', click: vi.fn() }
+      const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:project')
+      const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+      const createElement = vi.spyOn(document, 'createElement').mockReturnValue(anchor as unknown as HTMLElement)
+      await vm.handleExport(PROJECTS[0])
+      expect(anchor.download).toBe('Core-project.json')
+      expect(anchor.click).toHaveBeenCalledOnce()
+      expect(createUrl).toHaveBeenCalledOnce()
+      expect(revokeUrl).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1000)
+      expect(revokeUrl).toHaveBeenCalledWith('blob:project')
+      createElement.mockRestore()
+      createUrl.mockRestore()
+      revokeUrl.mockRestore()
+    } finally {
+      vi.useRealTimers()
+    }
 
     await vm.handleArchive(1)
     await vm.handleRestore(2)

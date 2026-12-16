@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
-import sys
 
 import pytest
 from sqlalchemy import create_engine, inspect, text
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 MIGRATION_PATH = (
     Path(__file__).resolve().parents[2] / "alembic" / "versions" / "20261117_0092_add_device_worker_ownership.py"

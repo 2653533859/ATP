@@ -578,6 +578,7 @@ import GeneratedScriptModal from '@/components/common/GeneratedScriptModal.vue'
 import { generateAndroidPythonScript } from '@/utils/pythonScriptGenerator'
 import { clearLocalRecordingDraft, loadLocalRecordingDraft, saveLocalRecordingDraft } from '@/utils/recordingDraft'
 import { extractApiError } from '@/utils/apiError'
+import { downloadBlob } from '@/utils/download'
 import CaseDatasetBinding from '@/components/common/CaseDatasetBinding.vue'
 import {
   buildCaseDatasetConfig,
@@ -1257,6 +1258,7 @@ watch(
       emit('close')
     }
   },
+  { immediate: true },
 )
 
 watch(
@@ -1460,13 +1462,8 @@ async function handleExportAutojs() {
   exportingAutojs.value = true
   try {
     const blob = await caseApi.exportAutojs(localCaseId.value)
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
     const safeName = (form.name || `case_${localCaseId.value}`).replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]/g, '_')
-    anchor.download = `${safeName}_autojs.zip`
-    anchor.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    downloadBlob(blob, `${safeName}_autojs.zip`)
     message.success(t('case.drawer.android.export_autojs_success'))
   } catch (error: unknown) {
     message.error(extractApiError(error, t('case.drawer.android.export_autojs_failed')))

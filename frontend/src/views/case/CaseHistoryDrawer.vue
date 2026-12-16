@@ -251,7 +251,7 @@ watch(() => props.open, async (val) => {
     snapshots.value = []
     total.value = 0
   }
-})
+}, { immediate: true })
 
 async function loadSnapshots() {
   if (!props.caseId) return

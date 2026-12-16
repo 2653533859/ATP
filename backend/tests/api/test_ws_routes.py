@@ -9,10 +9,7 @@ import asyncio
 import json
 import sys
 import types
-from pathlib import Path
 
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # 其它测试可能把 app.core.database / redis_client 换成缺字段的 stub；
 # 导入 ws 前补齐它模块级 import 的符号，免疫跨文件 sys.modules 污染。

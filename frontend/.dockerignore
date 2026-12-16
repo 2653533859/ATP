@@ -1,3 +1,14 @@
 node_modules/
+node_modules.broken-*/
+coverage/
+playwright-report/
+test-results/
+.playwright-mcp/
+*.log
+/*_clean.png
+/*_preview.png
+/dashboard_current.png
+/dashboard_redesigned.png
+/hermes_minimal_toolbar.png
 dist/
 dist-check/

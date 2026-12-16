@@ -60,9 +60,14 @@
           >
             认领
           </a-button>
-          <a-tooltip title="后端暂未提供远程重启能力">
-            <a-button type="link" size="small" class="footer-link" disabled>重启</a-button>
-          </a-tooltip>
+          <a-button
+            v-if="canReboot"
+            type="link"
+            size="small"
+            class="footer-link"
+            :disabled="device.status !== 'online' || rebooting"
+            @click="emit('reboot', device)"
+          >{{ t('device.reboot') }}</a-button>
           <a-popconfirm
             v-if="device.serial && device.serial.includes(':')"
             title="确定要断开该远程设备的 ADB 连接吗？"
@@ -95,10 +100,11 @@ import { MobileOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import type { DeviceItem, DeviceStatus } from '@/api'
 
-defineProps<{ devices: DeviceItem[]; canClaim?: boolean }>()
+defineProps<{ devices: DeviceItem[]; canClaim?: boolean; canReboot?: boolean; rebooting?: boolean }>()
 const emit = defineEmits<{
   edit: [device: DeviceItem]
   claim: [device: DeviceItem]
+  reboot: [device: DeviceItem]
   delete: [id: number]
   use: [device: DeviceItem]
   disconnect: [device: DeviceItem]

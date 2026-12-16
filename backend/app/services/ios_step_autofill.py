@@ -90,6 +90,27 @@ def autofill_android_steps_to_ios(
         name = str(step.get("name") or f"Step {idx}").strip()
         params = dict(step.get("params") or {})
 
+        enabled, resolved = resolve_step_for_platform(step, "ios")
+        if (
+            not enabled
+            or step.get("disabled")
+            or params.get("disabled")
+            or (resolved.get("params") or {}).get("disabled")
+        ):
+            excluded_count += 1
+            step.pop("ios_preview", None)
+            converted_steps.append(step)
+            continue
+        step.pop("ios_preview", None)
+        overrides = step.get("platform_overrides")
+        manual = overrides.get("ios") if isinstance(overrides, dict) else None
+        if isinstance(manual, dict) and (manual.get("_action") or (manual.get("strategy") and manual.get("value"))):
+            step["ios_preview"] = {"action": resolved["action"], "name": name, "params": resolved["params"]}
+            ready_count += 1
+            converted_count += 1
+            converted_steps.append(step)
+            continue
+
         if action in _IOS_ONLY_UNSUPPORTED_ANDROID_ACTIONS:
             excluded_count += 1
             step["execute_on"] = ["android"]
@@ -319,6 +340,9 @@ def autofill_android_steps_to_ios(
             )
 
         overrides = dict(step.get("platform_overrides") or {})
+        if isinstance(manual, dict):
+            ios_override.update({key: value for key, value in manual.items() if value is not None})
+            ios_params.update({key: value for key, value in manual.items() if key != "_action" and value is not None})
         if ios_override:
             overrides["ios"] = ios_override
         step["platform_overrides"] = overrides
@@ -331,11 +355,14 @@ def autofill_android_steps_to_ios(
                 step["ios_preview"] = {"action": ios_action, "name": name, "params": ios_params}
         converted_steps.append(step)
 
-    ios_steps_payload = [
-        item["ios_preview"]
-        for item in converted_steps
-        if "ios" in (item.get("execute_on") or ["android", "ios"]) and isinstance(item.get("ios_preview"), dict)
-    ]
+    ios_steps_payload = []
+    for item in converted_steps:
+        preview = item.get("ios_preview")
+        if isinstance(preview, dict):
+            for key in ("error_strategy", "retry_count", "on_error"):
+                if key in item:
+                    preview[key] = item[key]
+            ios_steps_payload.append(preview)
 
     return {
         "cross_platform_steps": [{k: v for k, v in item.items() if k != "ios_preview"} for item in converted_steps],

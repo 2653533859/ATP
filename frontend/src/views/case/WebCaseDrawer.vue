@@ -128,7 +128,7 @@
               @resume-recording="handleResumeRecording"
             >
               <template #actions>
-                <a-button :disabled="recorderUnavailable || debugActive" :type="lowcodeSteps.length ? 'default' : 'primary'" @click="recorderOpen = true">
+                <a-button :disabled="recorderUnavailable || debugActive" :type="lowcodeSteps.length ? 'default' : 'primary'" @click="openRecorder">
                   {{ t(lowcodeSteps.length ? 'case.studio.resume' : 'case.studio.record') }}
                 </a-button>
                 <a-button v-if="projectId" @click="historyDrawerOpen = true">
@@ -353,6 +353,9 @@
       :open="recorderOpen"
       :project-id="projectId"
       :initial-browser="cfg.browser === 'firefox' || cfg.browser === 'webkit' ? cfg.browser : 'chromium'"
+      :initial-storage-state="useStorageStateEnabled ? useStorageStateName.trim() || 'default' : undefined"
+      :viewport-width="cfg.viewportWidth"
+      :viewport-height="cfg.viewportHeight"
       :initial-url="resumeTargetIndex !== null ? resumeStartUrl : recordingStartUrl || inferFirstTargetUrl()"
       :replay-steps="resumeReplaySteps"
       :resume-target-index="resumeTargetIndex"
@@ -1096,8 +1099,13 @@ function addMatrixVariant() {
   })
 }
 
+function openRecorder() {
+  if (lowcodeSteps.value.length) handleResumeRecording(lowcodeSteps.value.length)
+  else recorderOpen.value = true
+}
+
 function handleResumeRecording(index: number) {
-  if (index < 0 || index >= lowcodeSteps.value.length) return
+  if (!Number.isInteger(index) || index < 0 || index > lowcodeSteps.value.length || debugActive.value || props.recorderUnavailable) return
   resumeTargetIndex.value = index
   const beforeSteps = lowcodeSteps.value.slice(0, index)
   resumeReplaySteps.value = beforeSteps.map((s) => ({
@@ -1105,12 +1113,8 @@ function handleResumeRecording(index: number) {
     name: s.name,
     params: { ...s.params },
   }))
-  const firstGoto =
-    beforeSteps.find((s) => s.action === 'goto' || (s.params as Record<string, unknown> | undefined)?.url) ||
-    lowcodeSteps.value.find((s) => s.action === 'goto' || (s.params as Record<string, unknown> | undefined)?.url)
-  resumeStartUrl.value = firstGoto
-    ? String((firstGoto.params as Record<string, unknown> | undefined)?.url || '')
-    : lastRecordedTargetUrl.value || ''
+  const firstGoto = lowcodeSteps.value.find((step) => step.action === 'goto' && step.params?.url)
+  resumeStartUrl.value = String(firstGoto?.params.url || recordingStartUrl.value || lastRecordedTargetUrl.value || '')
   recorderOpen.value = true
 }
 
@@ -1322,23 +1326,13 @@ function handleRecordedSteps(
   if (index != null) {
     const before = existingSteps.slice(0, index)
 
-    // 丢弃录制器用于打开当前页面的重复导航。
-    if (replacements[0]?.action === 'goto') {
+    // 旧版录制器可能重复返回断点前的导航。回放后的点击等动作允许连续重复。
+    const previous = before[before.length - 1]
+    if (previous?.action === 'goto' && replacements[0]?.action === 'goto') {
       const url = String(replacements[0].params?.url || '').trim().replace(/\/$/, '')
-      if (url && before.some(
-        (step) => step.action === 'goto' && String(step.params?.url || '').trim().replace(/\/$/, '') === url,
-      )) {
+      if (url && String(previous.params?.url || '').trim().replace(/\/$/, '') === url) {
         replacements.shift()
       }
-    }
-
-    // 丢弃用户重复操作的前置步骤。
-    const previous = before[before.length - 1]
-    while (
-      previous && replacements[0]?.action === previous.action &&
-      JSON.stringify(replacements[0].params) === JSON.stringify(previous.params)
-    ) {
-      replacements.shift()
     }
     if (!replacements.length) {
       message.warning(t('case.drawer.web.recorder.resume_no_replacement'))

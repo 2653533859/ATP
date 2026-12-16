@@ -234,6 +234,7 @@ import {
 import MemberManageDrawer from './MemberManageDrawer.vue'
 import { getProjectErrorMessage } from './project-errors'
 import { useAuthStore } from '@/stores/auth'
+import { downloadBlob } from '@/utils/download'
 import { canEditProjectAssets, canManageProject } from '@/utils/permissions'
 
 const router = useRouter()
@@ -433,12 +434,7 @@ async function handleExport(project: ProjectItem) {
   try {
     const payload = await projectApi.export(project.id)
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = `${project.name}-project.json`
-    anchor.click()
-    URL.revokeObjectURL(url)
+    downloadBlob(blob, `${project.name}-project.json`)
     message.success(t('project.msg.export_success'))
   } catch (error) {
     message.error(getProjectErrorMessage(error, t('project.msg.export_failed')))

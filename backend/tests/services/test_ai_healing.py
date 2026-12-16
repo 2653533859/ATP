@@ -1,11 +1,8 @@
 """P3.A ai_healing 单测：prompt 构造 + apply_healing_hook 决策 + run_diagnosis 三态。"""
 
 import asyncio
-import sys
 import types
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.models.bootstrap import load_all_models
 

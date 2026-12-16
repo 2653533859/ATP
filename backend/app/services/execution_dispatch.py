@@ -1,4 +1,4 @@
-"""Transactional case, suite and plan intents and bounded, non-replaying publication.
+"""Transactional case, suite, plan and scheduled mobile intents with bounded publication.
 
 Only never-attempted intents are claimed. Broker exceptions and expired claims
 are uncertain, not automatically retried.
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from threading import Event, Thread
@@ -22,6 +23,7 @@ from sqlalchemy.orm import Session
 from app.core.encryption import decrypt, encrypt
 from app.models.execution_dispatch import ExecutionDispatch
 from app.models.case import TestCase, TestRun
+from app.models.mobile_special import MobileSpecialRun, MobileSpecialTask
 from app.models.project import Module
 from app.models.plan import PlanRun, TestPlan
 from app.models.suite import SuiteRun, TestSuite
@@ -31,6 +33,8 @@ _stop = Event()
 _wake = Event()
 _thread: Thread | None = None
 _CLAIM_TIMEOUT = timedelta(minutes=5)
+_RECONCILE_INTERVAL_SEC = 20.0
+_last_reconcile_at: float = 0.0
 
 
 def _mode() -> str:
@@ -45,6 +49,10 @@ def _session() -> Session:
 
 def delivery_target(task_name: str) -> tuple[Any, Any]:
     """返回执行模型及其项目归属查询，发布和消费共用同一映射。"""
+    if task_name == "run_mobile_special_task":
+        return MobileSpecialRun, select(MobileSpecialRun.id).join(
+            MobileSpecialTask, MobileSpecialTask.id == MobileSpecialRun.task_id
+        )
     if task_name == "run_test_suite":
         return SuiteRun, select(SuiteRun.id).join(TestSuite, TestSuite.id == SuiteRun.suite_id)
     if task_name == "run_test_plan":
@@ -58,7 +66,12 @@ def delivery_target(task_name: str) -> tuple[Any, Any]:
 
 def owned_run_query(task_name: str, project_id: int) -> Any:
     _, query = delivery_target(task_name)
-    owner: Any = {"run_test_suite": TestSuite, "run_test_plan": TestPlan, "run_test_case": Module}[task_name]
+    owner: Any = {
+        "run_test_suite": TestSuite,
+        "run_test_plan": TestPlan,
+        "run_test_case": Module,
+        "run_mobile_special_task": MobileSpecialTask,
+    }[task_name]
     return query.where(owner.project_id == project_id)
 
 
@@ -73,25 +86,35 @@ def record_suite_dispatch(
 def record_dispatch(
     db: AsyncSession,
     *,
-    run: SuiteRun | PlanRun | TestRun,
+    run: SuiteRun | PlanRun | TestRun | MobileSpecialRun,
     task_name: str,
     project_id: int,
     extra_vars: dict,
     queue: str,
 ) -> ExecutionDispatch:
     """Add to the caller's transaction; never commit or publish here."""
-    if not run.id or not run.identity_token or run.status != "pending":
+    if not run.id or run.status != "pending":
         raise ValueError("dispatch requires a flushed pending run")
     if not queue or len(queue) > 128:
         raise ValueError("invalid execution queue configuration")
+    args: list[Any]
+    if isinstance(run, MobileSpecialRun):
+        # Mobile workers accept a single run ID. Bind the intent to this schedule's snapshot.
+        identity = (run.config_snapshot or {}).get("_schedule_identity")
+        args = [run.id]
+    else:
+        identity = run.identity_token
+        args = [run.id, extra_vars, run.trace_id]
+    if not identity:
+        raise ValueError("dispatch requires a flushed pending run")
     intent = ExecutionDispatch(
         project_id=project_id,
         run_id=run.id,
-        run_identity=run.identity_token,
+        run_identity=identity,
         task_name=task_name,
         queue=queue,
         mode=_mode(),
-        args_ciphertext=encrypt(json.dumps([run.id, extra_vars, run.trace_id], ensure_ascii=False)),
+        args_ciphertext=encrypt(json.dumps(args, ensure_ascii=False)),
     )
     db.add(intent)
     return intent
@@ -146,7 +169,9 @@ def _prepare(db: Session, intent: ExecutionDispatch) -> tuple[Any, ...]:
     run = db.get(model, intent.run_id)
     if run is None:
         raise _DispatchRejected("RESOURCE_MISSING", "skipped")
-    if not intent.run_identity or run.identity_token != intent.run_identity:
+    mobile = isinstance(run, MobileSpecialRun)
+    identity = (run.config_snapshot or {}).get("_schedule_identity") if mobile else run.identity_token
+    if not intent.run_identity or identity != intent.run_identity:
         raise _DispatchRejected("RESOURCE_CHANGED")
     if db.scalar(owned_run_query(intent.task_name, intent.project_id).where(model.id == run.id)) is None:
         raise _DispatchRejected("PROJECT_CHANGED")
@@ -156,6 +181,10 @@ def _prepare(db: Session, intent: ExecutionDispatch) -> tuple[Any, ...]:
         args = json.loads(decrypt(intent.args_ciphertext))
     except (InvalidToken, ValueError, TypeError, UnicodeError):
         raise _DispatchRejected("PAYLOAD_INVALID") from None
+    if mobile:
+        if args != [intent.run_id] or type(args[0]) is not int:
+            raise _DispatchRejected("PAYLOAD_INVALID")
+        return (run.id,)
     if (
         not isinstance(args, list)
         or len(args) != 3
@@ -196,6 +225,7 @@ def process_next_dispatch() -> bool:
             .where(ExecutionDispatch.mode == _mode(), ExecutionDispatch.status == "pending")
             .order_by(ExecutionDispatch.created_at, ExecutionDispatch.id)
             .limit(1)
+            .with_for_update(skip_locked=True)
         )
         if intent is None:
             return False
@@ -237,7 +267,7 @@ def process_next_dispatch() -> bool:
             args=publication.args,
             queue=publication.queue,
             task_id=publication.id,
-            # Preserve the existing three positional arguments for older consumers.
+            # Preserve each task's positional arguments for older consumers.
             headers={"atp_dispatch_id": publication.id, "atp_run_identity": publication.run_identity},
             retry=False,
         )
@@ -270,9 +300,13 @@ def reconcile_expired_publications() -> None:
 
 
 def _loop() -> None:
+    global _last_reconcile_at
     while not _stop.is_set():
         try:
-            reconcile_expired_publications()
+            now_mono = time.monotonic()
+            if (now_mono - _last_reconcile_at) >= _RECONCILE_INTERVAL_SEC:
+                reconcile_expired_publications()
+                _last_reconcile_at = now_mono
             if process_next_dispatch():
                 continue
         except Exception:

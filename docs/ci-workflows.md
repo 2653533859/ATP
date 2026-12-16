@@ -6,11 +6,11 @@
 
 - **触发**：每周日 02:00 UTC（北京时间 10:00）运行一次；也可通过 `workflow_dispatch` 手动运行。不再由 push 或 pull request 触发。
 - **Jobs**：
-  - `Backend lint`：安装 `backend/requirements.txt` + `backend/requirements-dev.txt`，运行 `python -m ruff check` 与 `python -m ruff format --check`（覆盖 `backend/app`、`backend/tests` 与 `scripts/` 下受检脚本，清单以 Makefile 的 `LINT_SCRIPTS` 为准）。同一 job 也运行 `python -m mypy` 与 `python -m bandit -c pyproject.toml -r backend/app -ll`。**运行时依赖必须装**：只装 `requirements-dev.txt` 时 mypy 看不到 SQLAlchemy 的真实签名，`d116359^` 的 `run_retention.py` 只报 8 个错而完整环境报 12 个。
+  - `Backend lint`：安装 `backend/requirements.txt` + `backend/requirements-dev.txt`，运行 `python -m ruff check` 与 `python -m ruff format --check`（从仓库根目录执行，范围见 `pyproject.toml` 的 `[tool.ruff].include`）。同一 job 也运行 `python -m mypy` 与 `python -m bandit -c pyproject.toml -r backend/app -ll`。**运行时依赖必须装**：只装 `requirements-dev.txt` 时 mypy 看不到 SQLAlchemy 的真实签名，`d116359^` 的 `run_retention.py` 只报 8 个错而完整环境报 12 个。
   - `Empty database migration`：启动干净 PostgreSQL 16，执行 `cd backend && alembic upgrade head`。
   - `Backend pytest`：启动 PostgreSQL 16 + Redis 7，运行后端主回归并产出覆盖率 XML：`python -m pytest backend/tests -q --ignore=backend/tests/integration --cov=backend/app --cov-report=xml --cov-report=term-missing:skip-covered --cov-fail-under=82`。同一 job 随后运行 `python scripts/pytest-standalone-sweep.py --jobs 4`，逐文件单独跑一遍全部非 integration 测试。
-  - `Backend pytest (Windows)`：`windows-latest` + Python 3.12，只跑后端单元回归 `python -m pytest backend/tests -q --ignore=backend/tests/integration`。**不起 service container**（单元套件已 stub 掉 postgres/redis/minio），**不跑覆盖率门禁**（覆盖率在 Linux job 测一遍即可），**不跑单文件扫描**（184 次进程启动在 Windows 上过慢，且它查的是测试间耦合，与平台无关）。存在理由见下方「Windows job 的范围」。
-  - `Frontend type-check + build`：Node 22；运行 `npm ci`，随后依次运行 `npm run type-check`、`npm run build`、`npm run test:coverage`——依赖装好后三步各自独立执行，前一步失败不会让后面的检查被跳过；前端门禁为 statements `31.5%`、branches `26.5%`、functions `24.5%`、lines `32.5%`（定义在 `frontend/vitest.config.ts`，调整规则见 `docs/coverage-baseline-2026-q13.md`）。
+  - `Backend pytest (Windows)`：`windows-latest` + Python 3.12，只跑后端单元回归 `python -m pytest backend/tests -q --ignore=backend/tests/integration`。**不起 service container**（单元套件已 stub 掉 postgres/redis/minio），**不跑覆盖率门禁**（覆盖率在 Linux job 测一遍即可），**不跑单文件扫描**（逐文件启动进程在 Windows 上过慢，且它查的是测试间耦合，与平台无关）。存在理由见下方「Windows job 的范围」。
+  - `Frontend type-check + build`：Node 22；运行 `npm ci`，随后依次运行 `npm run type-check`、`npm run build:assets`、`npm run test:coverage`——依赖装好后三步各自独立执行，前一步失败不会让后面的检查被跳过；前端门禁为 statements `31.5%`、branches `26.5%`、functions `24.5%`、lines `32.5%`（定义在 `frontend/vitest.config.ts`，调整规则见 `docs/coverage-baseline-2026-q13.md`）。
 - **Artifacts**：`Backend pytest` 上传 `coverage.xml` 为 `backend-coverage-xml`；前端 job 上传 `frontend/coverage` 为 `frontend-coverage-report`（单测在产出覆盖率前崩溃时目录不存在，上传步骤只告警不报错，失败原因看单测步骤）。
 - **依赖服务**：PostgreSQL、Redis；MinIO 相关能力在主 CI 里通过测试 stub 覆盖，真实 MinIO 放在 integration workflow。
 - **常见排查**：
@@ -25,7 +25,7 @@
   - 单文件扫描失败：某个测试文件只有在整套按序运行时才通过（典型原因是依赖别的文件先把 `backend/` 插进 `sys.path`，或先 hard-set 了更全的 stub）。本地复现：`make test-backend-standalone PYTHON=backend/.venv/bin/python`，或直接 `python -m pytest <该文件> -q`。修法是把缺失的引导补进 `backend/tests/conftest.py`，而不是在该文件里再抄一遍。
   - Windows job 失败而 Linux 绿：这是该 job 存在的意义，按平台假设排查而不是加 skip。常见来源是路径分隔符（断言里写死 `/`，生产代码用 `pathlib` 拼出的是 `\`）、文本读写未显式 `encoding="utf-8"`（Windows 默认走 locale 编码，本仓库大量中文内容会直接炸）、以及 `NamedTemporaryFile` 在未关闭时无法二次打开。
   - 前端单测或覆盖率失败：先运行 `cd frontend && npm run test:coverage`，当前门禁用于防止已覆盖切片回退，后续随 Q12 测试增长逐步提高。
-  - 前端构建失败：先运行 `cd frontend && npm run type-check` 定位 TypeScript 错误，再运行 `npm run build` 验证产物。
+  - 前端构建失败：先运行 `cd frontend && npm run type-check` 定位 TypeScript 错误，再运行 `npm run build:assets` 验证产物。
   - 部署/灾备仓库校验：运行 `make validate-deployment-readiness`；Windows 无 Git Bash、WSL 或其他 POSIX shell 时，shell 语法检查会明确显示为 `SKIP`。发布操作员应使用 `python scripts/validate-deployment-readiness.py --require-helm --require-shell`，把缺少 Helm 或 POSIX shell 视为失败。
 
 ## Windows job 的范围（Q15-03）
@@ -48,7 +48,7 @@
 | integration 测试 | 需要真实 PostgreSQL / Redis / MinIO，仍由 `test-integration.yml` 在 Linux 上跑 |
 | Playwright E2E | 浏览器矩阵成本高，且 `test-e2e.yml` 已覆盖，平台差异不在被测范围内 |
 | 覆盖率门禁 | 覆盖率是代码属性不是平台属性，在 Linux job 测一遍即可，避免两处门禁漂移 |
-| 单文件扫描 | 184 次进程启动在 Windows 上过慢；它查的是测试间隐式耦合，与平台无关 |
+| 单文件扫描 | 逐文件启动进程在 Windows 上过慢；它查的是测试间隐式耦合，与平台无关 |
 | lint / mypy / bandit | 静态检查结果与平台无关，重复跑只增加 CI 时长 |
 
 **注意**：由于 `main` 没有 required status checks（见下方「门禁强制力现状」），这个

@@ -8,20 +8,29 @@ This document defines the runtime policy for Celery workers and persisted run st
 
 | State | Meaning | Owner | Next States |
 | --- | --- | --- | --- |
-| `pending` | API created a run record and queued a Celery task. | API route | `running`, `error` by stale pending cleanup |
-| `running` | Worker has accepted the run and started execution. | Worker task | `passed`, `failed`, `error` |
+| `pending` | A run exists. The dispatch may still be waiting for publication or client pickup. | API or scheduler | `running`, `error`, `cancelled` (case only) |
+| `running` | The worker or client claimed the run. | Execution worker or client | `passed`, `failed`, `error`, `cancelled` (case only) |
 | `passed` | Execution completed and all required checks passed. | Executor / suite / plan orchestration | terminal |
 | `failed` | Execution completed but assertions, child cases, or pass-rate policy failed. | Executor / suite / plan orchestration | terminal |
 | `error` | Infrastructure, configuration, missing resource, timeout cleanup, or unhandled exception prevented normal execution. | Worker / cleanup / executor | terminal |
 | `skipped` | Child item was not run because fail-fast or policy stopped a parent run. | Suite / plan orchestration | terminal child item only |
 
-`PerformanceRun` uses its own string enum but follows the same pattern: `pending -> running -> success|failed|cancelled`.
+For server runs, commit the run and its dispatch intent together before waking the publisher. Reconcile `uncertain` deliveries individually before any replay. Desktop runs use `ClientDispatchJob`. See [dispatch and recovery](execution-reliability-plan-2026-12-12.md).
+
+`PerformanceRun` uses `pending`, `running`, and `cancelling` as active states and `success`, `failed`, and `cancelled` as terminal states.
+
+### Scheduled mobile special runs
+
+`check_mobile_special_schedules` advances the due time with a conditional update. For deterministic five-field UTC schedules bound to a `client_owned` device ID, the [desktop gateway](../desktop/README.md) owns execution, even while offline. The server dispatches expressions with random `R` fields using the stored `next_run_at`. The scanner and gateway share a per-task, per-minute claim in `client_idempotency_records` for five-field schedules. The scanner leaves the claim to the gateway for desktop-owned schedules.
+
+For server-owned schedules, the scanner commits the cursor and run with a `ClientDispatchJob` for a desktop target or an `ExecutionDispatch` for a Celery target. A routing failure records a failed run. The API publisher polls for committed intents and sends `run_mobile_special_task` with the run ID to `mobile_special` or the selected node queue. The message header `atp_run_identity` carries the identity from `config_snapshot._schedule_identity`. The worker takes the execution lease and atomically moves a matching `pending` run to `running` before device access. Manual launches use the direct enqueue path.
 
 ## Retry Policy
 
 | Task Type | Retry Rule | Reason |
 | --- | --- | --- |
 | `run_test_case`, `run_test_suite`, `run_test_plan` | Do not auto-retry. | They mutate run records and may call external systems; retrying can duplicate child runs, reports, or bug creation. |
+| `run_mobile_special_task` | Skip duplicate deliveries. | Repeating a launch can repeat device actions. Check the recorded result before starting a new run. |
 | `diagnose_step_failure`, `diagnose_run_failure` | Do not auto-retry. | LLM diagnosis is best-effort and non-idempotent from the user's perspective. |
 | `aggregate_healing_feedback` | Retry once after 300 seconds. | Aggregation is idempotent and safe to rerun. |
 | `backup_postgres_daily`, `backup_postgres_weekly` | Retry twice after 300 seconds. | Backup script failure is operational and retryable. |
@@ -50,6 +59,7 @@ Timeout signals for tasks that retain the defaults do not directly mutate run ro
 | Scenario | Recovery Path |
 | --- | --- |
 | Celery task never starts after API created a run | `cleanup_stale_pending_runs` marks old `pending` `TestRun`, `SuiteRun`, and `PlanRun` rows as `error`. |
+| Mobile special run stays `pending` for over two hours | `cleanup_stale_mobile_special_runs` changes it to `stopped`. The publisher skips terminal runs. |
 | Worker crashes before commit to `running` | Same stale pending cleanup path. |
 | Worker crashes after setting `running` | `reconcile_expired_execution_run_leases` locks the expired lease and changes a still-active run to its domain-safe terminal failure state. |
 | Duplicate or delayed Celery delivery | The permanent `(task_type, run_id)` lease record rejects it; an explicit retry must use a newly created run ID. |
@@ -59,11 +69,9 @@ Timeout signals for tasks that retain the defaults do not directly mutate run ro
 
 ## Cancellation Policy
 
-There is no general user-facing cancel endpoint for case/suite/plan execution yet. Until it exists:
+The shared workbench policy supports stop for Android special tasks and performance runs. Case runs use a separate [stop endpoint](../backend/app/api/v1/cases/runs.py) for Web, low-code Android and runs with associated desktop jobs. It accepts `pending` and `running` runs. Pending cases can become `cancelled` immediately. Active cases receive a cooperative cancellation request. Preserve the final state when a late worker reports completion.
 
-- Do not set case/suite/plan runs to a `cancelled` state; those enums do not include it.
-- Use `error` with a clear `error_message` for forced operational termination.
-- If a future cancel endpoint is added, add enum/model/API support and a cleanup contract in this document first.
+Suite and plan runs retain their domain-specific terminal states. See the [state matrix](execution-state-contract.md) for retry and stop eligibility.
 
 ## Implementation Checklist
 

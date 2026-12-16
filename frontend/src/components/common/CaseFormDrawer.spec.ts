@@ -68,11 +68,15 @@ const globalStubs = {
   ACheckbox: passthrough('ACheckbox'),
   ACol: passthrough('ACol'),
   ADivider: passthrough('ADivider'),
-  ADrawer: passthrough('ADrawer'),
+  ADrawer: defineComponent({
+    name: 'ADrawer',
+    setup: (_props, { slots }) => () => h('div', [slots.default?.(), slots.footer?.()]),
+  }),
   ADropdown: passthrough('ADropdown'),
   AForm: formStub,
   AFormItem: passthrough('AFormItem'),
   AInput: passthrough('AInput'),
+  AInputGroup: passthrough('AInputGroup'),
   AInputNumber: passthrough('AInputNumber'),
   AInputPassword: passthrough('AInputPassword'),
   AMenu: passthrough('AMenu'),
@@ -86,11 +90,13 @@ const globalStubs = {
   ASelect: passthrough('ASelect'),
   ASelectOption: passthrough('ASelectOption'),
   ASpace: passthrough('ASpace'),
+  ASpin: passthrough('ASpin'),
   ATabPane: passthrough('ATabPane'),
   ATabs: passthrough('ATabs'),
   ATag: passthrough('ATag'),
   ATextarea: passthrough('ATextarea'),
   AUpload: passthrough('AUpload'),
+  SmartJsonEditor: passthrough('SmartJsonEditor'),
   DownOutlined: true,
   PlusOutlined: true,
   MinusCircleOutlined: true,
@@ -105,6 +111,47 @@ beforeEach(() => {
 })
 
 describe('CaseFormDrawer', () => {
+  it.each([
+    {
+      caseType: 'graphql', component: 'GraphqlCaseFields',
+      config: { steps: [{ endpoint: '/graphql', query: 'query { orders }', variables: { id: 2 } }] },
+      expected: { steps: [expect.objectContaining({ endpoint: '/updated', variables: { id: 2 } })] },
+    },
+    {
+      caseType: 'websocket', component: 'WebsocketCaseFields',
+      config: { steps: [{ url: 'wss://example.com', messages: [{ action: 'send', data: 'hello' }] }] },
+      expected: { steps: [expect.objectContaining({ url: '/updated', messages: [{ action: 'send', data: 'hello', data_type: 'text' }] })] },
+    },
+    {
+      caseType: 'grpc', component: 'GrpcCaseFields',
+      config: { steps: [{ target: 'localhost:50051', proto_content: 'service Test {}', service: 'Test', method: 'List' }] },
+      expected: { steps: [expect.objectContaining({ target: '/updated', method: 'List' })] },
+    },
+    {
+      caseType: 'ios', component: 'IosCaseFields',
+      config: { appium_server_url: 'http://localhost:4723', udid: 'device1', steps: [{ action: 'wait' }] },
+      expected: { appium_server_url: '/updated', udid: 'device1', steps: [{ action: 'wait' }] },
+    },
+  ] as const)('saves edits made in the $caseType fields through the parent drawer', async ({ caseType, component, config, expected }) => {
+    const wrapper = mount(CaseFormDrawer, {
+      props: {
+        open: true,
+        moduleId: 7,
+        projectId: 1,
+        editCase: { id: 55, name: '测试', case_type: caseType, priority: 'P2', case_level: 'core', tags: [], config },
+      },
+      global: { stubs: globalStubs },
+    })
+    await flushPromises()
+    const fields = wrapper.getComponent({ name: component })
+    fields.getComponent({ name: 'AInput' }).vm.$emit('update:value', '/updated')
+    const save = wrapper.findAllComponents({ name: 'AButton' }).find((button) => button.text() === 'case_form.buttons.save')
+    await save!.trigger('click')
+    await flushPromises()
+    expect(caseUpdate).toHaveBeenCalledWith(55, expect.objectContaining({ config: expect.objectContaining(expected) }))
+    wrapper.unmount()
+  })
+
   it('saves single-step edits in cfg instead of discarding them to stale apiScenarioSteps', async () => {
     const wrapper = mount(CaseFormDrawer, {
       props: {

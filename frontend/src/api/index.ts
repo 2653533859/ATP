@@ -1,7 +1,6 @@
 import http from './http'
 import { releaseTrial, retryTrialRelease } from './webTrialRelease'
 
-export * from './hermes'
 export * from './aiChat'
 export * from './androidAgent'
 
@@ -270,6 +269,8 @@ export const projectApi = {
 export const moduleApi = {
   create: (data: { name: string; module_code?: string; project_id: number; parent_id?: number | null; sort_order?: number }) => http.post('/modules', data),
   update: (id: number, data: { name?: string; module_code?: string; parent_id?: number | null; sort_order?: number }) => http.patch(`/modules/${id}`, data),
+  reorder: (projectId: number, items: Array<{ id: number; parent_id: number | null; sort_order: number }>) =>
+    http.put<unknown, ModuleTreeItem[]>(`/projects/${projectId}/modules/reorder`, { items }),
   delete: (id: number) => http.delete(`/modules/${id}`),
 }
 
@@ -387,7 +388,7 @@ export interface AndroidPrecheckResponse {
 
 export const caseApi = {
   list: (params?: CaseQueryParams) =>
-    http.get<unknown, CaseSummaryItem[]>('/cases', { params }),
+    http.get<unknown, CaseSummaryItem[]>('/cases', { params, paramsSerializer: { indexes: null } }),
   create: (data: CaseSavePayload) => http.post<unknown, CaseDetailItem>('/cases', data),
   previewRequest: (projectId: number, data: ApiRequestPreviewPayload, signal?: AbortSignal) =>
     http.post<unknown, ApiRequestPreviewResult>(`/projects/${projectId}/api-request-preview`, data, { signal, timeout: 65000 }),
@@ -481,6 +482,10 @@ export const caseApi = {
     http.post<unknown, CaseDetailItem>(`/cases/${caseId}/snapshots/${snapshotId}/clone`, data ?? {}),
   rollback: (caseId: number, snapshotId: number) =>
     http.post<unknown, CaseDetailItem>(`/cases/${caseId}/rollback/${snapshotId}`),
+  batchCopy: (caseIds: number[]) =>
+    http.post<unknown, { requested: number; processed: number; skipped_ids: number[] }>(
+      '/cases/batch/copy', { case_ids: caseIds },
+    ),
   batchDelete: (caseIds: number[]) =>
     http.post<unknown, { requested: number; processed: number; skipped_ids: number[] }>(
       '/cases/batch/delete',
@@ -836,20 +841,18 @@ export const configurationCenterApi = {
     }),
 }
 
-export const desktopClientApi = {
-  getInfo: () => http.get('/client/info'),
-  syncNow: () => http.post('/client/sync-now', {}),
-  updateConfig: (data: { server_url: string; machine_name?: string }) => http.put('/client/config', data),
-  uploadTemplate: (projectId: number, clientId: string, file: Blob, filename = 'template.png') => {
-    const formData = new FormData()
-    formData.append('project_id', String(projectId))
-    formData.append('client_id', clientId)
-    formData.append('file', file, filename)
-    return http.post('/client-templates', formData)
-  },
+export interface DeviceMetrics {
+  device_id: number
+  battery_pct?: number | null
+  temperature_c?: number | null
+  available_memory_mib?: number | null
+  error?: string | null
 }
 
 export const deviceApi = {
+  collectMetrics: (ids: number[]) =>
+    http.post<unknown, DeviceMetrics[]>('/devices/metrics/batch', { device_ids: ids }, { timeout: 45000 }),
+  reboot: (id: number) => http.post<unknown, { status: string }>(`/devices/${id}/reboot`, undefined, { timeout: 25000 }),
   list: (params?: { status_filter?: string; worker_id?: string; unclaimed_only?: boolean }) =>
     http.get<unknown, DeviceItem[]>('/devices', { params }),
   workers: () => http.get<unknown, AndroidWorkerItem[]>('/devices/workers'),
@@ -1184,6 +1187,12 @@ export interface WorkflowDebugSnapshot {
 }
 
 export const iosApi = {
+  recordingFrame: (udid: string) => http.get<unknown, {
+    width: number
+    height: number
+    png: string
+    controls: { name: string; x: number; y: number; width: number; height: number }[]
+  }>(`/ios-devices/${encodeURIComponent(udid)}/recording-frame`),
   devices: () => http.get<unknown, IosDeviceItem[]>('/ios-devices'),
   createDevice: (data: { udid: string; name?: string; model?: string; platform_version?: string; appium_server_url: string; wda_local_port?: number }) =>
     http.post<unknown, IosDeviceItem>('/ios-devices', data),
@@ -1317,11 +1326,11 @@ export const statisticsApi = {
     http.get<unknown, { total_cases: number; pending_reviews: number; total_runs: number; pass_rate: number; recent_runs_7d: number }>(
       '/statistics/overview', { params },
     ),
-  passRateTrend: (params?: { project_id?: number; days?: number; case_type?: string; aggregate?: 'daily' | 'weekly' }) =>
+  passRateTrend: (params?: { project_id?: number; days?: number; case_type?: string; aggregate?: 'daily' | 'weekly' | 'monthly' }) =>
     http.get<unknown, Array<{ date: string; total: number; passed: number; rate: number }>>(
       '/statistics/pass-rate-trend', { params },
     ),
-  durationTrend: (params?: { project_id?: number; days?: number; case_type?: string; aggregate?: 'daily' | 'weekly' }) =>
+  durationTrend: (params?: { project_id?: number; days?: number; case_type?: string; aggregate?: 'daily' | 'weekly' | 'monthly' }) =>
     http.get<unknown, Array<{ date: string; avg_duration_ms: number; max_duration_ms: number; run_count: number }>>(
       '/statistics/duration-trend', { params },
     ),
@@ -1333,13 +1342,17 @@ export const statisticsApi = {
     http.get<unknown, StatisticsExecutorTopItem[]>('/statistics/executor-top', { params }),
   triggerTypeStats: (params?: { project_id?: number; days?: number }) =>
     http.get<unknown, StatisticsTriggerTypeStatItem[]>('/statistics/trigger-type-stats', { params }),
-  planTrend: (params?: { project_id?: number; days?: number; aggregate?: 'daily' | 'weekly' }) =>
+  planTrend: (params?: { project_id?: number; days?: number; aggregate?: 'daily' | 'weekly' | 'monthly' }) =>
     http.get<unknown, StatisticsAggregateTrendItem[]>('/statistics/plan-trend', { params }),
-  suiteTrend: (params?: { project_id?: number; days?: number; aggregate?: 'daily' | 'weekly' }) =>
+  suiteTrend: (params?: { project_id?: number; days?: number; aggregate?: 'daily' | 'weekly' | 'monthly' }) =>
     http.get<unknown, StatisticsAggregateTrendItem[]>('/statistics/suite-trend', { params }),
+  moduleDefects: (params?: { project_id?: number; days?: number }) =>
+    http.get<unknown, { project_id: number; module_id: number | null; module_name: string | null; total: number }[]>(
+      '/statistics/module-defects', { params },
+    ),
   caseTypeDistribution: (params?: { project_id?: number; days?: number }) =>
     http.get<unknown, StatisticsCaseTypeDistributionItem[]>('/statistics/case-type-distribution', { params }),
-  exportCsv: (params: { chart: string; project_id?: number; days?: number; case_type?: string; aggregate?: 'daily' | 'weekly'; top?: number }) =>
+  exportCsv: (params: { chart: string; project_id?: number; days?: number; case_type?: string; aggregate?: 'daily' | 'weekly' | 'monthly'; top?: number }) =>
     http.get<unknown, Blob>('/statistics/export/csv', { params, responseType: 'blob' }),
 }
 
@@ -2238,6 +2251,9 @@ export const performanceApi = {
     environment_id?: number | null
     performance_node_id?: number | null
     performance_node_ids?: number[]
+    ha_shards?: number
+    kubernetes_shards?: number
+    circuit_breaker?: boolean
     idempotency_key?: string
     options?: Record<string, unknown>
   }) =>

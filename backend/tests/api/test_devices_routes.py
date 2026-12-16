@@ -1,13 +1,11 @@
 import asyncio
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.api.v1 import devices
 from app.models.device import DeviceStatus
@@ -747,3 +745,149 @@ def test_match_image_preview_routes_screenshot_via_device_mirror_worker(monkeypa
     assert captured["online_id"] == 7
     assert captured["shot"] == ("serial-7", "win-w7")
     assert "status" in res
+
+
+def test_reboot_device_releases_lease_and_marks_offline_after_success(monkeypatch):
+    dev = _device(12, status=DeviceStatus.online)
+    dev.worker_id = "win-w1"
+    events = []
+
+    class _RebootDB(_DB):
+        async def get(self, model, pk, **_kwargs):
+            return await super().get(model, pk)
+
+    db = _RebootDB(objects={("Device", 12): dev})
+    monkeypatch.setattr(
+        devices,
+        "acquire_device_lease",
+        lambda *_a, **_kw: asyncio.sleep(0, result=SimpleNamespace(lease_token="tok-reboot")),
+    )
+    monkeypatch.setattr(
+        devices,
+        "_maintenance_operation",
+        lambda *_a, **_kw: asyncio.sleep(0, result={"ok": True}),
+    )
+
+    async def fake_release(_db, device_id, token):
+        events.append(("release", device_id, token))
+        return True
+
+    async def fake_audit(_db, **kwargs):
+        events.append(("audit", kwargs["detail"], kwargs["raise_on_error"]))
+
+    monkeypatch.setattr(devices, "release_device_lease", fake_release)
+    monkeypatch.setattr(devices, "write_audit_log", fake_audit)
+
+    res = asyncio.run(
+        devices.reboot_device(
+            device_id=12,
+            db=db,
+            current_user=SimpleNamespace(id=1, username="admin"),
+        )
+    )
+
+    assert res == {"device_id": 12, "status": "reboot_requested"}
+    assert events[0] == ("release", 12, "tok-reboot")
+    assert events[1][0] == "audit"
+    assert "result=ok" in events[1][1]
+    assert events[1][2] is True
+    assert len(db.executed) == 1  # conditional UPDATE devices SET status = offline
+    assert db.commits == 3  # acquire + release/offline + audit log in independent tx
+
+
+def test_reboot_device_commits_lease_and_offline_before_audit_failure(monkeypatch):
+    dev = _device(14, status=DeviceStatus.online)
+    dev.worker_id = "win-w1"
+
+    class _RebootDB(_DB):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.rollbacks = 0
+
+        async def get(self, model, pk, **_kwargs):
+            return await super().get(model, pk)
+
+        async def rollback(self):
+            self.rollbacks += 1
+
+    db = _RebootDB(objects={("Device", 14): dev})
+    monkeypatch.setattr(
+        devices,
+        "acquire_device_lease",
+        lambda *_a, **_kw: asyncio.sleep(0, result=SimpleNamespace(lease_token="tok-audit-fail")),
+    )
+    monkeypatch.setattr(
+        devices,
+        "_maintenance_operation",
+        lambda *_a, **_kw: asyncio.sleep(0, result={"ok": True}),
+    )
+    monkeypatch.setattr(devices, "release_device_lease", lambda *_a, **_kw: asyncio.sleep(0, result=True))
+
+    async def fail_audit(*_a, **_kw):
+        raise RuntimeError("audit db down")
+
+    monkeypatch.setattr(devices, "write_audit_log", fail_audit)
+
+    with pytest.raises(RuntimeError, match="audit db down"):
+        asyncio.run(
+            devices.reboot_device(
+                device_id=14,
+                db=db,
+                current_user=SimpleNamespace(id=1, username="admin"),
+            )
+        )
+
+    assert len(db.executed) == 1
+    assert db.commits == 2  # acquire + release/offline committed before audit failure
+    assert db.rollbacks == 1
+
+
+def test_reboot_device_preserves_primary_error_and_skips_offline_update_on_failure(monkeypatch):
+    dev = _device(13, status=DeviceStatus.online)
+    dev.worker_id = "local"
+    audits = []
+
+    class _RebootDB(_DB):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.rollbacks = 0
+
+        async def get(self, model, pk, **_kwargs):
+            return await super().get(model, pk)
+
+        async def rollback(self):
+            self.rollbacks += 1
+
+    db = _RebootDB(objects={("Device", 13): dev})
+    monkeypatch.setattr(
+        devices,
+        "acquire_device_lease",
+        lambda *_a, **_kw: asyncio.sleep(0, result=SimpleNamespace(lease_token="tok-fail")),
+    )
+
+    async def fail_reboot(*_a, **_kw):
+        raise HTTPException(status_code=503, detail="adb reboot failed")
+
+    async def fail_release(*_a, **_kw):
+        raise RuntimeError("lease cleanup boom")
+
+    async def fake_audit(_db, **kwargs):
+        audits.append(kwargs)
+
+    monkeypatch.setattr(devices, "_maintenance_operation", fail_reboot)
+    monkeypatch.setattr(devices, "release_device_lease", fail_release)
+    monkeypatch.setattr(devices, "write_audit_log", fake_audit)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            devices.reboot_device(
+                device_id=13,
+                db=db,
+                current_user=SimpleNamespace(id=1, username="admin"),
+            )
+        )
+
+    assert exc.value.status_code == 503
+    assert db.executed == []  # must NOT mark device offline when reboot failed
+    assert db.rollbacks == 1
+    assert audits == []  # release failed before audit, primary error preserved

@@ -2,11 +2,9 @@ import asyncio
 import json
 import sys
 import types
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 sys.modules["app.core.database"] = types.SimpleNamespace(AsyncSessionLocal=lambda: None)
 sys.modules["app.core.redis_client"] = types.SimpleNamespace(
@@ -398,3 +396,41 @@ def test_find_matching_rule_and_template_support_mixed_case_headers(monkeypatch)
         {"query": {}, "headers": {"x-env": "Staging"}, "body": {}},
     )
     assert rendered == '{"env": "Staging"}'
+
+
+def test_cache_key_hashes_payload_and_strips_sensitive_headers():
+    key_a = mock_server._cache_key(
+        7,
+        "/api/orders",
+        [MockMethod.POST, MockMethod.ANY],
+        {
+            "query": {"page": "1"},
+            "headers": {"authorization": "Bearer secret-tok-a", "cookie": "sid=abc", "x-tenant": "acme"},
+            "body": {"password": "raw-password-1"},
+        },
+    )
+    key_b = mock_server._cache_key(
+        7,
+        "/api/orders",
+        [MockMethod.POST, MockMethod.ANY],
+        {
+            "query": {"page": "1"},
+            "headers": {"authorization": "Bearer secret-tok-b", "user-agent": "other-ua", "x-tenant": "acme"},
+            "body": {"password": "raw-password-1"},
+        },
+    )
+    key_diff = mock_server._cache_key(
+        7,
+        "/api/orders",
+        [MockMethod.POST, MockMethod.ANY],
+        {
+            "query": {"page": "2"},
+            "headers": {"x-tenant": "acme"},
+            "body": {"password": "raw-password-1"},
+        },
+    )
+    assert key_a.startswith("atp:mock:7:POST:")
+    assert key_a == key_b
+    assert key_a != key_diff
+    for secret in ("secret-tok", "sid=abc", "raw-password-1", "/api/orders"):
+        assert secret not in key_a

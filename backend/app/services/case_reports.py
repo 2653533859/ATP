@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
@@ -122,6 +123,17 @@ def _is_safe_screenshot_object(obj_name: str, run_id: int | None) -> bool:
     if run_id is not None:
         return normalized.startswith((f"android-artifacts/runs/{run_id}/", f"ios-artifacts/runs/{run_id}/"))
     return normalized.startswith(("android-artifacts/runs/", "ios-artifacts/runs/"))
+
+
+_SAFE_IMAGE_DATA_URI_RE = re.compile(r"^data:image/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$")
+
+
+def _sanitize_cover_logo_url(value: object) -> str | None:
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if _SAFE_IMAGE_DATA_URI_RE.fullmatch(cleaned):
+            return cleaned
+    return _sanitize_report_url(value)
 
 
 def _sanitize_report_url(value: object) -> str | None:
@@ -246,7 +258,7 @@ async def build_report_html(
                 if isinstance(android_artifacts, dict):
                     candidate = android_artifacts.get("screen_recording")
             video_url = _sanitize_report_url(candidate)
-    safe_cover_logo_url = _sanitize_report_url(cover_logo_url)
+    safe_cover_logo_url = _sanitize_cover_logo_url(cover_logo_url)
     device_matrix = _build_device_matrix_report_view(getattr(run, "result_summary", None))
     html = _REPORT_TEMPLATE.render(
         run=run,

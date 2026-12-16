@@ -268,68 +268,7 @@
           </a-tab-pane>
 
           <a-tab-pane key="auth" :tab="t('case_form.tabs.auth')">
-            <a-form-item :label="t('case_form.auth.label')">
-              <a-select v-model:value="cfg.auth.type" style="width: 160px">
-                <a-select-option value="none">{{ t('case_form.auth.none') }}</a-select-option>
-                <a-select-option value="bearer">{{ t('case_form.auth.bearer') }}</a-select-option>
-                <a-select-option value="basic">{{ t('case_form.auth.basic') }}</a-select-option>
-                <a-select-option value="apikey">{{ t('case_form.auth.apikey') }}</a-select-option>
-                <a-select-option value="digest">{{ t('case_form.auth.digest') }}</a-select-option>
-                <a-select-option value="oauth2_client_credentials">{{ t('case_form.auth.oauth2_client_credentials') }}</a-select-option>
-              </a-select>
-            </a-form-item>
-            <template v-if="cfg.auth.type === 'bearer'">
-              <a-form-item :label="t('case_form.auth.token_label')">
-                <a-input v-model:value="cfg.auth.token" :placeholder="t('case_form.auth.token_placeholder', { variable: '{{variable}}' })" />
-              </a-form-item>
-            </template>
-            <template v-if="cfg.auth.type === 'basic'">
-              <a-form-item :label="t('case_form.auth.username_label')">
-                <a-input v-model:value="cfg.auth.username" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.password_label')">
-                <a-input-password v-model:value="cfg.auth.password" />
-              </a-form-item>
-            </template>
-            <template v-if="cfg.auth.type === 'apikey'">
-              <a-form-item :label="t('case_form.auth.header_label')">
-                <a-input v-model:value="cfg.auth.header" placeholder="X-API-Key" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.value_label')">
-                <a-input v-model:value="cfg.auth.value" />
-              </a-form-item>
-            </template>
-            <template v-if="cfg.auth.type === 'digest'">
-              <a-form-item :label="t('case_form.auth.username_label')">
-                <a-input v-model:value="cfg.auth.username" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.password_label')">
-                <a-input-password v-model:value="cfg.auth.password" />
-              </a-form-item>
-            </template>
-            <template v-if="cfg.auth.type === 'oauth2_client_credentials'">
-              <a-form-item :label="t('case_form.auth.token_url_label')">
-                <a-input v-model:value="cfg.auth.token_url" :placeholder="t('case_form.auth.token_url_placeholder')" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.client_id_label')">
-                <a-input v-model:value="cfg.auth.client_id" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.client_secret_label')">
-                <a-input-password v-model:value="cfg.auth.client_secret" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.token_endpoint_auth_method_label')">
-                <a-select v-model:value="cfg.auth.token_endpoint_auth_method" style="width: 220px">
-                  <a-select-option value="client_secret_basic">{{ t('case_form.auth.client_secret_basic') }}</a-select-option>
-                  <a-select-option value="client_secret_post">{{ t('case_form.auth.client_secret_post') }}</a-select-option>
-                </a-select>
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.scope_label')">
-                <a-input v-model:value="cfg.auth.scope" :placeholder="t('case_form.auth.scope_placeholder')" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.audience_label')">
-                <a-input v-model:value="cfg.auth.audience" :placeholder="t('case_form.auth.audience_placeholder')" />
-              </a-form-item>
-            </template>
+            <CaseAuthFields :auth="cfg.auth" />
           </a-tab-pane>
         </a-tabs>
 
@@ -609,528 +548,13 @@
       </a-tabs>
     </template>
 
-      <template v-else-if="form.case_type === 'graphql'">
-        <a-divider orientation="left">{{ t('case_form.sections.graphql_config') }}</a-divider>
+      <GraphqlCaseFields v-else-if="form.case_type === 'graphql'" :config="gqlCfg" :project-id="projectId" />
 
-        <a-form-item :label="t('case_form.graphql.endpoint_label')" :rules="[{ required: true, message: t('case_form.graphql.endpoint_required') }]">
-          <a-input-group compact>
-            <a-input v-model:value="gqlCfg.endpoint" placeholder="https://api.example.com/graphql" style="width: calc(100% - 132px)" />
-            <a-button :loading="gqlIntrospectionLoading" @click="loadGraphqlSchema">{{ t('case_form.graphql.introspect') }}</a-button>
-          </a-input-group>
-        </a-form-item>
+      <WebsocketCaseFields v-else-if="form.case_type === 'websocket'" :config="wsCfg" />
 
-        <a-row :gutter="16">
-          <a-col :span="8">
-            <a-form-item :label="t('case_form.graphql.operation_type_label')">
-              <a-select v-model:value="gqlCfg.operation_type">
-                <a-select-option value="query">{{ t('case_form.graphql.operation_types.query') }}</a-select-option>
-                <a-select-option value="mutation">{{ t('case_form.graphql.operation_types.mutation') }}</a-select-option>
-                <a-select-option value="subscription">{{ t('case_form.graphql.operation_types.subscription') }}</a-select-option>
-              </a-select>
-            </a-form-item>
-          </a-col>
-          <a-col :span="16">
-            <a-form-item :label="t('case_form.graphql.operation_name_label')">
-              <a-input v-model:value="gqlCfg.operation_name" :placeholder="t('case_form.graphql.operation_name_placeholder')" />
-            </a-form-item>
-          </a-col>
-        </a-row>
+      <GrpcCaseFields v-else-if="form.case_type === 'grpc'" :config="grpcCfg" />
 
-        <a-form-item v-if="gqlSchemaFieldOptions.length" :label="t('case_form.graphql.schema_field_label')">
-          <a-select
-            show-search
-            :options="gqlSchemaFieldOptions"
-            :placeholder="t('case_form.graphql.schema_field_placeholder')"
-            @select="applyGraphqlField"
-          />
-        </a-form-item>
-
-        <a-form-item :label="t('case_form.graphql.query_label')" :rules="[{ required: true, message: t('case_form.graphql.query_required') }]">
-          <a-textarea
-            v-model:value="gqlCfg.query"
-            :rows="8"
-            placeholder="query GetUser($id: ID!) {&#10;  user(id: $id) {&#10;    name&#10;    email&#10;  }&#10;}"
-            style="font-family: monospace; font-size: 13px"
-          />
-        </a-form-item>
-
-        <a-form-item :label="t('case_form.graphql.variables_label')">
-          <SmartJsonEditor
-            v-model:value="gqlCfg.variables_text"
-            compact
-            allow-templates
-            show-dynamic-vars
-            :rows="4"
-            placeholder='{"id": "123"}'
-          />
-        </a-form-item>
-
-        <template v-if="gqlCfg.operation_type === 'subscription'">
-          <a-form-item :label="t('case_form.graphql.subscription_url_label')">
-            <a-input v-model:value="gqlCfg.subscription_url" placeholder="wss://api.example.com/graphql" />
-          </a-form-item>
-          <a-form-item :label="t('case_form.graphql.connection_payload_label')">
-            <SmartJsonEditor
-              v-model:value="gqlCfg.connection_payload_text"
-              compact
-              allow-templates
-              show-dynamic-vars
-              :rows="3"
-              placeholder='{"authToken":"{{token}}"}'
-            />
-          </a-form-item>
-          <a-row :gutter="16">
-            <a-col :span="8"><a-form-item :label="t('case_form.graphql.max_messages_label')"><a-input-number v-model:value="gqlCfg.max_messages" :min="1" :max="100" /></a-form-item></a-col>
-            <a-col :span="8"><a-form-item :label="t('case_form.websocket.reconnect_attempts_label')"><a-input-number v-model:value="gqlCfg.reconnect_attempts" :min="0" :max="5" /></a-form-item></a-col>
-            <a-col :span="8"><a-form-item :label="t('case_form.websocket.reconnect_delay_label')"><a-input-number v-model:value="gqlCfg.reconnect_delay_ms" :min="0" :max="30000" /></a-form-item></a-col>
-          </a-row>
-        </template>
-
-        <a-tabs v-model:activeKey="gqlActiveTab" size="small">
-          <a-tab-pane key="headers" :tab="t('case_form.tabs.headers')">
-            <KvEditor v-model:value="gqlCfg.headers" />
-          </a-tab-pane>
-          <a-tab-pane key="auth" :tab="t('case_form.tabs.auth')">
-            <a-form-item :label="t('case_form.auth.label')">
-              <a-select v-model:value="gqlCfg.auth.type" style="width: 160px">
-                <a-select-option value="none">{{ t('case_form.auth.none') }}</a-select-option>
-                <a-select-option value="bearer">{{ t('case_form.auth.bearer') }}</a-select-option>
-                <a-select-option value="basic">{{ t('case_form.auth.basic') }}</a-select-option>
-                <a-select-option value="apikey">{{ t('case_form.auth.apikey') }}</a-select-option>
-                <a-select-option value="digest">{{ t('case_form.auth.digest') }}</a-select-option>
-                <a-select-option value="oauth2_client_credentials">{{ t('case_form.auth.oauth2_client_credentials') }}</a-select-option>
-              </a-select>
-            </a-form-item>
-            <template v-if="gqlCfg.auth.type === 'bearer'">
-              <a-form-item :label="t('case_form.auth.token_label')">
-                <a-input v-model:value="gqlCfg.auth.token" :placeholder="t('case_form.auth.token_placeholder', { variable: '{{variable}}' })" />
-              </a-form-item>
-            </template>
-            <template v-if="gqlCfg.auth.type === 'basic'">
-              <a-form-item :label="t('case_form.auth.username_label')">
-                <a-input v-model:value="gqlCfg.auth.username" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.password_label')">
-                <a-input-password v-model:value="gqlCfg.auth.password" />
-              </a-form-item>
-            </template>
-            <template v-if="gqlCfg.auth.type === 'apikey'">
-              <a-form-item :label="t('case_form.auth.header_label')">
-                <a-input v-model:value="gqlCfg.auth.header" placeholder="X-API-Key" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.value_label')">
-                <a-input v-model:value="gqlCfg.auth.value" />
-              </a-form-item>
-            </template>
-            <template v-if="gqlCfg.auth.type === 'digest'">
-              <a-form-item :label="t('case_form.auth.username_label')">
-                <a-input v-model:value="gqlCfg.auth.username" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.password_label')">
-                <a-input-password v-model:value="gqlCfg.auth.password" />
-              </a-form-item>
-            </template>
-            <template v-if="gqlCfg.auth.type === 'oauth2_client_credentials'">
-              <a-form-item :label="t('case_form.auth.token_url_label')">
-                <a-input v-model:value="gqlCfg.auth.token_url" :placeholder="t('case_form.auth.token_url_placeholder')" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.client_id_label')">
-                <a-input v-model:value="gqlCfg.auth.client_id" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.client_secret_label')">
-                <a-input-password v-model:value="gqlCfg.auth.client_secret" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.token_endpoint_auth_method_label')">
-                <a-select v-model:value="gqlCfg.auth.token_endpoint_auth_method" style="width: 220px">
-                  <a-select-option value="client_secret_basic">{{ t('case_form.auth.client_secret_basic') }}</a-select-option>
-                  <a-select-option value="client_secret_post">{{ t('case_form.auth.client_secret_post') }}</a-select-option>
-                </a-select>
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.scope_label')">
-                <a-input v-model:value="gqlCfg.auth.scope" :placeholder="t('case_form.auth.scope_placeholder')" />
-              </a-form-item>
-              <a-form-item :label="t('case_form.auth.audience_label')">
-                <a-input v-model:value="gqlCfg.auth.audience" :placeholder="t('case_form.auth.audience_placeholder')" />
-              </a-form-item>
-            </template>
-          </a-tab-pane>
-        </a-tabs>
-
-        <a-form-item :label="t('case_form.api.timeout_label')" style="margin-top: 16px">
-          <a-input-number v-model:value="gqlCfg.timeout" :min="1" :max="300" style="width: 120px" />
-        </a-form-item>
-
-        <a-divider orientation="left">{{ t('case_form.sections.assertions') }}</a-divider>
-        <div v-for="(a, i) in gqlCfg.assertions" :key="i" class="assertion-row">
-          <a-select v-model:value="a.target" style="width: 150px" :placeholder="t('case_form.assertion.target_placeholder')">
-            <a-select-option value="status_code">{{ t('case_form.assertion.targets.status_code') }}</a-select-option>
-            <a-select-option value="body">{{ t('case_form.assertion.targets.body_data') }}</a-select-option>
-            <a-select-option value="header">{{ t('case_form.assertion.targets.header') }}</a-select-option>
-            <a-select-option value="duration">{{ t('case_form.assertion.targets.duration') }}</a-select-option>
-            <a-select-option value="graphql_errors">{{ t('case_form.assertion.targets.graphql_errors') }}</a-select-option>
-          </a-select>
-          <a-input
-            v-if="a.target === 'body' || a.target === 'header'"
-            v-model:value="a.expression"
-            :placeholder="t('case_form.assertion.expression_placeholder')"
-            style="width: 160px"
-          />
-          <a-select v-model:value="a.operator" style="width: 110px" :placeholder="t('case_form.assertion.operator_placeholder')">
-            <a-select-option value="eq">{{ t('case_form.assertion.operators.eq') }}</a-select-option>
-            <a-select-option value="contains">{{ t('case_form.assertion.operators.contains') }}</a-select-option>
-            <a-select-option value="gt">{{ t('case_form.assertion.operators.gt') }}</a-select-option>
-            <a-select-option value="lt">{{ t('case_form.assertion.operators.lt') }}</a-select-option>
-            <a-select-option value="exists">{{ t('case_form.assertion.operators.exists') }}</a-select-option>
-            <a-select-option v-if="a.target === 'graphql_errors'" value="not_exists">{{ t('case_form.assertion.operators.not_exists') }}</a-select-option>
-          </a-select>
-          <a-input
-            v-if="a.operator !== 'exists' && a.operator !== 'not_exists'"
-            v-model:value="a.expected"
-            :placeholder="t('case_form.assertion.expected_placeholder')"
-            style="flex: 1"
-          />
-          <MinusCircleOutlined class="remove-btn" @click="gqlCfg.assertions.splice(i, 1)" />
-        </div>
-        <a-button type="dashed" size="small" @click="addGqlAssertion">
-          <PlusOutlined /> {{ t('case_form.assertion.add') }}
-        </a-button>
-
-        <a-divider orientation="left">{{ t('case_form.sections.extractions') }}</a-divider>
-        <div v-for="(e, i) in gqlCfg.extractions" :key="i" class="assertion-row">
-          <a-input v-model:value="e.variable" :placeholder="t('case_form.extraction.variable_placeholder')" style="width: 140px" />
-          <span style="padding: 0 8px; color: #999">=</span>
-          <a-input v-model:value="e.expression" :placeholder="t('case_form.extraction.expression_placeholder_user')" style="flex: 1" />
-          <MinusCircleOutlined class="remove-btn" @click="gqlCfg.extractions.splice(i, 1)" />
-        </div>
-        <a-button type="dashed" size="small" @click="gqlCfg.extractions.push({ variable: '', expression: '' })">
-          <PlusOutlined /> {{ t('case_form.extraction.add') }}
-        </a-button>
-      </template>
-
-      <template v-else-if="form.case_type === 'websocket'">
-        <a-divider orientation="left">{{ t('case_form.sections.websocket_config') }}</a-divider>
-
-        <a-form-item :label="t('case_form.websocket.url_label')" :rules="[{ required: true, message: t('case_form.websocket.url_required') }]">
-          <a-input v-model:value="wsCfg.url" placeholder="wss://echo.example.com/ws" />
-        </a-form-item>
-
-        <a-tabs v-model:activeKey="wsActiveTab" size="small">
-          <a-tab-pane key="headers" :tab="t('case_form.tabs.headers')">
-            <KvEditor v-model:value="wsCfg.headers" />
-          </a-tab-pane>
-          <a-tab-pane key="auth" :tab="t('case_form.tabs.auth')">
-            <a-form-item :label="t('case_form.auth.label')">
-              <a-select v-model:value="wsCfg.auth.type" style="width: 160px">
-                <a-select-option value="none">{{ t('case_form.auth.none') }}</a-select-option>
-                <a-select-option value="bearer">{{ t('case_form.auth.bearer') }}</a-select-option>
-                <a-select-option value="basic">{{ t('case_form.auth.basic') }}</a-select-option>
-                <a-select-option value="apikey">{{ t('case_form.auth.apikey') }}</a-select-option>
-              </a-select>
-            </a-form-item>
-            <template v-if="wsCfg.auth.type === 'bearer'">
-              <a-form-item :label="t('case_form.auth.token_label')">
-                <a-input v-model:value="wsCfg.auth.token" :placeholder="t('case_form.auth.token_placeholder', { variable: '{{variable}}' })" />
-              </a-form-item>
-            </template>
-            <template v-if="wsCfg.auth.type === 'basic'">
-              <a-form-item :label="t('case_form.auth.username_label')"><a-input v-model:value="wsCfg.auth.username" /></a-form-item>
-              <a-form-item :label="t('case_form.auth.password_label')"><a-input-password v-model:value="wsCfg.auth.password" /></a-form-item>
-            </template>
-            <template v-if="wsCfg.auth.type === 'apikey'">
-              <a-form-item :label="t('case_form.auth.header_label')"><a-input v-model:value="wsCfg.auth.header" placeholder="X-API-Key" /></a-form-item>
-              <a-form-item :label="t('case_form.auth.value_label')"><a-input v-model:value="wsCfg.auth.value" /></a-form-item>
-            </template>
-          </a-tab-pane>
-        </a-tabs>
-
-        <a-form-item :label="t('case_form.websocket.timeout_label')" style="margin-top: 16px">
-          <a-input-number v-model:value="wsCfg.timeout" :min="1" :max="300" style="width: 120px" />
-        </a-form-item>
-        <a-row :gutter="16">
-          <a-col :span="12"><a-form-item :label="t('case_form.websocket.reconnect_attempts_label')"><a-input-number v-model:value="wsCfg.reconnect_attempts" :min="0" :max="5" /></a-form-item></a-col>
-          <a-col :span="12"><a-form-item :label="t('case_form.websocket.reconnect_delay_label')"><a-input-number v-model:value="wsCfg.reconnect_delay_ms" :min="0" :max="30000" /></a-form-item></a-col>
-        </a-row>
-
-        <a-divider orientation="left">{{ t('case_form.sections.message_sequence') }}</a-divider>
-        <div v-for="(m, mi) in wsCfg.messages" :key="mi" class="ws-message-block">
-          <div class="ws-message-header">
-            <a-tag :color="m.action === 'send' ? 'blue' : m.action === 'receive' ? 'green' : 'default'">
-              #{{ mi + 1 }}
-            </a-tag>
-            <a-select v-model:value="m.action" style="width: 120px" size="small">
-              <a-select-option value="send">{{ t('case_form.websocket.actions.send') }}</a-select-option>
-              <a-select-option value="receive">{{ t('case_form.websocket.actions.receive') }}</a-select-option>
-              <a-select-option value="disconnect">{{ t('case_form.websocket.actions.disconnect') }}</a-select-option>
-            </a-select>
-            <MinusCircleOutlined class="remove-btn" @click="wsCfg.messages.splice(mi, 1)" />
-          </div>
-
-          <template v-if="m.action === 'send'">
-            <a-row :gutter="8" style="margin-top: 8px">
-              <a-col :span="6">
-                <a-select v-model:value="m.data_type" size="small" style="width: 100%">
-                  <a-select-option value="text">{{ t('case_form.websocket.data_types.text') }}</a-select-option>
-                  <a-select-option value="json">JSON</a-select-option>
-                </a-select>
-              </a-col>
-              <a-col :span="18">
-                <SmartJsonEditor
-                  v-if="m.data_type === 'json'"
-                  v-model:value="m.data"
-                  compact
-                  allow-templates
-                  show-dynamic-vars
-                  :rows="3"
-                  :placeholder="t('case_form.websocket.data_placeholder', { variable: '{{variable}}' })"
-                />
-                <a-textarea
-                  v-else
-                  v-model:value="m.data"
-                  :rows="2"
-                  :placeholder="t('case_form.websocket.data_placeholder', { variable: '{{variable}}' })"
-                  style="font-family: monospace; font-size: 12px"
-                />
-              </a-col>
-            </a-row>
-          </template>
-
-          <template v-if="m.action === 'receive'">
-            <a-form-item :label="t('case_form.websocket.receive_timeout_label')" style="margin-top: 8px; margin-bottom: 8px">
-              <a-input-number v-model:value="m.timeout" :min="1" :max="120" size="small" style="width: 100px" />
-            </a-form-item>
-
-            <div style="margin-bottom: 4px; font-weight: 500; font-size: 12px; color: #666">{{ t('case_form.sections.assertions') }}</div>
-            <div v-for="(a, ai) in m.assertions" :key="ai" class="assertion-row">
-              <a-select v-model:value="a.target" style="width: 100px" size="small">
-                <a-select-option value="body">{{ t('case_form.assertion.targets.message_body') }}</a-select-option>
-                <a-select-option value="raw">{{ t('case_form.assertion.targets.raw_text') }}</a-select-option>
-              </a-select>
-              <a-input
-                v-if="a.target === 'body'"
-                v-model:value="a.expression"
-                :placeholder="t('case_form.assertion.expression_jsonpath')"
-                size="small"
-                style="width: 130px"
-              />
-              <a-select v-model:value="a.operator" style="width: 90px" size="small">
-                <a-select-option value="eq">{{ t('case_form.assertion.operators.eq') }}</a-select-option>
-                <a-select-option value="contains">{{ t('case_form.assertion.operators.contains') }}</a-select-option>
-                <a-select-option value="exists">{{ t('case_form.assertion.operators.exists') }}</a-select-option>
-              </a-select>
-              <a-input
-                v-if="a.operator !== 'exists'"
-                v-model:value="a.expected"
-                :placeholder="t('case_form.assertion.expected_placeholder')"
-                size="small"
-                style="flex: 1"
-              />
-              <MinusCircleOutlined class="remove-btn" @click="m.assertions.splice(ai, 1)" />
-            </div>
-            <a-button type="dashed" size="small" @click="m.assertions.push({ target: 'body', operator: 'eq', expected: '', expression: '' })" style="margin-bottom: 8px">
-              <PlusOutlined /> {{ t('case_form.assertion.add_short') }}
-            </a-button>
-
-            <div style="margin-bottom: 4px; font-weight: 500; font-size: 12px; color: #666">{{ t('case_form.sections.extractions') }}</div>
-            <div v-for="(e, ei) in m.extractions" :key="ei" class="assertion-row">
-              <a-input v-model:value="e.variable" :placeholder="t('case_form.extraction.variable_placeholder')" size="small" style="width: 120px" />
-              <span style="padding: 0 4px; color: #999">=</span>
-              <a-input v-model:value="e.expression" :placeholder="t('case_form.extraction.expression_placeholder_jsonpath')" size="small" style="flex: 1" />
-              <MinusCircleOutlined class="remove-btn" @click="m.extractions.splice(ei, 1)" />
-            </div>
-            <a-button type="dashed" size="small" @click="m.extractions.push({ variable: '', expression: '' })">
-              <PlusOutlined /> {{ t('case_form.extraction.add_short') }}
-            </a-button>
-          </template>
-        </div>
-        <a-space style="margin-top: 8px">
-          <a-button type="dashed" size="small" @click="addWsMessage('send')">
-            <PlusOutlined /> {{ t('case_form.websocket.add_send') }}
-          </a-button>
-          <a-button type="dashed" size="small" @click="addWsMessage('receive')">
-            <PlusOutlined /> {{ t('case_form.websocket.add_receive') }}
-          </a-button>
-        </a-space>
-      </template>
-
-      <template v-else-if="form.case_type === 'grpc'">
-        <a-divider orientation="left">{{ t('case_form.sections.grpc_config') }}</a-divider>
-
-        <a-row :gutter="16">
-          <a-col :span="16">
-            <a-form-item :label="t('case_form.grpc.target_label')" :rules="[{ required: true, message: t('case_form.grpc.target_required') }]">
-              <a-input v-model:value="grpcCfg.target" placeholder="localhost:50051" />
-            </a-form-item>
-          </a-col>
-          <a-col :span="8">
-            <a-form-item :label="t('case_form.grpc.tls_label')">
-              <a-switch v-model:checked="grpcCfg.use_tls" :checked-children="t('case_form.grpc.tls_on')" :un-checked-children="t('case_form.grpc.tls_off')" />
-            </a-form-item>
-          </a-col>
-        </a-row>
-
-        <div v-if="grpcCfg.use_tls" class="tls-options-panel">
-          <a-row :gutter="16">
-            <a-col :span="12">
-              <a-form-item :label="t('case_form.grpc.tls_server_name_label')">
-                <a-input v-model:value="grpcCfg.tls_server_name" placeholder="grpc.example.com" />
-                <div class="field-hint">{{ t('case_form.grpc.tls_server_name_hint') }}</div>
-              </a-form-item>
-            </a-col>
-            <a-col :span="12">
-              <a-form-item :label="t('case_form.grpc.tls_root_certificates_label')">
-                <a-textarea
-                  v-model:value="grpcCfg.tls_root_certificates"
-                  :rows="4"
-                  :placeholder="t('case_form.grpc.tls_root_certificates_placeholder')"
-                  style="font-family: monospace; font-size: 12px"
-                />
-                <div class="field-hint">{{ t('case_form.grpc.tls_root_certificates_hint') }}</div>
-              </a-form-item>
-            </a-col>
-          </a-row>
-        </div>
-
-        <a-row :gutter="16">
-          <a-col :span="12">
-            <a-form-item :label="t('case_form.grpc.service_label')" :rules="[{ required: true, message: t('case_form.grpc.service_required') }]">
-              <a-input v-model:value="grpcCfg.service" placeholder="package.ServiceName" />
-            </a-form-item>
-          </a-col>
-          <a-col :span="12">
-            <a-form-item :label="t('case_form.grpc.method_label')" :rules="[{ required: true, message: t('case_form.grpc.method_required') }]">
-              <a-input v-model:value="grpcCfg.method" placeholder="MethodName" />
-            </a-form-item>
-          </a-col>
-        </a-row>
-
-        <a-form-item :label="t('case_form.grpc.proto_label')" :rules="[{ required: true, message: t('case_form.grpc.proto_required') }]">
-          <a-space>
-            <a-upload
-              :show-upload-list="false"
-              accept=".proto,text/plain"
-              :before-upload="(file: File) => loadGrpcProtoFile(file, true)"
-            >
-              <a-button size="small">{{ t('case_form.grpc.choose_main_proto') }}</a-button>
-            </a-upload>
-            <a-upload
-              :show-upload-list="false"
-              :multiple="true"
-              accept=".proto,text/plain"
-              :before-upload="(file: File) => loadGrpcProtoFile(file, false)"
-            >
-              <a-button size="small">{{ t('case_form.grpc.add_import_proto') }}</a-button>
-            </a-upload>
-            <span v-if="grpcProtoMainFileName" class="file-name">
-              {{ t('case_form.grpc.main_proto_selected', { name: grpcProtoMainFileName }) }}
-            </span>
-          </a-space>
-          <div v-if="grpcProtoImportFileNames.length" class="field-hint">
-            {{ t('case_form.grpc.import_proto_selected', { count: grpcProtoImportFileNames.length, names: grpcProtoImportFileNames.join(', ') }) }}
-          </div>
-          <a-textarea
-            v-model:value="grpcCfg.proto_content"
-            :rows="10"
-            placeholder='syntax = "proto3";&#10;package user;&#10;&#10;service UserService {&#10;  rpc GetUser(GetUserRequest) returns (GetUserResponse);&#10;}&#10;&#10;message GetUserRequest {&#10;  string user_id = 1;&#10;}&#10;&#10;message GetUserResponse {&#10;  string name = 1;&#10;  string email = 2;&#10;}'
-            style="font-family: monospace; font-size: 12px"
-          />
-        </a-form-item>
-
-        <a-form-item :label="t('case_form.grpc.request_json_label')">
-          <SmartJsonEditor
-            v-model:value="grpcCfg.request_json"
-            allow-templates
-            show-dynamic-vars
-            :rows="5"
-            placeholder='{"user_id": "123"}'
-          />
-          <div class="field-hint">{{ t('case_form.grpc.request_json_hint') }}</div>
-        </a-form-item>
-
-        <a-form-item :label="t('case_form.grpc.metadata_label')">
-          <KvEditor v-model:value="grpcCfg.metadata" />
-        </a-form-item>
-
-        <a-form-item :label="t('case_form.api.timeout_label')">
-          <a-input-number v-model:value="grpcCfg.timeout" :min="1" :max="300" style="width: 120px" />
-        </a-form-item>
-
-        <a-divider orientation="left">{{ t('case_form.sections.assertions') }}</a-divider>
-        <div v-for="(a, i) in grpcCfg.assertions" :key="i" class="assertion-row">
-          <a-select v-model:value="a.target" style="width: 140px" :placeholder="t('case_form.assertion.target_placeholder')">
-            <a-select-option value="body">{{ t('case_form.assertion.targets.body') }}</a-select-option>
-            <a-select-option value="grpc_status">{{ t('case_form.assertion.targets.grpc_status') }}</a-select-option>
-            <a-select-option value="duration">{{ t('case_form.assertion.targets.duration') }}</a-select-option>
-          </a-select>
-          <a-input
-            v-if="a.target === 'body'"
-            v-model:value="a.expression"
-            :placeholder="t('case_form.assertion.expression_jsonpath')"
-            style="width: 150px"
-          />
-          <a-select v-model:value="a.operator" style="width: 110px" :placeholder="t('case_form.assertion.operator_placeholder')">
-            <a-select-option value="eq">{{ t('case_form.assertion.operators.eq') }}</a-select-option>
-            <a-select-option value="contains">{{ t('case_form.assertion.operators.contains') }}</a-select-option>
-            <a-select-option value="gt">{{ t('case_form.assertion.operators.gt') }}</a-select-option>
-            <a-select-option value="lt">{{ t('case_form.assertion.operators.lt') }}</a-select-option>
-            <a-select-option value="exists">{{ t('case_form.assertion.operators.exists') }}</a-select-option>
-          </a-select>
-          <a-input
-            v-if="a.operator !== 'exists'"
-            v-model:value="a.expected"
-            :placeholder="a.target === 'grpc_status' ? t('case_form.assertion.grpc_status_placeholder') : t('case_form.assertion.expected_placeholder')"
-            style="flex: 1"
-          />
-          <MinusCircleOutlined class="remove-btn" @click="grpcCfg.assertions.splice(i, 1)" />
-        </div>
-        <a-button type="dashed" size="small" @click="addGrpcAssertion">
-          <PlusOutlined /> {{ t('case_form.assertion.add') }}
-        </a-button>
-
-        <a-divider orientation="left">{{ t('case_form.sections.extractions') }}</a-divider>
-        <div v-for="(e, i) in grpcCfg.extractions" :key="i" class="assertion-row">
-          <a-input v-model:value="e.variable" :placeholder="t('case_form.extraction.variable_placeholder')" style="width: 140px" />
-          <span style="padding: 0 8px; color: #999">=</span>
-          <a-input v-model:value="e.expression" :placeholder="t('case_form.extraction.expression_placeholder_name')" style="flex: 1" />
-          <MinusCircleOutlined class="remove-btn" @click="grpcCfg.extractions.splice(i, 1)" />
-        </div>
-        <a-button type="dashed" size="small" @click="grpcCfg.extractions.push({ variable: '', expression: '' })">
-          <PlusOutlined /> {{ t('case_form.extraction.add') }}
-        </a-button>
-      </template>
-
-      <template v-else-if="form.case_type === 'ios'">
-        <a-alert
-          :message="t('case_form.ios.hint')"
-          :description="t('case_form.ios.steps_hint')"
-          type="info"
-          show-icon
-          style="margin-top: 16px"
-        />
-        <a-row :gutter="12" style="margin-top: 16px">
-          <a-col :span="12">
-            <a-form-item :label="t('case_form.ios.appium_server_url')">
-              <a-input v-model:value="iosCfg.appium_server_url" placeholder="http://mac-worker:4723" />
-            </a-form-item>
-          </a-col>
-          <a-col :span="12">
-            <a-form-item :label="t('case_form.ios.udid')">
-              <a-input v-model:value="iosCfg.udid" placeholder="00008110-..." />
-            </a-form-item>
-          </a-col>
-        </a-row>
-        <a-row :gutter="12">
-          <a-col :span="8"><a-form-item :label="t('case_form.ios.device_name')"><a-input v-model:value="iosCfg.device_name" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item :label="t('case_form.ios.platform_version')"><a-input v-model:value="iosCfg.platform_version" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item :label="t('case_form.ios.bundle_id')"><a-input v-model:value="iosCfg.bundle_id" /></a-form-item></a-col>
-        </a-row>
-        <a-form-item :label="t('case_form.ios.steps_label')">
-          <a-textarea v-model:value="iosCfg.steps_text" :rows="12" :placeholder="t('case_form.ios.steps_placeholder')" />
-        </a-form-item>
-        <a-space>
-          <a-checkbox v-model:checked="iosCfg.record_video">{{ t('case_form.ios.record_video') }}</a-checkbox>
-          <a-checkbox v-model:checked="iosCfg.capture_screenshot">{{ t('case_form.ios.capture_screenshot') }}</a-checkbox>
-        </a-space>
-      </template>
+      <IosCaseFields v-else-if="form.case_type === 'ios'" :config="iosCfg" />
     </a-form>
 
     <template #footer>
@@ -1300,7 +724,6 @@ import {
   type ApiRequestPreviewPayload,
   type ApiRequestPreviewResult,
   type ApiSchemaAssetItem,
-  type GraphqlIntrospectionField,
 } from '@/api'
 import type { CaseDetailItem, CaseLevel, CasePriority, CaseSavePayload, CaseSummaryItem, CaseType } from '@/api'
 import {
@@ -1311,7 +734,15 @@ import {
   parseGraphqlVariables,
   resolveRequestBody,
 } from '@/utils/caseFormConfig'
-import { GrpcProtoFileError, readGrpcProtoFile, validateGrpcProtoBundle } from '@/utils/grpcProtoFile'
+import CaseAuthFields from './case-form/CaseAuthFields.vue'
+import GraphqlCaseFields from './case-form/GraphqlCaseFields.vue'
+import WebsocketCaseFields from './case-form/WebsocketCaseFields.vue'
+import GrpcCaseFields from './case-form/GrpcCaseFields.vue'
+import IosCaseFields from './case-form/IosCaseFields.vue'
+import {
+  createAuthConfig, createGraphqlForm, createWebsocketForm, createGrpcForm, createIosForm,
+  type AssertionItem, type AuthConfig, type ExtractionItem, type WsMessage,
+} from './case-form/protocolForms'
 import { extractApiError } from '@/utils/apiError'
 import KvEditor from '@/components/common/KvEditor.vue'
 import SmartJsonEditor from '@/components/common/SmartJsonEditor.vue'
@@ -1595,37 +1026,6 @@ function applyAiSuggestions() {
 
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 
-type AuthConfig = {
-  type: 'none' | 'bearer' | 'basic' | 'apikey' | 'digest' | 'oauth2_client_credentials'
-  token: string
-  username: string
-  password: string
-  header: string
-  value: string
-  token_url: string
-  client_id: string
-  client_secret: string
-  scope: string
-  audience: string
-  token_endpoint_auth_method: 'client_secret_basic' | 'client_secret_post'
-}
-
-type AssertionItem = {
-  target: string
-  operator: string
-  expected?: string
-  expression?: string
-  expression_type?: 'jsonpath' | 'xpath'
-  schema_asset_id?: number
-  schema_asset_name?: string
-}
-
-type ExtractionItem = {
-  variable: string
-  expression: string
-  type?: 'jsonpath' | 'xpath' | 'regex' | 'header'
-}
-
 type HookAction = Record<string, unknown> & { action: string; variable?: string }
 
 type MultipartPart = {
@@ -1636,15 +1036,6 @@ type MultipartPart = {
   object_name?: string
   content_type?: string
   size?: number
-}
-
-type WsMessage = {
-  action: 'send' | 'receive' | 'disconnect' | string
-  data?: string
-  data_type?: 'text' | 'json' | string
-  timeout?: number
-  assertions: AssertionItem[]
-  extractions: ExtractionItem[]
 }
 
 type CaseConfigStep = ApiScenarioStep & {
@@ -1673,10 +1064,6 @@ const emit = defineEmits<{ close: []; saved: [] }>()
 const isEdit = ref(false)
 const saving = ref(false)
 const activeTab = ref('headers')
-const gqlActiveTab = ref('headers')
-const gqlIntrospectionLoading = ref(false)
-const gqlSchemaFields = ref<GraphqlIntrospectionField[]>([])
-const wsActiveTab = ref('headers')
 const formRef = ref()
 
 const form = reactive<{
@@ -1768,20 +1155,7 @@ const cfg = reactive({
   body_type: 'none' as 'none' | 'json' | 'form' | 'multipart' | 'xml' | 'raw',
   body: '',
   multipart: [] as MultipartPart[],
-  auth: {
-    type: 'none',
-    token: '',
-    username: '',
-    password: '',
-    header: '',
-    value: '',
-    token_url: '',
-    client_id: '',
-    client_secret: '',
-    scope: '',
-    audience: '',
-    token_endpoint_auth_method: 'client_secret_basic',
-  },
+  auth: createAuthConfig(),
   reuse_api_session: false,
   failure_strategy: 'continue' as 'continue' | 'stop' | 'skip_dependents',
   context_scope: 'scenario' as 'scenario' | 'step',
@@ -1881,92 +1255,10 @@ async function sendPreview() {
   }
 }
 
-const gqlCfg = reactive({
-  endpoint: '',
-  operation_type: 'query' as 'query' | 'mutation' | 'subscription',
-  subscription_url: '',
-  connection_payload_text: '',
-  max_messages: 1,
-  reconnect_attempts: 0,
-  reconnect_delay_ms: 500,
-  query: '',
-  variables_text: '',
-  operation_name: '',
-  headers: {} as Record<string, string>,
-  auth: {
-    type: 'none',
-    token: '',
-    username: '',
-    password: '',
-    header: '',
-    value: '',
-    token_url: '',
-    client_id: '',
-    client_secret: '',
-    scope: '',
-    audience: '',
-    token_endpoint_auth_method: 'client_secret_basic',
-  },
-  timeout: 30,
-  assertions: [] as AssertionItem[],
-  extractions: [] as ExtractionItem[],
-})
-
-const wsCfg = reactive({
-  url: '',
-  headers: {} as Record<string, string>,
-  auth: {
-    type: 'none',
-    token: '',
-    username: '',
-    password: '',
-    header: '',
-    value: '',
-    token_url: '',
-    client_id: '',
-    client_secret: '',
-    scope: '',
-    audience: '',
-    token_endpoint_auth_method: 'client_secret_basic',
-  },
-  timeout: 30,
-  reconnect_attempts: 0,
-  reconnect_delay_ms: 500,
-  messages: [] as WsMessage[],
-})
-
-const gqlSchemaFieldOptions = computed(() => gqlSchemaFields.value
-  .filter((item) => item.operation_type === gqlCfg.operation_type)
-  .map((item) => ({ label: `${item.name}${item.arguments.length ? `(${item.arguments.join(', ')})` : ''}`, value: item.name })))
-
-const grpcCfg = reactive({
-  target: '',
-  use_tls: false,
-  tls_server_name: '',
-  tls_root_certificates: '',
-  proto_content: '',
-  proto_files: {} as Record<string, string>,
-  service: '',
-  method: '',
-  request_json: '',
-  metadata: {} as Record<string, string>,
-  timeout: 30,
-  assertions: [] as AssertionItem[],
-  extractions: [] as ExtractionItem[],
-})
-const grpcProtoMainFileName = ref('')
-const grpcProtoImportFileNames = computed(() => Object.keys(grpcCfg.proto_files).filter((name) => name !== grpcProtoMainFileName.value))
-
-const iosCfg = reactive({
-  appium_server_url: '',
-  udid: '',
-  device_name: '',
-  platform_version: '',
-  bundle_id: '',
-  steps_text: '[\n  {"action":"click","name":"点击登录","params":{"strategy":"accessibility_id","value":"登录"}}\n]',
-  record_video: false,
-  capture_screenshot: true,
-})
+const gqlCfg = reactive(createGraphqlForm())
+const wsCfg = reactive(createWebsocketForm())
+const grpcCfg = reactive(createGrpcForm())
+const iosCfg = reactive(createIosForm())
 
 async function loadDatasetOptions() {
   if (!props.projectId) {
@@ -1980,36 +1272,6 @@ async function loadDatasetOptions() {
   } catch {
     datasetOptions.value = []
   }
-}
-
-async function loadGraphqlSchema() {
-  if (!props.projectId || !gqlCfg.endpoint.trim()) {
-    message.warning(t('case_form.graphql.introspect_endpoint_required'))
-    return
-  }
-  gqlIntrospectionLoading.value = true
-  try {
-    const result = await apiSchemaAssetApi.introspectGraphql(props.projectId, {
-      endpoint: gqlCfg.endpoint.trim(),
-      headers: gqlCfg.headers,
-      timeout: gqlCfg.timeout,
-    })
-    gqlSchemaFields.value = result.fields
-    message.success(t('case_form.graphql.introspect_success', { count: result.fields.length }))
-  } catch (error: unknown) {
-    message.error(extractApiError(error, t('case_form.graphql.introspect_failed')))
-  } finally {
-    gqlIntrospectionLoading.value = false
-  }
-}
-
-function applyGraphqlField(selected: unknown) {
-  const fieldName = String(selected)
-  const field = gqlSchemaFields.value.find((item) => item.operation_type === gqlCfg.operation_type && item.name === fieldName)
-  if (!field) return
-  const operationName = gqlCfg.operation_name.trim() ? ` ${gqlCfg.operation_name.trim()}` : ''
-  const argumentHint = field.arguments.length ? `(${field.arguments.map((name) => `${name}: $${name}`).join(', ')})` : ''
-  gqlCfg.query = `${gqlCfg.operation_type}${operationName} {\n  ${field.name}${argumentHint}\n}`
 }
 
 async function loadDatasetVersions(datasetId: number | null) {
@@ -2058,13 +1320,17 @@ async function loadSchemaAssetOptions() {
   contractAssets.value = contractRes.status === 'fulfilled' && Array.isArray(contractRes.value) ? contractRes.value : []
 }
 
+let loadCaseSeq = 0
+
 watch(() => props.open, async (v) => {
   resetPreview()
   if (!v) return
+  const seq = ++loadCaseSeq
   // 编辑不同用例时不能沿用上一条的 AI 建议/响应样本，否则 apply 会污染当前用例。
   suggestedAssertions.value = []
   suggestedExtractions.value = []
   selectedAssertIndexes.value = []
+  selectedExtractIndexes.value = []
   cachedResponseSample.value = null
   customResponseSampleText.value = ''
   cachedStatusCode.value = null
@@ -2083,12 +1349,12 @@ watch(() => props.open, async (v) => {
         // keep c
       }
     }
-    // 请求期间用户可能关闭了抽屉或切换到另一条用例：丢弃过期结果，避免 A 的配置写入 B。
-    if (!props.open || props.editCase?.id !== requestedId) return
+    // 请求期间用户可能关闭了抽屉、切换了另一条用例或快速重开同 ID：丢弃过期结果，避免覆盖当前表单。
+    if (seq !== loadCaseSeq || !props.open || props.editCase?.id !== requestedId) return
     form.name = c.name
     form.description = c.description ?? ''
     form.case_type = c.case_type
-    form.tags = c.tags ?? []
+    form.tags = [...(c.tags ?? [])]
     form.priority = c.priority ?? 'P2'
     form.case_level = c.case_level ?? 'regression'
     form.dataset_id = c.dataset_id ?? null
@@ -2117,13 +1383,13 @@ watch(() => props.open, async (v) => {
     Object.assign(cfg, {
       url: step.url ?? '',
       method: step.method ?? 'GET',
-      headers: step.headers ?? {},
-      params: step.params ?? {},
-      cookies: step.cookies ?? {},
+      headers: { ...(step.headers ?? {}) },
+      params: { ...(step.params ?? {}) },
+      cookies: { ...(step.cookies ?? {}) },
       body_type: bodyType,
       body: typeof step.body === 'string' ? step.body : JSON.stringify(step.body ?? '', null, 2),
-      multipart: step.multipart ? [...step.multipart] : [],
-      auth: { type: 'none', token: '', username: '', password: '', header: '', value: '', token_url: '', client_id: '', client_secret: '', scope: '', audience: '', token_endpoint_auth_method: 'client_secret_basic', ...step.auth },
+      multipart: step.multipart ? step.multipart.map((item) => ({ ...item })) : [],
+      auth: createAuthConfig(step.auth),
       reuse_api_session: Boolean(c.config?.reuse_api_session),
       failure_strategy: c.config?.failure_strategy ?? 'continue',
       context_scope: c.config?.context_scope ?? 'scenario',
@@ -2131,7 +1397,7 @@ watch(() => props.open, async (v) => {
       timeout: step.timeout ?? 30,
       response_type: step.response_type ?? 'auto',
       sse_max_events: step.sse_max_events ?? 100,
-      assertions: step.assertions ? [...step.assertions] : [],
+      assertions: step.assertions ? step.assertions.map((item) => ({ ...item })) : [],
       extractions: step.extractions ? step.extractions.map((item) => ({ ...item, type: item.type ?? 'jsonpath' })) : [],
       pre_actions_text: JSON.stringify(step.pre_actions ?? [], null, 2),
       post_actions_text: JSON.stringify(step.post_actions ?? [], null, 2),
@@ -2150,19 +1416,19 @@ watch(() => props.open, async (v) => {
         query: step.query ?? '',
         variables_text: vars ? JSON.stringify(vars, null, 2) : '',
         operation_name: step.operation_name ?? '',
-        headers: step.headers ?? {},
-        auth: { type: 'none', token: '', username: '', password: '', header: '', value: '', token_url: '', client_id: '', client_secret: '', scope: '', audience: '', token_endpoint_auth_method: 'client_secret_basic', ...step.auth },
+        headers: { ...(step.headers ?? {}) },
+        auth: createAuthConfig(step.auth),
         timeout: step.timeout ?? 30,
-        assertions: step.assertions ? [...step.assertions] : [],
-        extractions: step.extractions ? [...step.extractions] : [],
+        assertions: step.assertions ? step.assertions.map((item) => ({ ...item })) : [],
+        extractions: step.extractions ? step.extractions.map((item) => ({ ...item })) : [],
       })
     }
 
     if (c.case_type === 'websocket') {
       Object.assign(wsCfg, {
         url: step.url ?? '',
-        headers: step.headers ?? {},
-        auth: { type: 'none', token: '', username: '', password: '', header: '', value: '', token_url: '', client_id: '', client_secret: '', scope: '', audience: '', token_endpoint_auth_method: 'client_secret_basic', ...step.auth },
+        headers: { ...(step.headers ?? {}) },
+        auth: createAuthConfig(step.auth),
         timeout: step.timeout ?? 30,
         reconnect_attempts: step.reconnect_attempts ?? 0,
         reconnect_delay_ms: step.reconnect_delay_ms ?? 500,
@@ -2171,8 +1437,8 @@ watch(() => props.open, async (v) => {
           data: m.data ?? '',
           data_type: m.data_type ?? 'text',
           timeout: m.timeout ?? 10,
-          assertions: m.assertions ? [...m.assertions] : [],
-          extractions: m.extractions ? [...m.extractions] : [],
+          assertions: m.assertions ? m.assertions.map((item) => ({ ...item })) : [],
+          extractions: m.extractions ? m.extractions.map((item) => ({ ...item })) : [],
         })),
       })
     }
@@ -2184,16 +1450,16 @@ watch(() => props.open, async (v) => {
         tls_server_name: step.tls_server_name ?? '',
         tls_root_certificates: step.tls_root_certificates ?? '',
         proto_content: step.proto_content ?? '',
-        proto_files: step.proto_files ?? {},
+        protoMainFileName: step.proto_content ? 'service.proto' : '',
+        proto_files: { ...(step.proto_files ?? {}) },
         service: step.service ?? '',
         method: step.method ?? '',
         request_json: step.request_json ?? '',
-        metadata: step.metadata ?? {},
+        metadata: { ...(step.metadata ?? {}) },
         timeout: step.timeout ?? 30,
-        assertions: step.assertions ? [...step.assertions] : [],
-        extractions: step.extractions ? [...step.extractions] : [],
+        assertions: step.assertions ? step.assertions.map((item) => ({ ...item })) : [],
+        extractions: step.extractions ? step.extractions.map((item) => ({ ...item })) : [],
       })
-      grpcProtoMainFileName.value = step.proto_content ? 'service.proto' : ''
     }
     if (c.case_type === 'ios') {
       Object.assign(iosCfg, {
@@ -2229,7 +1495,7 @@ watch(() => props.open, async (v) => {
     Object.assign(cfg, {
       url: '', method: 'GET', headers: {}, params: {}, cookies: {},
       body_type: 'none', body: '', multipart: [],
-      auth: { type: 'none', token: '', username: '', password: '', header: '', value: '', token_url: '', client_id: '', client_secret: '', scope: '', audience: '', token_endpoint_auth_method: 'client_secret_basic' },
+      auth: createAuthConfig(),
       reuse_api_session: false,
       failure_strategy: 'continue',
       context_scope: 'scenario',
@@ -2290,30 +1556,12 @@ watch(() => props.open, async (v) => {
         cfg.method = apiScenarioSteps.value[0].method || 'GET'
       }
     }
-    Object.assign(gqlCfg, {
-      endpoint: '', operation_type: 'query', query: '', variables_text: '',
-      subscription_url: '', connection_payload_text: '', max_messages: 1, reconnect_attempts: 0, reconnect_delay_ms: 500,
-      operation_name: '', headers: {},
-      auth: { type: 'none', token: '', username: '', password: '', header: '', value: '', token_url: '', client_id: '', client_secret: '', scope: '', audience: '', token_endpoint_auth_method: 'client_secret_basic' },
-      timeout: 30, assertions: [], extractions: [],
-    })
-    Object.assign(wsCfg, {
-      url: '', headers: {},
-      auth: { type: 'none', token: '', username: '', password: '', header: '', value: '', token_url: '', client_id: '', client_secret: '', scope: '', audience: '', token_endpoint_auth_method: 'client_secret_basic' },
-      timeout: 30, reconnect_attempts: 0, reconnect_delay_ms: 500, messages: [],
-    })
-    Object.assign(grpcCfg, {
-      target: '', use_tls: false, tls_server_name: '', tls_root_certificates: '', proto_content: '', proto_files: {}, service: '', method: '',
-      request_json: '', metadata: {}, timeout: 30, assertions: [], extractions: [],
-    })
-    grpcProtoMainFileName.value = ''
-    Object.assign(iosCfg, {
-      appium_server_url: '', udid: '', device_name: '', platform_version: '', bundle_id: '',
-      steps_text: '[\n  {"action":"click","name":"点击登录","params":{"strategy":"accessibility_id","value":"登录"}}\n]',
-      record_video: false, capture_screenshot: true,
-    })
+    Object.assign(gqlCfg, createGraphqlForm())
+    Object.assign(wsCfg, createWebsocketForm())
+    Object.assign(grpcCfg, createGrpcForm())
+    Object.assign(iosCfg, createIosForm())
   }
-})
+}, { immediate: true })
 
 function addAssertion() {
   cfg.assertions.push({ target: 'status_code', operator: 'eq', expected: '200', expression: '', expression_type: 'jsonpath' })
@@ -2332,21 +1580,7 @@ function applyStepToCfg(step: CaseConfigStep) {
     body_type: bodyType,
     body: typeof step.body === 'string' ? step.body : JSON.stringify(step.body ?? '', null, 2),
     multipart: step.multipart ? [...step.multipart] : [],
-    auth: {
-      type: 'none',
-      token: '',
-      username: '',
-      password: '',
-      header: '',
-      value: '',
-      token_url: '',
-      client_id: '',
-      client_secret: '',
-      scope: '',
-      audience: '',
-      token_endpoint_auth_method: 'client_secret_basic',
-      ...step.auth,
-    },
+    auth: createAuthConfig(step.auth),
     timeout: step.timeout ?? 30,
     response_type: step.response_type ?? 'auto',
     sse_max_events: step.sse_max_events ?? 100,
@@ -2477,49 +1711,6 @@ async function uploadMultipartFile(file: File, index: number) {
   return false
 }
 
-async function loadGrpcProtoFile(file: File, asMain: boolean) {
-  try {
-    if (!asMain && !grpcCfg.proto_content.trim()) {
-      message.warning(t('case_form.grpc.main_proto_required'))
-      return false
-    }
-    const content = await readGrpcProtoFile(file)
-    const nextFiles = asMain ? { ...grpcCfg.proto_files } : { ...grpcCfg.proto_files, [file.name]: content }
-    validateGrpcProtoBundle(nextFiles, asMain ? content : grpcCfg.proto_content)
-    grpcCfg.proto_files = nextFiles
-    if (asMain) {
-      grpcCfg.proto_content = content
-      grpcProtoMainFileName.value = file.name
-    }
-    message.success(t(asMain ? 'case_form.grpc.proto_file_loaded' : 'case_form.grpc.import_proto_file_loaded'))
-  } catch (error) {
-    if (error instanceof GrpcProtoFileError) {
-      const key = {
-        extension: 'case_form.grpc.proto_file_extension',
-        size: 'case_form.grpc.proto_file_too_large',
-        empty: 'case_form.grpc.proto_file_empty',
-        bundle_size: 'case_form.grpc.proto_bundle_too_large',
-      }[error.reason]
-      message.warning(t(key))
-    } else {
-      message.error(t('case_form.grpc.proto_file_read_failed'))
-    }
-  }
-  return false
-}
-
-function addGqlAssertion() {
-  gqlCfg.assertions.push({ target: 'status_code', operator: 'eq', expected: '200', expression: '' })
-}
-
-function addWsMessage(action: 'send' | 'receive') {
-  if (action === 'send') {
-    wsCfg.messages.push({ action: 'send', data: '', data_type: 'text', assertions: [], extractions: [] })
-  } else {
-    wsCfg.messages.push({ action: 'receive', timeout: 10, assertions: [], extractions: [] })
-  }
-}
-
 function buildWebsocketConfig() {
   return {
     steps: [{
@@ -2533,10 +1724,6 @@ function buildWebsocketConfig() {
       messages: wsCfg.messages.map(normalizeWsMessage),
     }],
   }
-}
-
-function addGrpcAssertion() {
-  grpcCfg.assertions.push({ target: 'grpc_status', operator: 'eq', expected: 'OK', expression: '' })
 }
 
 function buildGrpcConfig() {
@@ -2780,6 +1967,7 @@ async function handleSave() {
 }
 </script>
 
+<style scoped src="./case-form/case-fields.css"></style>
 <style scoped>
 .section-header-bar {
   display: flex;
@@ -2983,46 +2171,10 @@ async function handleSave() {
   color: var(--c-text);
 }
 
-.assertion-row {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 10px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.assertion-row > * {
-  min-width: 0;
-}
-.remove-btn {
-  color: #ff4d4f;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.file-name {
-  max-width: 150px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #666;
-  font-size: 12px;
-}
 .form-hint {
   margin-top: 6px;
   color: #999;
   font-size: 12px;
-}
-.ws-message-block {
-  border: 1px solid #f0f0f0;
-  border-radius: 6px;
-  padding: 12px;
-  margin-bottom: 10px;
-  background: #fafafa;
-}
-.ws-message-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 .scenario-pipeline-quick-banner {
   display: flex;

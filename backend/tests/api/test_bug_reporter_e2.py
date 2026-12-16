@@ -1,11 +1,7 @@
 """E.2 缺陷跟踪扩展测试：GitLab Issues + 禅道多产品 override_product_id."""
 
 import asyncio
-import sys
-from pathlib import Path
 
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import httpx
 

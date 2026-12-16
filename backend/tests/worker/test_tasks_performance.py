@@ -564,3 +564,50 @@ def test_performance_heartbeat_keeps_chain_when_deduplication_redis_fails(perf_t
     assert session.commits == 1
     assert task.calls == [{"countdown": 30, "queue": "performance.worker-a"}]
     assert client.closed
+
+
+def test_early_exit_shard_aggregates_parent_run(perf_task, monkeypatch):
+    from app.models.performance import PerformanceRunStatus
+
+    parent = types.SimpleNamespace(
+        id=90,
+        performance_test_id=3,
+        status=PerformanceRunStatus.failed.value,
+        summary={},
+    )
+    shard, test = _run_and_test(PerformanceRunStatus)
+    shard.id = 91
+    shard.parent_run_id = 90
+    session = _install_session(monkeypatch, {"PerformanceRun": {90: parent, 91: shard}})
+    session_get = session.get
+
+    async def fake_get(model, ident, **_kwargs):
+        if model is type(shard) or getattr(model, "__name__", "") == "PerformanceRun":
+            return {90: parent, 91: shard}.get(ident)
+        return await session_get(model, ident)
+
+    monkeypatch.setattr(session, "get", fake_get)
+    aggregated = []
+    notified = []
+
+    async def fake_aggregate(db, parent_id):
+        aggregated.append((db, parent_id))
+
+    async def fake_notify(db, notified_run, notified_test, samples):
+        notified.append((notified_run.id, notified_test))
+
+    monkeypatch.setattr(perf_task, "_aggregate_sharded_run", fake_aggregate)
+    monkeypatch.setattr(perf_task, "_notify_performance_run", fake_notify)
+
+    asyncio.run(
+        perf_task._finish_and_notify_performance_run(
+            session,
+            shard,
+            test,
+            status=PerformanceRunStatus.failed.value,
+            error_message="node offline",
+        )
+    )
+
+    assert aggregated == [(session, 90)]
+    assert notified == [(90, test)]

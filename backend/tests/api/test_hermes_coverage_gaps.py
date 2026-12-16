@@ -254,7 +254,10 @@ class _AuditDB:
         self.refresh_count += 1
 
 
-def test_execute_hermes_tool_masks_tool_runtime_errors(monkeypatch):
+@pytest.mark.parametrize("transient", [False, True])
+def test_execute_hermes_tool_masks_tool_runtime_errors(monkeypatch, transient):
+    from app.models.user import User
+
     audit_calls = []
 
     async def allow_access(*_args):
@@ -276,7 +279,7 @@ def test_execute_hermes_tool_masks_tool_runtime_errors(monkeypatch):
             HermesToolCallIn(project_id=1, conversation_id="hermes-session-1", tool="failed_tasks"),
             _request(),
             db,
-            USER,
+            User(id=7, username="engineer") if transient else USER,
         )
     )
 
@@ -285,7 +288,7 @@ def test_execute_hermes_tool_masks_tool_runtime_errors(monkeypatch):
     assert result.data == {}
     assert db.rollback_count == 1
     assert db.commit_count == 1
-    assert db.refresh_count == 1
+    assert db.refresh_count == (0 if transient else 1)
     assert audit_calls and "status=error" in audit_calls[0]["detail"]
 
 

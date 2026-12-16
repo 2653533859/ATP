@@ -65,6 +65,10 @@ WEB_RECORDER_MODE=worker
 
 然后执行 `local-dev.cmd up`。Windows 启动脚本会自动托管 Web Recording Worker，并在 `local-dev.cmd status`、`local-dev.cmd logs` 和 `local-dev.cmd down` 中统一显示、查看日志和停止它；Windows 桌面模式不需要 Xvfb，也不需要填写 `WEB_RECORDER_DISPLAY`。API 与 Worker 必须使用同一个 Redis 和 `WEB_RECORDER_WORKER_QUEUE_PREFIX`。
 
+连接远端服务时，`scripts/windows-web-recorder.ps1` 优先读取 `-EnvFile` 指定的文件，其次使用环境变量 `ATP_WEB_RECORDER_ENV_FILE`。未指定时先找 `.local-run/web-recorder.env`，再回退到 `.local-run/android-worker-196.env`。相对路径以仓库根目录为准。
+
+`scripts/launch-local-web-recorder.ps1` 使用同样的环境变量和默认文件。启动前可在当前终端设置 `ATP_WEB_RECORDER_SSH_TARGET` 指定隧道目标，设置 `ATP_WEB_RECORDER_SITE_URL` 修改控制台提示的网址。
+
 ## Docker Compose
 
 先保证 `.env` 中的 PostgreSQL、Redis、MinIO 地址可用，然后启动可选的录制服务：

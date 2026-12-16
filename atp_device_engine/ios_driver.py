@@ -6,7 +6,6 @@ import base64
 from dataclasses import asdict, dataclass
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -263,6 +262,30 @@ class IosWdaClient:
         res = self._request("GET", path)
         val = res.get("value") if isinstance(res, dict) else ""
         return str(val or "")
+
+    def find_element(self, strategy: str, value: str) -> str:
+        if not value:
+            raise IosWdaError("缺少 iOS 定位值")
+        using = {"accessibility_id": "accessibility id", "predicate": "predicate string", "class_chain": "class chain"}
+        sid = self.ensure_session()
+        response = self._request(
+            "POST", f"/session/{sid}/element", {"using": using.get(strategy, strategy), "value": value}
+        )
+        element = response.get("value") if isinstance(response, dict) else None
+        if isinstance(element, dict):
+            key = element.get("element-6066-11e4-a52e-4f735466cecf") or element.get("ELEMENT")
+            if key:
+                return str(key)
+        raise IosWdaError("WDA 未返回有效的元素标识")
+
+    def click_element(self, element: str) -> None:
+        self._request("POST", f"/session/{self.ensure_session()}/element/{element}/click", {})
+
+    def fill_element(self, element: str, text: str, *, clear: bool) -> None:
+        path = f"/session/{self.ensure_session()}/element/{element}"
+        if clear:
+            self._request("POST", f"{path}/clear", {})
+        self._request("POST", f"{path}/value", {"text": text, "value": list(text)})
 
     def tap(self, x: int, y: int) -> None:
         sid = self.ensure_session()

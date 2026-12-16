@@ -1,6 +1,6 @@
 # ATP 统一执行状态契约
 
-更新时间：2026-09-09
+更新于 2026-12-14
 
 ## 1. 目标与边界
 
@@ -12,20 +12,22 @@
 
 | 领域 | 活动状态 | 成功终态 | 失败/中断终态 | 可重试 | 可终止 |
 | --- | --- | --- | --- | --- | --- |
-| Case | `pending`, `running` | `passed` | `failed`, `error`, `skipped` | `failed`, `error`, `skipped` | 暂不支持 |
+| Case | `pending`, `running` | `passed` | `failed`, `error`, `skipped`, `cancelled` | `failed`, `error`, `skipped`, `cancelled` | 统一工作台暂不支持 |
 | Suite | `pending`, `running` | `passed` | `failed`, `error` | `failed`, `error` | 暂不支持 |
 | Plan | `pending`, `running` | `passed` | `failed`, `error` | `failed`, `error` | 暂不支持 |
 | Android | `pending`, `running` | `completed` | `failed`, `stopped` | `failed`, `stopped` | `pending`, `running` |
 | Performance | `pending`, `running`, `cancelling` | `success` | `failed`, `cancelled` | `failed`, `cancelled` | `pending`, `running` |
 
-这些差异是现状契约，不等于最终统一命名。任何枚举扩展都必须先增加 Alembic 迁移、旧数据兼容和独立回滚方案。
+表中动作来自[工作台策略](../backend/app/services/execution_state.py)。[单次运行接口](../backend/app/api/v1/cases/runs.py)另有 `POST /runs/{run_id}/stop`，可停止处于 `pending` 或 `running` 的 Web、Android 低代码及有对应桌面派发任务的运行。待执行的运行可直接进入 `cancelled`，已开始执行的任务通过协作式停止收口。
+
+枚举扩展需增加 Alembic 迁移、旧数据兼容和独立回滚方案。
 
 ## 3. 动作决策
 
 共享服务返回布尔可用性和稳定拒绝代码：
 
 - `unknown_status`：状态不属于该领域的持久化枚举，调用方不得继续派发命令。
-- `unsupported_action`：该领域当前没有实现该动作，例如 Case 的终止。
+- `unsupported_action`：该领域当前没有实现该动作，例如统一工作台中的 Case 终止。
 - `status_not_allowed`：领域支持该动作，但当前状态不允许，例如已完成 Android 任务再次终止。
 
 工作台列表的 `can_retry`、`can_stop` 与重试动作守卫必须读取同一策略，禁止再维护页面专用状态集合。领域 API 仍须在写入前重新校验状态，不能信任列表快照或前端按钮状态。

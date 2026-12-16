@@ -1,9 +1,6 @@
 import asyncio
 import sys
 import types
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
 def _setup(monkeypatch, *, total_bytes: int, threshold_gb: float, interval_seconds: int = 3600):

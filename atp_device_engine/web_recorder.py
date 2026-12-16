@@ -14,6 +14,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 from atp_device_engine.web_runner import check_playwright_runtime, resolve_chromium_executable
 
+# Keep the standalone engine and server in sync via test_web_recording_replay_limits.
+_REPLAY_MAX_WAIT_MS = 60_000
+_REPLAY_MAX_STEP_TIMEOUT_MS = 60_000
 _REPLAY_TOTAL_BUDGET_S = 25.0
 
 _RECORDING_SCRIPT = (Path(__file__).resolve().parent / "web_recorder_injected.js").read_text(encoding="utf-8").strip()
@@ -231,7 +234,7 @@ class LocalWebRecordingSession:
         page = self._page
         if page is None:
             raise RuntimeError("续录浏览器尚未打开")
-        timeout_ms = min(max(int(params.get("timeout_ms") or 15_000), 1_000), 15_000)
+        timeout_ms = min(max(int(params.get("timeout_ms") or 15_000), 1_000), _REPLAY_MAX_STEP_TIMEOUT_MS)
         selector = str(params.get("selector") or "").strip()
 
         if action == "goto" and (url := str(params.get("url") or "").strip()):
@@ -243,7 +246,7 @@ class LocalWebRecordingSession:
         elif action == "select" and selector:
             await page.select_option(selector, value=str(params.get("value") or ""), timeout=timeout_ms)
         elif action == "wait":
-            ms = min(max(int(params.get("ms", 1000)), 0), 10_000)
+            ms = min(max(int(params.get("ms", 1000)), 0), _REPLAY_MAX_WAIT_MS)
             await asyncio.sleep(ms / 1000)
         elif action == "hover" and selector:
             await page.hover(selector, timeout=timeout_ms)
@@ -367,7 +370,7 @@ class LocalWebRecordingSession:
             if self.status not in {"stopped", "error"}:
                 self.status = "stopping"
                 if not self.trial_only:
-                    if self.auto_assert:
+                    if self.auto_assert and (not self.is_resuming or self.steps):
                         await self._capture_page_assertions()
                     await self._capture_page_context()
                     await self._capture_storage_state()

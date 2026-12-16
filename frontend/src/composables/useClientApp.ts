@@ -47,9 +47,11 @@ export function useClientApp() {
 
   async function refreshClientInfo(): Promise<DesktopClientRuntimeInfo | null> {
     try {
+      const token = getDesktopBridge()?.localToken
       const response = await fetch('/api/v1/client/info', {
         credentials: 'include',
         cache: 'no-store',
+        ...(token ? { headers: { 'X-Local-Token': token } } : {}),
       })
       if (!response.ok) {
         return clientInfo.value

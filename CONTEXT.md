@@ -7,7 +7,7 @@
 **项目路径**: 仓库根目录（各处示例中的 `backend/.venv/bin/python` 在 Windows 下为 `backend/.venv/Scripts/python.exe`）
 **参考文档**: `PRD.md`（需求文档）、`Task.md`（任务跟踪）、`CLAUDE.md`（架构与命令速查）
 
-> 本文档按时间追加，下文各节是历史快照，不代表当前状态。当前状态请看：`Task.md`（头部的「当前阶段」与「最新验证」）、`docs/optimization-roadmap-2026-q15.md`（当前路线图，含 Execution Log）、`docs/ci-workflows.md`（CI 与门禁强制力现状）、`docs/coverage-baseline-2026-q13.md`（覆盖率分片与门禁口径）。
+> 本文各节为历史快照。当前工作与验收进度见[任务台账](Task.md)，门禁见 [CI 工作流](docs/ci-workflows.md)。[Q15 路线图](docs/optimization-roadmap-2026-q15.md)和[覆盖率分片](docs/coverage-baseline-2026-q13.md)保留当时的验证记录。
 
 ---
 

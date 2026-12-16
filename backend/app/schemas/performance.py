@@ -92,6 +92,9 @@ class PerformanceRunTrigger(BaseModel):
     environment_id: int | None = None
     performance_node_id: int | None = Field(default=None, ge=1)
     performance_node_ids: list[int] = Field(default_factory=list, max_length=32)
+    ha_shards: int | None = Field(default=None, ge=1, le=31)
+    kubernetes_shards: int | None = Field(default=None, ge=1, le=32)
+    circuit_breaker: bool = False
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
     options: dict = Field(default_factory=dict)
 

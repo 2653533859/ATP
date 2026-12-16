@@ -3,7 +3,13 @@ __pycache__/
 pytest-cache-files-*/
 tests/
 venv/
-.venv/
+.venv*/
+.local-data/
+.coverage*
+coverage.xml
+htmlcov/
+*.log
+celerybeat-schedule*
 *.pyc
 *.pyo
 *.pyd

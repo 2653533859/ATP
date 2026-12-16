@@ -147,3 +147,45 @@ def test_extract_case_run_error_falls_back_to_parameterized_child_run():
 
     err = asyncio.run(suite_orchestrator._extract_case_run_error(db, case_run))
     assert err == "断言失败 [body] 期望 hello-beta"
+
+
+def test_suite_cancellation_notifies_dedicated_worker_child_run_once(monkeypatch):
+    from app.services import execution_routing, web_run_control
+
+    cancelled_ids: list[int] = []
+    monkeypatch.setattr(web_run_control, "request_cancel", lambda run_id: cancelled_ids.append(run_id))
+    monkeypatch.setattr(suite_orchestrator, "is_group_cancelled", lambda *_a, **_kw: True)
+    monkeypatch.setattr(suite_orchestrator, "_record_run_outcome", lambda *_a, **_kwargs: None)
+    monkeypatch.setattr(execution_routing, "enqueue_case_run", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        execution_routing,
+        "resolve_android_case_dispatch_target",
+        lambda *_a, **_kw: asyncio.sleep(0, result=(None, {})),
+    )
+
+    case = types.SimpleNamespace(id=10, name="Android Case", case_type="android", dataset_id=None, config={})
+    suite_run = types.SimpleNamespace(
+        id=88,
+        environment="dev",
+        triggered_by=1,
+        trace_id="trace-cancel-88",
+        identity_token="suite-ident-88",
+        case_run_ids=[],
+    )
+    db = _FakeSuiteDB()
+
+    outcome = asyncio.run(
+        suite_orchestrator.execute_case_run(
+            db,
+            suite_run,
+            case,
+            {},
+            route_to_worker=True,
+            run_case_task=lambda *_a, **_kw: None,
+            record_outcome_fn=lambda *_a, **_kw: None,
+        )
+    )
+
+    assert len(cancelled_ids) == 1
+    assert cancelled_ids[0] == 101
+    assert outcome["status"] == "cancelled"

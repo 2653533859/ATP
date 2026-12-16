@@ -1,5 +1,6 @@
-import http from '@/api/http'
+import http, { handleUnauthorizedSession, refreshSession } from '@/api/http'
 import { getClientInfoSnapshot } from '@/composables/useClientApp'
+import { extractApiError } from '@/utils/apiError'
 
 export interface AiChatToolEvent {
   tool: string
@@ -17,6 +18,7 @@ export type ChatActionType =
   | 'create_knowledge'
 
 export interface AiChatActionProposal {
+  projectId?: number
   action: ChatActionType
   title: string
   summary: string
@@ -24,6 +26,37 @@ export interface AiChatActionProposal {
   status?: 'pending' | 'executing' | 'executed' | 'cancelled' | 'failed'
   resultMessage?: string
   resultRoute?: string
+}
+
+export type DraftKind = 'summary' | 'api' | 'regression' | 'android'
+export interface ProjectDraft {
+  id: string
+  draft_type: DraftKind
+  payload: Record<string, unknown>
+  status: 'pending_confirmation' | 'confirmed'
+  resource_id?: number
+  resource_ids?: number[]
+  updated_at?: string
+  created_at: string
+}
+interface DraftSession { id: number; title: string; drafts: ProjectDraft[] }
+
+const sessionsUrl = '/hermes/sessions'
+export const draftApi = {
+  list: (project_id: number) => http.get<unknown, DraftSession[]>(sessionsUrl, { params: { project_id } }),
+  start: (project_id: number, title: string) => http.post<unknown, DraftSession>(sessionsUrl, { project_id, title }),
+  create: (session: number, project_id: number, draft_type: DraftKind, payload: Record<string, unknown>) =>
+    http.post<unknown, ProjectDraft>(`${sessionsUrl}/${session}/drafts`, { project_id, draft_type, payload }),
+  edit: (session: number, project_id: number, draft: ProjectDraft, payload: Record<string, unknown>) =>
+    http.patch<unknown, ProjectDraft>(`${sessionsUrl}/${session}/drafts/${draft.id}`, {
+      project_id, payload, expected_revision: draft.updated_at ?? draft.created_at,
+    }),
+  remove: (session: number, project_id: number, id: string) =>
+    http.delete(`${sessionsUrl}/${session}/drafts/${id}`, { params: { project_id } }),
+  confirm: (session: number, project_id: number, draft: ProjectDraft) =>
+    http.post<unknown, Pick<ProjectDraft, 'status' | 'resource_id' | 'resource_ids'>>(`${sessionsUrl}/${session}/drafts/confirm`, {
+      project_id, draft_id: draft.id, confirmation: 'CONFIRM', expected_revision: draft.updated_at ?? draft.created_at,
+    }),
 }
 
 export interface AiChatStreamPayload {
@@ -72,17 +105,36 @@ export async function streamAiChat(
     headers['X-Local-Token'] = desktopBridge.localToken
   }
 
-  const response = await fetch('/api/v1/ai/chat/stream', {
-    method: 'POST',
-    headers,
-    credentials: 'include',
-    body: JSON.stringify(payload),
-    signal,
-  })
+  const doFetch = () =>
+    fetch('/api/v1/ai/chat/stream', {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+      body: JSON.stringify(payload),
+      signal,
+    })
+
+  let response = await doFetch()
+  if (response.status === 401 && !signal?.aborted) {
+    if (await refreshSession()) {
+      response = await doFetch()
+    }
+  }
+
+  if (response.status === 401 && !signal?.aborted) {
+    await handleUnauthorizedSession('/api/v1/ai/chat/stream')
+  }
 
   if (!response.ok) {
     const errorText = await response.text()
-    throw new Error(errorText || `请求失败 (HTTP ${response.status})`)
+    let parsed: unknown = errorText
+    try {
+      const json = JSON.parse(errorText) as { detail?: unknown; message?: unknown }
+      parsed = json?.detail ?? json?.message ?? errorText
+    } catch {
+      // keep raw text fallback when payload is not JSON
+    }
+    throw new Error(extractApiError(parsed, `请求失败 (HTTP ${response.status})`))
   }
 
   const reader = response.body?.getReader()
@@ -93,11 +145,57 @@ export async function streamAiChat(
   let buffer = ''
   let drained = false
 
+  const processSseLine = (line: string): boolean => {
+    const trimmed = line.trim()
+    if (!trimmed || !trimmed.startsWith('data:')) return false
+    const dataStr = trimmed.slice(5).trim()
+    if (dataStr === '[DONE]') {
+      return true
+    }
+    let parsed: {
+      token?: string
+      reasoning?: string
+      error?: string
+      tool_event?: AiChatToolEvent
+      action_proposal?: AiChatActionProposal
+    }
+    try {
+      parsed = JSON.parse(dataStr)
+    } catch {
+      // 忽略非 JSON 心跳或截断帧，继续读取后续事件
+      return false
+    }
+    if (parsed.error) {
+      throw new Error(parsed.error)
+    }
+    if (parsed.tool_event) {
+      callbacks?.onToolEvent?.(parsed.tool_event)
+    }
+    if (parsed.action_proposal) {
+      callbacks?.onActionProposal?.(parsed.action_proposal)
+    }
+    if (parsed.reasoning) {
+      callbacks?.onReasoning?.(parsed.reasoning)
+    }
+    if (parsed.token) {
+      fullText += parsed.token
+      onToken(parsed.token)
+    }
+    return false
+  }
+
   try {
     readStream: while (true) {
       const { done, value } = await reader.read()
       if (done) {
         drained = true
+        buffer += decoder.decode()
+        if (buffer) {
+          for (const tailLine of buffer.split('\n')) {
+            if (processSseLine(tailLine)) break readStream
+          }
+          buffer = ''
+        }
         break
       }
       buffer += decoder.decode(value, { stream: true })
@@ -105,41 +203,9 @@ export async function streamAiChat(
       buffer = lines.pop() || ''
 
       for (const line of lines) {
-        const trimmed = line.trim()
-        if (!trimmed || !trimmed.startsWith('data:')) continue
-        const dataStr = trimmed.slice(5).trim()
-        if (dataStr === '[DONE]') {
+        if (processSseLine(line)) {
           // 服务端已表示结束：主动取消读取器，避免连接与后续读取悬挂。
           break readStream
-        }
-        try {
-          const parsed = JSON.parse(dataStr) as {
-            token?: string
-            reasoning?: string
-            error?: string
-            tool_event?: AiChatToolEvent
-            action_proposal?: AiChatActionProposal
-          }
-          if (parsed.error) {
-            throw new Error(parsed.error)
-          }
-          if (parsed.tool_event) {
-            callbacks?.onToolEvent?.(parsed.tool_event)
-          }
-          if (parsed.action_proposal) {
-            callbacks?.onActionProposal?.(parsed.action_proposal)
-          }
-          if (parsed.reasoning) {
-            callbacks?.onReasoning?.(parsed.reasoning)
-          }
-          if (parsed.token) {
-            fullText += parsed.token
-            onToken(parsed.token)
-          }
-        } catch (err: unknown) {
-          if (err instanceof Error && err.message !== dataStr) {
-            throw err
-          }
         }
       }
     }

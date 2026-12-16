@@ -47,7 +47,7 @@ function isAuthEndpoint(url?: string): boolean {
   return AUTH_NO_RETRY_PATHS.some((endpoint) => path === endpoint || path.endsWith(endpoint))
 }
 
-function refreshSession(): Promise<boolean> {
+export function refreshSession(): Promise<boolean> {
   if (!refreshPromise) {
     refreshPromise = http
       .post('/auth/refresh', null, { skipAuthRefresh: true } as AxiosRequestConfig)
@@ -108,6 +108,34 @@ http.interceptors.request.use((config) => {
   return config
 })
 
+let loginRedirectPromise: Promise<unknown> | null = null
+
+export async function handleUnauthorizedSession(requestUrl?: string): Promise<void> {
+  const auth = useAuthStore()
+  const currentRoute = router.currentRoute?.value
+  if (currentRoute?.name === 'login') {
+    return
+  }
+  const cleanUrl = (requestUrl ?? '').split(/[?#]/, 1)[0]
+  if (!loginRedirectPromise) {
+    auth.clearSession()
+    if (!cleanUrl.endsWith('/auth/me')) {
+      const redirect = currentRoute?.fullPath
+      const target = redirect && redirect !== '/' && !redirect.startsWith('/login')
+        ? { name: 'login', query: { redirect } }
+        : { name: 'login' }
+      loginRedirectPromise = Promise.resolve(router.push(target))
+        .catch(() => {})
+        .finally(() => {
+          loginRedirectPromise = null
+        })
+    }
+  }
+  if (loginRedirectPromise) {
+    await loginRedirectPromise
+  }
+}
+
 // 响应拦截：401 刷新/跳转登录，其余错误统一转成带 status/detail/code 的 Error。
 http.interceptors.response.use(
   (res) => res.data,
@@ -129,12 +157,8 @@ http.interceptors.response.use(
         return http(config)
       }
     }
-    if (status === 401 && !config?.skipAuthRefresh) {
-      const auth = useAuthStore()
-      auth.clearSession()
-      if (!error.config?.url?.endsWith('/auth/me')) {
-        await router.push({ name: 'login' })
-      }
+    if (status === 401 && !config?.skipAuthRefresh && !isAuthEndpoint(config?.url)) {
+      await handleUnauthorizedSession(error.config?.url)
     }
     const rawData = error.response?.data
     let detail: unknown = rawData?.detail ?? rawData?.message

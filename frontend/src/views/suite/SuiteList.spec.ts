@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SuiteList from './SuiteList.vue'
 
 const {
+  authState,
   caseList,
   environmentList,
   getModules,
@@ -25,6 +26,7 @@ const {
   suiteRun,
   suiteUpdate,
 } = vi.hoisted(() => ({
+  authState: { user: { role: 'admin' } },
   caseList: vi.fn(),
   environmentList: vi.fn(),
   getModules: vi.fn(),
@@ -51,6 +53,7 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: routerPush }),
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: { value: 'zh-CN' }, t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key) }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => authState }))
 vi.mock('ant-design-vue', () => ({
   message: { error: messageError, success: messageSuccess, warning: messageWarning },
   Modal: { confirm: modalConfirm },
@@ -83,8 +86,9 @@ const passthrough = (name: string) =>
 
 const buttonStub = defineComponent({
   name: 'AButton',
+  props: { disabled: Boolean },
   emits: ['click'],
-  setup: (_p, { slots, emit }) => () => h('button', { onClick: () => emit('click') }, slots.default?.()),
+  setup: (p, { slots, emit }) => () => h('button', { disabled: p.disabled, onClick: () => emit('click') }, slots.default?.()),
 })
 
 const inputStub = (name: string) =>
@@ -226,6 +230,7 @@ const CASES = [
 
 beforeEach(() => {
   vi.clearAllMocks()
+  authState.user = { role: 'admin' }
   Object.keys(suiteRouteQuery).forEach((key) => delete suiteRouteQuery[key])
   projectList.mockResolvedValue(PROJECTS)
   suiteList.mockResolvedValue(SUITES)
@@ -353,5 +358,21 @@ describe('SuiteList mount', () => {
     await modalConfirm.mock.calls[0][0].onOk()
     expect(suiteBatchDelete).toHaveBeenCalledWith([1])
     expect(vm.selectedRowKeys).toEqual([])
+  })
+
+  it('disables mutating controls for viewer project role', async () => {
+    authState.user = { role: 'viewer' }
+    projectList.mockResolvedValue([{ id: 10, name: 'Core', current_user_role: 'viewer' }])
+    const wrapper = mountSuiteList()
+    await chooseProject(wrapper)
+
+    const newBtn = wrapper.findAll('button').find((b) => b.text().includes('suite.new'))!
+    const editBtn = wrapper.findAll('button').find((b) => b.text().includes('suite.actions.edit'))!
+    const runBtn = wrapper.findAll('button').find((b) => b.text().includes('suite.actions.run'))!
+    const deleteBtn = wrapper.findAll('button').find((b) => b.text().includes('suite.actions.delete'))!
+    expect(newBtn.attributes('disabled')).toBeDefined()
+    expect(editBtn.attributes('disabled')).toBeDefined()
+    expect(runBtn.attributes('disabled')).toBeDefined()
+    expect(deleteBtn.attributes('disabled')).toBeDefined()
   })
 })

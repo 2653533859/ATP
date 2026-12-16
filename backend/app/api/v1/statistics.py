@@ -14,6 +14,7 @@ from app.core.database import get_db
 from app.core.redis_client import delete_json_cache_pattern, get_json_cache, set_json_cache
 import logging
 from app.models.case import TestCase, TestRun, RunStatus, CaseType
+from app.models.defect import Defect
 from app.models.plan import TestPlan, PlanRun, PlanRunStatus
 from app.models.suite import TestSuite, SuiteRun, SuiteRunStatus
 from app.models.project import Module
@@ -28,6 +29,7 @@ from app.schemas.statistics import (
     TriggerTypeStatItem,
     AggregateTrendItem,
     CaseTypeDistributionItem,
+    ModuleDefectItem,
 )
 
 router = APIRouter(tags=["statistics"])
@@ -41,7 +43,9 @@ ExportChart = Literal[
     "plan_trend",
     "suite_trend",
     "case_type_distribution",
+    "module_defects",
 ]
+Aggregate = Literal["daily", "weekly", "monthly"]
 
 # 终态：只统计已结束的执行
 _FINISHED = [RunStatus.passed, RunStatus.failed, RunStatus.error]
@@ -124,7 +128,7 @@ async def invalidate_stats_cache() -> None:
 
 
 def _resolve_date_col(created_at_col, aggregate: str):
-    """按当前数据库方言生成日或周分组列。"""
+    """按当前数据库方言生成日、周或自然月分组列。"""
     from app.services.date_bucket import date_bucket
 
     return date_bucket(created_at_col, aggregate).label("date")
@@ -222,7 +226,7 @@ async def get_pass_rate_trend(
     project_id: int | None = Query(None),
     days: int = Query(30, ge=1, le=365),
     case_type: CaseType | None = Query(None),
-    aggregate: Literal["daily", "weekly"] = Query("daily"),
+    aggregate: Aggregate = Query("daily"),
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -267,7 +271,7 @@ async def get_duration_trend(
     project_id: int | None = Query(None),
     days: int = Query(30, ge=1, le=365),
     case_type: CaseType | None = Query(None),
-    aggregate: Literal["daily", "weekly"] = Query("daily"),
+    aggregate: Aggregate = Query("daily"),
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -452,7 +456,7 @@ async def get_trigger_type_stats(
 async def get_plan_trend(
     project_id: int | None = Query(None),
     days: int = Query(30, ge=1, le=365),
-    aggregate: Literal["daily", "weekly"] = Query("daily"),
+    aggregate: Aggregate = Query("daily"),
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -493,7 +497,7 @@ async def get_plan_trend(
 async def get_suite_trend(
     project_id: int | None = Query(None),
     days: int = Query(30, ge=1, le=365),
-    aggregate: Literal["daily", "weekly"] = Query("daily"),
+    aggregate: Aggregate = Query("daily"),
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -570,6 +574,28 @@ async def get_case_type_distribution(
     ]
 
 
+@router.get("/statistics/module-defects", response_model=list[ModuleDefectItem])
+async def get_module_defects(
+    project_id: int | None = Query(None),
+    days: int = Query(30, ge=1, le=365),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    """按缺陷主用例归属模块统计新增缺陷，缺失关联时按项目保留未分配组。"""
+    total = func.count(Defect.id).label("total")
+    stmt = (
+        select(Defect.project_id, Module.id.label("module_id"), Module.name.label("module_name"), total)
+        .select_from(Defect)
+        .outerjoin(TestCase, Defect.case_id == TestCase.id)
+        .outerjoin(Module, (TestCase.module_id == Module.id) & (Module.project_id == Defect.project_id))
+        .where(Defect.created_at >= _since(days))
+        .group_by(Defect.project_id, Module.id, Module.name)
+        .order_by(total.desc(), Defect.project_id, Module.id)
+    )
+    stmt = scope_to_visible_projects(stmt, Defect.project_id, _, project_id)
+    return [ModuleDefectItem(**row) for row in (await db.execute(stmt)).mappings()]
+
+
 def _csv_response(filename: str, rows: list[dict]) -> StreamingResponse:
     output = StringIO()
     fieldnames: list[str] = []
@@ -600,7 +626,7 @@ async def export_statistics_csv(
     chart: ExportChart = Query(...),
     project_id: int | None = Query(None),
     days: int = Query(30, ge=1, le=365),
-    aggregate: Literal["daily", "weekly"] = Query("daily"),
+    aggregate: Aggregate = Query("daily"),
     case_type: CaseType | None = Query(None),
     top: int = Query(10, ge=1, le=50),
     db: AsyncSession = Depends(get_db),
@@ -620,6 +646,8 @@ async def export_statistics_csv(
         items = await get_plan_trend(project_id, days, aggregate, db, _)
     elif chart == "suite_trend":
         items = await get_suite_trend(project_id, days, aggregate, db, _)
+    elif chart == "module_defects":
+        items = await get_module_defects(project_id, days, db, _)
     else:
         items = await get_case_type_distribution(project_id, days, db, _)
 

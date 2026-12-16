@@ -1,32 +1,10 @@
 import asyncio
 import sys
 import types
-from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-sys.modules["app.core.database"] = types.SimpleNamespace(get_db=lambda: None)
-
-
-def _p3c_noop(*_a, **_kw):
-    return None
-
-
-async def _p3c_noop_async(*_a, **_kw):
-    return None
-
-
-sys.modules["app.api.deps"] = types.SimpleNamespace(
-    get_current_user=lambda: None,
-    require_engineer=lambda: None,
-    require_admin=_p3c_noop,
-    require_project_access=lambda *a, **kw: _p3c_noop,
-    assert_project_access=_p3c_noop_async,
-    ProjectRole=type("ProjectRole", (), {"owner": "owner", "editor": "editor", "viewer": "viewer"}),
-)
 
 from app.api.v1 import plans
 from app.models.environment import Environment
@@ -106,12 +84,11 @@ def test_manual_plan_run_persists_and_dispatches_trace_id(monkeypatch):
     assert delayed == {"run_id": 1, "extra_vars": {"commit": "abc"}, "trace_id": "trace-plan-1"}
 
 
-def test_manual_plan_run_invalid_env_id_returns_404():
-    sys.modules["app.worker.tasks"] = types.SimpleNamespace(
-        run_test_plan=types.SimpleNamespace(delay=lambda *_args, **_kwargs: None)
-    )
-    plans.PlanRun = _FakePlanRun
-
+def test_manual_plan_run_invalid_env_id_returns_404(monkeypatch):
+    tasks_before = sys.modules.get("app.worker.tasks")
+    plan_run_before = plans.PlanRun
+    stage = AsyncMock()
+    monkeypatch.setattr(plans, "stage_execution", stage)
     db = _FakeDB(env_obj=None)
     body = PlanRunTrigger(env_id=999, extra_vars={})
     current_user = types.SimpleNamespace(id=7)
@@ -126,6 +103,9 @@ def test_manual_plan_run_invalid_env_id_returns_404():
             )
         )
     assert exc.value.status_code == 404
+    stage.assert_not_awaited()
+    assert sys.modules.get("app.worker.tasks") is tasks_before
+    assert plans.PlanRun is plan_run_before
 
 
 def test_plan_schedule_columns_are_timezone_aware():
@@ -133,8 +113,7 @@ def test_plan_schedule_columns_are_timezone_aware():
     assert PlanModel.__table__.c.next_run_at.type.timezone is True
 
 
-def test_plan_worker_uses_creator_when_triggered_by_is_none():
-    tasks_file = Path(__file__).resolve().parents[2] / "app" / "worker" / "tasks.py"
-    content = tasks_file.read_text(encoding="utf-8")
+def test_plan_worker_uses_creator_when_triggered_by_is_none(repo_file):
+    content = repo_file("backend/app/worker/tasks.py")
 
     assert "triggered_by=plan_run.triggered_by or 0" not in content

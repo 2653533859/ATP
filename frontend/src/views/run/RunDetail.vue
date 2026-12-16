@@ -94,7 +94,7 @@
             </a-space>
           </a-descriptions-item>
           <a-descriptions-item v-if="run.parent_run_id != null" :label="t('run.labels.parent_run')">
-            <router-link :to="{ name: 'run-detail', params: { id: run.parent_run_id } }">#{{ run.parent_run_id }}</router-link>
+            <router-link :to="{ name: 'run-detail', params: { runId: run.parent_run_id } }">#{{ run.parent_run_id }}</router-link>
           </a-descriptions-item>
           <a-descriptions-item v-if="run.iteration_index != null" :label="t('run.labels.iteration')">
             <a-tag color="blue">#{{ run.iteration_index }}</a-tag>
@@ -187,7 +187,7 @@
               <tbody>
                 <tr v-for="item in androidMatrixSummary.results" :key="`${item.run_id ?? item.index}-${item.serial}`">
                   <td>
-                    <router-link v-if="item.run_id" :to="{ name: 'run-detail', params: { id: item.run_id } }">
+                    <router-link v-if="item.run_id" :to="{ name: 'run-detail', params: { runId: item.run_id } }">
                       {{ item.serial || t('run.device_matrix.unknown_device') }}
                     </router-link>
                     <span v-else>{{ item.serial || t('run.device_matrix.unknown_device') }}</span>
@@ -1055,6 +1055,7 @@ import { canEditProjectByRole, type ProjectRole } from '@/utils/permissions'
 import { extractApiError } from '@/utils/apiError'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { createRunWebSocket, type WsMessage } from '@/utils/websocket'
+import { downloadBlob } from '@/utils/download'
 import { renderMarkdown } from '@/utils/markdown'
 import {
   computeExpandedKeys as computeExpandedStepKeys,
@@ -1075,7 +1076,7 @@ const router = useRouter()
 const route = useRoute()
 const { t } = useI18n()
 const auth = useAuthStore()
-const runId = Number(route.params.runId)
+const runId = computed(() => Number(route.params.runId))
 
 const run = ref<RunDetailItem | null>(null)
 const steps = ref<RunStepItem[]>([])
@@ -1444,7 +1445,8 @@ function formatTime(value?: string | null) {
 
 function openInternalDefect() {
   if (!run.value) return
-  defectForm.title = `[用例失败] ${caseDisplayName.value || '用例'} (Run #${runId})`
+  const currentRunId = runId.value
+  defectForm.title = `[用例失败] ${caseDisplayName.value || '用例'} (Run #${currentRunId})`
   defectForm.severity = 'major'
   defectForm.priority = 'P1'
   const stepErrs = failedOrErrorSteps.value
@@ -1452,7 +1454,7 @@ function openInternalDefect() {
     .join('\n')
   defectForm.description = [
     `【关联用例】: ${caseDisplayName.value || '-'} (ID: ${run.value.case_id})`,
-    `【执行记录】: Case Run #${runId}`,
+    `【执行记录】: Case Run #${currentRunId}`,
     `【触发环境】: ${run.value.environment || '默认'}`,
     `【错误信息】: ${run.value.error_message || failedOrErrorSteps.value[0]?.error_message || '未捕获显式错误'}`,
     `【失败步骤明细】:\n${stepErrs || '-'}`,
@@ -1505,7 +1507,7 @@ function closeTriageModal() {
 async function handleTriageSubmit() {
   triageSubmitting.value = true
   try {
-    const updated = await runApi.updateTriage(runId, {
+    const updated = await runApi.updateTriage(runId.value, {
       category: triageForm.category,
       note: triageForm.note.trim() || undefined,
     })
@@ -1539,7 +1541,7 @@ async function handleDefectSubmit() {
   }
   defectSubmitting.value = true
   try {
-    const res = await defectApi.createFromRun('case', runId, {
+    const res = await defectApi.createFromRun('case', runId.value, {
       title: defectForm.title.trim(),
       severity: defectForm.severity as any,
       priority: defectForm.priority as any,
@@ -1556,11 +1558,12 @@ async function handleDefectSubmit() {
 }
 
 async function loadInternalDefects() {
+  const targetId = runId.value
   try {
-    const result = await defectApi.list({ run_type: 'case', run_id: runId, page: 1, page_size: 20 })
-    internalDefects.value = result.items
+    const result = await defectApi.list({ run_type: 'case', run_id: targetId, page: 1, page_size: 20 })
+    if (runId.value === targetId) internalDefects.value = result.items
   } catch {
-    internalDefects.value = []
+    if (runId.value === targetId) internalDefects.value = []
   }
 }
 
@@ -1600,19 +1603,10 @@ function focusHealing() {
   focusFirstProblemStep()
 }
 
-function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-}
-
 async function handleStopRun() {
   stoppingRun.value = true
   try {
-    const data = await runApi.stop(runId)
+    const data = await runApi.stop(runId.value)
     if (run.value && data?.status) run.value.status = data.status
     message.success(t('run.msg.stop_requested'))
   } catch (e: unknown) {
@@ -1623,10 +1617,11 @@ async function handleStopRun() {
 }
 
 async function handleExportHtml() {
+  const targetId = runId.value
   exportingHtml.value = true
   try {
-    const blob = await runApi.exportHtml(runId)
-    downloadBlob(blob, `run-${runId}-report.html`)
+    const blob = await runApi.exportHtml(targetId)
+    downloadBlob(blob, `run-${targetId}-report.html`)
   } catch (e: unknown) {
     const messageText = e instanceof Error ? e.message : ''
     message.error(messageText || t('run.msg.export_html_failed'))
@@ -1636,10 +1631,11 @@ async function handleExportHtml() {
 }
 
 async function handleExportPdf() {
+  const targetId = runId.value
   exportingPdf.value = true
   try {
-    const blob = await runApi.exportPdf(runId)
-    downloadBlob(blob, `run-${runId}-report.pdf`)
+    const blob = await runApi.exportPdf(targetId)
+    downloadBlob(blob, `run-${targetId}-report.pdf`)
   } catch (e: unknown) {
     message.error(errorMessage(e, t('run.msg.export_pdf_failed')))
   } finally {
@@ -1648,10 +1644,11 @@ async function handleExportPdf() {
 }
 
 async function handleExportJunit() {
+  const targetId = runId.value
   exportingJunit.value = true
   try {
-    const blob = await runApi.exportJunit(runId)
-    downloadBlob(blob, `run-${runId}-junit.xml`)
+    const blob = await runApi.exportJunit(targetId)
+    downloadBlob(blob, `run-${targetId}-junit.xml`)
   } catch (e: unknown) {
     message.error(errorMessage(e, t('run.msg.export_junit_failed')))
   } finally {
@@ -1838,7 +1835,7 @@ async function confirmCreateBug() {
     if (bugStepIndex.value !== undefined) {
       payload.step_index = bugStepIndex.value
     }
-    const result = await bugTrackerApi.createBug(runId, payload)
+    const result = await bugTrackerApi.createBug(runId.value, payload)
     // 更新本地数据以展示缺陷链接
     if (run.value) {
       run.value.result_summary = {
@@ -1891,7 +1888,7 @@ async function confirmLinkBug() {
   }
   bugCreating.value = true
   try {
-    const result = await bugTrackerApi.linkBug(runId, {
+    const result = await bugTrackerApi.linkBug(runId.value, {
       tracker_id: bugTrackerId.value as number,
       bug_id: bugId,
       bug_url: linkedBugUrl.value.trim() || undefined,
@@ -1922,9 +1919,11 @@ async function confirmLinkBug() {
 
 async function refreshBugStatus() {
   if (!run.value?.result_summary?.bug) return
+  const targetId = runId.value
   bugStatusRefreshing.value = true
   try {
-    const result = await bugTrackerApi.getBugStatus(runId)
+    const result = await bugTrackerApi.getBugStatus(targetId)
+    if (runId.value !== targetId || !run.value) return
     run.value.result_summary = {
       ...(run.value.result_summary || {}),
       bug: {
@@ -1943,8 +1942,12 @@ async function refreshBugStatus() {
 }
 
 async function refreshRunDetail() {
+  const targetId = runId.value
+  const seq = loadRunSeq
+  if (runDetailUnmounted) return
   try {
-    const data = await runApi.get(runId) as RunDetailItem
+    const data = await runApi.get(targetId) as RunDetailItem
+    if (runDetailUnmounted || seq !== loadRunSeq) return
     run.value = data
     steps.value = data.steps ?? []
     expandedKeys.value = computeExpandedKeys(steps.value)
@@ -1954,6 +1957,7 @@ async function refreshRunDetail() {
 }
 
 function applyWsMessage(msg: WsMessage) {
+  if (runDetailUnmounted) return
   if (msg.type === 'run_status') {
     if (run.value && msg.status) run.value.status = msg.status
     return
@@ -2013,35 +2017,53 @@ function applyWsMessage(msg: WsMessage) {
   }
 }
 
-onMounted(async () => {
-  // Jaeger 跳转链接是 best-effort，配置缺失或接口失败都不影响详情页主流程
-  try {
-    const cfg = await tracingApi.getConfig()
-    jaegerUiUrl.value = cfg.jaeger_ui_url || ''
-  } catch {
-    jaegerUiUrl.value = ''
+let runDetailUnmounted = false
+let loadRunSeq = 0
+
+async function loadCurrentRun() {
+  const seq = ++loadRunSeq
+  const targetId = runId.value
+  wsHandle?.close()
+  wsHandle = null
+  run.value = null
+  steps.value = []
+  internalDefects.value = []
+  projectRole.value = undefined
+  expandedKeys.value = []
+
+  if (!Number.isFinite(targetId) || targetId <= 0) {
+    loadError.value = t('run.load_failed')
+    loading.value = false
+    return
   }
 
   loading.value = true
   loadError.value = null
   try {
-    const data = await runApi.get(runId) as RunDetailItem
+    const data = await runApi.get(targetId) as RunDetailItem
+    if (runDetailUnmounted || seq !== loadRunSeq) return
     run.value = data
     steps.value = data.steps ?? []
     expandedKeys.value = computeExpandedKeys(steps.value)
     await loadProjectRole(data)
+    if (runDetailUnmounted || seq !== loadRunSeq) return
     await loadInternalDefects()
   } catch (err: unknown) {
+    if (runDetailUnmounted || seq !== loadRunSeq) return
     run.value = null
     loadError.value = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
       || (err instanceof Error && err.message ? err.message : '')
       || t('run.load_failed')
   } finally {
-    loading.value = false
+    if (seq === loadRunSeq) {
+      loading.value = false
+    }
   }
 
+  if (runDetailUnmounted || seq !== loadRunSeq) return
+
   if (run.value?.status === 'pending' || run.value?.status === 'running') {
-    wsHandle = createRunWebSocket(runId, applyWsMessage, () => {
+    wsHandle = createRunWebSocket(targetId, applyWsMessage, () => {
       void refreshRunDetail()
     })
   }
@@ -2049,10 +2071,36 @@ onMounted(async () => {
   if (run.value?.result_summary?.bug) {
     void refreshBugStatus()
   }
+}
+
+onMounted(async () => {
+  runDetailUnmounted = false
+  // Jaeger 跳转链接是 best-effort，配置缺失或接口失败都不影响详情页主流程
+  try {
+    const cfg = await tracingApi.getConfig()
+    if (runDetailUnmounted) return
+    jaegerUiUrl.value = cfg.jaeger_ui_url || ''
+  } catch {
+    if (runDetailUnmounted) return
+    jaegerUiUrl.value = ''
+  }
+  await loadCurrentRun()
 })
 
+watch(
+  () => route.params.runId,
+  (nextVal, prevVal) => {
+    if (nextVal !== prevVal && !runDetailUnmounted) {
+      void loadCurrentRun()
+    }
+  },
+)
+
 onUnmounted(() => {
+  runDetailUnmounted = true
+  loadRunSeq += 1
   wsHandle?.close()
+  wsHandle = null
 })
 
 const traceDrawerOpen = ref(false)

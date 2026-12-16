@@ -1,7 +1,11 @@
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h } from 'vue'
+import { createI18n } from 'vue-i18n'
+import zhCN from '@/locales/zh-CN'
+import enUS from '@/locales/en-US'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAiChatStore } from '@/stores/aiChat'
 
 import HermesAssistantView from './HermesAssistantView.vue'
 
@@ -28,12 +32,6 @@ const {
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: { project_id: '1' } }),
   useRouter: () => ({ push: routerPush }),
-}))
-vi.mock('vue-i18n', () => ({
-  useI18n: () => ({
-    locale: ref('zh-CN'),
-    t: (key: string) => key,
-  }),
 }))
 vi.mock('ant-design-vue', () => ({
   message: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
@@ -84,10 +82,12 @@ const SelectStub = defineComponent({
   },
 })
 
-function mountView() {
+function mountView(locale = 'zh-CN') {
   return mount(HermesAssistantView, {
     global: {
+      plugins: [createI18n({ legacy: false, locale, messages: { 'zh-CN': zhCN, 'en-US': enUS } })],
       stubs: {
+        HermesDraftDrawer: true,
         'a-button': ButtonStub,
         'a-popconfirm': defineComponent({
           name: 'APopconfirm',
@@ -127,6 +127,52 @@ describe('HermesAssistantView', () => {
     taskList.mockResolvedValue({
       items: [{ task_type: 'case', run_id: 42, name: '下单支付超时', status: 'failed' }],
     })
+  })
+
+  it('renders English prompts and sends the localized failure prompt', async () => {
+    streamAiChat.mockResolvedValue('Done')
+    const wrapper = mountView('en-US')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Recent failures')
+    expect(wrapper.find('textarea').attributes('placeholder')).toContain('Ask about this project')
+    await wrapper.find('.failure-item').trigger('click')
+    await flushPromises()
+    expect(streamAiChat.mock.calls[0][0].query).toContain('Analyze why run #42')
+    wrapper.unmount()
+  })
+
+  it('switches languages in place while preserving the active chat and its history', async () => {
+    streamAiChat.mockResolvedValue('Done')
+    const wrapper = mountView()
+    await flushPromises()
+    const store = useAiChatStore()
+    store.createSession('支付回归', 1)
+    store.appendMessage('user', '查询上周结果')
+    await wrapper.get('.topbar-toggle').trigger('click')
+    await wrapper.get('.history-item:not(.active)').trigger('click')
+    const activeId = store.currentSessionId
+    const titles = () => wrapper.findAll('.history-title').map((title) => title.text())
+    expect(titles()).toEqual(['支付回归', '新对话'])
+    expect(wrapper.get('.quick-chip-text').text()).toBe(zhCN.hermes.project_overview)
+
+    wrapper.vm.$i18n.locale = 'en-US'
+    await flushPromises()
+    expect(store.currentSessionId).toBe(activeId)
+    expect(titles()).toEqual(['支付回归', 'New chat'])
+    expect(wrapper.get('textarea').attributes('placeholder')).toBe(enUS.hermes.project_prompt)
+    expect(wrapper.get('.quick-chip-text').text()).toBe(enUS.hermes.project_overview)
+    await wrapper.get('.quick-chip').trigger('click')
+    await flushPromises()
+    expect(streamAiChat.mock.calls[0][0].query).toBe(enUS.hermes.project_overview)
+
+    wrapper.vm.$i18n.locale = 'zh-CN'
+    await flushPromises()
+    expect(wrapper.get('textarea').attributes('placeholder')).toBe(zhCN.hermes.project_prompt)
+    expect(store.currentSessionId).toBe(activeId)
+    expect(store.currentMessages.map((message) => message.text)).toEqual([enUS.hermes.project_overview, 'Done'])
+    await wrapper.get('.history-item:not(.active)').trigger('click')
+    expect(wrapper.get('.message-list').text()).toContain('查询上周结果')
+    wrapper.unmount()
   })
 
   it('loads project snapshot and renders failure tasks', async () => {
@@ -184,14 +230,36 @@ describe('HermesAssistantView', () => {
     expect(wrapper.text()).toContain('已触发执行用例 #11')
   })
 
+  it('blocks a proposal after switching projects and lets the author retry a failed action', async () => {
+    projectList.mockResolvedValue([{ id: 1, name: 'A' }, { id: 2, name: 'B' }])
+    streamAiChat.mockImplementation(async (_payload, _onToken, _signal, callbacks) => {
+      callbacks.onActionProposal({ action: 'run_case', title: '执行', params: { case_id: 11 } })
+      return '执行建议'
+    })
+    executeAiChatAction.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ message: 'done' })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('.failure-item').trigger('click')
+    await flushPromises()
+    await wrapper.get('select').setValue('2')
+    await wrapper.get('.action-card button').trigger('click')
+    expect(executeAiChatAction).not.toHaveBeenCalled()
+    await wrapper.get('select').setValue('1')
+    await wrapper.get('.action-card button').trigger('click')
+    await flushPromises()
+    await wrapper.get('.action-card button').trigger('click')
+    await flushPromises()
+    expect(executeAiChatAction).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.action-done').text()).toContain('done')
+    wrapper.unmount()
+  })
+
   it('requires popconfirm confirmation before deleting a Hermes session', async () => {
     const wrapper = mountView()
     await flushPromises()
-    const { useAiChatStore } = await import('@/stores/aiChat')
     const store = useAiChatStore()
     store.createSession('Session 2')
-    ;(wrapper.vm as any).historyOpen = true
-    await flushPromises()
+    await wrapper.get('.topbar-toggle').trigger('click')
     expect(store.sessions).toHaveLength(2)
 
     await wrapper.find('.history-del').trigger('click')
@@ -200,6 +268,49 @@ describe('HermesAssistantView', () => {
     await wrapper.find('[data-test="popconfirm-ok"]').trigger('click')
     await flushPromises()
     expect(store.sessions).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('aborts active stream when deleting streaming session and prevents duplicate confirmAction clicks', async () => {
+    let capturedSignal: AbortSignal | undefined
+    streamAiChat.mockImplementationOnce(async (_payload, _onToken, signal) => {
+      capturedSignal = signal
+      return new Promise(() => {})
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('.topbar-toggle').trigger('click')
+
+    const vm = wrapper.vm as unknown as {
+      inputText: string
+      handleSend: () => Promise<void>
+      confirmAction: (msg: any) => Promise<void>
+    }
+    vm.inputText = '触发流式'
+    void vm.handleSend()
+    await flushPromises()
+    expect(capturedSignal?.aborted).toBe(false)
+
+    await wrapper.find('[data-test="popconfirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    let resolveAction!: (val: unknown) => void
+    executeAiChatAction.mockImplementationOnce(() => new Promise((r) => { resolveAction = r }))
+    const proposalMsg = {
+      id: 'm-1',
+      role: 'assistant' as const,
+      text: 'ok',
+      time: '12:00:00',
+      actionProposal: { action: 'run_case' as const, title: 'Run', summary: 'Run', params: { case_id: 1 }, status: 'pending' as const },
+    }
+    const p1 = vm.confirmAction(proposalMsg)
+    const p2 = vm.confirmAction(proposalMsg)
+    expect(executeAiChatAction).toHaveBeenCalledTimes(1)
+    resolveAction({ ok: true, action: 'run_case', message: 'done', resource_id: 1, route: '/runs/1' })
+    await Promise.all([p1, p2])
+    expect(proposalMsg.actionProposal.status).toBe('executed')
     wrapper.unmount()
   })
 })

@@ -18,22 +18,30 @@
           @change="handleProjectChange"
         />
         <div v-if="selectedProjectId" class="metric-pills">
-          <span class="metric-pill tabular-nums">用例 <b>{{ casesCount }}</b></span>
+          <span class="metric-pill tabular-nums">{{ t('hermes.cases') }} <b>{{ casesCount }}</b></span>
           <span class="metric-pill tabular-nums" :class="{ warn: failedTasks.length > 0 }">
-            <i class="pill-dot" />失败 <b>{{ failedTasks.length }}</b>
+            <i class="pill-dot" />{{ t('hermes.failed') }} <b>{{ failedTasks.length }}</b>
           </span>
-          <span class="metric-pill tabular-nums">通过率 <b>{{ passRateText }}</b></span>
+          <span class="metric-pill tabular-nums">{{ t('hermes.pass_rate') }} <b>{{ passRateText }}</b></span>
         </div>
       </div>
 
       <div class="topbar-right">
+        <a-button v-if="selectedProjectId" size="small" @click="drafts?.open()">{{ t('hermes.drafts') }}</a-button>
+        <HermesDraftDrawer
+          v-if="selectedProjectId"
+          :key="selectedProjectId"
+          ref="drafts"
+          :project-id="selectedProjectId"
+          @confirmed="loadProjectSnapshot"
+        />
         <a-button
           size="small"
           class="topbar-toggle"
           :class="{ 'is-active': historyOpen }"
           @click="historyOpen = !historyOpen"
         >
-          <HistoryOutlined /> 会话 ({{ chatStore.sessions.length }})
+          <HistoryOutlined /> {{ t('hermes.sessions', { count: chatStore.sessions.length }) }}
         </a-button>
         <a-button
           v-if="selectedProjectId"
@@ -42,10 +50,10 @@
           :class="{ 'is-active': contextOpen }"
           @click="contextOpen = !contextOpen"
         >
-          <DashboardOutlined /> 项目面板
+          <DashboardOutlined /> {{ t('hermes.project_panel') }}
         </a-button>
         <a-button type="primary" size="small" @click="handleNewSession">
-          <PlusOutlined /> 新对话
+          <PlusOutlined /> {{ t('hermes.new_session') }}
         </a-button>
       </div>
     </header>
@@ -55,10 +63,9 @@
       <aside v-if="historyOpen" class="history-pane">
         <div class="pane-header">
           <div class="pane-heading">
-            <span class="pane-eyebrow">SESSIONS</span>
-            <span>历史会话</span>
+            <span>{{ t('hermes.history') }}</span>
           </div>
-          <a-button type="text" size="small" @click="handleNewSession"><PlusOutlined /></a-button>
+          <a-button type="text" size="small" :aria-label="t('hermes.new_session')" @click="handleNewSession"><PlusOutlined /></a-button>
         </div>
         <div class="history-scroll">
           <div
@@ -69,12 +76,12 @@
             @click="switchSession(session.id)"
           >
             <MessageOutlined class="history-icon" />
-            <span class="history-title">{{ session.title }}</span>
+            <span class="history-title">{{ session.title || t('hermes.new_session') }}</span>
             <a-popconfirm
-              title="确定删除这条历史会话吗？"
-              ok-text="删除"
-              cancel-text="取消"
-              @confirm="chatStore.deleteSession(session.id)"
+              :title="t('hermes.delete_session')"
+              :ok-text="t('common.delete')"
+              :cancel-text="t('common.cancel')"
+              @confirm="handleDeleteSession(session.id)"
             >
               <span class="history-del" @click.stop><DeleteOutlined /></span>
             </a-popconfirm>
@@ -88,8 +95,8 @@
           <div v-if="!currentMessages.length && !isStreaming" class="empty-stage">
             <div class="empty-avatar"><RobotOutlined /></div>
             <div class="empty-heading">
-              <h2>Hermes 智能助手</h2>
-              <p>基于当前项目上下文排查失败记录、归纳趋势并生成可执行操作提案</p>
+              <h2>{{ t('menu.intelligence.hermes') }}</h2>
+              <p>{{ t('hermes.welcome') }}</p>
             </div>
             <div class="quick-grid">
               <button
@@ -127,13 +134,17 @@
                 <!-- 气泡正文 -->
                 <div class="msg-bubble">
                   <details v-if="msg.role === 'assistant' && msg.reasoning" class="reasoning-box">
-                    <summary>思考过程</summary>
+                    <summary>{{ t('hermes.reasoning') }}</summary>
                     <pre class="reasoning-text">{{ msg.reasoning }}</pre>
                   </details>
                   <div v-if="msg.role === 'user'" class="user-text">{{ msg.text }}</div>
                   <div v-else class="markdown-body" v-html="renderMarkdown(msg.text)" />
                 </div>
 
+                <a-button
+                  v-if="msg.role === 'assistant' && msg.text && selectedProjectId"
+                  type="link" size="small" @click="drafts?.open(msg.text)"
+                >{{ t('hermes.draft_from_reply') }}</a-button>
                 <!-- 可控项目操作确认卡 -->
                 <div v-if="msg.actionProposal" class="action-card">
                   <div class="action-card-head">
@@ -153,13 +164,13 @@
                         :loading="msg.actionProposal.status === 'executing'"
                         @click="confirmAction(msg)"
                       >
-                        确认执行
+                        {{ t('hermes.confirm_action') }}
                       </a-button>
                       <a-button size="small" :disabled="msg.actionProposal.status === 'executing'" @click="cancelAction(msg)">
-                        取消
+                        {{ t('common.cancel') }}
                       </a-button>
                     </template>
-                    <span v-else-if="msg.actionProposal.status === 'cancelled'" class="action-status muted">已取消</span>
+                    <span v-else-if="msg.actionProposal.status === 'cancelled'" class="action-status muted">{{ t('hermes.cancelled') }}</span>
                     <div v-else-if="msg.actionProposal.status === 'executed'" class="action-done">
                       <span>✓ {{ msg.actionProposal.resultMessage }}</span>
                       <a-button
@@ -168,7 +179,7 @@
                         size="small"
                         @click="router.push(msg.actionProposal.resultRoute!)"
                       >
-                        查看
+                        {{ t('common.view_detail') }}
                       </a-button>
                     </div>
                   </div>
@@ -177,7 +188,7 @@
             </div>
 
             <!-- 流式输出中的临时气泡 -->
-            <div v-if="isStreaming" class="msg-row assistant">
+            <div v-if="isStreaming && streamingSessionId === chatStore.currentSessionId" class="msg-row assistant">
               <div class="msg-avatar"><RobotOutlined /></div>
               <div class="msg-content">
                 <div v-if="streamingToolEvents.length" class="tool-chips">
@@ -187,7 +198,7 @@
                 </div>
                 <div class="msg-bubble">
                   <details v-if="streamingReasoning" class="reasoning-box" :open="!streamingText">
-                    <summary>{{ streamingText ? '思考过程' : '思考中...' }}</summary>
+                    <summary>{{ streamingText ? t('hermes.reasoning') : t('hermes.thinking') }}</summary>
                     <pre class="reasoning-text">{{ streamingReasoning }}</pre>
                   </details>
                   <div v-if="streamingText" class="markdown-body" v-html="renderMarkdown(streamingText)" />
@@ -205,12 +216,12 @@
               v-model="inputText"
               rows="2"
               class="composer-input"
-              :placeholder="selectedProjectId ? '询问当前项目数据、排查失败或让 Hermes 执行操作... (Enter 发送)' : '输入任意测试或技术问题... (Enter 发送)'"
+              :placeholder="selectedProjectId ? t('hermes.project_prompt') : t('hermes.general_prompt')"
               @keydown.enter.exact.prevent="handleSend"
             />
             <div class="composer-actions">
-              <span class="composer-hint">Enter 发送 · Shift + Enter 换行</span>
-              <a-button v-if="isStreaming" danger size="small" @click="stopStreaming">停止</a-button>
+              <span class="composer-hint">{{ t('hermes.keyboard_hint') }}</span>
+              <a-button v-if="isStreaming" danger size="small" @click="stopStreaming">{{ t('hermes.stop') }}</a-button>
               <a-button
                 v-else
                 type="primary"
@@ -218,7 +229,7 @@
                 :disabled="!inputText.trim()"
                 @click="handleSend"
               >
-                <SendOutlined /> 发送
+                <SendOutlined /> {{ t('hermes.send') }}
               </a-button>
             </div>
           </div>
@@ -229,39 +240,37 @@
       <aside v-if="selectedProjectId && contextOpen" class="context-pane">
         <div class="pane-header">
           <div class="pane-heading">
-            <span class="pane-eyebrow">SNAPSHOT</span>
-            <span>项目快照</span>
+            <span>{{ t('hermes.snapshot') }}</span>
           </div>
-          <a-button type="text" size="small" :loading="contextLoading" @click="loadProjectSnapshot">
+          <a-button type="text" size="small" :loading="contextLoading" :aria-label="t('common.refresh')" @click="loadProjectSnapshot">
             <ReloadOutlined />
           </a-button>
         </div>
 
         <div class="stat-grid">
           <div class="stat-cell">
-            <span class="stat-label">通过率</span>
+            <span class="stat-label">{{ t('hermes.pass_rate') }}</span>
             <strong class="tabular-nums">{{ passRateText }}</strong>
           </div>
           <div class="stat-cell">
-            <span class="stat-label">总运行</span>
+            <span class="stat-label">{{ t('hermes.total_runs') }}</span>
             <strong class="tabular-nums">{{ totalRuns }}</strong>
           </div>
           <div class="stat-cell">
-            <span class="stat-label">用例数</span>
+            <span class="stat-label">{{ t('hermes.cases') }}</span>
             <strong class="tabular-nums">{{ casesCount }}</strong>
           </div>
           <div class="stat-cell">
-            <span class="stat-label">待处理缺陷</span>
+            <span class="stat-label">{{ t('hermes.open_defects') }}</span>
             <strong class="tabular-nums" :class="{ 'is-warn': openDefectsCount > 0 }">{{ openDefectsCount }}</strong>
           </div>
         </div>
 
         <div class="failure-section">
           <div class="section-header">
-            <span class="pane-eyebrow">RECENT FAILURES</span>
-            <span class="section-title">最近失败任务</span>
+            <span class="section-title">{{ t('hermes.recent_failures') }}</span>
           </div>
-          <a-empty v-if="!failedTasks.length" description="暂无失败任务" :image="false" style="margin: 16px 0" />
+          <a-empty v-if="!failedTasks.length" :description="t('hermes.no_failures')" :image="false" style="margin: 16px 0" />
           <div v-else class="failure-list">
             <button
               v-for="task in failedTasks"
@@ -318,12 +327,16 @@ import {
   type ChatActionType,
 } from '@/api/aiChat'
 import { useAiChatStore, type ChatMessage } from '@/stores/aiChat'
+import { useAuthStore } from '@/stores/auth'
 import { projectIdFromQuery } from '@/utils/projectContext'
+import HermesDraftDrawer from './HermesDraftDrawer.vue'
 
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
 const chatStore = useAiChatStore()
+const drafts = ref<InstanceType<typeof HermesDraftDrawer>>()
+const authStore = useAuthStore()
 
 const projects = ref<ProjectItem[]>([])
 const selectedProjectId = ref<number | undefined>(projectIdFromQuery(route.query.project_id))
@@ -331,6 +344,7 @@ const historyOpen = ref(false)
 const contextOpen = ref(true)
 const inputText = ref('')
 const isStreaming = ref(false)
+const streamingSessionId = ref('')
 const streamingText = ref('')
 const streamingReasoning = ref('')
 const streamingToolEvents = ref<AiChatToolEvent[]>([])
@@ -351,16 +365,16 @@ const passRateText = computed(() => (totalRuns.value > 0 ? `${passRate.value.toF
 const quickPrompts = computed(() =>
   selectedProjectId.value
     ? [
-        '查看当前项目概览和用例分布',
-        '分析最近失败的测试任务及可能原因',
-        '帮我创建一条 Web 登录测试用例',
-        '针对当前项目给出测试质量改进建议',
+        t('hermes.project_overview'),
+        t('hermes.analyze_failures'),
+        t('hermes.web_login'),
+        t('hermes.improve_quality'),
       ]
     : [
-        '如何设计稳定的 Web UI 自动化断言？',
-        'Pytest 接口自动化如何管理动态 Token？',
-        'Playwright 元素定位易失效怎么治理？',
-        '帮我写一个幂等接口测试思路',
+        t('hermes.stable_assertions'),
+        t('hermes.dynamic_tokens'),
+        t('hermes.locators'),
+        t('hermes.idempotence'),
       ],
 )
 
@@ -371,13 +385,13 @@ function renderMarkdown(text: string): string {
 
 function actionTypeLabel(action: ChatActionType): string {
   const map: Record<ChatActionType, string> = {
-    run_case: '执行用例',
-    run_suite: '执行套件',
-    create_case: '创建用例',
-    update_case: '更新用例',
-    create_defect: '提交缺陷',
-    update_defect: '更新缺陷',
-    create_knowledge: '沉淀知识',
+    run_case: t('hermes.run_case'),
+    run_suite: t('hermes.run_suite'),
+    create_case: t('hermes.create_case'),
+    update_case: t('hermes.update_case'),
+    create_defect: t('hermes.create_defect'),
+    update_defect: t('hermes.update_defect'),
+    create_knowledge: t('hermes.create_knowledge'),
   }
   return map[action] || action
 }
@@ -454,7 +468,14 @@ function switchSession(id: string) {
 
 function handleNewSession() {
   if (isStreaming.value) stopStreaming()
-  chatStore.createSession('新对话', selectedProjectId.value)
+  chatStore.createSession(undefined, selectedProjectId.value)
+}
+
+function handleDeleteSession(id: string) {
+  if (isStreaming.value && streamingSessionId.value === id) {
+    stopStreaming()
+  }
+  chatStore.deleteSession(id)
 }
 
 function sendQuickPrompt(prompt: string) {
@@ -463,11 +484,16 @@ function sendQuickPrompt(prompt: string) {
 }
 
 function analyzeFailureTask(task: WorkbenchTaskItem) {
-  inputText.value = `请帮我分析运行 #${task.run_id}（${task.name}）的失败原因，并给出排查建议。`
+  inputText.value = t('hermes.analyze_run', { id: task.run_id, name: task.name })
   void handleSend()
 }
 
 function stopStreaming() {
+  isStreaming.value = false
+  streamingSessionId.value = ''
+  streamingText.value = ''
+  streamingReasoning.value = ''
+  streamingToolEvents.value = []
   if (abortController) {
     abortController.abort()
     abortController = null
@@ -478,20 +504,28 @@ async function handleSend() {
   const query = inputText.value.trim()
   if (!query || isStreaming.value) return
 
+  const targetSessionId = chatStore.currentSessionId || chatStore.createSession(undefined, selectedProjectId.value).id
   const history = currentMessages.value.slice(-10).map((m) => ({
     role: m.role,
     content: m.text,
   }))
-  chatStore.appendMessage('user', query)
+  chatStore.appendMessage('user', query, targetSessionId)
   inputText.value = ''
   scrollToBottom()
 
   isStreaming.value = true
+  streamingSessionId.value = targetSessionId
   streamingText.value = ''
   streamingReasoning.value = ''
   streamingToolEvents.value = []
-  abortController = new AbortController()
+  const controller = new AbortController()
+  abortController = controller
+  let localText = ''
+  let localReasoning = ''
+  const localToolEvents: AiChatToolEvent[] = []
   let pendingProposal: AiChatActionProposal | undefined
+  const requestProject = selectedProjectId.value
+  const isCurrent = () => abortController === controller
 
   try {
     const finalText = await streamAiChat(
@@ -501,59 +535,77 @@ async function handleSend() {
         history,
       },
       (token) => {
+        localText += token
+        if (!isCurrent()) return
         streamingText.value += token
         scrollToBottom()
       },
-      abortController.signal,
+      controller.signal,
       {
         onToolEvent: (evt) => {
+          localToolEvents.push(evt)
+          if (!isCurrent()) return
           streamingToolEvents.value.push(evt)
         },
         onActionProposal: (proposal) => {
-          pendingProposal = { ...proposal, status: 'pending' }
+          pendingProposal = { ...proposal, status: 'pending', projectId: requestProject }
         },
         onReasoning: (chunk) => {
+          localReasoning += chunk
+          if (!isCurrent()) return
           streamingReasoning.value += chunk
           scrollToBottom()
         },
       },
     )
 
-    const msg = chatStore.appendMessage('assistant', finalText || streamingText.value || '（无输出）')
-    if (streamingReasoning.value.trim()) {
-      msg.reasoning = streamingReasoning.value
-    }
-    if (streamingToolEvents.value.length) {
-      msg.toolEvents = [...streamingToolEvents.value]
-    }
-    if (pendingProposal) {
-      msg.actionProposal = pendingProposal
+    const msg = chatStore.appendMessage('assistant', finalText || localText || t('hermes.no_output'), targetSessionId)
+    if (msg) {
+      if (localReasoning.trim()) {
+        msg.reasoning = localReasoning
+      }
+      if (localToolEvents.length) {
+        msg.toolEvents = [...localToolEvents]
+      }
+      if (pendingProposal) {
+        msg.actionProposal = pendingProposal
+      }
     }
     chatStore.saveToStorage()
   } catch (err: unknown) {
     const isAbort = err instanceof Error && err.name === 'AbortError'
-    if (isAbort && streamingText.value) {
-      const msg = chatStore.appendMessage('assistant', `${streamingText.value}\n\n*(已中断)*`)
-      if (streamingReasoning.value.trim()) msg.reasoning = streamingReasoning.value
-      if (streamingToolEvents.value.length) msg.toolEvents = [...streamingToolEvents.value]
+    if (isAbort && localText) {
+      const msg = chatStore.appendMessage('assistant', `${localText}\n\n*(${t('hermes.interrupted')})*`, targetSessionId)
+      if (msg) {
+        if (localReasoning.trim()) msg.reasoning = localReasoning
+        if (localToolEvents.length) msg.toolEvents = [...localToolEvents]
+      }
       chatStore.saveToStorage()
     } else if (!isAbort) {
-      const errMsg = err instanceof Error ? err.message : '请求失败'
+      const errMsg = err instanceof Error ? err.message : t('hermes.request_failed')
       message.error(errMsg)
-      chatStore.appendMessage('assistant', `请求失败：${errMsg}`)
+      chatStore.appendMessage('assistant', t('hermes.request_error', { error: errMsg }), targetSessionId)
     }
   } finally {
-    isStreaming.value = false
-    streamingText.value = ''
-    streamingReasoning.value = ''
-    streamingToolEvents.value = []
-    abortController = null
+    if (isCurrent()) {
+      isStreaming.value = false
+      streamingSessionId.value = ''
+      streamingText.value = ''
+      streamingReasoning.value = ''
+      streamingToolEvents.value = []
+      abortController = null
+    }
     scrollToBottom()
   }
 }
 
 async function confirmAction(msg: ChatMessage) {
-  if (!msg.actionProposal || !selectedProjectId.value) return
+  if (!msg.actionProposal || !selectedProjectId.value || !['pending', 'failed'].includes(msg.actionProposal.status ?? 'pending')) return
+  if (msg.actionProposal.projectId && msg.actionProposal.projectId !== selectedProjectId.value) {
+    message.warning(t('hermes.draft_project'))
+    return
+  }
+  const actingUserId = authStore.user?.id ?? null
   msg.actionProposal.status = 'executing'
   chatStore.saveToStorage()
   try {
@@ -565,20 +617,24 @@ async function confirmAction(msg: ChatMessage) {
     msg.actionProposal.status = 'executed'
     msg.actionProposal.resultMessage = res.message
     msg.actionProposal.resultRoute = res.route ?? undefined
-    chatStore.saveToStorage()
+    if ((authStore.user?.id ?? null) === actingUserId) {
+      chatStore.saveToStorage()
+    }
     message.success(res.message)
     void loadProjectSnapshot()
   } catch (err: unknown) {
     msg.actionProposal.status = 'failed'
-    chatStore.saveToStorage()
+    if ((authStore.user?.id ?? null) === actingUserId) {
+      chatStore.saveToStorage()
+    }
     const detail = (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data?.detail
-      || (err instanceof Error ? err.message : '执行失败')
+      || (err instanceof Error ? err.message : t('hermes.action_failed'))
     message.error(detail)
   }
 }
 
 function cancelAction(msg: ChatMessage) {
-  if (!msg.actionProposal) return
+  if (!msg.actionProposal || !['pending', 'failed'].includes(msg.actionProposal.status ?? 'pending')) return
   msg.actionProposal.status = 'cancelled'
   chatStore.saveToStorage()
 }
@@ -590,6 +646,15 @@ watch(
     if (normalized && normalized !== selectedProjectId.value) {
       selectedProjectId.value = normalized
       void loadProjectSnapshot()
+    }
+  },
+)
+
+watch(
+  () => authStore.user?.id,
+  (nextUserId) => {
+    if (nextUserId != null) {
+      chatStore.loadFromStorage()
     }
   },
 )
@@ -778,14 +843,6 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-
-.pane-eyebrow {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  color: var(--c-text-tertiary);
 }
 
 .history-scroll {

@@ -1,10 +1,8 @@
 import sys
 import types
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 sys.modules.setdefault(
     "app.core.minio_client",
@@ -536,6 +534,30 @@ def _run_case(steps, device_serial="emu-1"):
     return run, case
 
 
+@pytest.mark.parametrize(
+    ("requested", "error"),
+    [(["missing"], "设备未注册"), ([123], "格式无效"), ([{"device_id": "bad"}], "device_id 无效")],
+)
+def test_invalid_matrix_stops_before_creating_children(monkeypatch, requested, error):
+    from unittest.mock import AsyncMock, Mock
+
+    db = Mock()
+    db.commit = AsyncMock()
+    result = Mock()
+    result.scalars.return_value.all.return_value = []
+    db.execute = AsyncMock(return_value=result)
+    monkeypatch.setattr(executor, "_safe_publish", AsyncMock())
+    parent = _Obj(id=100, result_summary={})
+    case = _Obj(config={"device_matrix": requested})
+
+    asyncio.run(executor._run_android_device_matrix(db, parent, case, {}))
+
+    assert parent.status == RunStatus.error
+    assert error in parent.result_summary["device_matrix_error"]
+    db.add.assert_not_called()
+    db.commit.assert_awaited_once()
+
+
 def test_android_device_matrix_runs_children_in_parallel(monkeypatch):
     class _ScalarResult:
         def __init__(self, values):
@@ -1014,3 +1036,23 @@ def test_adb_ocr_executor_guards_and_precheck_ocr_var_and_template(monkeypatch):
     assert "UNDEFINED_VARIABLE" not in codes_ocr
     assert "INVALID_OCR_PATTERN" in codes_ocr
     assert "INVALID_VISUAL_TEMPLATE" in codes_ocr
+
+
+def test_input_waits_for_focus_after_clicking_target(monkeypatch):
+    events: list[tuple] = []
+    monkeypatch.setattr(executor, "_find_and_click", lambda _s, _p: events.append(("click",)) or {"success": True})
+    monkeypatch.setattr(executor.time, "sleep", lambda sec: events.append(("sleep", sec)))
+    monkeypatch.setattr(
+        executor,
+        "_adb_cmd",
+        lambda _s, *args, timeout=15: events.append(("adb", args)) or (True, ""),
+    )
+
+    res = executor._execute_step_sync("emu-1", "input", {"targetText": "Username", "text": "alice"})
+
+    assert res["success"] is True
+    assert events == [
+        ("click",),
+        ("sleep", 0.3),
+        ("adb", ("shell", "input", "text", "alice")),
+    ]

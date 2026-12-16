@@ -313,6 +313,8 @@ def _verify_worker_write_lease_sync(
     device_id: int,
     expected_worker_id: str | None,
     lease_token: str | None,
+    serial: str | None = None,
+    owner_label: str | None = None,
 ) -> tuple[bool, str | None]:
     """Re-verify device ownership and active lease right before executing a mutating ADB action."""
     from datetime import datetime, timezone
@@ -325,6 +327,8 @@ def _verify_worker_write_lease_sync(
         device = session.get(Device, device_id)
         if device is None:
             return False, "device_not_found: 设备不存在"
+        if serial is not None and (device.serial != serial or device.client_id or device.status == "offline"):
+            return False, "device_mismatch: 设备已离线或目标已变更"
         if expected_worker_id and (device.worker_id or "").strip() != expected_worker_id.strip():
             return False, "worker_id_mismatch: 设备归属已变更，拒绝执行旧控制指令"
         if not lease_token:
@@ -336,7 +340,7 @@ def _verify_worker_write_lease_sync(
                 DeviceLease.lease_token == lease_token,
             )
         )
-        if lease is None:
+        if lease is None or (owner_label and lease.owner_label != owner_label):
             return False, "lease_expired: 设备控制租约不存在或已被释放"
         expires_at = lease.expires_at
         if expires_at is not None:
@@ -358,6 +362,9 @@ def run_android_device_operation(operation: str, serial: str, params: dict | Non
     """
     params = dict(params or {})
     if operation not in {
+        "agent_step",
+        "metrics",
+        "reboot",
         "screenshot",
         "tap",
         "swipe",
@@ -388,6 +395,47 @@ def run_android_device_operation(operation: str, serial: str, params: dict | Non
         return {"ok": False, "error": reject_reason}
 
     try:
+        if operation == "agent_step":
+            import json
+
+            from app.core.config import settings
+            from app.core.encryption import decrypt, encrypt
+            from app.services.android_agent.node_actions import execute_node_action
+            from app.services.android_agent.node_dispatch import validate_worker_command
+
+            command = json.loads(decrypt(params["command"]))
+            if (
+                command["client_id"]
+                or command["serial"] != serial
+                or command["device_id"] != params["device_id"]
+                or (settings.ANDROID_MULTI_NODE_ENABLED and not expected_worker_id)
+                or (expected_worker_id and command["worker_id"] != expected_worker_id)
+            ):
+                return {"ok": False, "error": "device_mismatch"}
+            run_async(validate_worker_command(command))
+            response = execute_node_action(command, lambda: run_async(validate_worker_command(command, write=True)))
+            return {"ok": True, "response": encrypt(json.dumps(response))}
+
+        if operation in {"metrics", "reboot"}:
+            from app.core.config import settings
+            from app.services.adb_service import _run_adb
+            from app.services.device_maintenance import collect_metrics, reboot
+
+            if settings.ANDROID_MULTI_NODE_ENABLED and not expected_worker_id:
+                return {"ok": False, "error": "device_unclaimed"}
+            if operation == "metrics":
+                return collect_metrics(_run_adb, serial)
+            valid, error = _verify_worker_write_lease_sync(
+                device_id=int(params["device_id"]),
+                expected_worker_id=expected_worker_id,
+                lease_token=params.get("lease_token"),
+                serial=serial,
+                owner_label="device.reboot",
+            )
+            if not valid:
+                return {"ok": False, "error": error}
+            return reboot(_run_adb, serial)
+
         if operation == "connect":
             host = str(params.get("host") or "").strip()
             port = int(params.get("port") or 5555)

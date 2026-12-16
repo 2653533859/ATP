@@ -21,7 +21,7 @@ jobs:
             plat: macos
             label: macos-arm64
             mac_target: "dist:mac:arm64"
-          - os: macos-13
+          - os: macos-15-intel
             plat: macos
             label: macos-x64
             mac_target: "dist:mac:x64"
@@ -41,27 +41,15 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install Python gateway & PyInstaller dependencies (Windows)
-        if: matrix.plat == 'windows'
-        shell: pwsh
-        run: |
-          python -m pip install --upgrade pip
-          pip install pyinstaller fastapi uvicorn websockets httpx pydantic pillow
-          if ($env:ANDROID_HOME -and (Test-Path "$env:ANDROID_HOME\platform-tools\adb.exe")) {
-            Write-Host "ADB ready: $env:ANDROID_HOME\platform-tools\adb.exe"
-          }
-
-      - name: Install Python gateway & PyInstaller dependencies (macOS)
-        if: matrix.plat == 'macos'
+      - name: Install Python gateway, PyInstaller and Chromium
         shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install pyinstaller fastapi uvicorn websockets httpx pydantic pillow
-          if [[ -n "${ANDROID_HOME:-}" && -f "$ANDROID_HOME/platform-tools/adb" ]]; then
-            echo "ADB ready: $ANDROID_HOME/platform-tools/adb"
-          fi
+          python -m pip install -r backend/requirements-build.txt fastapi==0.139.0 starlette==1.3.1 "uvicorn[standard]==0.32.1" websockets==14.1 httpx==0.28.0 pydantic==2.14.4 Pillow==13.0.0 croniter==3.0.3 playwright==1.61.0 uiautomator2==3.2.1 defusedxml==0.7.1
+          python -m playwright install chromium --no-shell
 
       - name: Install frontend & desktop dependencies
+        shell: bash
         run: |
           npm --prefix frontend ci
           npm --prefix desktop ci
@@ -71,20 +59,24 @@ jobs:
         shell: pwsh
         run: |
           npm --prefix frontend run build
-          $extraArgs = @("--include-frontend-dist")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $extraArgs = @("--include-frontend-dist", "--include-playwright-browsers")
           if ($env:ANDROID_HOME -and (Test-Path "$env:ANDROID_HOME\platform-tools\adb.exe")) {
             $extraArgs += @("--adb-path", "$env:ANDROID_HOME\platform-tools\adb.exe")
           }
           python scripts/build-desktop-gateway.py @extraArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --prefix desktop run test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --prefix desktop run dist:win:msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build macOS installer (.dmg / .zip)
         if: matrix.plat == 'macos'
         shell: bash
         run: |
           npm --prefix frontend run build
-          EXTRA_ARGS=("--include-frontend-dist")
+          EXTRA_ARGS=("--include-frontend-dist" "--include-playwright-browsers")
           if [[ -n "${ANDROID_HOME:-}" && -f "$ANDROID_HOME/platform-tools/adb" ]]; then
             EXTRA_ARGS+=("--adb-path" "$ANDROID_HOME/platform-tools/adb")
           fi

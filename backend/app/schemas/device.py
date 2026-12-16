@@ -7,6 +7,25 @@ from typing import Any, Literal
 from app.models.device import DeviceStatus
 
 
+class DeviceMetricsBatchIn(BaseModel):
+    device_ids: list[int] = Field(min_length=1, max_length=50)
+
+    @field_validator("device_ids")
+    @classmethod
+    def validate_ids(cls, ids: list[int]) -> list[int]:
+        if any(device_id <= 0 for device_id in ids):
+            raise ValueError("设备 ID 必须为正整数")
+        return list(dict.fromkeys(ids))
+
+
+class DeviceMetricsOut(BaseModel):
+    device_id: int
+    battery_pct: float | None = Field(None, ge=0, le=100)
+    temperature_c: float | None = None
+    available_memory_mib: int | None = Field(None, ge=0)
+    error: str | None = None
+
+
 class DeviceOut(BaseModel):
     id: int
     serial: str

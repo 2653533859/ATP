@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -23,47 +23,34 @@ def _adb_runtime_files(adb_path: Path) -> list[Path]:
     return files
 
 
-def _find_chromium_dir(explicit_path: Path | None = None) -> Path | None:
-    """Locate the Playwright Chromium directory (without firefox/webkit/headless bloat)."""
-    if explicit_path is not None and explicit_path.is_dir():
-        if explicit_path.name.startswith("chromium-"):
-            return explicit_path
-        matches = sorted(explicit_path.glob("chromium-*"), reverse=True)
-        for match in matches:
-            if match.is_dir():
-                return match
+def _expected_chromium_executable(python_bin: str) -> Path:
+    """Ask the interpreter used to freeze the gateway for its platform-specific Chromium path."""
+    probe = (
+        "from playwright.sync_api import sync_playwright\n"
+        "with sync_playwright() as pw:\n"
+        "    print(pw.chromium.executable_path)"
+    )
+    result = subprocess.run(
+        [python_bin, "-X", "utf8", "-c", probe], check=True, stdout=subprocess.PIPE, encoding="utf-8"
+    )
+    return Path(result.stdout.strip())
 
-    # Prefer the exact Chromium revision expected by the active Playwright Python package.
-    try:
-        from playwright.sync_api import sync_playwright
 
-        with sync_playwright() as pw:
-            exe = Path(pw.chromium.executable_path)
-            if exe.is_file():
-                for parent in exe.parents:
-                    if parent.name.startswith("chromium-"):
-                        return parent
-    except Exception:
-        pass
-
-    roots: list[Path] = []
-    env_pw = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
-    if env_pw:
-        roots.append(Path(env_pw))
-    if sys.platform.startswith("win"):
-        roots.append(Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "ms-playwright")
-    elif sys.platform == "darwin":
-        roots.append(Path.home() / "Library" / "Caches" / "ms-playwright")
-    else:
-        roots.append(Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "ms-playwright")
-
-    for root in roots:
-        if not root.is_dir():
-            continue
-        for match in sorted(root.glob("chromium-*"), reverse=True):
-            if match.is_dir():
-                return match
-    return None
+def _find_chromium_dir(python_bin: str, explicit_path: Path | None) -> Path:
+    expected = _expected_chromium_executable(python_bin)
+    revision = next((parent for parent in expected.parents if parent.name.startswith("chromium-")), None)
+    if revision is None:
+        raise ValueError(f"Unrecognized Playwright Chromium executable path: {expected}")
+    source = revision
+    if explicit_path is not None:
+        source = explicit_path if explicit_path.name == revision.name else explicit_path / revision.name
+    executable = source / expected.relative_to(revision)
+    if not executable.is_file():
+        raise FileNotFoundError(
+            f"Missing Playwright Chromium executable: {executable}. "
+            "Run `python -m playwright install chromium --no-shell` before packaging."
+        )
+    return source
 
 
 def stage_desktop_resources(
@@ -71,11 +58,16 @@ def stage_desktop_resources(
     repo_root: Path = REPO_ROOT,
     adb_path: Path | None = None,
     scrcpy_jar: Path | None = None,
+    python_bin: str | None = None,
     include_frontend_dist: bool = False,
     include_playwright_browsers: bool = False,
     playwright_browsers_path: Path | None = None,
 ) -> dict[str, str]:
     """Copy scrcpy-server.jar and optional adb / frontend-dist / Playwright Chromium into ``desktop/resources/``."""
+    chromium_src = None
+    if include_playwright_browsers:
+        chromium_src = _find_chromium_dir(python_bin or sys.executable, playwright_browsers_path)
+
     res_dir = repo_root / "desktop" / "resources"
     bin_dir = res_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -108,25 +100,22 @@ def stage_desktop_resources(
             shutil.copytree(fe_src, fe_dst)
             staged["frontend_dist"] = str(fe_dst)
 
-    if include_playwright_browsers:
-        chromium_src = _find_chromium_dir(playwright_browsers_path)
-        if chromium_src is not None and chromium_src.is_dir():
-            pw_root = res_dir / "playwright-browsers"
-            pw_root.mkdir(parents=True, exist_ok=True)
-            chromium_dst = pw_root / chromium_src.name
-            for old_dir in list(pw_root.iterdir()):
-                if old_dir.is_dir() and old_dir.name != chromium_src.name:
-                    shutil.rmtree(old_dir, ignore_errors=True)
-            exe_marker = (
-                chromium_dst / "chrome-win64" / "chrome.exe"
-                if sys.platform.startswith("win")
-                else chromium_dst / "INSTALLATION_COMPLETE"
-            )
-            if not exe_marker.exists():
+    if chromium_src is not None:
+        pw_root = res_dir / "playwright-browsers"
+        pw_root.mkdir(parents=True, exist_ok=True)
+        chromium_dst = pw_root / chromium_src.name
+        if chromium_src.resolve() != chromium_dst.resolve():
+            # Copy completely before replacing the last successful build's browser.
+            with TemporaryDirectory(dir=res_dir) as tmp:
+                staged_dir = Path(tmp) / chromium_src.name
+                shutil.copytree(chromium_src, staged_dir, symlinks=sys.platform == "darwin")
                 if chromium_dst.exists():
                     shutil.rmtree(chromium_dst)
-                shutil.copytree(chromium_src, chromium_dst)
-            staged["playwright_chromium"] = str(chromium_dst)
+                staged_dir.rename(chromium_dst)
+        for old_dir in pw_root.glob("chromium-*"):
+            if old_dir.is_dir() and old_dir != chromium_dst:
+                shutil.rmtree(old_dir)
+        staged["playwright_chromium"] = str(chromium_dst)
 
     return staged
 
@@ -145,6 +134,7 @@ def build_gateway_binary(
     gateway_dir = repo_root / "desktop" / "resources" / "gateway-bin"
     stage_desktop_resources(
         repo_root=repo_root,
+        python_bin=python_bin,
         adb_path=adb_path,
         include_frontend_dist=include_frontend_dist,
         include_playwright_browsers=include_playwright_browsers,
@@ -180,6 +170,10 @@ def build_gateway_binary(
         str(spec_path),
         "--paths",
         str(repo_root),
+        "--collect-all",
+        "uiautomator2",
+        "--copy-metadata",
+        "uiautomator2",
         "--collect-submodules",
         "desktop.gateway",
         "--collect-submodules",
@@ -248,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--playwright-browsers-path",
         default=None,
-        help="Optional explicit Playwright browsers or chromium-* directory path",
+        help="Playwright cache root or matching chromium-<revision> directory",
     )
     args = parser.parse_args(argv)
 

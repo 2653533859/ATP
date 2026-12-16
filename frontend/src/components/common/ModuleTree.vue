@@ -13,20 +13,49 @@
         >
           {{ t('common.view_all') }}
         </a-button>
-          <a-tooltip v-if="editable" :title="t('case.module_tree.new_root')">
-          <PlusOutlined class="tree-add-btn" @click="showAddModal(null)" />
+        <a-popconfirm
+          v-if="editable && treeData.length > 1"
+          :title="t('case.module_tree.sort_alpha_confirm')"
+          @confirm="handleSortAlphabetical"
+        >
+          <a-tooltip :title="t('case.module_tree.sort_alpha')">
+            <button
+              type="button"
+              class="tree-add-btn"
+              :disabled="reordering"
+              :aria-label="t('case.module_tree.sort_alpha')"
+            >
+              <SortAscendingOutlined />
+            </button>
+          </a-tooltip>
+        </a-popconfirm>
+        <a-tooltip v-if="editable" :title="t('case.module_tree.new_root')">
+          <button
+            type="button"
+            class="tree-add-btn"
+            :aria-label="t('case.module_tree.new_root')"
+            @click="showAddModal(null)"
+          >
+            <PlusOutlined />
+          </button>
         </a-tooltip>
       </div>
     </div>
 
-    <a-spin :spinning="loading" size="small">
+    <div v-if="editable && treeData.length > 1" class="tree-sort-hint">
+      {{ t('case.module_tree.drag_hint') }}
+    </div>
+
+    <a-spin :spinning="loading || reordering" size="small">
       <a-tree
         v-if="treeData.length"
         v-model:selectedKeys="selectedKeys"
         :tree-data="treeNodes"
         :field-names="{ title: 'name', key: 'id', children: 'children' }"
+        :draggable="editable && !reordering"
         block-node
         @select="onSelect"
+        @drop="handleDrop"
       >
         <template #title="node">
           <div class="tree-node">
@@ -36,6 +65,28 @@
             </span>
             <span class="node-name" :title="node.name">{{ node.name }}</span>
             <span v-if="editable" class="node-actions" @click.stop>
+              <a-tooltip :title="t('case.module_tree.move_up')">
+                <button
+                  type="button"
+                  class="action-btn-mini"
+                  :disabled="isMoveDisabled(node.id, 'up')"
+                  :aria-label="t('case.module_tree.move_up')"
+                  @click="handleMove(node.id, 'up')"
+                >
+                  <ArrowUpOutlined />
+                </button>
+              </a-tooltip>
+              <a-tooltip :title="t('case.module_tree.move_down')">
+                <button
+                  type="button"
+                  class="action-btn-mini"
+                  :disabled="isMoveDisabled(node.id, 'down')"
+                  :aria-label="t('case.module_tree.move_down')"
+                  @click="handleMove(node.id, 'down')"
+                >
+                  <ArrowDownOutlined />
+                </button>
+              </a-tooltip>
               <a-tooltip :title="t('case.module_tree.rename_module')">
                 <EditOutlined class="action-btn-mini" @click="showEditModal(node)" />
               </a-tooltip>
@@ -91,9 +142,26 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { Empty, message, type TreeProps } from 'ant-design-vue'
-import { PlusOutlined, DeleteOutlined, EditOutlined, FolderOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
+import type { AntTreeNodeDropEvent } from 'ant-design-vue/es/tree'
+import {
+  ArrowDownOutlined,
+  ArrowUpOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  FolderOpenOutlined,
+  FolderOutlined,
+  PlusOutlined,
+  SortAscendingOutlined,
+} from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { projectApi, moduleApi, type ModuleTreeItem } from '@/api'
+import {
+  computeAlphabeticalSort,
+  computeDropReorder,
+  computeSiblingMove,
+  findSiblingMeta,
+  type ModuleReorderItem,
+} from '@/utils/moduleTree'
 
 const props = withDefaults(defineProps<{
   projectId: number
@@ -110,13 +178,14 @@ const props = withDefaults(defineProps<{
   selectedModuleId: undefined,
 })
 const emit = defineEmits<{ select: [moduleId: number | null]; reset: [] }>()
-const { t } = useI18n()
+const { locale, t } = useI18n()
 const title = computed(() => props.title ?? t('case.module_tree.title'))
 
 const treeData = ref<ModuleTreeItem[]>([])
 // a-tree 经 field-names 映射消费 ModuleTreeItem（name/id/children），结构对 DataNode 是设计内偏差
 const treeNodes = computed(() => treeData.value as unknown as TreeProps['treeData'])
 const loading = ref(false)
+const reordering = ref(false)
 const selectedKeys = ref<number[]>([])
 
 const addVisible = ref(false)
@@ -128,12 +197,28 @@ const editTarget = ref<ModuleTreeItem | null>(null)
 const editModuleName = ref('')
 const editing = ref(false)
 
-async function loadModules() {
+let loadSeq = 0
+
+async function loadModules(clearBeforeLoad = false) {
+  const seq = ++loadSeq
+  const targetProjectId = props.projectId
+  if (clearBeforeLoad) {
+    treeData.value = []
+    selectedKeys.value = []
+  }
   loading.value = true
   try {
-    treeData.value = await projectApi.getModules(props.projectId)
+    const modules = await projectApi.getModules(targetProjectId)
+    if (seq !== loadSeq || props.projectId !== targetProjectId) return
+    treeData.value = modules
+  } catch {
+    if (seq === loadSeq) {
+      treeData.value = []
+    }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -207,20 +292,95 @@ async function handleEdit() {
   }
 }
 
+function collectSubtreeIds(root: ModuleTreeItem): Set<number> {
+  const ids = new Set<number>([root.id])
+  for (const child of root.children || []) {
+    for (const cid of collectSubtreeIds(child)) ids.add(cid)
+  }
+  return ids
+}
+
 async function handleDelete(node: ModuleTreeItem) {
   if (!props.editable) return
   await moduleApi.delete(node.id)
   message.success(t('case.module_tree.msg.delete_success'))
-  if (selectedKeys.value.includes(node.id)) {
+  const deletedIds = collectSubtreeIds(node)
+  if (selectedKeys.value.some((id) => deletedIds.has(id))) {
     selectedKeys.value = []
     emit('select', null)
   }
   await loadModules()
 }
 
-watch(() => props.projectId, loadModules, { immediate: true })
+function isMoveDisabled(nodeId: number, direction: 'up' | 'down'): boolean {
+  if (!props.editable || reordering.value) return true
+  const meta = findSiblingMeta(treeData.value, nodeId)
+  if (!meta) return true
+  return direction === 'up' ? meta.index <= 0 : meta.index >= meta.total - 1
+}
 
-defineExpose({ reload: loadModules })
+async function applyReorder(items: ModuleReorderItem[]) {
+  if (!props.editable || reordering.value || !items.length) return
+  const requestProjectId = props.projectId
+  reordering.value = true
+  try {
+    const reordered = await moduleApi.reorder(requestProjectId, items)
+    if (props.projectId !== requestProjectId) return
+    treeData.value = reordered
+    message.success(t('case.module_tree.msg.reorder_success'))
+  } catch {
+    message.error(t('case.module_tree.msg.reorder_failed'))
+    if (props.projectId === requestProjectId) {
+      await loadModules()
+    }
+  } finally {
+    reordering.value = false
+  }
+}
+
+async function handleMove(nodeId: number, direction: 'up' | 'down') {
+  const items = computeSiblingMove(treeData.value, nodeId, direction)
+  if (!items) return
+  await applyReorder(items)
+}
+
+async function handleSortAlphabetical() {
+  const items = computeAlphabeticalSort(treeData.value, locale.value || 'zh-CN')
+  if (!items.length) return
+  await applyReorder(items)
+}
+
+async function handleDrop(info: AntTreeNodeDropEvent) {
+  if (!props.editable || reordering.value) return
+  const dragId = Number(info.dragNode.key)
+  const dropId = Number(info.node.key)
+  if (!Number.isFinite(dragId) || !Number.isFinite(dropId) || dragId === dropId) return
+
+  const dropPosParts = String(info.node.pos || '0').split('-')
+  const relativeDropPosition = info.dropPosition - Number(dropPosParts[dropPosParts.length - 1] || 0)
+  const items = computeDropReorder(
+    treeData.value,
+    dragId,
+    dropId,
+    Boolean(info.dropToGap),
+    relativeDropPosition,
+  )
+  if (!items) {
+    message.warning(t('case.module_tree.msg.invalid_drop'))
+    return
+  }
+  await applyReorder(items)
+}
+
+watch(
+  () => props.projectId,
+  (next, prev) => {
+    void loadModules(prev !== undefined && next !== prev)
+  },
+  { immediate: true },
+)
+
+defineExpose({ reload: () => loadModules(false) })
 </script>
 
 <style scoped>
@@ -257,6 +417,11 @@ defineExpose({ reload: loadModules })
   color: var(--c-primary);
 }
 .tree-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
   cursor: pointer;
   color: var(--c-primary);
   font-size: 13px;
@@ -264,14 +429,24 @@ defineExpose({ reload: loadModules })
   border-radius: var(--radius-xs);
   transition: all 0.16s ease;
 }
-.tree-add-btn:hover {
+.tree-add-btn:hover:not(:disabled) {
   background: var(--c-primary-soft);
+}
+.tree-add-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.tree-sort-hint {
+  padding: 0 4px 6px;
+  font-size: 12px;
+  color: var(--c-text-tertiary);
 }
 .tree-node {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-width: 0;
 }
 .node-icon {
   color: var(--c-primary);
@@ -282,6 +457,7 @@ defineExpose({ reload: loadModules })
 }
 .node-name {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -292,22 +468,33 @@ defineExpose({ reload: loadModules })
   display: none;
   align-items: center;
   flex-shrink: 0;
-  gap: 4px;
+  gap: 2px;
   padding-left: 4px;
 }
-.tree-node:hover .node-actions {
+.tree-node:hover .node-actions,
+.tree-node:focus-within .node-actions {
   display: flex;
 }
 .action-btn-mini {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
   color: var(--c-text-secondary);
   font-size: 12px;
   padding: 2px 4px;
   border-radius: var(--radius-xs);
   transition: all 0.16s ease;
 }
-.action-btn-mini:hover {
+.action-btn-mini:hover:not(:disabled) {
   color: var(--c-primary);
   background: var(--c-primary-soft);
+}
+.action-btn-mini:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 .action-btn-mini.delete-btn {
   color: var(--c-error);

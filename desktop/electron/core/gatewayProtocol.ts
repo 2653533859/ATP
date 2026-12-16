@@ -41,6 +41,24 @@ export function parseGatewayReadyLine(line: string): GatewayReadyPayload | null 
 }
 
 /**
+ * Return true only when targetUrl strictly matches allowedBaseUrl's origin (protocol + host + port)
+ * and embeds no credentials.
+ */
+export function isSameOriginUrl(targetUrl: string, allowedBaseUrl: string): boolean {
+  if (!targetUrl || !allowedBaseUrl) return false
+  try {
+    const target = new URL(targetUrl)
+    const allowed = new URL(allowedBaseUrl)
+    if (target.username || target.password || allowed.username || allowed.password) {
+      return false
+    }
+    return target.protocol === allowed.protocol && target.origin === allowed.origin
+  } catch {
+    return false
+  }
+}
+
+/**
  * Normalize and validate a remote ATP server URL entered in desktop setup UI.
  */
 export function normalizeServerUrl(rawUrl: string): string {

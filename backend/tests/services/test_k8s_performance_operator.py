@@ -117,3 +117,34 @@ def test_dispatch_k8s_performance_shards_single_shard():
     assert m["metadata"]["namespace"] == DEFAULT_K8S_NAMESPACE
     container = m["spec"]["template"]["spec"]["containers"][0]
     assert container["image"] == DEFAULT_PERF_IMAGE
+
+
+def test_kubernetes_dispatch_accepts_only_matching_active_job_on_retry(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import pytest
+    from kubernetes import client, config
+    from kubernetes.client.exceptions import ApiException
+    from app.services import k8s_performance_operator as operator
+
+    monkeypatch.setattr(operator.settings, "PERFORMANCE_K8S_ENABLED", True)
+    monkeypatch.setattr(operator.settings, "PERFORMANCE_K8S_ENV_SECRET", "env-test")
+    monkeypatch.setattr(operator.settings, "PERFORMANCE_K8S_IMAGE", "worker:test")
+    monkeypatch.setattr(config, "load_incluster_config", lambda **kwargs: None)
+    api = MagicMock()
+    monkeypatch.setattr(client, "BatchV1Api", lambda _api: api)
+    job = operator.persisted_shard_job(1, 2, 0, 1, "k6")
+    assert operator.ensure_shard_job(job)
+    api.create_namespaced_job.assert_called_once_with(job["metadata"]["namespace"], job, _request_timeout=(3, 5))
+    api.create_namespaced_job.side_effect = ApiException(status=409)
+    existing = SimpleNamespace(
+        metadata=SimpleNamespace(labels=dict(job["metadata"]["labels"])),
+        status=SimpleNamespace(failed=None, succeeded=None),
+    )
+    api.read_namespaced_job.return_value = existing
+    assert operator.ensure_shard_job(job)
+    existing.status.failed = 1
+    assert not operator.ensure_shard_job(job)
+    existing.metadata.labels["atp.shard/id"] = "999"
+    with pytest.raises(RuntimeError, match="conflicting"):
+        operator.ensure_shard_job(job)

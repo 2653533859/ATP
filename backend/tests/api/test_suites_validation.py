@@ -1,40 +1,14 @@
 import asyncio
-import sys
 import types
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from app.models.suite import SuiteRunStatus  # noqa: E402
-
-sys.modules["app.core.database"] = types.SimpleNamespace(get_db=lambda: None)
-
-
-def _p3c_noop(*_a, **_kw):
-    return None
-
-
-async def _p3c_noop_async(*_a, **_kw):
-    return None
-
-
-sys.modules["app.api.deps"] = types.SimpleNamespace(
-    get_current_user=lambda: None,
-    require_engineer=lambda: None,
-    require_admin=_p3c_noop,
-    require_project_access=lambda *a, **kw: _p3c_noop,
-    assert_project_access=_p3c_noop_async,
-    ProjectRole=type("ProjectRole", (), {"owner": "owner", "editor": "editor", "viewer": "viewer"}),
-)
-
 from app.api.v1 import suites
 from app.models.bootstrap import load_all_models
 from app.models.project import Project
-from app.models.suite import TestSuite
+from app.models.suite import SuiteRunStatus, TestSuite
 from app.schemas.suite import TestSuiteCreate, TestSuiteUpdate
 
 
@@ -360,21 +334,7 @@ def test_trigger_suite_run_persists_and_dispatches_trace_id(monkeypatch):
     )
     db = _FakeDB(suite=suite, cases=[])
 
-    monkeypatch.setattr(suites, "SuiteRun", _FakeSuiteRun)
     monkeypatch.setattr(suites, "get_trace_id", lambda: "trace-suite-33")
-    monkeypatch.setitem(
-        sys.modules,
-        "app.worker.tasks",
-        types.SimpleNamespace(
-            run_test_suite=types.SimpleNamespace(
-                delay=lambda run_id, extra_vars, trace_id: delayed.update(
-                    run_id=run_id,
-                    extra_vars=extra_vars,
-                    trace_id=trace_id,
-                )
-            )
-        ),
-    )
 
     result = asyncio.run(
         suites.trigger_suite_run(
@@ -409,17 +369,6 @@ def _wire_dispatch(monkeypatch):
     monkeypatch.setattr(suites, "wake_dispatcher", lambda: None)
     monkeypatch.setattr(suites, "SuiteRun", _FakeSuiteRun)
     monkeypatch.setattr(suites, "get_trace_id", lambda: None)
-    monkeypatch.setitem(
-        sys.modules,
-        "app.worker.tasks",
-        types.SimpleNamespace(
-            run_test_suite=types.SimpleNamespace(
-                delay=lambda run_id, extra_vars, trace_id: delayed.update(
-                    run_id=run_id, extra_vars=extra_vars, trace_id=trace_id
-                )
-            )
-        ),
-    )
     return delayed
 
 

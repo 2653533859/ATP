@@ -1,32 +1,5 @@
 import asyncio
-import sys
-import types
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-sys.modules["app.core.database"] = types.SimpleNamespace(get_db=lambda: None)
-
-
-def _p3c_noop(*_a, **_kw):
-    return None
-
-
-async def _p3c_noop_async(*_a, **_kw):
-    return None
-
-
-sys.modules["app.api.deps"] = types.SimpleNamespace(
-    get_current_user=lambda: None,
-    require_engineer=lambda: None,
-    require_admin=_p3c_noop,
-    require_project_access=lambda *a, **kw: _p3c_noop,
-    assert_project_access=_p3c_noop_async,
-    ProjectRole=type("ProjectRole", (), {"owner": "owner", "editor": "editor", "viewer": "viewer"}),
-)
-sys.modules["app.worker.tasks"] = types.SimpleNamespace(
-    run_test_case=types.SimpleNamespace(delay=lambda *_args, **_kwargs: None)
-)
+from unittest.mock import AsyncMock
 
 from app.api.v1 import cases
 from app.models.bootstrap import load_all_models
@@ -66,3 +39,32 @@ def test_list_cases_supports_project_filter():
     sql = str(db.statements[0])
     assert "JOIN modules" in sql
     assert "modules.project_id" in sql
+
+
+def test_list_cases_tag_filter_slices_limit_and_offset(monkeypatch):
+    from fastapi import Response
+    from app.models.case import TestCase
+
+    load_all_models()
+    monkeypatch.setattr("app.api.v1.cases.crud._attach_flaky_stats", AsyncMock())
+    items = [TestCase(id=i, name=f"case-{i}", case_type="api", module_id=1, tags=["smoke"]) for i in range(1, 6)]
+    items.append(TestCase(id=6, name="other", case_type="api", module_id=1, tags=["regression"]))
+
+    db = _FakeDB(items=items)
+    resp = Response()
+    result = asyncio.run(
+        cases.list_cases(
+            response=resp,
+            project_id=8,
+            module_id=None,
+            case_type=None,
+            tag="smoke",
+            limit=2,
+            offset=1,
+            db=db,
+            user=None,
+        )
+    )
+
+    assert resp.headers["X-Total-Count"] == "5"
+    assert [c.id for c in result] == [2, 3]

@@ -15,7 +15,7 @@ param(
   [ValidateSet('up', 'down', 'restart', 'status', 'logs', 'doctor')]
   [string]$Action = 'up',
 
-  [string]$EnvFile = '.local-run\android-worker-196.env',
+  [string]$EnvFile,
 
   [int]$Tail = 50
 )
@@ -30,17 +30,9 @@ $PidFile = Join-Path $RunDir 'web-recorder.pid'
 $StdoutLog = Join-Path $RunDir 'web-recorder-out.log'
 $StderrLog = Join-Path $RunDir 'web-recorder-err.log'
 
-$ConfiguredEnvFile = if ([System.IO.Path]::IsPathRooted($EnvFile)) {
-  $EnvFile
-} else {
-  Join-Path $RepoRoot $EnvFile
-}
-
-$ProcessEnvHelper = Join-Path $PSScriptRoot 'windows-process-env.ps1'
-if (Test-Path $ProcessEnvHelper) {
-  . $ProcessEnvHelper
-  Add-AtpOptionalToolPath
-}
+. (Join-Path $PSScriptRoot 'windows-process-env.ps1')
+$ConfiguredEnvFile = Resolve-AtpWebRecorderProfile -RepoRoot $RepoRoot -EnvFile $EnvFile
+Add-AtpOptionalToolPath
 
 function Ensure-RunDir {
   if (-not (Test-Path $RunDir)) {
@@ -48,32 +40,13 @@ function Ensure-RunDir {
   }
 }
 
-function Get-DotEnvValues {
-  $values = @{}
-  if (-not (Test-Path $ConfiguredEnvFile)) {
-    return $values
-  }
-  foreach ($line in (Get-Content -Path $ConfiguredEnvFile -Encoding UTF8)) {
-    if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$') {
-      $key = $Matches[1]
-      $value = $Matches[2]
-      if ($value.Length -ge 2 -and (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'")))) {
-        $value = $value.Substring(1, $value.Length - 2)
-      }
-      if ($key -in @('PATH', 'HOME') -and $value.StartsWith('/')) {
-        continue
-      }
-      $values[$key] = $value
-    }
-  }
-  return $values
-}
-
 function Get-WorkerProcess {
   if (-not (Test-Path $PidFile)) {
     return $null
   }
-  $rawPid = (Get-Content -Raw -Path $PidFile -ErrorAction SilentlyContinue).Trim()
+  $rawContent = Get-Content -Raw -Path $PidFile -ErrorAction SilentlyContinue
+  $rawPid = if ($null -ne $rawContent) { [string]$rawContent } else { '' }
+  $rawPid = $rawPid.Trim()
   $procId = 0
   if (-not [int]::TryParse($rawPid, [ref]$procId) -or $procId -le 0) {
     Remove-Item -Path $PidFile -Force -ErrorAction SilentlyContinue
@@ -94,28 +67,36 @@ function Get-WorkerProcess {
 function Show-Doctor {
   Write-Host "=== Web Recorder Doctor ==="
   $ok = $true
+  $hasPython = $false
   if (Test-Path $BackendPython) {
     Write-Host "[ok]   Python: $BackendPython"
+    $hasPython = $true
   } else {
     Write-Host "[fail] Python not found: $BackendPython"
     $ok = $false
   }
-  if (Test-Path $ConfiguredEnvFile) {
+  if (Test-Path -LiteralPath $ConfiguredEnvFile -PathType Leaf) {
     Write-Host "[ok]   Env file: $ConfiguredEnvFile"
   } else {
     Write-Host "[fail] Env file not found: $ConfiguredEnvFile"
     $ok = $false
   }
 
-  $prevEap = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
-  $pwCheck = & $BackendPython -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()" 2>&1
-  $ErrorActionPreference = $prevEap
-  if ($LASTEXITCODE -eq 0 -and $pwCheck) {
-    Write-Host "[ok]   Playwright Chromium available: $pwCheck"
+  if ($hasPython) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $pwCheck = & $BackendPython -c "from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    print(p.chromium.executable_path)"
+    $ErrorActionPreference = $prevEap
+    if ($LASTEXITCODE -eq 0 -and $pwCheck) {
+      Write-Host "[ok]   Playwright Chromium available: $pwCheck"
+    } else {
+      Write-Host "[fail] Playwright Chromium not found. Run: python -m playwright install chromium"
+      $ok = $false
+    }
   } else {
-    Write-Host "[fail] Playwright Chromium not found. Run: python -m playwright install chromium"
-    $ok = $false
+    Write-Host "[skip] Playwright Chromium check skipped (Python missing)"
   }
   return [int](-not $ok)
 }
@@ -134,12 +115,9 @@ function Start-Worker {
 
   $prevEnv = $null
   try {
-    $prevEnv = Push-AtpProcessEnvironment -Values (Get-DotEnvValues)
-    $workerHost = ($env:COMPUTERNAME -replace '[^a-zA-Z0-9._-]', '-').Trim('-')
-    if ([string]::IsNullOrWhiteSpace($workerHost)) { $workerHost = 'win' }
-    $workerId = "web-win-$workerHost"
-    $env:WEB_RECORDER_WORKER_ID = $workerId
-    $env:WEB_RECORDER_MODE = 'worker'
+    $values = Get-AtpWebRecorderEnvironment -ConfiguredEnvFile $ConfiguredEnvFile
+    $prevEnv = Push-AtpProcessEnvironment -Values $values
+    $workerId = $values['WEB_RECORDER_WORKER_ID']
 
     $arguments = @('-m', 'app.web_recording_worker')
     $proc = Start-Process -FilePath $BackendPython -ArgumentList $arguments -WorkingDirectory $BackendDir `
@@ -179,10 +157,13 @@ function Show-Status {
 
   $prevEnv = $null
   try {
-    $prevEnv = Push-AtpProcessEnvironment -Values (Get-DotEnvValues)
-    Push-Location $BackendDir
-    & $BackendPython -c "import asyncio; from app.services.web_recording_transport import list_recording_workers; print('Registered Workers in Redis:', asyncio.run(list_recording_workers()))"
-    Pop-Location
+    $prevEnv = Push-AtpProcessEnvironment -Values (Get-AtpWebRecorderEnvironment $ConfiguredEnvFile)
+    Push-Location -LiteralPath $BackendDir
+    try {
+      & $BackendPython -c "import asyncio; from app.services.web_recording_transport import list_recording_workers; print('Registered Workers in Redis:', asyncio.run(list_recording_workers()))"
+    } finally {
+      Pop-Location
+    }
   } catch {
     Write-Host "Failed to query Redis for workers: $_"
   } finally {

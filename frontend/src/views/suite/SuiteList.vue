@@ -12,11 +12,11 @@
           :placeholder="t('suite.select_project')"
           allow-clear
           style="width: 200px"
-          @change="loadSuites"
+          @change="handleProjectChange"
         >
           <a-select-option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</a-select-option>
         </a-select>
-        <a-button type="primary" size="small" @click="openCreate" :disabled="!projectFilter">
+        <a-button type="primary" size="small" @click="openCreate" :disabled="!projectFilter || !canEditProject(projectFilter)">
           <PlusOutlined /> {{ t('suite.new') }}
         </a-button>
       </div>
@@ -45,8 +45,8 @@
     </div>
 
     <BatchOperationBar :selected-count="selectedRowKeys.length" @cancel="selectedRowKeys = []">
-      <a-button size="small" @click="handleBatchCopy">{{ t('suite.batch_copy') }}</a-button>
-      <a-button size="small" danger @click="confirmBatchDelete">{{ t('suite.batch_delete') }}</a-button>
+      <a-button size="small" :disabled="!canEditSelectedSuites" @click="handleBatchCopy">{{ t('suite.batch_copy') }}</a-button>
+      <a-button size="small" danger :disabled="!canEditSelectedSuites" @click="confirmBatchDelete">{{ t('suite.batch_delete') }}</a-button>
     </BatchOperationBar>
 
     <div class="table-panel">
@@ -88,18 +88,19 @@
 
         <template v-if="column.key === 'action'">
           <a-space>
-            <a-button type="link" size="small" @click="openEdit(asSuite(record))">{{ t('suite.actions.edit') }}</a-button>
+            <a-button type="link" size="small" :disabled="!canEditProject(record.project_id)" @click="openEdit(asSuite(record))">{{ t('suite.actions.edit') }}</a-button>
             <a-button
               type="link"
               size="small"
+              :disabled="!canEditProject(record.project_id)"
               :loading="runningId === record.id"
               @click="handleRun(asSuite(record))"
             >
               {{ t('suite.actions.run') }}
             </a-button>
             <a-button type="link" size="small" @click="viewRuns(asSuite(record))">{{ t('suite.actions.records') }}</a-button>
-            <a-popconfirm :title="t('suite.confirm_delete_one')" @confirm="handleDelete(record.id)">
-              <a-button type="link" size="small" danger>{{ t('suite.actions.delete') }}</a-button>
+            <a-popconfirm :title="t('suite.confirm_delete_one')" :disabled="!canEditProject(record.project_id)" @confirm="handleDelete(record.id, record.project_id)">
+              <a-button type="link" size="small" danger :disabled="!canEditProject(record.project_id)">{{ t('suite.actions.delete') }}</a-button>
             </a-popconfirm>
           </a-space>
         </template>
@@ -563,6 +564,10 @@ import type {
   SuiteRunItem,
 } from '@/api'
 import { suiteApi, projectApi, caseApi, environmentApi } from '@/api'
+import { useAuthStore } from '@/stores/auth'
+import { extractApiError } from '@/utils/apiError'
+import { downloadBlob } from '@/utils/download'
+import { canEditProjectByRole } from '@/utils/permissions'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { buildRunPayload } from '@/utils/caseExecution'
 import BatchOperationBar from '@/components/common/BatchOperationBar.vue'
@@ -593,6 +598,7 @@ import {
 } from '@/utils/suiteList'
 
 const { t, locale } = useI18n()
+const auth = useAuthStore()
 
 type CaseSelectionScope = 'all' | 'selected' | 'unselected'
 type CaseReadyFilter = 'all' | 'ready' | 'not_ready'
@@ -610,17 +616,20 @@ interface SuiteFormState {
 
 
 
-function getErrorMessage(error: unknown, fallback: string) {
-  if (typeof error === 'string') return error
-  if (error instanceof Error) return error.message
-  if (typeof error === 'object' && error !== null) {
-    const response = (error as { response?: { data?: { detail?: unknown } } }).response
-    if (typeof response?.data?.detail === 'string') return response.data.detail
-    const message = (error as { message?: unknown }).message
-    if (typeof message === 'string') return message
-  }
-  return fallback
+function canEditProject(pid?: number | null): boolean {
+  if (auth.user?.role === 'admin') return true
+  if (!pid) return false
+  const proj = projects.value.find((p) => p.id === pid)
+  return canEditProjectByRole(auth.user?.role, proj?.current_user_role)
 }
+
+const canEditSelectedSuites = computed(() =>
+  selectedRowKeys.value.length > 0 &&
+  selectedRowKeys.value.every((id) => {
+    const suite = suites.value.find((item) => item.id === id)
+    return suite ? canEditProject(suite.project_id) : false
+  }),
+)
 
 function positiveInt(value: unknown) {
   const raw = Array.isArray(value) ? value[0] : value
@@ -999,24 +1008,37 @@ async function loadProjects() {
       return
     }
     projects.value = []
-    message.error(getErrorMessage(error, t('suite.msg.load_projects_failed')))
+    message.error(extractApiError(error, t('suite.msg.load_projects_failed')))
   }
 }
 
+let suitesLoadSeq = 0
+
+function handleProjectChange() {
+  selectedRowKeys.value = []
+  void loadSuites()
+}
+
 async function loadSuites() {
+  const seq = ++suitesLoadSeq
+  const targetProjectId = projectFilter.value
+  selectedRowKeys.value = []
   loading.value = true
   try {
-    suites.value = await suiteApi.list(
-      projectFilter.value ? { project_id: projectFilter.value } : undefined,
+    const list = await suiteApi.list(
+      targetProjectId ? { project_id: targetProjectId } : undefined,
     )
+    if (seq !== suitesLoadSeq || projectFilter.value !== targetProjectId) return
+    suites.value = list
   } catch (error: unknown) {
+    if (seq !== suitesLoadSeq || projectFilter.value !== targetProjectId) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       suites.value = [
         {
           id: 1,
           name: '移动端全量冒烟测试套件',
           description: '覆盖登录、个人中心、核心功能自检链路',
-          project_id: projectFilter.value || 1,
+          project_id: targetProjectId || 1,
           case_ids: [101, 102],
           strategy: 'stop_on_failure',
           execution_type: 'automated',
@@ -1027,7 +1049,7 @@ async function loadSuites() {
           id: 2,
           name: '核心结算与支付反向异常用例集',
           description: '覆盖超时、网络抖动、幂等与余额不足校验',
-          project_id: projectFilter.value || 1,
+          project_id: targetProjectId || 1,
           case_ids: [102],
           strategy: 'continue',
           execution_type: 'automated',
@@ -1037,9 +1059,11 @@ async function loadSuites() {
       ] as unknown as SuiteItem[]
       return
     }
-    message.error(getErrorMessage(error, t('suite.msg.load_suites_failed')))
+    message.error(extractApiError(error, t('suite.msg.load_suites_failed')))
   } finally {
-    loading.value = false
+    if (seq === suitesLoadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -1053,12 +1077,12 @@ async function openRequestedRun() {
     await viewRuns(suite)
     expandedSuiteRunKeys.value = [runId]
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('suite.msg.load_runs_failed')))
+    message.error(extractApiError(error, t('suite.msg.load_runs_failed')))
   }
 }
 
 function confirmBatchDelete() {
-  if (!selectedRowKeys.value.length) return
+  if (!selectedRowKeys.value.length || !canEditSelectedSuites.value) return
   Modal.confirm({
     title: t('suite.confirm_delete_batch', { count: selectedRowKeys.value.length }),
     okText: t('common.delete'),
@@ -1069,26 +1093,26 @@ function confirmBatchDelete() {
 }
 
 async function handleBatchDelete() {
-  if (!selectedRowKeys.value.length) return
+  if (!selectedRowKeys.value.length || !canEditSelectedSuites.value) return
   try {
     const result = await suiteApi.batchDelete(selectedRowKeys.value)
     message.success(t('suite.msg.batch_delete_success', { processed: result.processed, requested: result.requested }))
     selectedRowKeys.value = []
     await loadSuites()
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('suite.msg.batch_delete_failed')))
+    message.error(extractApiError(error, t('suite.msg.batch_delete_failed')))
   }
 }
 
 async function handleBatchCopy() {
-  if (!selectedRowKeys.value.length) return
+  if (!selectedRowKeys.value.length || !canEditSelectedSuites.value) return
   try {
     const result = await suiteApi.batchCopy(selectedRowKeys.value)
     message.success(t('suite.msg.batch_copy_success', { processed: result.processed, requested: result.requested }))
     selectedRowKeys.value = []
     await loadSuites()
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('suite.msg.batch_copy_failed')))
+    message.error(extractApiError(error, t('suite.msg.batch_copy_failed')))
   }
 }
 
@@ -1112,13 +1136,14 @@ async function loadCases(projectId = formProjectId.value) {
     availableCases.value = []
     moduleTree.value = []
     moduleNameMap.value = {}
-    message.error(getErrorMessage(error, t('suite.msg.load_cases_failed')))
+    message.error(extractApiError(error, t('suite.msg.load_cases_failed')))
   } finally {
     casesLoading.value = false
   }
 }
 
 function openCreate() {
+  if (!canEditProject(projectFilter.value)) return
   formProjectId.value = projectFilter.value ?? null
   editingId.value = null
   form.value = createDefaultForm()
@@ -1133,6 +1158,7 @@ function openCreate() {
 }
 
 async function openEdit(record: SuiteItem) {
+  if (!canEditProject(record.project_id)) return
   formProjectId.value = record.project_id
   editingId.value = record.id
   form.value = {
@@ -1193,6 +1219,7 @@ async function handleSave() {
 }
 
 async function persistSuite() {
+  if (!canEditProject(formProjectId.value ?? projectFilter.value)) return
   saving.value = true
   try {
     const caseIds = selectedCaseIds.value.map((id, idx) => ({ case_id: id, sort: idx }))
@@ -1227,7 +1254,7 @@ async function persistSuite() {
     formOpen.value = false
     loadSuites()
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('suite.msg.save_failed')))
+    message.error(extractApiError(error, t('suite.msg.save_failed')))
   } finally {
     saving.value = false
   }
@@ -1250,6 +1277,7 @@ function removeSelectedCase(caseId: number) {
 }
 
 async function handleRun(record: SuiteItem) {
+  if (!canEditProject(record.project_id)) return
   pendingRunSuite.value = record
   runEnvId.value = null
   runModalOpen.value = true
@@ -1259,7 +1287,7 @@ async function handleRun(record: SuiteItem) {
     runEnvOptions.value = envs.map((e: EnvironmentItem) => ({ label: e.name, value: e.id }))
   } catch (error: unknown) {
     runEnvOptions.value = []
-    message.error(getErrorMessage(error, t('suite.msg.load_environments_failed')))
+    message.error(extractApiError(error, t('suite.msg.load_environments_failed')))
   } finally {
     runEnvLoading.value = false
   }
@@ -1267,7 +1295,7 @@ async function handleRun(record: SuiteItem) {
 
 async function confirmRun() {
   const s = pendingRunSuite.value
-  if (!s) return
+  if (!s || !canEditProject(s.project_id)) return
   runConfirming.value = true
   runningId.value = s.id
   try {
@@ -1277,7 +1305,7 @@ async function confirmRun() {
     // 打开执行记录
     viewRuns(s)
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('suite.msg.run_failed')))
+    message.error(extractApiError(error, t('suite.msg.run_failed')))
   } finally {
     runConfirming.value = false
     runningId.value = null
@@ -1322,7 +1350,7 @@ async function loadSuiteRuns(suiteId = activeRunsSuiteId.value, showLoading = fa
   } catch (error: unknown) {
     if (showLoading) {
       suiteRuns.value = []
-      message.error(getErrorMessage(error, t('suite.msg.load_runs_failed')))
+      message.error(extractApiError(error, t('suite.msg.load_runs_failed')))
     }
     stopSuiteRunsRefresh()
   } finally {
@@ -1344,24 +1372,13 @@ function goToRunDetail(runId: number) {
   window.open(`/runs/${runId}`, '_blank')
 }
 
-function downloadBlob(blob: Blob, filename: string) {
-  const url = window.URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = filename
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-  window.URL.revokeObjectURL(url)
-}
-
 async function handleExportSuiteRunHtml(runId: number) {
   exportingSuiteRunHtmlId.value = runId
   try {
     const blob = await suiteApi.exportRunHtml(runId)
     downloadBlob(blob, `suite-run-${runId}-report.html`)
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('suite.msg.export_html_failed')))
+    message.error(extractApiError(error, t('suite.msg.export_html_failed')))
   } finally {
     exportingSuiteRunHtmlId.value = null
   }
@@ -1373,7 +1390,7 @@ async function handleExportSuiteRunPdf(runId: number) {
     const blob = await suiteApi.exportRunPdf(runId)
     downloadBlob(blob, `suite-run-${runId}-report.pdf`)
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('suite.msg.export_pdf_failed')))
+    message.error(extractApiError(error, t('suite.msg.export_pdf_failed')))
   } finally {
     exportingSuiteRunPdfId.value = null
   }
@@ -1385,19 +1402,21 @@ async function handleExportSuiteRunJunit(runId: number) {
     const blob = await suiteApi.exportRunJunit(runId)
     downloadBlob(blob, `suite-run-${runId}-junit.xml`)
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('suite.msg.export_junit_failed')))
+    message.error(extractApiError(error, t('suite.msg.export_junit_failed')))
   } finally {
     exportingSuiteRunJunitId.value = null
   }
 }
 
-async function handleDelete(id: number) {
+async function handleDelete(id: number, targetProjectId?: number) {
+  const pid = targetProjectId ?? suites.value.find((item) => item.id === id)?.project_id
+  if (!canEditProject(pid)) return
   try {
     await suiteApi.delete(id)
     message.success(t('suite.msg.deleted'))
     loadSuites()
   } catch (error: unknown) {
-    message.error(getErrorMessage(error, t('suite.msg.delete_failed')))
+    message.error(extractApiError(error, t('suite.msg.delete_failed')))
   }
 }
 

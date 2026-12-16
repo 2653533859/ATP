@@ -8,11 +8,8 @@ import asyncio
 import sys
 import types
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
 async def _noop_async(*_a, **_kw):
@@ -387,6 +384,42 @@ def test_webhook_trigger_success(stubs):
     assert len(stubs["delayed"]) == 1
 
 
+@pytest.mark.parametrize(("override", "expected"), [(None, 3), (4, 4)])
+def test_webhook_environment_is_per_run(stubs, monkeypatch, override, expected):
+    async def variables(db, env_id):
+        return {"target": env_id, "source": "env"}
+
+    monkeypatch.setattr("app.services.execution_context.load_environment_variables_map", variables)
+    plan = _hook_plan(env_id=3)
+    db = _FakeDB(
+        {
+            ("TestPlan", 1): plan,
+            ("Project", 5): _Obj(id=5, status="active"),
+            ("Environment", expected): _Obj(id=expected, name="test", project_id=5),
+        }
+    )
+    body = WebhookTriggerRequest(plan_id=1, env_id=override, extra_vars={"source": "override"})
+    asyncio.run(pl.webhook_trigger(body=body, x_webhook_secret=plan.webhook_secret, db=db))
+    assert stubs["delayed"][0][1] == {"target": expected, "source": "override"}
+    assert plan.env_id == 3
+
+
+def test_webhook_rejects_other_project_environment_before_dispatch(stubs):
+    plan = _hook_plan()
+    db = _FakeDB(
+        {
+            ("TestPlan", 1): plan,
+            ("Project", 5): _Obj(id=5, status="active"),
+            ("Environment", 4): _Obj(id=4, project_id=6),
+        }
+    )
+    body = WebhookTriggerRequest(plan_id=1, env_id=4)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(pl.webhook_trigger(body=body, x_webhook_secret=plan.webhook_secret, db=db))
+    assert exc.value.status_code == 400
+    assert db.commits == 0 and not stubs["delayed"]
+
+
 def test_webhook_trigger_rejects_archived_project(stubs):
     db = _FakeDB({("TestPlan", 1): _hook_plan(), ("Project", 5): _Obj(id=5, status="archived")})
 
@@ -445,3 +478,26 @@ def test_webhook_trigger_rejects_empty_suites():
             )
         )
     assert exc.value.status_code == 400 and "没有测试套件" in exc.value.detail
+
+
+def test_list_plan_runs_applies_limit_and_offset(monkeypatch):
+    captured_stmts = []
+
+    class _QueryDB(_FakeDB):
+        async def execute(self, stmt):
+            captured_stmts.append(stmt)
+            return _FakeResult(rows=[])
+
+    monkeypatch.setattr(pl, "scope_to_visible_projects", lambda stmt, _col, _u: stmt)
+    user = _Obj(id=1, role="admin")
+
+    res_default = asyncio.run(pl.list_plan_runs(plan_id=None, db=_QueryDB(), _=user))
+    assert res_default == []
+    sql_default = str(captured_stmts[0])
+    assert "LIMIT" in sql_default and "OFFSET" in sql_default
+
+    res_custom = asyncio.run(pl.list_plan_runs(plan_id=3, limit=20, offset=40, db=_QueryDB(), _=user))
+    assert res_custom == []
+    compiled = captured_stmts[1].compile()
+    assert 20 in compiled.params.values()
+    assert 40 in compiled.params.values()

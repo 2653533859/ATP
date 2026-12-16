@@ -14,4 +14,7 @@ http = ["httpx>=0.27"]
 
 [tool.setuptools.packages.find]
 where = [".."]
-include = ["atp_device_engine*"]
+include = ["atp_device_engine"]
+
+[tool.setuptools.package-data]
+atp_device_engine = ["web_recorder_*.js"]

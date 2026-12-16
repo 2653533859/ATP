@@ -91,9 +91,8 @@ def test_alembic_and_redis_clients_use_split_credential_helpers():
     alembic = backend.joinpath("alembic", "env.py").read_text(encoding="utf-8")
     redis_clients = [
         backend.joinpath("app", "core", "redis_client.py"),
-        backend.joinpath("app", "services", "performance_control.py"),
+        backend.joinpath("app", "services", "cancellation.py"),
         backend.joinpath("app", "services", "performance_metrics.py"),
-        backend.joinpath("app", "services", "web_run_control.py"),
     ]
 
     assert "settings.MIGRATION_DATABASE_URL" in alembic

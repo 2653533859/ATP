@@ -3,13 +3,10 @@ import json
 import sys
 import types
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
 async def _noop_async(*_args, **_kwargs):
@@ -1734,6 +1731,87 @@ def test_trigger_sharded_run_persists_shard_ids_across_real_sqlalchemy_commit(tm
             await engine.dispose()
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("mode", ["ha", "kubernetes"])
+def test_distributed_dispatch_from_manual_trigger_and_live_parent_metrics(tmp_path, monkeypatch, mode):
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from app.models.base import Base
+    from app.services.performance_dispatch import plan_dispatch
+
+    recorder = _DelayRecorder()
+    monkeypatch.setattr(
+        sys.modules["app.worker.tasks_performance"], "reconcile_performance_dispatch", recorder, raising=False
+    )
+    monkeypatch.setattr(performance.settings, "PERFORMANCE_K8S_ENABLED", True)
+    monkeypatch.setattr(performance.settings, "PERFORMANCE_K8S_IMAGE", "worker:test")
+    monkeypatch.setattr(performance.settings, "PERFORMANCE_K8S_ENV_SECRET", "env-test")
+    monkeypatch.setattr(performance.settings, "PERFORMANCE_METRICS_INTERVAL_SECONDS", 5)
+    monkeypatch.setattr(performance, "assert_project_access", _noop_async)
+
+    async def run():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'live.db'}")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                nodes = [
+                    PerformanceNode(
+                        node_id=str(i),
+                        name=str(i),
+                        queue_name=f"perf.{i}",
+                        status="online",
+                        last_heartbeat_at=datetime.now(timezone.utc),
+                    )
+                    for i in range(3)
+                ]
+                db.add_all([_performance_test(), *nodes])
+                await db.commit()
+                routing = (
+                    {"kubernetes_shards": 2}
+                    if mode == "kubernetes"
+                    else {
+                        "performance_node_ids": [n.id for n in nodes],
+                        "ha_shards": 2,
+                    }
+                )
+                parent = await performance.trigger_performance_run(
+                    3, PerformanceRunTrigger(circuit_breaker=True, **routing), db, _User()
+                )
+                assert recorder.calls == [parent.id]
+                assert parent.summary["dispatch"] == mode
+                nodes[0].status = "offline"
+                await db.commit()
+                entries = await plan_dispatch(db, parent.id)
+                assert len(entries) == 2
+                if mode == "ha":
+                    assert [item["queue"] for item in entries] == ["perf.2", "perf.1"]
+                    assert parent.summary["standby_node_ids"] == []
+                else:
+                    for entry in entries:
+                        container = entry["job"]["spec"]["template"]["spec"]["containers"][0]
+                        assert container["command"] == ["python", "-m", "app.worker.performance_job", str(entry["id"])]
+                        assert "BASE_URL" not in json.dumps(entry["job"])
+                for i, entry in enumerate(entries):
+                    child = await db.get(PerformanceRun, entry["id"])
+                    assert child.summary["shard_circuit_breaker"]
+                    db.add(
+                        PerformanceMetricSample(
+                            run_id=child.id,
+                            source="k6",
+                            node_id=str(i),
+                            captured_at=datetime(2026, 1, 1, 0, 0, i, tzinfo=timezone.utc),
+                            metrics={"rps": 10 + i, "p95_ms": 12 + i},
+                        )
+                    )
+                await db.commit()
+                samples = await performance.list_performance_run_metrics(parent.id, 20, db, _User())
+                assert len(samples) == 1
+                assert samples[0]["metrics"] == {"rps": 21, "p95_ms": 13, "shard_count": 2}
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("invalid", [False, True])

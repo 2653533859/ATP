@@ -84,6 +84,9 @@ async def create_recording_record(
 ):
     await assert_project_access(db, user, payload.project_id, ProjectRole.editor)
     await _ensure_project_exists(db, payload.project_id)
+    if payload.source == "exploration":
+        if payload.kind != "android" or not payload.steps or payload.session_id or payload.status != "saved":
+            raise HTTPException(status_code=400, detail="探索路径必须作为独立的 Android 录制快照保存")
     if payload.case_id is not None:
         await _validate_case_project(db, payload.case_id, payload.project_id)
     if payload.device_id is not None:
@@ -119,6 +122,8 @@ async def patch_recording_record(
     if record is None:
         raise HTTPException(status_code=404, detail="录制记录不存在")
     await assert_project_access(db, user, record.project_id, ProjectRole.editor)
+    if record.source == "exploration":
+        raise HTTPException(status_code=409, detail="探索路径已冻结，请导入用例后编辑副本")
     if payload.case_id is not None:
         await _validate_case_project(db, payload.case_id, record.project_id)
     if payload.device_id is not None:

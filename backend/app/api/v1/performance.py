@@ -73,7 +73,11 @@ from app.services.performance_report import (
 )
 from app.services.performance_runtime import merge_options
 from app.services.performance_schedule import next_schedule_time
-from app.services.performance_sharding import PerformanceShardingError, split_performance_options
+from app.services.performance_sharding import (
+    PerformanceShardingError,
+    aggregate_live_samples,
+    split_performance_options,
+)
 from app.services.performance_trend import build_performance_trend
 from app.worker.tasks_performance import run_performance_test
 
@@ -589,6 +593,9 @@ async def trigger_performance_run(
         performance_node_id=body.performance_node_id,
         performance_node_ids=body.performance_node_ids,
         options=body.options,
+        extra_vars=body.model_dump(
+            include={"ha_shards", "kubernetes_shards", "circuit_breaker"}, exclude_defaults=True
+        ),
     )
     if idempotency_key:
         try:
@@ -608,31 +615,54 @@ async def trigger_performance_run(
     )
     if body.performance_node_id is not None and body.performance_node_ids:
         raise HTTPException(status_code=400, detail="performance_node_id 与 performance_node_ids 不能同时传入")
-    selected_nodes: list[PerformanceNode] = []
+    if body.kubernetes_shards:
+        if body.performance_node_ids or body.performance_node_id or body.ha_shards:
+            raise HTTPException(400, detail="Kubernetes Job 与固定节点、HA 节点池不能同时使用")
+        if not (
+            settings.PERFORMANCE_K8S_ENABLED and settings.PERFORMANCE_K8S_IMAGE and settings.PERFORMANCE_K8S_ENV_SECRET
+        ):
+            raise HTTPException(409, detail="Kubernetes 压测未启用或缺少 Worker 镜像、环境 Secret 配置")
+    if body.ha_shards and body.ha_shards >= len(body.performance_node_ids):
+        raise HTTPException(400, detail="HA 候选节点数必须大于分片数")
+    if len(set(body.performance_node_ids)) != len(body.performance_node_ids):
+        raise HTTPException(status_code=400, detail="性能压测节点不能重复")
+    selected_nodes: list[PerformanceNode | None] = []
+    standbys: list[int] = []
+    run_metadata = {"shard_circuit_breaker": True} if body.circuit_breaker else {}
     shard_snapshots: list[dict] | None = None
     shard_validation_options: list[dict] | None = None
-    if body.performance_node_ids:
-        if len(set(body.performance_node_ids)) != len(body.performance_node_ids):
-            raise HTTPException(status_code=400, detail="性能压测节点不能重复")
-        if len(body.performance_node_ids) > 1:
+    shard_count = body.kubernetes_shards or body.ha_shards or len(body.performance_node_ids)
+    if shard_count:
+        if shard_count > 1:
             try:
                 # Node guardrails apply to each shard, not to the unsplit aggregate load. The
                 # aggregate options are still checked above against the global safety limits.
-                shard_snapshots = split_performance_options(options_snapshot, len(body.performance_node_ids))
-                shard_validation_options = split_performance_options(validation_options, len(body.performance_node_ids))
+                shard_snapshots = split_performance_options(options_snapshot, shard_count)
+                shard_validation_options = split_performance_options(validation_options, shard_count)
             except PerformanceShardingError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-        for index, node_id in enumerate(body.performance_node_ids):
-            node_options = (
-                shard_validation_options[index] if shard_validation_options is not None else validation_options
+        elif body.ha_shards or body.kubernetes_shards:
+            shard_snapshots = [{**options_snapshot, "__shard_index": 0, "__shard_count": 1}]
+        if body.kubernetes_shards:
+            selected_nodes = [None] * shard_count
+        elif body.ha_shards:
+            selected_nodes, standbys = await checks.checked_async(validation.select_ha_pool)(
+                db,
+                body.performance_node_ids,
+                shard_count,
+                shard_validation_options[0] if shard_validation_options else validation_options,
+                item.executor,
             )
-            selected_nodes.append(await _resolve_performance_node(db, node_id, node_options, item.executor))
+        else:
+            for index, node_id in enumerate(body.performance_node_ids):
+                node_options = shard_validation_options[index] if shard_validation_options else validation_options
+                selected_nodes.append(await _resolve_performance_node(db, node_id, node_options, item.executor))
     else:
         node = await _resolve_performance_node(db, body.performance_node_id, validation_options, item.executor)
         if node is not None:
             selected_nodes.append(node)
 
-    if len(selected_nodes) > 1:
+    if len(selected_nodes) > 1 or body.ha_shards or body.kubernetes_shards:
         # Multiple selected nodes always prepare shard snapshots above. Keep this assertion
         # close to the write path so a future selection change cannot persist unsplit runs.
         if shard_snapshots is None:
@@ -659,19 +689,27 @@ async def trigger_performance_run(
                 performance_test_id=item.id,
                 project_id=item.project_id,
                 environment_id=body.environment_id,
-                performance_node_id=node.id,
+                performance_node_id=node.id if node else None,
                 parent_run_id=parent.id,
                 dataset_id=dataset_binding[0] if dataset_binding else None,
                 dataset_version=dataset_binding[1] if dataset_binding else None,
                 status=PerformanceRunStatus.pending.value,
                 triggered_by=user.id,
                 options_snapshot=shard_options,
-                summary={"shard_index": shard_options["__shard_index"], "shard_count": len(selected_nodes)},
+                summary={
+                    **run_metadata,
+                    "shard_index": shard_options["__shard_index"],
+                    "shard_count": len(selected_nodes),
+                },
             )
             db.add(child)
             children.append(child)
         await db.flush()
         parent.summary = {**(parent.summary or {}), "shard_ids": [child.id for child in children]}
+        if body.kubernetes_shards:
+            parent.summary["dispatch"] = "kubernetes"
+        if body.ha_shards:
+            parent.summary.update(dispatch="ha", standby_node_ids=standbys)
         try:
             await db.commit()
         except IntegrityError:
@@ -691,6 +729,17 @@ async def trigger_performance_run(
                     return existing
             raise
         await db.refresh(parent)
+        if body.kubernetes_shards or body.ha_shards:
+            from app.worker.tasks_performance import reconcile_performance_dispatch
+
+            try:
+                await asyncio.to_thread(reconcile_performance_dispatch.delay, parent.id)
+            except Exception:
+                # The durable pending parent will be picked up by the periodic sweep.
+                import logging
+
+                logging.getLogger(__name__).exception("Performance dispatch deferred for parent %s", parent.id)
+            return parent
         for child, node in zip(children, selected_nodes, strict=True):
             enqueue_performance_run(run_performance_test, child.id, node.queue_name)
         return parent
@@ -709,7 +758,7 @@ async def trigger_performance_run(
         status=PerformanceRunStatus.pending.value,
         triggered_by=user.id,
         options_snapshot=options_snapshot,
-        summary={},
+        summary=run_metadata,
     )
     db.add(run)
     try:
@@ -889,6 +938,16 @@ async def list_performance_run_metrics(
         raise HTTPException(status_code=404, detail="压测执行不存在")
     await assert_project_access(db, user, run.project_id, ProjectRole.viewer)
     sample_limit = limit if isinstance(limit, int) else 2000
+    if (run.summary or {}).get("sharded"):
+        result = await db.execute(
+            select(PerformanceMetricSample)
+            .join(PerformanceRun, PerformanceRun.id == PerformanceMetricSample.run_id)
+            .where(PerformanceRun.parent_run_id == run.id, PerformanceRun.project_id == run.project_id)
+            .order_by(PerformanceMetricSample.captured_at.desc(), PerformanceMetricSample.id.desc())
+            .limit(min(32000, sample_limit * max(1, (run.summary or {}).get("shard_count", 1))))
+        )
+        samples = list(reversed(result.scalars().all()))
+        return aggregate_live_samples(run.id, samples, settings.PERFORMANCE_METRICS_INTERVAL_SECONDS)[-sample_limit:]
     result = await db.execute(
         select(PerformanceMetricSample)
         .where(PerformanceMetricSample.run_id == run_id)

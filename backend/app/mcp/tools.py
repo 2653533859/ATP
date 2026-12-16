@@ -21,12 +21,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import assert_project_access
+from app.api.execution_context import request_execution_context
+from app.core.case_readiness import execution_block_reason
 from app.models.case import CaseType, RunStatus, TestCase, TestRun
 from app.models.defect import Defect
 from app.models.project import Module, Project
 from app.models.user import User
 from app.models.user_project import ProjectRole
-from app.services.execution_routing import enqueue_case_run
+from app.services.execution_dispatch import stage_execution, wake_dispatcher
+from app.services.execution_routing import execution_queue_for_case_type
 from app.services.failure_diagnosis import generate_failure_diagnosis
 
 
@@ -188,48 +191,76 @@ async def handle_get_case_detail(db: AsyncSession, user: User, args: dict[str, A
 
 
 async def handle_run_case(db: AsyncSession, user: User, args: dict[str, Any]) -> dict[str, Any]:
-    from app.worker.tasks import run_test_case
-
     case_id = int(args["case_id"])
     case = await db.get(TestCase, case_id)
     if not case:
         raise ValueError(f"测试用例不存在: ID {case_id}")
 
     module = await db.get(Module, case.module_id)
-    if module:
-        await assert_project_access(db, user, module.project_id, ProjectRole.editor)
+    if not module:
+        raise ValueError("用例所属模块不存在")
+    await assert_project_access(db, user, module.project_id, ProjectRole.editor)
 
-    extra_vars = dict(args.get("extra_vars") or {})
+    if reason := execution_block_reason(case):
+        raise ValueError(f"用例未就绪，无法执行: {reason}")
+
+    raw_env_id = args.get("env_id")
+    env_id = int(raw_env_id) if raw_env_id is not None else None
+    raw_extra_vars = dict(args.get("extra_vars") or {})
+    context = await request_execution_context(
+        db,
+        module.project_id,
+        env_id,
+        raw_extra_vars,
+        auto_login=case.case_type in {CaseType.api, CaseType.graphql, CaseType.websocket, CaseType.grpc},
+    )
+    merged_vars = context.variables
+    env_name = context.environment
+
     from app.services.device_resolution import DeviceResolutionError
     from app.services.execution_routing import resolve_android_case_dispatch_target
 
     try:
-        queue_override, worker_meta = await resolve_android_case_dispatch_target(db, case, extra_vars)
+        queue_override, worker_meta = await resolve_android_case_dispatch_target(db, case, merged_vars)
     except DeviceResolutionError as exc:
         raise ValueError(f"{exc.code}: {exc.message}") from exc
     if worker_meta:
-        extra_vars = {**extra_vars, **worker_meta}
+        merged_vars = {**merged_vars, **worker_meta}
 
     run = TestRun(
         case_id=case_id,
         triggered_by=user.id,
         status=RunStatus.pending,
+        environment=env_name,
     )
-    db.add(run)
-    await db.commit()
-    await db.refresh(run)
+    if queue_override and queue_override.startswith("client:"):
+        db.add(run)
+        await db.flush()
+        from app.services.desktop_client_service import enqueue_client_case_dispatch
 
-    if queue_override:
-        enqueue_case_run(
-            run_test_case,
-            run.id,
-            extra_vars,
-            run.trace_id,
-            case.case_type,
-            queue_override=queue_override,
+        await enqueue_client_case_dispatch(
+            db,
+            user=user,
+            case=case,
+            run=run,
+            project_id=module.project_id,
+            device_id=int(worker_meta["device_id"]) if worker_meta.get("device_id") is not None else None,
+            device_serial=str(worker_meta.get("device_serial") or "") or None,
+            platform=str(worker_meta.get("platform") or "android"),
+            extra_vars=merged_vars,
         )
     else:
-        enqueue_case_run(run_test_case, run.id, extra_vars, run.trace_id, case.case_type)
+        await stage_execution(
+            db,
+            task_name="run_test_case",
+            run=run,
+            project_id=module.project_id,
+            extra_vars=merged_vars,
+            queue=queue_override or execution_queue_for_case_type(case.case_type),
+        )
+        await db.commit()
+        wake_dispatcher()
+        await db.refresh(run)
 
     return {
         "run_id": run.id,
@@ -281,10 +312,10 @@ async def handle_diagnose_failure(db: AsyncSession, user: User, args: dict[str, 
         raise ValueError(f"执行记录不存在: ID {run_id}")
 
     case = await db.get(TestCase, run.case_id)
-    if case:
-        module = await db.get(Module, case.module_id)
-        if module:
-            await assert_project_access(db, user, module.project_id, ProjectRole.viewer)
+    module = await db.get(Module, case.module_id) if case else None
+    if not module:
+        raise ValueError("执行记录所属模块不存在")
+    await assert_project_access(db, user, module.project_id, ProjectRole.editor)
 
     diagnosis = await generate_failure_diagnosis(db, run_id)
     if not diagnosis:
@@ -315,8 +346,13 @@ async def handle_create_defect(db: AsyncSession, user: User, args: dict[str, Any
     case_id = None
     if run_id:
         run = await db.get(TestRun, int(run_id))
-        if run:
-            case_id = run.case_id
+        if not run:
+            raise ValueError(f"执行记录不存在: ID {run_id}")
+        case = await db.get(TestCase, run.case_id)
+        module = await db.get(Module, case.module_id) if case else None
+        if not module or module.project_id != project_id:
+            raise ValueError("执行记录不属于目标项目")
+        case_id = run.case_id
 
     defect = Defect(
         project_id=project_id,

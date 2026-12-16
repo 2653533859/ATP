@@ -240,6 +240,7 @@ class DesktopProtocolClient:
         device_serial: str | None = None,
         dispatch_job_id: int | None = None,
         idempotency_key: str | None = None,
+        claim_id: str | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "client_id": self.client_id,
@@ -253,6 +254,8 @@ class DesktopProtocolClient:
             body["dispatch_job_id"] = dispatch_job_id
         if idempotency_key is not None:
             body["idempotency_key"] = idempotency_key
+        if claim_id is not None:
+            body["claim_id"] = claim_id
         return self._request("POST", "/client-special", json_body=body)
 
     def finish_client_special_run(

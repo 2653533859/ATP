@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ast
+import tomllib
 from pathlib import Path
+
+import pytest
 
 from atp_device_engine import (
     ArtifactRef,
@@ -23,6 +26,14 @@ from atp_device_engine import (
 
 
 _FORBIDDEN_IMPORTS = {"app", "sqlalchemy", "celery", "redis", "minio", "fastapi", "pydantic"}
+
+
+def test_package_includes_both_recorder_scripts(repo_root: Path):
+    package = repo_root / "atp_device_engine"
+    config = tomllib.loads((package / "pyproject.toml").read_text(encoding="utf-8"))
+    patterns = config["tool"]["setuptools"]["package-data"]["atp_device_engine"]
+    files = {path.name for pattern in patterns for path in package.glob(pattern)}
+    assert {"web_recorder_injected.js", "web_recorder_assertion.js"} <= files
 
 
 def test_atp_device_engine_has_zero_backend_dependencies(repo_root: Path):
@@ -145,3 +156,241 @@ def test_desktop_protocol_client_builds_expected_payloads():
     assert calls[0][2]["devices"][0]["status"] == "online"
     assert calls[2][2]["extend_lease_seconds"] == 90
     assert calls[3][2]["final_status"] == "completed"
+
+
+def test_collect_h264_nal_types_and_scrcpy_failure_cleanup(tmp_path: Path):
+    import subprocess
+    from atp_device_engine.adb_driver import AdbDriver, _PROP_BATCH_SEPARATOR
+    from atp_device_engine.scrcpy import ScrcpyStreamManager, _collect_h264_nal_types
+
+    # 1. Fast Annex-B NAL parser handles 3-byte & 4-byte start codes and raw fallback
+    sample = b"\x00\x00\x00\x01\x67sps\x00\x00\x01\x68pps\x00\x00\x00\x01\x65idr"
+    assert _collect_h264_nal_types(sample) == {7, 8, 5}
+    assert _collect_h264_nal_types(b"\x65raw") == {5}
+
+    # 2. Scrcpy cleanup on connect failure removes adb forward, kills timed-out proc, and frees port
+    class _StubDriver(AdbDriver):
+        def __init__(self) -> None:
+            super().__init__(adb_binary="/usr/bin/adb")
+            self.cmds: list[tuple[str, ...]] = []
+
+        def run(self, *args: str, timeout: int = 10) -> str | None:
+            self.cmds.append(args)
+            if "shell" in args and "wc -c" in args[-1]:
+                return "4"
+            return "ok"
+
+    jar = tmp_path / "scrcpy-server.jar"
+    jar.write_bytes(b"1234")
+    driver = _StubDriver()
+    mgr = ScrcpyStreamManager(driver, scrcpy_jar_path=jar)
+
+    class _HungProc:
+        def __init__(self) -> None:
+            self.stderr = None
+            self.terminated = 0
+            self.killed = 0
+            self.waits = 0
+
+        def poll(self):
+            return 1  # triggers early exit after proc.poll() check
+
+        def terminate(self):
+            self.terminated += 1
+
+        def wait(self, timeout=None):
+            self.waits += 1
+            if self.waits == 1:
+                raise subprocess.TimeoutExpired("scrcpy", timeout or 2)
+            return 0
+
+        def kill(self):
+            self.killed += 1
+
+    hung = _HungProc()
+    from atp_device_engine import scrcpy as scrcpy_mod
+
+    orig_popen = scrcpy_mod.subprocess.Popen
+    scrcpy_mod.subprocess.Popen = lambda *_a, **_kw: hung  # type: ignore[assignment]
+    try:
+        mgr._connect_device_sync("USB-FAIL-1")
+    finally:
+        scrcpy_mod.subprocess.Popen = orig_popen  # type: ignore[assignment]
+
+    assert any("forward" in c and "--remove" in c for c in driver.cmds)
+    assert mgr._used_ports == set()
+
+    # Verify _terminate_process escalates to kill() when wait() times out
+    hung_running = _HungProc()
+    hung_running.poll = lambda: None  # type: ignore[method-assign]
+    scrcpy_mod._terminate_process(hung_running)  # type: ignore[arg-type]
+    assert hung_running.terminated == 1
+    assert hung_running.killed == 1
+
+    # 3. AdbDriver.get_device_props uses single 1-RTT batch call
+    class _BatchDriver(AdbDriver):
+        def __init__(self) -> None:
+            super().__init__(adb_binary="/usr/bin/adb")
+            self.calls = 0
+
+        def run(self, *args: str, timeout: int = 10) -> str | None:
+            self.calls += 1
+            return f" {_PROP_BATCH_SEPARATOR} ".join(
+                ["Pixel 9", "Google", "15", "35", "Physical size: 1080x2424", "  level: 92\n  temperature: 310\n"]
+            )
+
+    batch_drv = _BatchDriver()
+    props = batch_drv.get_device_props("SER-BATCH")
+    assert batch_drv.calls == 1
+    assert props == {
+        "model": "Pixel 9",
+        "brand": "Google",
+        "os_version": "15",
+        "sdk_version": "35",
+        "resolution": "1080x2424",
+        "battery_level": 92,
+        "temperature_c": 31.0,
+    }
+
+
+def test_scrcpy_cleanup_device_removes_forward_before_releasing_port(tmp_path: Path) -> None:
+    from atp_device_engine import AdbDriver, ScrcpyDeviceStreamState
+    from atp_device_engine.scrcpy import ScrcpyStreamManager
+
+    order: list[str] = []
+
+    class _OrderDriver(AdbDriver):
+        def __init__(self) -> None:
+            super().__init__(adb_binary="/usr/bin/adb")
+
+        def run(self, *args: str, timeout: int = 10) -> str | None:
+            if "forward" in args and "--remove" in args:
+                order.append("remove_forward")
+            return "ok"
+
+    jar = tmp_path / "scrcpy-server.jar"
+    jar.write_bytes(b"1234")
+    mgr = ScrcpyStreamManager(_OrderDriver(), scrcpy_jar_path=jar)
+    mgr._devices["DEV-ORDER"] = ScrcpyDeviceStreamState(serial="DEV-ORDER", local_port=27222)
+    mgr._used_ports.add(27222)
+
+    orig_release = mgr._release_port
+
+    def _wrapped_release(port: int) -> None:
+        order.append("release_port")
+        orig_release(port)
+
+    mgr._release_port = _wrapped_release  # type: ignore[method-assign]
+    mgr.cleanup_device("DEV-ORDER")
+
+    assert order == ["remove_forward", "release_port"]
+    assert 27222 not in mgr._used_ports
+
+
+def test_wal_sink_create_special_run_does_not_dead_letter_on_401(tmp_path: Path) -> None:
+    import httpx
+    from atp_device_engine.sink import LocalWalHttpSink
+
+    outbox = LocalWalOutboxSink(tmp_path / "wal401.db")
+    try:
+        local_id = outbox.next_local_run_id()
+
+        class _Client401:
+            def create_client_special_run(self, **_kw):
+                req = httpx.Request("POST", "https://example.test/api/v1/client-special-runs")
+                raise httpx.HTTPStatusError("401", request=req, response=httpx.Response(401, request=req))
+
+        sink = LocalWalHttpSink(outbox, _Client401(), sink_mode="special", scope="https://example.test|u1")  # type: ignore[arg-type]
+        returned_id = sink.create_special_run(
+            local_id,
+            task_id=7,
+            device_id=1,
+            device_serial="SER-1",
+            idempotency_key="cron-special:7:202612151200",
+        )
+
+        assert returned_id == local_id
+        assert sink.protocol_client is None
+        assert outbox.pending_count() == 1
+        due = outbox.list_due(scope="https://example.test|u1")
+        assert len(due) == 1
+        assert due[0]["status"] == "pending"
+        assert due[0]["event_kind"] == "special_create"
+
+        # 并发置空后，on_step / flush_due 不会因为 TOCTOU 抛 AttributeError
+        sink.on_step(local_id, StepEvent(step_index=1, name="tap", status="passed", duration_ms=5))
+        assert sink.flush_due() == 0
+    finally:
+        outbox.close()
+
+
+def test_scrcpy_terminate_process_swallows_timeout_after_kill() -> None:
+    import subprocess
+    from atp_device_engine import scrcpy as scrcpy_mod
+
+    class _AlwaysHungProc:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired("scrcpy", timeout or 1)
+
+        def kill(self):
+            pass
+
+    scrcpy_mod._terminate_process(_AlwaysHungProc())  # type: ignore[arg-type]
+
+
+def test_wal_outbox_next_local_run_id_decrements_atomically_within_transaction(tmp_path: Path) -> None:
+    outbox = LocalWalOutboxSink(tmp_path / "wal_ids.db")
+    try:
+        ids = [outbox.next_local_run_id(), outbox.next_local_run_id(), outbox.next_local_run_id()]
+        assert ids == [-1, -2, -3]
+        assert outbox.get_state("next_local_run_id") == -4
+    finally:
+        outbox.close()
+
+
+def test_scrcpy_cleanup_device_with_expected_dev_info_does_not_evict_new_session() -> None:
+    from atp_device_engine.scrcpy import ScrcpyDeviceStreamState, ScrcpyStreamManager
+
+    mgr = ScrcpyStreamManager(adb_driver=None)
+    old_dev = ScrcpyDeviceStreamState("SER-1", 27183)
+    new_dev = ScrcpyDeviceStreamState("SER-1", 27184)
+    mgr._devices["SER-1"] = new_dev
+    mgr._connecting.add("SER-1")
+
+    mgr.cleanup_device("SER-1", expected_dev_info=old_dev)
+
+    assert mgr._devices.get("SER-1") is new_dev
+    assert "SER-1" in mgr._connecting
+    assert old_dev.local_port == 0
+    assert new_dev.local_port == 27184
+
+
+def test_wal_outbox_mark_failed_rolls_back_on_error_so_next_local_run_id_succeeds(tmp_path: Path) -> None:
+    import sqlite3
+
+    outbox = LocalWalOutboxSink(tmp_path / "wal_rollback.db")
+    try:
+        outbox.enqueue("special_create", -1, "k-fail", {"x": 1})
+        outbox._conn.execute(
+            """
+            CREATE TRIGGER fail_dead_letter BEFORE UPDATE OF status ON outbox_events
+            WHEN NEW.status = 'dead_letter'
+            BEGIN
+                SELECT RAISE(ABORT, 'injected_write_error');
+            END;
+            """
+        )
+        outbox._conn.commit()
+        with pytest.raises(sqlite3.DatabaseError, match="injected_write_error"):
+            outbox.mark_failed("k-fail", "err", permanent=True)
+
+        assert outbox._conn.in_transaction is False
+        assert outbox.next_local_run_id() == -1
+    finally:
+        outbox.close()

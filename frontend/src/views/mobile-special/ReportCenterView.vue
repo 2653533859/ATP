@@ -198,6 +198,7 @@ import { useChartTheme } from '@/utils/chartTheme'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { projectApi, mobileSpecialApi, type MobileSpecialRunItem, type ProjectItem, type TaskType, type MobileRunStatus } from '@/api'
 import { extractApiError } from '@/utils/apiError'
+import { downloadBlob } from '@/utils/download'
 import { canEditProjectByRole } from '@/utils/permissions'
 import { useAuthStore } from '@/stores/auth'
 import {
@@ -442,12 +443,7 @@ function viewDetail(record: MobileSpecialRunItem) {
 async function exportCsv(record: MobileSpecialRunItem) {
   try {
     const blob = await mobileSpecialApi.exportRunCsv(record.id)
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `mobile_run_${record.id}_metrics.csv`
-    a.click()
-    URL.revokeObjectURL(url)
+    downloadBlob(blob, `mobile_run_${record.id}_metrics.csv`)
     message.success(t('mobile_special.reports.msg.csv_downloaded'))
   } catch (e: unknown) {
     message.error(errorMessage(e, t('mobile_special.reports.msg.export_failed')))
@@ -457,12 +453,7 @@ async function exportCsv(record: MobileSpecialRunItem) {
 async function exportJson(record: MobileSpecialRunItem) {
   try {
     const blob = await mobileSpecialApi.exportRunJson(record.id)
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `mobile_run_${record.id}_report.json`
-    a.click()
-    URL.revokeObjectURL(url)
+    downloadBlob(blob, `mobile_run_${record.id}_report.json`)
     message.success(t('mobile_special.reports.msg.json_downloaded'))
   } catch (e: unknown) {
     message.error(errorMessage(e, t('mobile_special.reports.msg.export_failed')))

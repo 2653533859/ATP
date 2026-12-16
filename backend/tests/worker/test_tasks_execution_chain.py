@@ -13,11 +13,9 @@ from contextlib import nullcontext
 import importlib
 import sys
 import types
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 _REAL_BOOTSTRAP = importlib.import_module("app.models.bootstrap")
 _REAL_TRACING = importlib.import_module("app.core.tracing")

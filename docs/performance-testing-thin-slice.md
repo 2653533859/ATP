@@ -1,6 +1,22 @@
-# 性能压测中心薄切方案
+# 性能压测中心执行与验收
 
-> 状态：Q8 Phase 5 已完成。本文固定执行器选择、队列隔离和结果契约；当前已具备模型、API、脚本上传、Celery 任务、k6 summary 解析、基础压测中心页面、threshold 展示、raw summary 访问入口，并已用便携版 k6 v0.52.0 跑通最小 demo。
+## 当前运行边界（2026-12-14）
+
+[执行器能力表](../backend/app/services/performance_executor.py)提供 k6（`.js`、`.mjs`）、Locust（`.py`）、gRPC（`.proto`）和 JMeter（`.jmx`）。应用配置默认启用 `k6,locust,grpc`，运行 JMeter 时需在 Worker 上安装运行时，并将 `jmeter` 加入 `PERFORMANCE_EXECUTORS`。实际节点能力以 Worker 心跳与运行环境为准。k6 支持可视化场景，k6 与 Locust 支持数据集。
+
+API 默认将任务交给 Celery。分片运行由 [Worker](../backend/app/worker/tasks_performance.py) 汇总摘要，同一阈值须所有上报该规则的分片通过。父运行合并各分片的资源采样异常、节点异常、基线和阈值结果，沿用一次性通知占位。
+
+### 分片运行与保护
+
+压测中心的运行弹窗及 `POST /performance/tests/{test_id}/run` 提供以下设置。
+
+- 选择高可用节点池时，传入 `performance_node_ids` 和小于候选数的 `ha_shards`。调度器优先使用负载低且通过执行器、容量和网络校验的节点。分片尚未领取执行租约时可切换到备机，原队列延迟到达的任务会校验节点归属。已开始的分片沿用执行租约恢复规则。
+- 选择 Kubernetes Job 时，传入 `kubernetes_shards`（1–32）并清空固定节点。API 和调度 Worker 设置 `PERFORMANCE_K8S_ENABLED=true`、`PERFORMANCE_K8S_NAMESPACE`、`PERFORMANCE_K8S_IMAGE` 和 `PERFORMANCE_K8S_ENV_SECRET`。消费 `performance` 队列的调度 Worker 需在集群内运行，服务账号在该命名空间需具备 `batch/jobs` 的 `create` 和 `get` 权限。镜像需包含 `app.worker.performance_job` 及所选执行器，Secret 以环境变量提供该 Worker 的 ATP 运行配置。每个 Job 读取既有分片 ID，结束 300 秒后由集群回收。
+- 以上两种模式由 `reconcile_performance_dispatch` 投递。Celery Beat 每 30 秒巡检，5 分钟未能启动的分片记为失败。集群提交和节点中断已通过模拟测试，实际集群调度、跨主机中断与独立运维配置需现场验证。
+- 勾选自动停止或传入 `circuit_breaker=true` 后，压力机 CPU 达 90%、内存达 88% 时触发熔断。目标 Prometheus 查询名 `target_cpu_percent` 与 `target_error_rate` 的阈值分别为 95 和 0.25。触发分片记为失败并保存原因，通过 Redis 父运行停止信号通知其他分片。
+- 运行详情轮询 `GET /performance/runs/{id}/metrics`。分片采样在执行中写入，父运行按采样窗口与来源合并，资源和共享目标指标取峰值。k6 分片通过临时 CSV 增量采集请求数、RPS、错误率和 P95/P99，分别按总数、总速率、分片均值和分片峰值聚合。其他执行器沿用资源和目标指标，吞吐与延迟在完成后进入汇总摘要。
+
+[单节点生命周期验收](evidence/c1-performance-lifecycle-2026-09-10.json)覆盖短压、取消、资源采样和报告。复验其他环境时，按[环境验收手册](performance-environment-acceptance.md)逐项保存节点、执行器和目标环境结果。
 
 ## 目标
 
@@ -17,7 +33,7 @@
 - `--summary-export` 可输出 JSON，便于后端解析并落库。
 - threshold 语义清晰，可直接映射为平台的性能门禁。
 
-Locust 暂作为后续备选，适合需要 Python 编排、复杂用户行为和分布式压测的场景。
+Locust 可用于 Python 编排的 HTTP 场景。下文以 k6 的执行过程为例。
 
 ## Worker 与队列
 
@@ -28,14 +44,14 @@ Locust 暂作为后续备选，适合需要 Python 编排、复杂用户行为�
 执行流：
 
 1. API 创建 `PerformanceRun`，状态为 `pending`。
-2. API 将 `run_performance_test` 投递到 `performance` 队列。
+2. API 将 `run_performance_test` 投递到共享队列 `performance` 或已选节点的专用队列。
 3. performance worker 从对象存储下载 k6 脚本到临时目录。
 4. worker 将平台允许的 k6 options 写入运行临时目录，并执行 `k6 run --summary-export result.json --config options.json script.js`；无平台 options 时省略 `--config`。
 5. worker 解析 `result.json`，上传原始结果产物，并写入摘要指标。
 
 生产环境建议将 `performance` worker 与功能测试 worker 分开部署：
 
-- `CELERY_QUEUES=performance`
+- 共享 Worker 使用 `CELERY_QUEUES=performance`，专用节点还需消费自己的 `performance.<node>` 队列，见[队列配置](celery-queues.md)。
 - `worker_prefetch_multiplier=1`
 - 低并发，按压测规模设置 CPU/内存 limit
 - 单独配置网络出口策略和目标域名 allowlist
@@ -344,9 +360,9 @@ API/worker 解析以 `result.json` 的 `metrics.http_req_duration`、`metrics.ht
 - `examples/performance/k6-smoke.js`
 - `docs/fixtures/performance-k6-summary.sample.json`
 
-## Q16 升级计划（2026-08-06）
+## Q16 历史升级计划（2026-08-06）
 
-当前薄切能力适合工程师上传 k6 脚本做接口基准压测，但对普通测试人员仍偏简单：请求配置需要写在脚本中，options 需要手写 JSON，环境选择也尚未自动注入变量。Q16 按以下顺序升级：
+当时的薄切能力适合工程师上传 k6 脚本做接口基准压测，但对普通测试人员仍偏简单：请求配置需要写在脚本中，options 需要手写 JSON，环境选择也尚未自动注入变量。Q16 按以下顺序升级：
 
 ### Phase 1：可视化场景与环境联动
 
@@ -370,7 +386,7 @@ API/worker 解析以 `result.json` 的 `metrics.http_req_duration`、`metrics.ht
 
 本次开发已落地 Phase 1，并完成 Q16-06/Q16-07/Q16-08/Q16-09：保持现有 PerformanceTest / PerformanceRun 数据模型和 k6 队列契约兼容；新增 performanceScriptGenerator 与可视化创建模式；触发 run 时校验环境归属，敏感环境变量不写入 options_snapshot，由 performance worker 在执行时解密注入；`run_k6_script` 将 allowlist 内的压力配置写入临时 k6 config，使普通上传脚本和生成脚本都实际应用 VUs、duration、stages、scenarios 与 thresholds，同时保留 `ATP_K6_OPTIONS` 供生成脚本和旧契约使用。Q16-06 增加了 `cancelling` 状态、Redis 取消标记、k6 子进程安全终止、前端 2 秒轮询和进度估算；Q16-07 增加了安全 JSON/CSV 报告导出、脱敏快照、阈值门禁汇总和可读状态行；Q16-08 增加了持久化基线、核心指标回归对比、按时区的 Cron 调度、重叠运行保护、API Key CI 触发和门禁轮询脚本；Q16-09 增加了 worker 资源指标采样、按 run 关联的持久化样本、Prometheus gauge、资源查询 API 和详情时间线。
 
-## 下一步计划
+## Q16–Q17 阶段记录
 
 Q16-10/Q16-11 已完成：新增节点注册/心跳、节点队列路由、VU/并发/目标出口约束、性能中心节点状态与节点选择、Helm NetworkPolicy、Locust/gRPC 执行器、数据集参数化和复杂用户行为编排。Q17-02 已完成本地实现，Q17-03 已补齐 Linux/Kubernetes 验收工具、Worker 镜像依赖校验、专用 Worker 健康探针和 ARM64 Docker Compose 隔离验收栈；下一阶段是在目标主机上启动隔离栈，执行真实 gRPC/Locust smoke、取消和资源采样并保存验收证据。
 
@@ -394,4 +410,4 @@ Q16-10/Q16-11 已完成：新增节点注册/心跳、节点队列路由、VU/�
 - 性能调度检查、专用节点心跳和共享控制任务统一使用 `performance` 队列；专用 Worker 同时监听 `performance.<node>` 与共享队列，节点压测任务仍按节点队列隔离。
 - Worker 启动后通过 `worker_ready` 启动自调度心跳，心跳任务在数据库短暂故障后仍会重新排队；空闲节点不会因只在执行压测时刷新心跳而被误判为离线。
 - Webhook 按压测定义的 `executor` 执行校验和节点能力选择；Locust `run_time`、gRPC `duration_seconds` 纳入运行进度估算；定时任务跳过活动 run 时会持久化下一次执行时间。
-- 历史记录：本轮定向回归曾为 `93 passed`，性能服务与任务回归 `46 passed`，当时完整 Worker 套件仍有 8 个既有测试桩隔离失败。该问题已在 2026-08-11 通过根级 conftest 的 fill-missing-only 刷新策略收口；当前 `backend/tests/worker` 全量为 `415 passed`，不再作为未完成阻塞项。
+- 历史记录：本轮定向回归曾为 `93 passed`，性能服务与任务回归 `46 passed`，当时完整 Worker 套件仍有 8 个既有测试桩隔离失败。该问题已在 2026-08-11 通过根级 conftest 的 fill-missing-only 刷新策略收口；当时 `backend/tests/worker` 全量为 `415 passed`，不再作为未完成阻塞项。

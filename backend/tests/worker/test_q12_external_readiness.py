@@ -80,7 +80,9 @@ def test_external_readiness_templates_are_publishable(repo_file):
     assert "SLO=docs/slo-history-YYYY-MM-DD-YYYY-MM-DD.md" in makefile
     assert "--android" in makefile
     assert "--acceptance" in makefile
-    assert "scripts/scaffold-q12-evidence.py scripts/validate-q12-evidence.py" in makefile
+    for target in ("scaffold-q12-evidence", "validate-q12-evidence"):
+        recipe = makefile.split(f"\n{target}:\n", 1)[1].split("\n\n", 1)[0]
+        assert f"$(PYTHON) scripts/{target}.py" in recipe
 
 
 def test_collect_target_documents_its_auth_requirement(repo_file):

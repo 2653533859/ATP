@@ -37,19 +37,11 @@
     />
 
     <a-alert
-      v-else-if="multiNodeDisabled"
+      v-else-if="unclaimedDevice"
       class="agent-alert"
       type="info"
       show-icon
-      message="当前处于多节点 Android Worker 模式，一期暂不支持交互式自然语言会话；历史会话查看、草稿编辑、独立回放与用例发布仍可正常使用。"
-    />
-
-    <a-alert
-      v-else-if="isSelectedClientOwnedDevice"
-      class="agent-alert"
-      type="warning"
-      show-icon
-      message="所选设备为桌面端直连设备（client_owned），暂不支持自然语言 Agent；请改用低代码录制或选择机房节点设备。"
+      :message="t('android_agent.unclaimed_device')"
     />
 
     <a-alert
@@ -605,7 +597,7 @@ const appInstance = getCurrentInstance()
 const models = ref<AgentVisionModelItem[]>([])
 const modelsLoaded = ref(false)
 const agentDisabled = ref(false)
-const multiNodeDisabled = ref(false)
+const multiNodeEnabled = ref(false)
 
 const sessions = ref<AgentSessionItem[]>([])
 const session = ref<AgentSessionItem | null>(null)
@@ -742,14 +734,10 @@ const selectedAgentDevice = computed(() => {
   if (targetId === undefined) return null
   return props.devices.find((d) => d.id === targetId) ?? null
 })
-const isSelectedClientOwnedDevice = computed(() => {
-  const dev = selectedAgentDevice.value
-  if (!dev) return false
-  return dev.connection_mode === 'client_owned' || Boolean(dev.worker_id?.startsWith('client:'))
-})
+const unclaimedDevice = computed(() => multiNodeEnabled.value && selectedAgentDevice.value && !selectedAgentDevice.value.worker_id)
 
 const statusValue = computed(() => session.value?.status ?? '')
-const interactiveAllowed = computed(() => !agentDisabled.value && !multiNodeDisabled.value && !isSelectedClientOwnedDevice.value)
+const interactiveAllowed = computed(() => !agentDisabled.value && !unclaimedDevice.value)
 const canCreate = computed(
   () =>
     interactiveAllowed.value &&
@@ -898,7 +886,7 @@ function checkRuntimeFeatureFlag() {
       agentDisabled.value = true
     }
     if (mode?.android_multi_node_enabled) {
-      multiNodeDisabled.value = true
+      multiNodeEnabled.value = true
     }
   } catch {
     // 测试环境未注入完整 runtimeMode 时忽略

@@ -12,6 +12,8 @@ GET    /plan-runs            计划执行记录列表
 GET    /plan-runs/{id}       计划执行记录详情
 """
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Header, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -323,7 +325,8 @@ async def webhook_trigger(
     if not project or project.status == "archived":
         raise HTTPException(status_code=409, detail="项目已归档，无法触发执行")
 
-    context = await request_execution_context(db, plan.project_id, plan.env_id, body.extra_vars)
+    env_id = body.env_id if body.env_id is not None else plan.env_id
+    context = await request_execution_context(db, plan.project_id, env_id, body.extra_vars)
     plan_run = PlanRun(
         plan_id=plan.id,
         triggered_by=None,
@@ -349,6 +352,8 @@ async def webhook_trigger(
 @router.get("/plan-runs", response_model=list[PlanRunOut])
 async def list_plan_runs(
     plan_id: int | None = Query(None),
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -359,7 +364,7 @@ async def list_plan_runs(
     ).order_by(PlanRun.created_at.desc())
     if plan_id is not None:
         q = q.where(PlanRun.plan_id == plan_id)
-    result = await db.execute(q)
+    result = await db.execute(q.offset(offset).limit(limit))
     return result.scalars().all()
 
 

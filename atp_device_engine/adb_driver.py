@@ -13,6 +13,13 @@ from typing import Any, Mapping
 from atp_device_engine.models import DeviceInfo
 
 _ADB_SHELL_META_CHARS = frozenset("\\'\"$&;|<>()`~*?[]{}!^#")
+_PROP_BATCH_SEPARATOR = "__ATP_PROP_SEP__"
+_BASE_PROPS = (
+    "ro.product.model",
+    "ro.product.brand",
+    "ro.build.version.release",
+    "ro.build.version.sdk",
+)
 
 
 def sanitize_adb_input_text(text: str) -> str:
@@ -218,7 +225,31 @@ class AdbDriver:
         merged.update(kwargs)
         return subprocess.Popen([self.adb_binary, *args], **merged)
 
+    def _get_device_props_batch(self, serial: str) -> dict[str, Any] | None:
+        script = f"; echo {_PROP_BATCH_SEPARATOR}; ".join(
+            [f"getprop {prop}" for prop in _BASE_PROPS] + ["wm size", "dumpsys battery"]
+        )
+        output = self.run("-s", serial, "shell", script, timeout=8)
+        if not output or _PROP_BATCH_SEPARATOR not in output:
+            return None
+        parts = output.split(_PROP_BATCH_SEPARATOR)
+        if len(parts) != len(_BASE_PROPS) + 2:
+            return None
+        battery_level, temperature_c = parse_dumpsys_battery(parts[5])
+        return {
+            "model": parts[0].strip() or None,
+            "brand": parts[1].strip() or None,
+            "os_version": parts[2].strip() or None,
+            "sdk_version": parts[3].strip() or None,
+            "resolution": parse_wm_size_output(parts[4]),
+            "battery_level": battery_level,
+            "temperature_c": temperature_c,
+        }
+
     def get_device_props(self, serial: str) -> dict[str, Any]:
+        batch = self._get_device_props_batch(serial)
+        if batch is not None:
+            return batch
         model = self.run("-s", serial, "shell", "getprop", "ro.product.model")
         brand = self.run("-s", serial, "shell", "getprop", "ro.product.brand")
         os_version = self.run("-s", serial, "shell", "getprop", "ro.build.version.release")

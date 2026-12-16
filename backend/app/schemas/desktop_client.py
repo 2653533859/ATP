@@ -117,6 +117,13 @@ class ClientDeviceLogoutOut(BaseModel):
     released_leases: int
 
 
+class ClientAgentStepIn(BaseModel):
+    client_id: str = Field(min_length=1, max_length=128)
+    phase: Literal["claim", "authorize", "finish"]
+    command_id: str | None = Field(None, pattern=r"^[0-9a-f]{32}$")
+    response: dict[str, Any] | None = None
+
+
 class ClientDispatchEventsOut(BaseModel):
     woken: bool
     queued_job_count: int
@@ -266,6 +273,7 @@ class ClientRunFinishIn(BaseModel):
 
 class ClientSpecialCreateIn(BaseModel):
     task_id: int = Field(..., ge=1)
+    claim_id: str | None = Field(default=None, max_length=32, min_length=32)
     client_id: str = Field(..., min_length=1, max_length=128)
     device_id: int | None = None
     device_serial: str | None = Field(default=None, max_length=128)

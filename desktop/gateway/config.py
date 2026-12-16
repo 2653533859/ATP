@@ -88,6 +88,7 @@ class GatewayConfig:
 
 def load_or_create_config(
     *,
+    persist: bool = True,
     data_dir: Path | None = None,
     server_url: str | None = None,
     local_token: str | None = None,
@@ -158,7 +159,8 @@ def load_or_create_config(
         outbox_db_path=resolved_dir / "outbox.db",
         frontend_dist_dir=frontend_dist_dir or default_frontend_dist_dir(),
     )
-    save_config(cfg)
+    if persist:
+        save_config(cfg)
     return cfg
 
 

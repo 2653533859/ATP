@@ -1,5 +1,5 @@
 <template>
-  <div ref="stageShellRef" class="mirror-stage-shell" :class="{ 'is-modal-hosted': modalHosted }">
+  <div ref="stageShellRef" class="mirror-stage-shell">
     <!-- 顶部 AutoDroid 风格工具栏 -->
     <header ref="stageToolbarRef" class="stage-toolbar">
       <div class="toolbar-left">
@@ -84,7 +84,7 @@
           <MenuUnfoldOutlined v-else />
           {{ rightPanelOpen ? t('device.mirror_modal.panel_collapse') : t('device.mirror_modal.panel_expand') }}
         </a-button>
-        <a-button v-if="showClose" size="small" @click="handleClose">
+        <a-button v-if="showClose" data-testid="exit-mirror" size="small" @click="handleClose">
           {{ t('device.mirror_modal.exit_mirror') }}
         </a-button>
       </div>
@@ -805,9 +805,9 @@ import {
   type DeviceTransportMetricsOut,
 } from '@/api'
 import { useClientApp } from '@/composables/useClientApp'
+import { useMirrorLease } from '@/composables/useMirrorLease'
 import { publishMirrorSyncEvent } from '@/utils/mirrorSync'
-import { isWebCodecsSupported, useWebCodecsDecoder } from '@/composables/useWebCodecsDecoder'
-import { getRuntimeMode } from '@/runtimeMode'
+import { useMirrorStream } from '@/composables/useMirrorStream'
 import {
   buildAndroidAutoAssertionSteps,
   buildAndroidBestAssertionStepFromTarget,
@@ -821,6 +821,7 @@ import {
 } from '@/utils/androidCanvasHelpers'
 import AndroidImageCropModal from '@/components/common/AndroidImageCropModal.vue'
 import { extractApiError } from '@/utils/apiError'
+import { downloadBlob } from '@/utils/download'
 
 const props = withDefaults(
   defineProps<{
@@ -831,13 +832,11 @@ const props = withDefaults(
     recordable?: boolean
     leaseToken?: string | null
     showClose?: boolean
-    modalHosted?: boolean
   }>(),
   {
     canModify: true,
     recordable: false,
     showClose: false,
-    modalHosted: false,
   },
 )
 
@@ -846,7 +845,6 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'recorded', steps: AndroidRecordedStepDraft[]): void
   (e: 'draft-captured', steps: AndroidRecordedStepDraft[], device: DeviceItem | null): void
-  (e: 'layout-change', payload: { rightPanelOpen: boolean; isLandscape: boolean; scaleMode: 'auto' | 'large' | 'max' }): void
   (e: 'popout', device: DeviceItem): void
 }>()
 
@@ -905,187 +903,50 @@ const deviceStatusMeta = computed(() => {
   return { label: status ?? t('device.statuses.offline'), color: 'default' }
 })
 
-const internalLeaseToken = ref<string | null>(null)
-const leaseAcquiring = ref(false)
-const leaseError = ref('')
-const leaseExpiresAt = ref<number | null>(null)
-const leaseRemainingSeconds = ref(0)
-let leaseCountdownTimer: ReturnType<typeof setInterval> | null = null
-let leaseHeartbeatTimer: ReturnType<typeof setInterval> | null = null
-let leaseHeartbeatSeq = 0
-let leaseRequestInFlight = false
-let leaseDeviceId: number | null = null
+const {
+  effectiveLeaseToken,
+  hasControlLease,
+  leaseAcquiring,
+  leaseError,
+  leaseRemainingText,
+  leaseTooltip,
+  acquireInteractiveLease,
+  releaseInteractiveLease,
+} = useMirrorLease(props, isRemoteClientOnly)
+
 let disposed = false
-const LEASE_TTL_SECONDS = 90
-
-const effectiveLeaseToken = computed(() => props.leaseToken || internalLeaseToken.value || null)
-const hasControlLease = computed(() => Boolean(effectiveLeaseToken.value))
-
-const leaseRemainingText = computed(() => {
-  if (leaseRemainingSeconds.value <= 0) return t('device.mirror_modal.lease_valid')
-  const mins = Math.floor(leaseRemainingSeconds.value / 60)
-  const secs = leaseRemainingSeconds.value % 60
-  return `${mins}:${secs < 10 ? '0' : ''}${secs}`
-})
-
-const leaseTooltip = computed(() =>
-  hasControlLease.value ? t('device.mirror_modal.lease_tooltip_active') : t('device.mirror_modal.lease_tooltip_readonly'),
-)
-
-function leaseErrorText(err: unknown): string {
-  if (typeof err === 'string' && err.trim()) return err.trim()
-  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-  if (typeof detail === 'string' && detail.trim()) return detail.trim()
-  const msg = (err as { message?: unknown })?.message
-  if (typeof msg === 'string' && msg.trim()) return msg.trim()
-  return t('device.mirror_modal.lease_default_reason')
-}
-
-function isLeaseTargetCurrent(deviceId: number) {
-  return !disposed && props.open && props.device?.id === deviceId
-}
-
-async function acquireInteractiveLease(silent = false, takeoverOwn = false) {
-  if (!props.device || hasControlLease.value || leaseRequestInFlight || isRemoteClientOnly.value) return
-  const deviceId = props.device.id
-  let stale = false
-  leaseRequestInFlight = true
-  leaseAcquiring.value = true
-  leaseError.value = ''
-  try {
-    const res = await deviceApi.acquireLease(deviceId, {
-      ttl_seconds: LEASE_TTL_SECONDS,
-      owner_label: '投屏控制',
-      ...(takeoverOwn ? { takeover_own: true } : {}),
-    })
-    const token = res.lease_token || null
-    if (!isLeaseTargetCurrent(deviceId)) {
-      stale = true
-      if (token) void deviceApi.releaseLease(deviceId, token).catch(() => {})
-      return
-    }
-    internalLeaseToken.value = token
-    leaseDeviceId = token ? deviceId : null
-    if (token) {
-      startLeaseHeartbeat(LEASE_TTL_SECONDS)
-      publishMirrorSyncEvent({ type: 'lease-acquired', deviceId, serial: props.device?.serial })
-    }
-    if (!silent) message.success(t('device.mirror_modal.acquire_success'))
-  } catch (err: unknown) {
-    if (!isLeaseTargetCurrent(deviceId)) {
-      stale = true
-      return
-    }
-    leaseError.value = leaseErrorText(err)
-    if (!silent) message.warning(t('device.mirror_modal.acquire_failed', { reason: leaseError.value }))
-  } finally {
-    leaseRequestInFlight = false
-    leaseAcquiring.value = false
-    if (stale && !disposed && props.open && props.device && !props.leaseToken) {
-      void acquireInteractiveLease(true)
-    }
-  }
-}
-
-function startLeaseHeartbeat(ttl = LEASE_TTL_SECONDS) {
-  stopLeaseHeartbeat()
-  leaseExpiresAt.value = Date.now() + ttl * 1000
-  leaseRemainingSeconds.value = ttl
-
-  leaseCountdownTimer = setInterval(() => {
-    if (!leaseExpiresAt.value) return
-    const diff = Math.max(0, Math.round((leaseExpiresAt.value - Date.now()) / 1000))
-    leaseRemainingSeconds.value = diff
-    if (diff <= 0) {
-      stopLeaseHeartbeat()
-      internalLeaseToken.value = null
-      leaseDeviceId = null
-    }
-  }, 1000)
-
-  leaseHeartbeatTimer = setInterval(async () => {
-    const token = internalLeaseToken.value
-    const deviceId = leaseDeviceId
-    if (deviceId === null || !token) return
-    const attempt = ++leaseHeartbeatSeq
-    try {
-      await deviceApi.heartbeatLease(deviceId, token, LEASE_TTL_SECONDS)
-      if (attempt !== leaseHeartbeatSeq || internalLeaseToken.value !== token) return
-      leaseExpiresAt.value = Date.now() + LEASE_TTL_SECONDS * 1000
-      leaseRemainingSeconds.value = LEASE_TTL_SECONDS
-    } catch {
-      if (attempt !== leaseHeartbeatSeq || internalLeaseToken.value !== token) return
-      if ((leaseExpiresAt.value ?? 0) > Date.now()) return
-      stopLeaseHeartbeat()
-      internalLeaseToken.value = null
-      leaseDeviceId = null
-      leaseError.value = t('device.mirror_modal.lease_renew_failed')
-    }
-  }, 25000)
-}
-
-function stopLeaseHeartbeat() {
-  leaseHeartbeatSeq += 1
-  if (leaseCountdownTimer) {
-    clearInterval(leaseCountdownTimer)
-    leaseCountdownTimer = null
-  }
-  if (leaseHeartbeatTimer) {
-    clearInterval(leaseHeartbeatTimer)
-    leaseHeartbeatTimer = null
-  }
-  leaseExpiresAt.value = null
-  leaseRemainingSeconds.value = 0
-}
-
-async function releaseInteractiveLease() {
-  const token = internalLeaseToken.value
-  const deviceId = leaseDeviceId
-  const serial = props.device?.serial
-  internalLeaseToken.value = null
-  leaseDeviceId = null
-  stopLeaseHeartbeat()
-  if (deviceId === null || !token) return
-  try {
-    await deviceApi.releaseLease(deviceId, token)
-  } catch {}
-  publishMirrorSyncEvent({ type: 'lease-released', deviceId, serial })
-}
-
-function releaseLeaseOnPageHide() {
-  const token = internalLeaseToken.value
-  const deviceId = leaseDeviceId
-  const serial = props.device?.serial
-  if (deviceId === null || !token) return
-  internalLeaseToken.value = null
-  leaseDeviceId = null
-  stopLeaseHeartbeat()
-  if (typeof fetch === 'function') {
-    void fetch(`/api/v1/devices/${deviceId}/lease`, {
-      method: 'DELETE',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-      },
-      body: JSON.stringify({ lease_token: token }),
-      credentials: 'include',
-      keepalive: true,
-    }).catch(() => {})
-  }
-  publishMirrorSyncEvent({ type: 'lease-released', deviceId, serial })
-}
-
 const screenWrapperRef = ref<HTMLElement | null>(null)
 const screenImgRef = ref<HTMLImageElement | null>(null)
-const scrcpyCanvasRef = ref<HTMLCanvasElement | null>(null)
-const mirrorSrc = ref<string | null>(null)
-const mirrorError = ref('')
-const streamFallbackReason = ref('')
+const {
+  scrcpyCanvasRef,
+  mirrorSrc,
+  mirrorError,
+  streamFallbackReason,
+  previewMode,
+  isScrcpyLive,
+  currentFps,
+  startStream,
+  stopStream,
+  scheduleActionRefresh,
+  handleReconnectStream,
+  closeScrcpyStream,
+  sendControl,
+  refreshMirror,
+  retryScreenshot,
+  onMirrorError,
+  startMirrorPolling,
+} = useMirrorStream(props, {
+  isClientMode,
+  isRemoteClientOnly,
+  remoteClientOnlyMessage,
+  effectiveLeaseToken,
+  syncEffectiveResolution,
+  removeWindowMouseListeners,
+})
 const transportMetricsOpen = ref(false)
 type MirrorRightTab = 'record' | 'inspector' | 'apps' | 'diagnostics'
 const rightPanelOpen = ref(!isStandaloneMirrorWindow.value)
 const rightTab = ref<MirrorRightTab>(props.canModify && props.recordable ? 'record' : 'inspector')
-const previewMode = ref<'live' | 'static'>('live')
 const hoverInspectEnabled = ref(false)
 const hierarchyLoading = ref(false)
 const hierarchyNodes = ref<AndroidUiHierarchyNode[]>([])
@@ -1118,15 +979,7 @@ const hoverLayoutTick = ref(0)
 const hierarchyRefreshTimers = new Set<ReturnType<typeof setTimeout>>()
 let wrapperResizeObserver: ResizeObserver | null = null
 
-function describeStreamFallback(): string {
-  if (typeof window === 'undefined') return ''
-  if (!window.isSecureContext) return t('device.mirror_modal.fallback_insecure')
-  return t('device.mirror_modal.fallback_no_webcodecs')
-}
-let mirrorObjectUrl: string | null = null
-let mirrorTimer: ReturnType<typeof setInterval> | null = null
 let mirrorSession = 0
-let mirrorRefreshingSession: number | null = null
 
 const stageShellRef = ref<HTMLElement | null>(null)
 const stageToolbarRef = ref<HTMLElement | null>(null)
@@ -1147,11 +1000,11 @@ function updateAutoFitHeight() {
   const footerH = stageFooterRef.value?.offsetHeight || 34
   // 工具栏 + 快捷输入框 + 底栏 + 画布紧凑内外边距（导航三键已移至侧边栏）
   const chromePx = toolbarH + footerH + 74
-  const available = props.modalHosted || isStandaloneMirrorWindow.value
+  const available = isStandaloneMirrorWindow.value
     ? viewportH - 36 - chromePx
     : viewportH - Math.max(0, rect.top) - 12 - chromePx
   const minHeight = isStandaloneMirrorWindow.value ? 360 : 440
-  const maxHeight = props.modalHosted || isStandaloneMirrorWindow.value ? 660 : 620
+  const maxHeight = isStandaloneMirrorWindow.value ? 660 : 620
   autoFitMaxHeightPx.value = Math.max(minHeight, Math.min(maxHeight, Math.floor(available)))
 }
 
@@ -1180,11 +1033,11 @@ const mirrorScreenStyle = computed(() => {
   if (mirrorScaleMode.value === 'max') {
     maxHeightCss = '78vh'
   } else if (mirrorScaleMode.value === 'large') {
-    maxHeightCss = props.modalHosted ? '70vh' : '64vh'
+    maxHeightCss = '64vh'
   } else if (autoFitMaxHeightPx.value > 0) {
     maxHeightCss = `${autoFitMaxHeightPx.value}px`
   } else {
-    maxHeightCss = props.modalHosted ? 'min(64vh, 600px)' : 'min(58vh, 520px)'
+    maxHeightCss = 'min(58vh, 520px)'
   }
   return {
     width: `min(100%, calc(${maxHeightCss} * ${ratio}))`,
@@ -1192,18 +1045,6 @@ const mirrorScreenStyle = computed(() => {
     maxHeight: maxHeightCss,
   }
 })
-
-watch(
-  [rightPanelOpen, isLandscapeMirror, mirrorScaleMode],
-  () => {
-    emit('layout-change', {
-      rightPanelOpen: rightPanelOpen.value,
-      isLandscape: isLandscapeMirror.value,
-      scaleMode: mirrorScaleMode.value,
-    })
-  },
-  { immediate: true },
-)
 
 const activeInspectorNode = computed(() => lockedNode.value || hoveredNode.value)
 
@@ -1626,22 +1467,33 @@ async function resetDiagnostics() {
 
 function downloadCurrentScreenshot() {
   if (!props.device) return
-  const triggerDownload = (href: string) => {
+  const filename = `${props.device.serial || 'device'}-${Date.now()}.png`
+  const triggerDataUrlDownload = (href: string) => {
     const a = document.createElement('a')
     a.href = href
-    a.download = `${props.device?.serial || 'device'}-${Date.now()}.png`
+    a.download = filename
     document.body.appendChild(a)
     a.click()
     a.remove()
     message.success(t('device.mirror_modal.screenshot_saved'))
   }
   try {
-    if (isScrcpyLive.value && scrcpyCanvasRef.value && scrcpyCanvasRef.value.width > 0) {
-      triggerDownload(scrcpyCanvasRef.value.toDataURL('image/png'))
+    const canvas = scrcpyCanvasRef.value
+    if (isScrcpyLive.value && canvas && canvas.width > 0) {
+      if (typeof canvas.toBlob === 'function') {
+        canvas.toBlob((blob) => {
+          if (blob) {
+            downloadBlob(blob, filename)
+            message.success(t('device.mirror_modal.screenshot_saved'))
+          }
+        }, 'image/png')
+        return
+      }
+      triggerDataUrlDownload(canvas.toDataURL('image/png'))
       return
     }
   } catch {}
-  if (mirrorSrc.value) triggerDownload(mirrorSrc.value)
+  if (mirrorSrc.value) triggerDataUrlDownload(mirrorSrc.value)
 }
 
 async function rotateDeviceScreen() {
@@ -1754,231 +1606,10 @@ const isInteracting = ref(false)
 const ripple = ref({ visible: false, x: 0, y: 0 })
 let dragStartPos = { x: 0, y: 0, time: 0 }
 
-const isScrcpyLive = ref(false)
-const currentFps = ref(0)
-let scrcpyDecoder: ReturnType<typeof useWebCodecsDecoder> | null = null
-let scrcpyWs: WebSocket | null = null
 let isMouseDown = false
 let canvasDragStart: { x: number; y: number; w: number; h: number; time: number; sent: boolean } | null = null
 let lastMoveSentAt = 0
-let fpsCount = 0
-let fpsTimer: ReturnType<typeof setInterval> | null = null
-let scrcpyFallbackTimer: ReturnType<typeof setTimeout> | null = null
-let scrcpyInitTimer: ReturnType<typeof setTimeout> | null = null
 let rippleTimer: ReturnType<typeof setTimeout> | null = null
-let actionRefreshTimer: ReturnType<typeof setTimeout> | null = null
-
-function scheduleActionRefresh(delay = 150) {
-  if (actionRefreshTimer) {
-    clearTimeout(actionRefreshTimer)
-    actionRefreshTimer = null
-  }
-  const session = mirrorSession
-  actionRefreshTimer = setTimeout(() => {
-    actionRefreshTimer = null
-    if (!props.open || session !== mirrorSession || !props.device) return
-    void refreshMirror(session)
-  }, delay)
-}
-
-function triggerScreenshotFallback(session: number) {
-  if (!props.open || session !== mirrorSession || isScrcpyLive.value) return
-  void refreshMirror(session)
-  if (previewMode.value === 'live') startMirrorPolling()
-}
-
-function initScrcpyStream(serial: string, forceReconnect = false) {
-  closeScrcpyStream()
-  if (isRemoteClientOnly.value) {
-    mirrorError.value = remoteClientOnlyMessage.value
-    return
-  }
-  const activeSession = mirrorSession
-  if (previewMode.value === 'static') {
-    void refreshMirror(activeSession)
-    return
-  }
-  const runtime = getRuntimeMode()
-  const deviceWorkerId = props.device?.worker_id?.trim()
-  const useDeviceScopedScrcpy = Boolean(
-    props.device?.id &&
-      (isClientMode.value ||
-        runtime?.android_multi_node_enabled ||
-        runtime?.adb_scan_mode === 'worker' ||
-        (deviceWorkerId && deviceWorkerId !== 'local')),
-  )
-  if (!isWebCodecsSupported() || !scrcpyCanvasRef.value) {
-    streamFallbackReason.value = describeStreamFallback()
-    triggerScreenshotFallback(activeSession)
-    return
-  }
-  streamFallbackReason.value = ''
-
-  scrcpyDecoder = useWebCodecsDecoder({
-    canvas: scrcpyCanvasRef.value,
-    fpsHint: 60,
-    onFrameDecoded: () => {
-      fpsCount++
-      if (!isScrcpyLive.value) {
-        isScrcpyLive.value = true
-        stopMirrorPolling()
-        if (scrcpyFallbackTimer) {
-          clearTimeout(scrcpyFallbackTimer)
-          scrcpyFallbackTimer = null
-        }
-      }
-      if (scrcpyCanvasRef.value?.width && scrcpyCanvasRef.value?.height) {
-        const w = scrcpyCanvasRef.value.width
-        const h = scrcpyCanvasRef.value.height
-        if (w > 300 || h > 150) syncEffectiveResolution(w, h)
-      }
-    },
-    onFallback: () => {
-      if (activeSession !== mirrorSession) return
-      closeScrcpyStream()
-      triggerScreenshotFallback(activeSession)
-    },
-  })
-
-  fpsTimer = setInterval(() => {
-    currentFps.value = fpsCount
-    fpsCount = 0
-  }, 1000)
-
-  const fallbackWaitMs = useDeviceScopedScrcpy ? 10000 : 5000
-  scrcpyFallbackTimer = setTimeout(() => {
-    if (activeSession === mirrorSession && !isScrcpyLive.value) {
-      triggerScreenshotFallback(activeSession)
-    }
-  }, fallbackWaitMs)
-
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  let wsUrl: string
-  if (useDeviceScopedScrcpy && props.device?.id) {
-    const params = new URLSearchParams()
-    if (effectiveLeaseToken.value) params.set('lease_token', effectiveLeaseToken.value)
-    if (forceReconnect) params.set('reconnect', '1')
-    const query = params.toString()
-    wsUrl = `${proto}//${window.location.host}/ws/scrcpy/devices/${props.device.id}${query ? `?${query}` : ''}`
-  } else {
-    wsUrl = `${proto}//${window.location.host}/ws/scrcpy/${encodeURIComponent(serial)}`
-  }
-  scrcpyWs = new WebSocket(wsUrl)
-  scrcpyWs.binaryType = 'arraybuffer'
-
-  scrcpyWs.onmessage = (event) => {
-    if (event.data instanceof ArrayBuffer) {
-      scrcpyDecoder?.push(new Uint8Array(event.data))
-      return
-    }
-    if (typeof event.data === 'string') {
-      try {
-        const msg = JSON.parse(event.data) as {
-          type?: string
-          width?: number
-          height?: number
-          code?: string
-          message?: string
-        }
-        if (msg.type === 'metadata' && msg.width && msg.height) {
-          syncEffectiveResolution(Number(msg.width), Number(msg.height))
-        } else if (msg.type === 'error') {
-          if (msg.code === 'control_denied') {
-            if (msg.message) message.warning(msg.message)
-          } else if (msg.message) {
-            streamFallbackReason.value = msg.message
-          }
-        }
-      } catch {}
-    }
-  }
-
-  scrcpyWs.onclose = () => {
-    if (activeSession !== mirrorSession) return
-    closeScrcpyStream()
-    triggerScreenshotFallback(activeSession)
-  }
-
-  scrcpyWs.onerror = () => {
-    if (activeSession !== mirrorSession) return
-    closeScrcpyStream()
-    triggerScreenshotFallback(activeSession)
-  }
-}
-
-function closeScrcpyStream() {
-  if (scrcpyInitTimer) {
-    clearTimeout(scrcpyInitTimer)
-    scrcpyInitTimer = null
-  }
-  if (scrcpyFallbackTimer) {
-    clearTimeout(scrcpyFallbackTimer)
-    scrcpyFallbackTimer = null
-  }
-  if (fpsTimer) {
-    clearInterval(fpsTimer)
-    fpsTimer = null
-  }
-  if (scrcpyWs) {
-    try {
-      scrcpyWs.onclose = null
-      scrcpyWs.onerror = null
-      scrcpyWs.close()
-    } catch {}
-    scrcpyWs = null
-  }
-  if (scrcpyDecoder) {
-    scrcpyDecoder.destroy()
-    scrcpyDecoder = null
-  }
-  removeWindowMouseListeners()
-  isScrcpyLive.value = false
-  currentFps.value = 0
-}
-
-async function handleReconnectStream() {
-  if (!props.device) return
-  if (isRemoteClientOnly.value) {
-    mirrorError.value = remoteClientOnlyMessage.value
-    return
-  }
-  const activeDevice = props.device
-  const activeSession = mirrorSession
-  mirrorError.value = ''
-  streamFallbackReason.value = ''
-  stopMirrorPolling()
-  closeScrcpyStream()
-  if (previewMode.value === 'static') {
-    await refreshMirror(activeSession)
-    return
-  }
-  if (!isWebCodecsSupported() || !scrcpyCanvasRef.value) {
-    initScrcpyStream(activeDevice.serial, false)
-    return
-  }
-  if (props.canModify !== false && typeof deviceApi.reconnectStream === 'function') {
-    try {
-      await deviceApi.reconnectStream(activeDevice.id, true)
-    } catch {}
-  }
-  if (!props.open || activeSession !== mirrorSession || props.device?.id !== activeDevice.id) return
-  initScrcpyStream(activeDevice.serial, false)
-}
-
-watch(previewMode, (mode) => {
-  if (!props.open || !props.device) return
-  if (isRemoteClientOnly.value) {
-    mirrorError.value = remoteClientOnlyMessage.value
-    return
-  }
-  stopMirrorPolling()
-  closeScrcpyStream()
-  if (mode === 'static') {
-    void refreshMirror(mirrorSession)
-  } else {
-    initScrcpyStream(props.device.serial, false)
-  }
-})
 
 function getCanvasCoords(e: MouseEvent) {
   const canvas = scrcpyCanvasRef.value
@@ -2014,21 +1645,7 @@ function toPhysicalDeviceCoords(coords: { x: number; y: number; w: number; h: nu
 
 function sendWsTouch(action: 0 | 1 | 2, coords: { x: number; y: number; w: number; h: number }) {
   if (!hasControlLease.value) return false
-  if (scrcpyWs && scrcpyWs.readyState === WebSocket.OPEN) {
-    scrcpyWs.send(
-      JSON.stringify({
-        type: 'touch',
-        action,
-        x: coords.x,
-        y: coords.y,
-        w: coords.w,
-        h: coords.h,
-        ...(effectiveLeaseToken.value ? { lease_token: effectiveLeaseToken.value } : {}),
-      }),
-    )
-    return true
-  }
-  return false
+  return sendControl({ type: 'touch', action, x: coords.x, y: coords.y, w: coords.w, h: coords.h })
 }
 
 function onCanvasMouseDown(e: MouseEvent) {
@@ -2079,6 +1696,7 @@ async function onWindowMouseUp(e: MouseEvent) {
   const isTapGesture = Boolean(recording.value && start && start.sent && Math.hypot(coords.x - start.x, coords.y - start.y) < 12)
   const preTapSnapshot = isTapGesture ? captureCurrentMirrorDataUrl() : null
   const deviceId = props.device.id
+  const activeMirrorSession = mirrorSession
   const preTapRes =
     isTapGesture && physicalStart
       ? await deviceApi
@@ -2089,6 +1707,7 @@ async function onWindowMouseUp(e: MouseEvent) {
           })
           .catch(() => null)
       : null
+  if (disposed || !props.open || mirrorSession !== activeMirrorSession || props.device?.id !== deviceId) return
   const sent = sendWsTouch(1, coords)
   if (!recording.value && hoverInspectEnabled.value && physicalStart && start && Math.hypot(coords.x - start.x, coords.y - start.y) < 12) {
     lockedNode.value = findHoveredHierarchyNode(hierarchyNodes.value, physicalStart.x, physicalStart.y)
@@ -2256,14 +1875,7 @@ async function sendKeyEvent(keycode: number | string) {
     message.warning(t('device.mirror_modal.readonly_warning'))
     return
   }
-  if (isScrcpyLive.value && scrcpyWs && scrcpyWs.readyState === WebSocket.OPEN) {
-    scrcpyWs.send(
-      JSON.stringify({
-        type: 'key',
-        keycode: Number(keycode),
-        ...(effectiveLeaseToken.value ? { lease_token: effectiveLeaseToken.value } : {}),
-      }),
-    )
+  if (isScrcpyLive.value && sendControl({ type: 'key', keycode: Number(keycode) })) {
     recordKeyEvent(Number(keycode))
     return
   }
@@ -2298,14 +1910,7 @@ async function sendQuickText() {
       appendRecordedStep('input', '镜像输入文字', { text })
     }
   }
-  if (isScrcpyLive.value && scrcpyWs && scrcpyWs.readyState === WebSocket.OPEN) {
-    scrcpyWs.send(
-      JSON.stringify({
-        type: 'text',
-        text,
-        ...(effectiveLeaseToken.value ? { lease_token: effectiveLeaseToken.value } : {}),
-      }),
-    )
+  if (isScrcpyLive.value && sendControl({ type: 'text', text })) {
     recordQuickStep()
     quickInputText.value = ''
     return
@@ -2323,31 +1928,12 @@ async function sendQuickText() {
 function startMirror() {
   if (!props.device) return
   cleanupMirror()
-  mirrorSession += 1
-  if (props.device.resolution) {
-    const match = props.device.resolution.match(/(\d+)x(\d+)/)
-    if (match) {
-      const parsed = { w: parseInt(match[1], 10), h: parseInt(match[2], 10) }
-      physicalResolution.value = { ...parsed }
-      realResolution.value = { ...parsed }
-    } else {
-      physicalResolution.value = { w: 0, h: 0 }
-      realResolution.value = { w: 0, h: 0 }
-    }
-  } else {
-    physicalResolution.value = { w: 0, h: 0 }
-    realResolution.value = { w: 0, h: 0 }
+  const match = props.device.resolution?.match(/(\d+)x(\d+)/)
+  if (match) {
+    physicalResolution.value = { w: Number(match[1]), h: Number(match[2]) }
+    realResolution.value = { ...physicalResolution.value }
   }
-  if (isRemoteClientOnly.value) {
-    mirrorError.value = remoteClientOnlyMessage.value
-    return
-  }
-  const activeSession = mirrorSession
-  scrcpyInitTimer = setTimeout(() => {
-    scrcpyInitTimer = null
-    if (!props.open || activeSession !== mirrorSession || !props.device) return
-    initScrcpyStream(props.device.serial)
-  }, 60)
+  startStream()
 }
 
 function resetInspectAndCropState() {
@@ -2374,93 +1960,18 @@ function resetInspectAndCropState() {
 
 function cleanupMirror() {
   mirrorSession += 1
-  mirrorError.value = ''
+  stopStream()
   physicalResolution.value = { w: 0, h: 0 }
   streamResolution.value = { w: 0, h: 0 }
   realResolution.value = { w: 0, h: 0 }
   resetInspectAndCropState()
-  if (actionRefreshTimer) {
-    clearTimeout(actionRefreshTimer)
-    actionRefreshTimer = null
-  }
   if (rippleTimer) {
     clearTimeout(rippleTimer)
     rippleTimer = null
   }
-  closeScrcpyStream()
-  stopMirrorPolling()
-  revokeMirrorUrl()
 }
 
-function revokeMirrorUrl() {
-  if (mirrorObjectUrl) {
-    URL.revokeObjectURL(mirrorObjectUrl)
-    mirrorObjectUrl = null
-  }
-  mirrorSrc.value = null
-}
-
-async function refreshMirror(session = mirrorSession) {
-  if (!props.device || mirrorRefreshingSession === session || session !== mirrorSession) return false
-  if (isRemoteClientOnly.value) {
-    mirrorError.value = remoteClientOnlyMessage.value
-    stopMirrorPolling()
-    return false
-  }
-  mirrorRefreshingSession = session
-  try {
-    const blob = await deviceApi.screenshot(props.device.id, { maxWidth: 540, format: 'jpeg' })
-    if (session !== mirrorSession) return false
-    const nextUrl = URL.createObjectURL(blob)
-    const prevUrl = mirrorObjectUrl
-    mirrorObjectUrl = nextUrl
-    mirrorSrc.value = nextUrl
-    mirrorError.value = ''
-    if (prevUrl) URL.revokeObjectURL(prevUrl)
-    return true
-  } catch (err: unknown) {
-    if (session === mirrorSession && !isScrcpyLive.value) {
-      const apiDetail = (err as { detail?: unknown; response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-        ?? (err as { detail?: unknown })?.detail
-      const baseMsg = t('device.mirror_modal.screenshot_failed')
-      mirrorError.value = typeof apiDetail === 'string' && apiDetail.trim() ? `${baseMsg}（${apiDetail.trim()}）` : baseMsg
-      stopMirrorPolling()
-    }
-    return false
-  } finally {
-    if (mirrorRefreshingSession === session) mirrorRefreshingSession = null
-  }
-}
-
-async function retryScreenshot() {
-  const session = mirrorSession
-  mirrorError.value = ''
-  if ((await refreshMirror(session)) && session === mirrorSession && !isScrcpyLive.value && previewMode.value === 'live') {
-    startMirrorPolling()
-  }
-}
-
-function onMirrorError() {
-  revokeMirrorUrl()
-  mirrorError.value = t('device.mirror_modal.display_failed')
-  stopMirrorPolling()
-}
-
-function startMirrorPolling() {
-  stopMirrorPolling()
-  if (previewMode.value === 'static' || isRemoteClientOnly.value) return
-  const activeSession = mirrorSession
-  mirrorTimer = setInterval(() => {
-    void refreshMirror(activeSession)
-  }, 350)
-}
-
-function stopMirrorPolling() {
-  if (mirrorTimer !== null) {
-    clearInterval(mirrorTimer)
-    mirrorTimer = null
-  }
-}
+let closingHandled = false
 
 function handleClose() {
   if (recording.value && recordedSteps.value.length > 0) {
@@ -2471,6 +1982,7 @@ function handleClose() {
     )
   }
   discardRecording()
+  closingHandled = true
   cleanupMirror()
   void releaseInteractiveLease()
   emit('update:open', false)
@@ -2481,6 +1993,7 @@ watch(
   () => props.open,
   (val) => {
     if (val) {
+      closingHandled = false
       void nextTick(() => updateAutoFitHeight())
     }
     if (val && props.device) {
@@ -2489,6 +2002,10 @@ watch(
         void acquireInteractiveLease(true, isStandaloneMirrorWindow.value)
       }
     } else {
+      if (closingHandled) {
+        closingHandled = false
+        return
+      }
       if (recording.value && recordedSteps.value.length > 0) {
         emit(
           'draft-captured',
@@ -2504,19 +2021,25 @@ watch(
   { immediate: true },
 )
 
+let deviceSwitchSeq = 0
+
 watch(
   () => props.device?.id,
-  (newId, oldId) => {
+  async (newId, oldId) => {
     if (newId === oldId) return
-    resetInspectAndCropState()
-    void releaseInteractiveLease()
+    const seq = ++deviceSwitchSeq
+    await releaseInteractiveLease()
+    if (seq !== deviceSwitchSeq) return
     leaseError.value = ''
-    if (props.open && newId && props.device) {
-      startMirror()
-      if (!props.leaseToken && !isRemoteClientOnly.value) {
-        void acquireInteractiveLease(true, isStandaloneMirrorWindow.value)
-      }
+    if (disposed || !props.open || !newId || !props.device) {
+      cleanupMirror()
+      return
     }
+    if (!props.leaseToken && !isRemoteClientOnly.value) {
+      await acquireInteractiveLease(true, isStandaloneMirrorWindow.value)
+    }
+    if (seq !== deviceSwitchSeq || disposed || !props.open || props.device?.id !== newId) return
+    startMirror()
   },
 )
 
@@ -2542,19 +2065,16 @@ watch([realResolution, mirrorScaleMode], () => {
 })
 
 onMounted(() => {
-  window.addEventListener('pagehide', releaseLeaseOnPageHide)
   window.addEventListener('resize', updateAutoFitHeight)
   void nextTick(() => updateAutoFitHeight())
 })
 
 onBeforeUnmount(() => {
   disposed = true
-  window.removeEventListener('pagehide', releaseLeaseOnPageHide)
   window.removeEventListener('resize', updateAutoFitHeight)
   wrapperResizeObserver?.disconnect()
   wrapperResizeObserver = null
   cleanupMirror()
-  void releaseInteractiveLease()
 })
 
 defineExpose({
@@ -2611,9 +2131,6 @@ defineExpose({
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
   flex-wrap: wrap;
-}
-.is-modal-hosted .stage-toolbar {
-  padding-right: 36px;
 }
 .toolbar-left {
   display: flex;

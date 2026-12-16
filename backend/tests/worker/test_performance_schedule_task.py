@@ -195,3 +195,36 @@ def test_schedule_task_routes_to_selected_node_queue(perf_schedule_task, monkeyp
     assert dispatched == [((55,), "performance.worker-a")]
     assert session.locked_node_reads == [node.id]
     assert test.next_run_at > datetime.now(timezone.utc)
+
+
+def test_schedule_task_batches_multiple_due_tests_in_single_commit(perf_schedule_task, monkeypatch):
+    t1 = _scheduled_test()
+    t1.id = 11
+    t2 = _scheduled_test()
+    t2.id = 12
+
+    class _BatchSession(_Session):
+        def __init__(self, tests):
+            super().__init__(tests)
+            self._next_run_id = 100
+
+        def add(self, item):
+            self._next_run_id += 1
+            item.id = self._next_run_id
+            self.added.append(item)
+
+    session = _BatchSession([t1, t2])
+    _install_session(monkeypatch, session)
+    dispatched: list[int] = []
+    monkeypatch.setattr(
+        perf_schedule_task,
+        "run_performance_test",
+        types.SimpleNamespace(delay=dispatched.append),
+    )
+
+    perf_schedule_task.check_performance_schedules()
+
+    assert session.commits == 1
+    assert dispatched == [101, 102]
+    assert t1.next_run_at > datetime.now(timezone.utc)
+    assert t2.next_run_at > datetime.now(timezone.utc)

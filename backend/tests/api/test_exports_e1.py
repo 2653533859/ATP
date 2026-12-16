@@ -6,11 +6,9 @@ import sys
 import types
 import zipfile
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 sys.modules.setdefault("app.core.database", types.SimpleNamespace(get_db=lambda: None))
 sys.modules.setdefault(
@@ -364,3 +362,162 @@ def test_shared_report_blocks_arbitrary_minio_objects_and_javascript_urls(monkey
     assert calls == ["screenshots/runs/12/step_1.png"]
     assert "javascript:" not in html
     assert "U0VDUkVU" in html
+
+
+def test_inline_cover_logo_for_pdf_rejects_redirect_and_inlines_png(monkeypatch):
+    from fastapi import HTTPException
+    import httpx
+
+    monkeypatch.setattr(exports_mod, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(exports_mod, "resolve_public_http_url", lambda url: (url, "93.184.216.34"))
+
+    class _MockStreamCtx:
+        def __init__(self, response):
+            self._response = response
+
+        async def __aenter__(self):
+            return self._response
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class _StreamResponse:
+        def __init__(self, status_code, headers=None, chunks=None):
+            self.status_code = status_code
+            self.headers = httpx.Headers(headers or {})
+            self._chunks = list(chunks or [])
+
+        async def aiter_bytes(self):
+            for chunk in self._chunks:
+                yield chunk
+
+    recorded_calls = []
+
+    class _MockClient:
+        def __init__(self, responses):
+            self._responses = responses
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        def stream(self, method, url, headers=None, extensions=None):
+            recorded_calls.append((method, url, headers, extensions))
+            return _MockStreamCtx(self._responses[url])
+
+    responses = {
+        "https://93.184.216.34/redirect.png": _StreamResponse(
+            302, headers={"location": "http://169.254.169.254/latest/meta-data/"}
+        ),
+        "https://93.184.216.34/ok.png": _StreamResponse(
+            200,
+            headers={"content-type": "image/png; charset=binary"},
+            chunks=[b"\x89PNG\r\n\x1a\n", b"fake"],
+        ),
+        "https://93.184.216.34/huge.png": _StreamResponse(
+            200,
+            headers={"content-type": "image/png"},
+            chunks=[b"a" * (300 * 1024), b"b" * (300 * 1024)],
+        ),
+    }
+    monkeypatch.setattr(exports_mod, "_DEFAULT_VALIDATE_PUBLIC_HTTP_URL", exports_mod.validate_public_http_url)
+    monkeypatch.setattr(exports_mod.httpx, "AsyncClient", lambda **_kw: _MockClient(responses))
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(exports_mod._inline_cover_logo_for_pdf("https://cdn.example.com/redirect.png"))
+    assert exc_info.value.status_code == 400
+    assert "重定向" in exc_info.value.detail
+
+    with pytest.raises(HTTPException) as oversized_exc:
+        asyncio.run(exports_mod._inline_cover_logo_for_pdf("https://cdn.example.com/huge.png"))
+    assert oversized_exc.value.status_code == 400
+    assert "512KB" in oversized_exc.value.detail
+
+    inlined = asyncio.run(exports_mod._inline_cover_logo_for_pdf("https://cdn.example.com/ok.png"))
+    assert inlined is not None
+    assert inlined.startswith("data:image/png;base64,")
+    assert any(
+        call[1] == "https://93.184.216.34/ok.png"
+        and call[2] == {"Host": "cdn.example.com"}
+        and call[3] == {"sni_hostname": "cdn.example.com"}
+        for call in recorded_calls
+    )
+
+
+def test_render_pdf_from_html_blocks_external_http_routes(monkeypatch):
+    aborted: list[str] = []
+    continued: list[str] = []
+
+    class _FakeRoute:
+        def __init__(self, url: str):
+            self.request = types.SimpleNamespace(url=url)
+
+        async def abort(self):
+            aborted.append(self.request.url)
+
+        async def continue_(self):
+            continued.append(self.request.url)
+
+    class _FakePage:
+        def __init__(self):
+            self.route_handler = None
+            self.wait_until = None
+
+        async def route(self, pattern: str, handler):
+            assert pattern == "**/*"
+            self.route_handler = handler
+
+        async def set_content(self, _html: str, *, wait_until: str):
+            self.wait_until = wait_until
+            await self.route_handler(_FakeRoute("http://169.254.169.254/latest/meta-data"))
+            await self.route_handler(_FakeRoute("ws://127.0.0.1:8000/ws"))
+            await self.route_handler(_FakeRoute("wss://evil.example/ws"))
+            await self.route_handler(_FakeRoute("file:///etc/passwd"))
+            await self.route_handler(_FakeRoute("about:blank"))
+            await self.route_handler(_FakeRoute("data:image/png;base64,AAAA"))
+
+        async def pdf(self, **_kwargs):
+            return b"%PDF-mock"
+
+    fake_page = _FakePage()
+
+    class _FakeBrowser:
+        def __init__(self):
+            self.closed = False
+
+        async def new_page(self):
+            return fake_page
+
+        async def close(self):
+            self.closed = True
+
+    fake_browser = _FakeBrowser()
+
+    class _FakePlaywright:
+        async def __aenter__(self):
+            return types.SimpleNamespace(
+                chromium=types.SimpleNamespace(launch=lambda **_kw: asyncio.sleep(0, result=fake_browser))
+            )
+
+        async def __aexit__(self, *_args):
+            return False
+
+    monkeypatch.setitem(
+        sys.modules,
+        "playwright.async_api",
+        types.SimpleNamespace(async_playwright=lambda: _FakePlaywright()),
+    )
+
+    pdf_bytes = asyncio.run(exports_mod._render_pdf_from_html("<html><body>ok</body></html>"))
+    assert pdf_bytes == b"%PDF-mock"
+    assert fake_page.wait_until == "load"
+    assert aborted == [
+        "http://169.254.169.254/latest/meta-data",
+        "ws://127.0.0.1:8000/ws",
+        "wss://evil.example/ws",
+        "file:///etc/passwd",
+    ]
+    assert continued == ["about:blank", "data:image/png;base64,AAAA"]
+    assert fake_browser.closed is True

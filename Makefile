@@ -1,9 +1,5 @@
 PYTHON ?= python3
 COMPOSE ?= $(shell if docker compose version >/dev/null 2>&1; then printf 'docker compose'; elif command -v docker-compose >/dev/null 2>&1; then printf 'docker-compose'; else printf 'docker compose'; fi)
-# ruff 检查的独立脚本清单：Makefile 的 lint / format / format-check、ci.yml 的两个
-# ruff step、.pre-commit-config.yaml 的两个 ruff 钩子必须覆盖同一批脚本，
-# backend/tests/test_quality_gate_consistency.py 守住这五处不漂移。
-LINT_SCRIPTS = scripts/scaffold-q12-evidence.py scripts/validate-q12-evidence.py scripts/collect-q12-evidence.py scripts/slo-traffic-canary.py scripts/pytest-standalone-sweep.py scripts/validate-deployment-readiness.py scripts/validate-android-worker-config.py scripts/performance-gate.py scripts/performance-environment-smoke.py scripts/performance_acceptance_target.py scripts/notification-channel-smoke.py scripts/notification-channel-acceptance.py scripts/web-recording-worker-smoke.py scripts/minio-dataset-acceptance.py scripts/minio-dr-acceptance.py scripts/b1-workbench-role-matrix.py scripts/n6-project-asset-acceptance.py scripts/n7-intelligence-acceptance.py scripts/n8-system-governance-acceptance.py scripts/validate-release-evidence.py
 # $(PYTHON) 既可能是裸命令（默认 python3）也可能是路径（backend/.venv/bin/python）。
 # 对裸命令直接 dirname 会得到 "."，把当前目录塞进 PATH 首位——既没把目标解释器的
 # bin 目录加进来，又引入 CWD-on-PATH 隐患。先用 command -v 解析成绝对路径；
@@ -77,13 +73,13 @@ deploy-linux:
 	./scripts/deploy-linux.sh
 
 lint:
-	$(PYTHON) -m ruff check backend/app backend/tests $(LINT_SCRIPTS)
+	$(PYTHON) -m ruff check .
 
 format:
-	$(PYTHON) -m ruff format backend/app backend/tests $(LINT_SCRIPTS)
+	$(PYTHON) -m ruff format .
 
 format-check:
-	$(PYTHON) -m ruff format --check backend/app backend/tests $(LINT_SCRIPTS)
+	$(PYTHON) -m ruff format --check .
 
 mypy:
 	$(PYTHON) -m mypy
@@ -117,7 +113,7 @@ test-integration:
 	ATP_INTEGRATION_TESTS=1 $(PYTHON) -m pytest backend/tests/integration -m integration -v --tb=short
 
 test-frontend-build:
-	cd frontend && npm run type-check && npm run build
+	cd frontend && npm run build
 
 test-frontend-e2e:
 	cd frontend && npm run e2e

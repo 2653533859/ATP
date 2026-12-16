@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Barrier
+import time
 from typing import Any
+
+import httpx
 
 from atp_device_engine import (
     AdbDriver,
@@ -214,6 +219,94 @@ def test_startup_fluency_stability_runners_and_cancel(tmp_path: Path):
     assert any("com.bytedance.fastbot.Monkey" in " ".join(c) for c in driver.commands)
 
 
+def test_monkey_gestures_are_reported_with_the_stability_result(tmp_path: Path):
+    lines = [b":Sending Touch (ACTION_DOWN): 0:(13,20)\n", b":Sending Touch (ACTION_UP): 0:(13,20)\n"]
+    driver = _MockSpecialDriver(fastbot_lines=lines)
+    result = execute_stability_test(
+        driver, "USB-1", run_id=15, package="com.example.app", duration_seconds=1, output_dir=tmp_path
+    )
+    assert result.summary["completed_action_count"] == 2
+    assert [event["parameters"]["raw"] for event in result.events] == [line.decode().strip() for line in lines]
+    assert all(event["event_type"] == "monkey_action" for event in result.events)
+
+
+def test_offline_run_ids_are_unique_across_connections_and_restarts(tmp_path: Path):
+    db_file = tmp_path / "shared.db"
+    first = LocalWalOutboxSink(db_file)
+    second = LocalWalOutboxSink(db_file)
+    rendezvous = Barrier(2, timeout=5)
+
+    def allocate(outbox):
+        ids = []
+        for _ in range(20):
+            rendezvous.wait()
+            ids.append(outbox.next_local_run_id())
+        return ids
+
+    try:
+        first.set_state("next_local_run_id", -24)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            left, right = pool.map(allocate, (first, second))
+        assert sorted(left + right, reverse=True) == list(range(-24, -64, -1))
+    finally:
+        first.close()
+        second.close()
+
+    reopened = LocalWalOutboxSink(db_file)
+    try:
+        assert reopened.next_local_run_id() == -64
+    finally:
+        reopened.close()
+
+
+def test_backoff_blocks_only_its_own_finish_before_batch_limit(tmp_path: Path):
+    outbox = LocalWalOutboxSink(tmp_path / "backoff.db")
+    calls = []
+
+    def request(method, path, **kwargs):
+        calls.append(path)
+        return {}
+
+    try:
+        offline = LocalWalHttpSink(outbox, sink_mode="special")
+        outbox.enqueue("artifact", 51, "trace-51", {})
+        outbox.mark_failed("trace-51", "network down", now=time.time() + 60)
+        offline.on_finish(51, RunSummary(status="completed", duration_ms=250))
+        offline.on_finish(52, RunSummary(status="completed", duration_ms=120))
+        outbox.on_finish(51, RunSummary(status="passed", duration_ms=20))
+
+        online = LocalWalHttpSink(outbox, DesktopProtocolClient("wal", request))
+        assert online.flush_due(limit=1) == 1
+        assert calls == ["/client-special/52/finish"]
+        assert online.flush_due(limit=1) == 1
+        assert calls[-1] == "/client-runs/51/finish"
+        assert online.flush_due() == 0
+        assert outbox.pending_count() == 2
+
+        outbox.mark_synced("trace-51")
+        assert online.flush_due() == 1
+        assert calls[-1] == "/client-special/51/finish"
+        assert outbox.pending_count() == 0
+    finally:
+        outbox.close()
+
+
+def test_offline_artifact_waits_for_create_backoff_without_spending_its_retries(tmp_path: Path):
+    outbox = LocalWalOutboxSink(tmp_path / "create.db")
+    try:
+        key = "cron-special:1:2026-11-30T10:15"
+        offline = LocalWalHttpSink(outbox, sink_mode="special")
+        local_id = offline.create_special_run(-1, 1, idempotency_key=key)
+        outbox.mark_failed(key, "network down", now=time.time() + 60)
+        outbox.enqueue("artifact", local_id, "startup", {})
+        offline.on_finish(local_id, RunSummary(status="completed", duration_ms=120))
+        assert outbox.list_due() == []
+        outbox.mark_synced(key)
+        assert [row["event_kind"] for row in outbox.list_due()] == ["artifact", "special_finish"]
+    finally:
+        outbox.close()
+
+
 def test_local_wal_http_sink_resumable_chunks_and_offline_replay(tmp_path: Path):
     db_file = tmp_path / "wal.db"
     outbox = LocalWalOutboxSink(db_file)
@@ -322,6 +415,17 @@ def test_desktop_task_scheduler_cron_matching_and_dedup(tmp_path: Path):
     assert cron_matches("30 14 * * 1-5", datetime(2026, 11, 30, 14, 30, tzinfo=timezone.utc)) is True  # Monday
     assert cron_matches("30 14 * * 1-5", datetime(2026, 11, 29, 14, 30, tzinfo=timezone.utc)) is False  # Sunday
     assert cron_matches("*/5 * * * *", datetime(2026, 11, 30, 10, 15, tzinfo=timezone.utc)) is True
+    monday = datetime(2026, 11, 30, 10, 15, 40, tzinfo=timezone.utc)
+    assert cron_matches("15 10 1 * MON", monday)  # Day of month OR weekday, as on the server.
+    assert cron_matches("15 10 * * MON-FRI", monday)
+    assert cron_matches("5/15 10 * * *", monday.replace(minute=20))
+    assert not cron_matches("5/15 10 * * *", monday)
+    assert not cron_matches("15 10 * * MON 40", monday)  # Seconds are owned by the server.
+    # R/1 always matches in croniter, so this also tests stale caches without relying on randomness.
+    assert not cron_matches("R/1 * * * *", monday)
+    assert not cron_matches("15 r/1 * * *", monday)
+    assert cron_matches("15 10 * MAR,APR FRI", datetime(2026, 3, 6, 10, 15, tzinfo=timezone.utc))
+    assert not cron_matches("*/0 * * * *", monday)
 
     cfg = GatewayConfig(
         client_id="desktop-sched-1",
@@ -356,4 +460,113 @@ def test_desktop_task_scheduler_cron_matching_and_dedup(tmp_path: Path):
     assert len(first) == 1 and first[0]["status"] == "completed"
     assert second == []  # Deduped within same minute
     assert sync_svc.outbox.pending_count() >= 2  # Offline run safely buffered into WAL
+    # A second process / restart without the minute cache must respect the durable WAL claim.
+    sync_svc.outbox.set_state("cron_last_minute:91", "")
+    assert asyncio.run(scheduler.tick(now=tick_time)) == []
     sync_svc.outbox.close()
+
+
+def test_cron_retries_only_before_durable_claim(tmp_path, monkeypatch):
+    cfg = GatewayConfig(
+        client_id="desktop-cron",
+        machine_name="PC",
+        platform="win32",
+        server_url="",
+        outbox_db_path=str(tmp_path / "cron.db"),
+    )
+    svc = DesktopDeviceSyncService(cfg, driver=_MockSpecialDriver())
+    svc.local_serials = {"USB"}
+    worker = DesktopDispatchWorker(svc)
+    scheduler = DesktopTaskScheduler(worker)
+    scheduler.cached_tasks = [
+        {"task_id": 1, "device_id": 2, "device_serial": "USB", "schedule_enabled": True, "cron_expression": "* * * * *"}
+    ]
+    now = datetime(2026, 11, 30, 10, 15, tzinfo=timezone.utc)
+    with monkeypatch.context() as patch:
+
+        def fail_before_claim():
+            raise RuntimeError("temporary storage failure")
+
+        patch.setattr(svc.outbox, "next_local_run_id", fail_before_claim)
+        assert asyncio.run(scheduler.tick(now=now)) == []
+    calls = []
+
+    def fail_after_claim(**kwargs):
+        calls.append(kwargs["run_id"])
+        raise RuntimeError("device disconnected")
+
+    monkeypatch.setattr(worker, "_run_special_executor_sync", fail_after_claim)
+
+    async def race():
+        return await asyncio.gather(scheduler.tick(now=now), scheduler.tick(now=now))
+
+    first, second = asyncio.run(race())
+    assert [item["status"] for item in first + second] == ["failed"]
+    assert len(calls) == 1
+    assert [item["event_kind"] for item in svc.outbox.list_due()] == ["special_create", "special_finish"]
+    svc.outbox.close()
+
+
+def test_offline_replay_waits_for_original_registered_account_after_401(tmp_path, monkeypatch):
+    calls = []
+    cfg = GatewayConfig("cron", "QA", "win32", server_url="https://ATP.example:443", outbox_db_path=tmp_path / "wal.db")
+
+    def handle(req: httpx.Request):
+        if req.url.path.endswith("/register"):
+            owner_id = 2 if req.headers["authorization"] == "other" else 1
+            return httpx.Response(200, json={"node": {"owner_id": owner_id}})
+        if req.url.path.endswith("/heartbeat"):
+            return httpx.Response(200, json={})
+        calls.append(req.url.path)
+        if len(calls) == 1:
+            return httpx.Response(401)
+        if len(calls) == 2:
+            # Switch accounts between two items from the same batch.
+            service.capture_request_auth(cookie_header=None, authorization="other")
+        return httpx.Response(200, json={"id": 99})
+
+    async def scan():
+        return []
+
+    service = DesktopDeviceSyncService(cfg, remote_transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(service, "refresh_local_adb", scan)
+    worker = DesktopDispatchWorker(service)
+    outbox = service.outbox
+
+    def register(account):
+        service.capture_request_auth(cookie_header=None, authorization=account)
+        asyncio.run(service.sync_once())
+        assert service.outbox_scope
+
+    try:
+        register("original")
+        register("original")  # Heartbeats omit the node.
+        # An upgrade cannot assign an old accountless event to the next user.
+        outbox.enqueue("special_finish", 96, "legacy", {"status": "completed"})
+        sink = LocalWalHttpSink(outbox, sink_mode="special", scope=service.outbox_scope)
+        key = "cron-special:1:2026-12-15T09:00"
+        local = sink.create_special_run(outbox.next_local_run_id(), 1, idempotency_key=key)
+        sink.on_finish(local, RunSummary(status="completed"))
+        for _ in range(10):
+            assert worker.flush_outbox_due() == 0
+        assert calls == ["/api/v1/client-special"]
+        assert outbox.pending_count() == 3
+        register("other")
+        assert worker.flush_outbox_due() == 0
+        cfg.server_url = "https://different.example"
+        register("original")
+        assert worker.flush_outbox_due() == 0
+        cfg.server_url = "https://atp.example"
+        register("renewed")
+        assert worker.flush_outbox_due() == 1
+        assert outbox.resolve_run_id(local) == 99
+        assert worker.flush_outbox_due() == 0
+        assert calls == ["/api/v1/client-special"] * 2
+        register("renewed")
+        assert worker.flush_outbox_due() == 1
+        assert calls[-1] == "/api/v1/client-special/99/finish"
+        assert [row["idempotency_key"] for row in outbox.list_due()] == ["legacy"]
+    finally:
+        worker.close()
+        asyncio.run(service.close_remote_client())
+        outbox.close()

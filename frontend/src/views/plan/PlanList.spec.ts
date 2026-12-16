@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PlanList from './PlanList.vue'
 
 const {
+  authState,
   environmentList,
   messageError,
   messageSuccess,
@@ -25,6 +26,7 @@ const {
   routerReplace,
   suiteList,
 } = vi.hoisted(() => ({
+  authState: { user: { role: 'admin' } },
   environmentList: vi.fn(),
   messageError: vi.fn(),
   messageSuccess: vi.fn(),
@@ -47,6 +49,7 @@ const {
 }))
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key) }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => authState }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: planRouteQuery }),
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
@@ -80,8 +83,9 @@ const passthrough = (name: string) =>
 
 const buttonStub = defineComponent({
   name: 'AButton',
+  props: { disabled: Boolean },
   emits: ['click'],
-  setup: (_p, { slots, emit }) => () => h('button', { onClick: () => emit('click') }, slots.default?.()),
+  setup: (p, { slots, emit }) => () => h('button', { disabled: p.disabled, onClick: () => emit('click') }, slots.default?.()),
 })
 
 const inputStub = (name: string) =>
@@ -205,6 +209,7 @@ const PLANS = [
 
 beforeEach(() => {
   vi.clearAllMocks()
+  authState.user = { role: 'admin' }
   window.history.replaceState({}, '', '/')
   Object.keys(planRouteQuery).forEach((key) => delete planRouteQuery[key])
   projectList.mockResolvedValue(PROJECTS)
@@ -339,12 +344,28 @@ describe('PlanList mount', () => {
   })
 
   it('surfaces load failures', async () => {
-    planList.mockRejectedValue(new Error('boom'))
+    planList.mockRejectedValue(new Error('计划权限受限'))
     const wrapper = mountPlanList()
     await chooseProject(wrapper)
 
-    expect(messageError).toHaveBeenCalled()
+    expect(messageError).toHaveBeenCalledWith('计划权限受限')
     expect(wrapper.findAll('.plan-row')).toHaveLength(0)
+  })
+
+  it('disables mutating controls for viewer project role', async () => {
+    authState.user = { role: 'viewer' }
+    projectList.mockResolvedValue([{ id: 10, name: 'Core', current_user_role: 'viewer' }])
+    const wrapper = mountPlanList()
+    await chooseProject(wrapper)
+
+    const newBtn = wrapper.findAll('button').find((b) => b.text().includes('plan.new'))!
+    const editBtn = wrapper.findAll('button').find((b) => b.text().includes('plan.actions.edit'))!
+    const runBtn = wrapper.findAll('button').find((b) => b.text().includes('plan.actions.run'))!
+    const deleteBtn = wrapper.findAll('button').find((b) => b.text().includes('plan.actions.delete'))!
+    expect(newBtn.attributes('disabled')).toBeDefined()
+    expect(editBtn.attributes('disabled')).toBeDefined()
+    expect(runBtn.attributes('disabled')).toBeDefined()
+    expect(deleteBtn.attributes('disabled')).toBeDefined()
   })
 
   it('requires modal confirmation before batch deleting plans', async () => {

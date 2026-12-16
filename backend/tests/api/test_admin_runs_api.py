@@ -3,9 +3,7 @@ import inspect
 import sys
 import types
 from datetime import datetime, timezone
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tests.api.conftest import fake_require_admin as _fake_require_admin
 

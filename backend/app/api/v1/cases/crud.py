@@ -11,7 +11,7 @@ import copy
 from datetime import datetime, timezone
 import json
 import asyncio
-from typing import Annotated
+from typing import Annotated, Literal
 import app.api.v1.cases as _cases
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, or_, select
@@ -100,6 +100,8 @@ async def list_cases(
     owner_id: int | None = None,
     automation_status: str | None = None,
     tag: str | None = None,
+    tags: Annotated[list[str] | None, Query(max_length=50)] = None,
+    tag_match: Literal["any", "all"] = "any",
     keyword: str | None = None,
     case_mode: str | None = None,
     limit: Annotated[int | None, Query(ge=1, le=5000)] = None,
@@ -142,16 +144,26 @@ async def list_cases(
                 TestCase.case_code.ilike(like_keyword),
             )
         )
-    if tag or case_mode in ("single", "scenario"):
+    selected_tags = {value.strip() for value in tags or [] if value.strip()}
+    if tag:
+        selected_tags.add(tag)
+    if selected_tags or case_mode in ("single", "scenario"):
         # tag/case_mode 依赖 JSON/Python 过滤，无法在 SQL 端可靠分页；保持全量路径。
         result = await db.execute(query.order_by(TestCase.updated_at.desc(), TestCase.created_at.desc()))
         items = result.scalars().all()
-        if tag:
-            items = [case for case in items if tag in (case.tags or [])]
+        if selected_tags:
+            if tag_match == "all":
+                items = [case for case in items if selected_tags.issubset(case.tags or [])]
+            else:
+                items = [case for case in items if not selected_tags.isdisjoint(case.tags or [])]
         if case_mode in ("single", "scenario"):
             items = [case for case in items if case.case_mode == case_mode]
         if response is not None:
             response.headers["X-Total-Count"] = str(len(items))
+        if offset:
+            items = items[offset:]
+        if limit is not None:
+            items = items[:limit]
     else:
         total = int((await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one() or 0)
         if response is not None:
@@ -390,8 +402,15 @@ async def copy_case(
     source = await _cases._get_case_detail_or_404(db, case_id)
     module = await _cases._get_module_for_case_code(db, source.module_id)
     await assert_project_access(db, current_user, module.project_id, ProjectRole.editor)
+    cloned = await stage_case_copy(db, source, module, current_user)
+    await db.commit()
+    await _cases.invalidate_stats_cache()
+    return await _cases._get_case_detail_or_404(db, cloned.id)
+
+
+async def stage_case_copy(db: AsyncSession, source: TestCase, module: Module, current_user: User) -> TestCase:
     cloned = TestCase(
-        name=f"{source.name} Copy",
+        name=f"{source.name[:251]} Copy",
         description=source.description,
         case_code=await _cases._generate_case_code(db, module, source.case_type),
         summary=source.summary,
@@ -413,9 +432,7 @@ async def copy_case(
     )
     await _cases._replace_case_steps(db, cloned, _cases._serialize_steps(source.steps or []))
     db.add(cloned)
-    await db.commit()
-    await _cases.invalidate_stats_cache()
-    return await _cases._get_case_detail_or_404(db, cloned.id)
+    return cloned
 
 
 @router.post("/cases/{case_id}/autofill-ios")

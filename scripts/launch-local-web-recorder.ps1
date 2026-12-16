@@ -2,7 +2,11 @@
 $listening = netstat -ano | Select-String -Pattern '127\.0\.0\.1:26379\s+.*LISTENING'
 if (-not $listening) {
   Write-Host '>>> 正在拉起连接远端服务端的 SSH 隧道 (25432, 26379, 29000)...' -ForegroundColor Yellow
-  $tunnelArgs = @('-N','-T','-p','22','-o','BatchMode=yes','-o','ExitOnForwardFailure=yes','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=3','-L','127.0.0.1:25432:127.0.0.1:25432','-L','127.0.0.1:26379:127.0.0.1:26379','-L','127.0.0.1:29000:127.0.0.1:29000','root@172.16.102.195')
+  $sshTarget = $env:ATP_WEB_RECORDER_SSH_TARGET
+  if ([string]::IsNullOrWhiteSpace($sshTarget)) {
+    throw '请先设置环境变量 ATP_WEB_RECORDER_SSH_TARGET（例如 user@your-atp-server）'
+  }
+  $tunnelArgs = @('-N','-T','-p','22','-o','BatchMode=yes','-o','ExitOnForwardFailure=yes','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=3','-L','127.0.0.1:25432:127.0.0.1:25432','-L','127.0.0.1:26379:127.0.0.1:26379','-L','127.0.0.1:29000:127.0.0.1:29000',$sshTarget)
   Start-Process -FilePath 'ssh.exe' -ArgumentList $tunnelArgs -WindowStyle Hidden
   Start-Sleep -Seconds 2
 } else {
@@ -10,38 +14,35 @@ if (-not $listening) {
 }
 
 # 2. 注入环境配置并启动录制 Worker
-$PSScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-Set-Location $RepoRoot
-
-. .\scripts\windows-process-env.ps1
-$vals = @{}
-$envPath = Join-Path $RepoRoot '.local-run\android-worker-196.env'
-if (-not (Test-Path $envPath)) {
-  Write-Host "错误: 缺少配置文件 $envPath" -ForegroundColor Red
-  exit 1
-}
-
-foreach ($line in (Get-Content -Path $envPath -Encoding UTF8)) {
-  if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$') {
-    $vals[$Matches[1]] = $Matches[2]
+. (Join-Path $PSScriptRoot 'windows-process-env.ps1')
+$envPath = Resolve-AtpWebRecorderProfile -RepoRoot $RepoRoot
+$vals = Get-AtpWebRecorderEnvironment -ConfiguredEnvFile $envPath
+$previousEnvironment = $null
+$locationPushed = $false
+$workerExitCode = 1
+try {
+  $previousEnvironment = Push-AtpProcessEnvironment -Values $vals
+  $siteUrl = $env:ATP_WEB_RECORDER_SITE_URL
+  Write-Host ''
+  Write-Host '===================================================' -ForegroundColor Green
+  Write-Host ('>>> 本地录制服务已上线 (Worker ID: ' + $env:WEB_RECORDER_WORKER_ID + ')') -ForegroundColor Green
+  if (-not [string]::IsNullOrWhiteSpace($siteUrl)) {
+    Write-Host ('>>> 打开 ' + $siteUrl + ' 点击开始录制') -ForegroundColor Cyan
+  } else {
+    Write-Host '>>> 打开已配置的 ATP 服务端站点点击开始录制' -ForegroundColor Cyan
   }
+  Write-Host '>>> 本电脑屏幕上将直接弹出真实 Chromium 浏览器窗口！' -ForegroundColor Cyan
+  Write-Host '===================================================' -ForegroundColor Green
+  Write-Host '提示：录制期间请保持本控制台窗口打开；录制结束关闭本窗口即可。' -ForegroundColor Gray
+  Write-Host ''
+
+  Push-Location (Join-Path $RepoRoot 'backend')
+  $locationPushed = $true
+  & .\.venv\Scripts\python.exe -m app.web_recording_worker
+  $workerExitCode = $LASTEXITCODE
+} finally {
+  if ($locationPushed) { Pop-Location }
+  Pop-AtpProcessEnvironment -Previous $previousEnvironment
 }
-$null = Push-AtpProcessEnvironment -Values $vals
-$workerHost = ($env:COMPUTERNAME -replace '[^a-zA-Z0-9._-]', '-').Trim('-')
-if ([string]::IsNullOrWhiteSpace($workerHost)) { $workerHost = 'win' }
-$env:WEB_RECORDER_WORKER_ID = 'web-win-' + $workerHost
-$env:WEB_RECORDER_MODE = 'worker'
-
-Write-Host ''
-Write-Host '===================================================' -ForegroundColor Green
-Write-Host ('>>> 本地录制服务已上线 (Worker ID: ' + $env:WEB_RECORDER_WORKER_ID + ')') -ForegroundColor Green
-Write-Host '>>> 打开 http://172.16.102.195:8080/ 点击开始录制' -ForegroundColor Cyan
-Write-Host '>>> 本电脑屏幕上将直接弹出真实 Chromium 浏览器窗口！' -ForegroundColor Cyan
-Write-Host '===================================================' -ForegroundColor Green
-Write-Host '提示：录制期间请保持本控制台窗口打开；录制结束关闭本窗口即可。' -ForegroundColor Gray
-Write-Host ''
-
-Push-Location (Join-Path $RepoRoot 'backend')
-& .\.venv\Scripts\python.exe -m app.web_recording_worker
-Pop-Location
+exit $workerExitCode

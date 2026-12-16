@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import time
 from typing import Any, Protocol
 
-from app.services.android_agent.observation import ObservationRejected, UiNode, parse_hierarchy
+from .observation import ObservationRejected, UiNode, parse_hierarchy
 
 
 class DeviceAdapterError(ValueError):

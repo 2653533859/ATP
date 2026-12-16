@@ -29,9 +29,13 @@
         <a-button class="action-btn" :loading="scanning" @click="handleScan">
           <SyncOutlined /> 同步 ADB
         </a-button>
-        <a-tooltip title="后端暂未提供批量指标采集能力">
-          <a-button class="action-btn" disabled><ThunderboltOutlined /> 批量采集</a-button>
-        </a-tooltip>
+        <a-button
+          v-if="canOperateDevices"
+          class="action-btn"
+          :disabled="prototypeData || !metricTargets.length"
+          :loading="collecting"
+          @click="collectMetrics"
+        ><ThunderboltOutlined /> {{ t('device.collect_metrics', { count: metricTargets.length }) }}</a-button>
         <a-button type="primary" class="action-btn add-btn" @click="openRemoteConnectModal">
           <LinkOutlined /> 接入远程设备
         </a-button>
@@ -55,6 +59,23 @@
         </div>
       </div>
     </header>
+
+    <a-modal v-model:open="metricsOpen" :title="t('device.metrics_title')" :footer="null">
+      <a-list :data-source="metricRows" :loading="collecting" size="small">
+        <template #renderItem="{ item }">
+          <a-list-item>
+            <a-space direction="vertical" size="small">
+              <strong>{{ item.label }}</strong>
+              <span v-if="item.error">{{ item.error }}</span>
+              <span v-else>{{ t('device.metrics_result', {
+                battery: item.battery_pct ?? '—', temperature: item.temperature_c ?? '—',
+                memory: item.available_memory_mib ?? '—',
+              }) }}</span>
+            </a-space>
+          </a-list-item>
+        </template>
+      </a-list>
+    </a-modal>
 
     <!-- Worker 状态与设备分组简报 -->
     <div class="worker-status-bar">
@@ -223,6 +244,9 @@
       v-show="viewMode === 'card'"
       :devices="displayDevices"
       :can-claim="isAdmin"
+      :can-reboot="isAdmin && !prototypeData"
+      :rebooting="rebooting"
+      @reboot="confirmReboot"
       @edit="openEdit"
       @claim="openClaimModal"
       @delete="handleDelete"
@@ -295,6 +319,13 @@
                 <EyeOutlined /> {{ t('device.mirror') }}
               </a-button>
               <a-button type="link" size="small" @click="openEdit(asDevice(record))">{{ t('common.edit') }}</a-button>
+              <a-button
+                v-if="isAdmin && !prototypeData"
+                type="link"
+                size="small"
+                :disabled="record.status !== 'online' || rebooting"
+                @click="confirmReboot(asDevice(record))"
+              >{{ t('device.reboot') }}</a-button>
               <a-button
                 v-if="!record.worker_id && isAdmin"
                 type="link"
@@ -587,7 +618,7 @@ import { subscribeMirrorSyncEvent } from '@/utils/mirrorSync'
 import { deviceApi } from '@/api'
 import { useClientApp } from '@/composables/useClientApp'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
-import type { AndroidWorkerItem, DeviceGroupItem, DeviceItem, DeviceStatus } from '@/api'
+import type { AndroidWorkerItem, DeviceGroupItem, DeviceItem, DeviceMetrics, DeviceStatus } from '@/api'
 import { probeLocalAndroidWorker, type LocalAndroidWorkerIdentity } from '@/utils/localAndroidWorker'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiError } from '@/utils/apiError'
@@ -836,6 +867,61 @@ const displayDevices = computed(() => {
   return list
 })
 
+const prototypeData = ref(false)
+const collecting = ref(false)
+const rebooting = ref(false)
+const metricsOpen = ref(false)
+const metricTargets = computed(() => displayDevices.value.filter(device => device.status !== 'offline'))
+const metricRows = ref<Array<DeviceMetrics & { label: string }>>([])
+
+async function collectMetrics() {
+  if (prototypeData.value || !canOperateDevices.value || collecting.value) return
+  const targets = metricTargets.value
+  collecting.value = true
+  metricsOpen.value = true
+  metricRows.value = []
+  try {
+    for (let i = 0; i < targets.length; i += 6) {
+      const batch = targets.slice(i, i + 6)
+      const results = await deviceApi.collectMetrics(batch.map(device => device.id))
+      for (const device of batch) {
+        const sample = results.find(row => row.device_id === device.id)
+        metricRows.value.push({
+          ...(sample ?? { device_id: device.id, error: t('device.metrics_failed') }),
+          label: `#${device.id} · ${device.name || device.model || device.serial}`,
+        })
+      }
+    }
+  } catch (error) {
+    message.error(errorMessage(error, t('device.metrics_failed')))
+  } finally {
+    collecting.value = false
+  }
+}
+
+function confirmReboot(device: DeviceItem) {
+  if (!isAdmin.value || device.status !== 'online' || prototypeData.value || rebooting.value) return
+  Modal.confirm({
+    title: t('device.reboot_confirm', { id: device.id, serial: device.serial }),
+    okText: t('device.reboot'),
+    cancelText: t('common.cancel'),
+    okButtonProps: { danger: true },
+    async onOk() {
+      if (rebooting.value) return
+      rebooting.value = true
+      try {
+        await deviceApi.reboot(device.id)
+        message.success(t('device.reboot_sent'))
+        await loadDevices()
+      } catch (error) {
+        message.error(errorMessage(error, t('device.reboot_failed')))
+      } finally {
+        rebooting.value = false
+      }
+    },
+  })
+}
+
 function setStatusPill(status: 'all' | 'online' | 'busy' | 'offline') {
   activeStatusPill.value = status
 }
@@ -894,6 +980,7 @@ async function loadDevices() {
     const result = await deviceApi.list(deviceListParams())
     if (sequence !== deviceLoadSequence) return
     devices.value = result
+    prototypeData.value = false
     if (devices.value.length === 0 && import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       devices.value = getPrototypeMockDevices()
     }
@@ -932,11 +1019,13 @@ async function refreshDevicesSilently() {
   const result = await deviceApi.list(deviceListParams())
   if (sequence !== deviceLoadSequence || scanning.value) return
   if (result.length === 0 && import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') return
+  prototypeData.value = false
   devices.value = result
 }
 
 const devicePolling = useVisiblePolling(refreshDevicesSilently, DEVICE_POLL_INTERVAL_MS)
 function getPrototypeMockDevices(): DeviceItem[] {
+  prototypeData.value = true
   return [
     {
       id: 1,

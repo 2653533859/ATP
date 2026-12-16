@@ -1,4 +1,4 @@
-"""Portable daily and Monday-based weekly grouping for run statistics."""
+"""Portable day, Monday-based week and calendar month grouping for run statistics."""
 
 from typing import Any
 
@@ -12,6 +12,22 @@ class _DailyDateBucket(FunctionElement):
 
 class _WeeklyDateBucket(FunctionElement):
     inherit_cache = True
+
+
+class _MonthlyDateBucket(FunctionElement):
+    inherit_cache = True
+
+
+@compiles(_MonthlyDateBucket)
+def _compile_monthly_default(element: _MonthlyDateBucket, compiler: Any, **kw: Any) -> str:
+    col_sql = compiler.process(list(element.clauses)[0], **kw)
+    return f"date_trunc('month', {col_sql})"
+
+
+@compiles(_MonthlyDateBucket, "sqlite")
+def _compile_monthly_sqlite(element: _MonthlyDateBucket, compiler: Any, **kw: Any) -> str:
+    col_sql = compiler.process(list(element.clauses)[0], **kw)
+    return f"date({col_sql}, 'start of month')"
 
 
 @compiles(_DailyDateBucket)
@@ -40,6 +56,8 @@ def _compile_weekly_sqlite(element: _WeeklyDateBucket, compiler: Any, **kw: Any)
 
 
 def date_bucket(created_at_column: Any, aggregate: str) -> FunctionElement:
+    if aggregate == "monthly":
+        return _MonthlyDateBucket(created_at_column)
     if aggregate == "weekly":
         return _WeeklyDateBucket(created_at_column)
     return _DailyDateBucket(created_at_column)

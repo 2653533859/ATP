@@ -95,29 +95,36 @@ describe('AuditLogList', () => {
   })
 
   it('exports the current filters with a bounded request', async () => {
-    const wrapper = mountPage()
-    await flushPromises()
-    const vm = wrapper.vm as any
-    const createObjectURL = vi.fn(() => 'blob:audit')
-    const revokeObjectURL = vi.fn()
-    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL })
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    vi.useFakeTimers()
+    try {
+      const wrapper = mountPage()
+      await flushPromises()
+      const vm = wrapper.vm as any
+      const createObjectURL = vi.fn(() => 'blob:audit')
+      const revokeObjectURL = vi.fn()
+      vi.stubGlobal('URL', { createObjectURL, revokeObjectURL })
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
 
-    vm.filter.project_id = 7
-    vm.filter.action = 'login'
-    vm.dateRange = [dayjs('2026-08-01T00:00:00Z'), dayjs('2026-08-02T00:00:00Z')]
-    await vm.exportLogs()
+      vm.filter.project_id = 7
+      vm.filter.action = 'login'
+      vm.dateRange = [dayjs('2026-08-01T00:00:00Z'), dayjs('2026-08-02T00:00:00Z')]
+      await vm.exportLogs()
 
-    expect(auditExport).toHaveBeenCalledWith({
-      project_id: 7,
-      user_id: undefined,
-      action: 'login',
-      created_from: '2026-08-01T00:00:00.000Z',
-      created_to: '2026-08-02T00:00:00.000Z',
-      limit: 5000,
-    })
-    expect(createObjectURL).toHaveBeenCalledOnce()
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:audit')
-    expect(messageSuccess).toHaveBeenCalledWith('audit_logs.export_success')
+      expect(auditExport).toHaveBeenCalledWith({
+        project_id: 7,
+        user_id: undefined,
+        action: 'login',
+        created_from: '2026-08-01T00:00:00.000Z',
+        created_to: '2026-08-02T00:00:00.000Z',
+        limit: 5000,
+      })
+      expect(createObjectURL).toHaveBeenCalledOnce()
+      expect(revokeObjectURL).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1000)
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:audit')
+      expect(messageSuccess).toHaveBeenCalledWith('audit_logs.export_success')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

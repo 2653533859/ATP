@@ -12,14 +12,11 @@ grpc_tools.protoc 编译（无子进程、无网络）；MinIO 通过 monkeypatc
 from __future__ import annotations
 
 import base64
-import sys
 import threading
 import types
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.services import performance_grpc
 from app.services.performance_grpc import GrpcPerformanceOptionsError

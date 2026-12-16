@@ -2,8 +2,6 @@ import sys
 import types
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
 
 def _import_tasks(monkeypatch):
     class FakeCeleryApp:

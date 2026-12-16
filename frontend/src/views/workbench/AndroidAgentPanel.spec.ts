@@ -280,8 +280,8 @@ describe('AndroidAgentPanel', () => {
     const second = manualAction.mock.calls[1][2] as { idempotency_key: string }
     expect(first.idempotency_key).toBe(second.idempotency_key)
   })
-  it('创建会话后展示状态、用量与轨迹事件', async () => {
-    const wrapper = mountPanel()
+  it.each([undefined, 'worker-a', 'client:desktop-a'])('创建会话后展示状态、用量与轨迹事件 %s', async (worker_id) => {
+    const wrapper = mountPanel({ devices: [{ id: 5, serial: 'emulator-5554', status: 'online', worker_id }] })
     wrapper.vm.formDeviceId = 5
     wrapper.vm.formPackage = 'com.example.shop'
     wrapper.vm.formGoal = '搜索商品'

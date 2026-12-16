@@ -1806,15 +1806,18 @@ function releaseLeaseOnPageHide() {
   if (!current?.lease_token || typeof fetch !== 'function') return
   lease.value = null
   stopLeaseHeartbeat()
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+    'X-ATP-Client-Mode': isDesktopClient.value ? 'client' : 'server',
+  }
+  const localToken = window.__ATP_DESKTOP__?.localToken
+  if (localToken) headers['X-Local-Token'] = localToken
   void fetch(`/api/v1/devices/${current.device_id}/lease`, {
     method: 'DELETE',
     credentials: 'include',
     keepalive: true,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-      'X-ATP-Client-Mode': isDesktopClient.value ? 'client' : 'server',
-    },
+    headers,
     body: JSON.stringify({ lease_token: current.lease_token }),
   }).catch(() => undefined)
 }

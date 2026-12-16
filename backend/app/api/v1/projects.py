@@ -30,6 +30,7 @@ from app.models.user_project import ProjectRole, UserProject
 from app.schemas.project import (
     ModuleCreate,
     ModuleOut,
+    ModuleReorderRequest,
     ModuleTree,
     ModuleUpdate,
     ProjectCreate,
@@ -531,6 +532,14 @@ async def restore_project(
     return project
 
 
+def _sort_tree_nodes(nodes: list[ModuleTree]) -> list[ModuleTree]:
+    nodes.sort(key=lambda item: (item.sort_order, item.id))
+    for node in nodes:
+        if node.children:
+            _sort_tree_nodes(node.children)
+    return nodes
+
+
 def _build_tree(modules: list[Module]) -> list[ModuleTree]:
     id_map = {
         module.id: ModuleTree(
@@ -551,7 +560,7 @@ def _build_tree(modules: list[Module]) -> list[ModuleTree]:
             id_map[node.parent_id].children.append(node)
         else:
             roots.append(node)
-    return sorted(roots, key=lambda item: item.sort_order)
+    return _sort_tree_nodes(roots)
 
 
 @router.get("/projects/{project_id}/modules", response_model=list[ModuleTree])
@@ -560,7 +569,9 @@ async def list_modules(
     db: AsyncSession = Depends(get_db),
     _=Depends(require_project_access(ProjectRole.viewer)),
 ):
-    result = await db.execute(select(Module).where(Module.project_id == project_id).order_by(Module.sort_order))
+    result = await db.execute(
+        select(Module).where(Module.project_id == project_id).order_by(Module.sort_order.asc(), Module.id.asc())
+    )
     return _build_tree(result.scalars().all())
 
 
@@ -572,6 +583,22 @@ async def create_module(
 ):
     payload = body.model_dump()
     await assert_project_access(db, current_user, payload["project_id"], ProjectRole.editor)
+    parent_id = payload.get("parent_id")
+    if parent_id is not None:
+        parent = await db.get(Module, parent_id)
+        if not parent or parent.project_id != payload["project_id"]:
+            raise HTTPException(status_code=400, detail="父模块不存在或不属于当前项目")
+    if payload.get("sort_order") is None:
+        if parent_id is not None:
+            await db.execute(select(Module.id).where(Module.id == parent_id).with_for_update())
+        else:
+            await db.execute(select(Project.id).where(Project.id == payload["project_id"]).with_for_update())
+        parent_filter = Module.parent_id == parent_id if parent_id is not None else Module.parent_id.is_(None)
+        max_order_res = await db.execute(
+            select(func.max(Module.sort_order)).where(Module.project_id == payload["project_id"], parent_filter)
+        )
+        max_order = max_order_res.scalar_one_or_none()
+        payload["sort_order"] = (max_order + 1) if max_order is not None else 0
     payload["module_code"] = payload.get("module_code") or _normalize_code(body.name, "MODULE")
     module = Module(**payload)
     db.add(module)
@@ -594,6 +621,23 @@ async def update_module(
     await assert_project_access(db, current_user, module.project_id, ProjectRole.editor)
 
     payload = body.model_dump(exclude_none=True)
+    fields_set = getattr(body, "model_fields_set", set())
+    if "parent_id" in fields_set:
+        new_parent_id = body.parent_id
+        if new_parent_id is not None:
+            if new_parent_id == module_id:
+                raise HTTPException(status_code=400, detail="模块不能移动到自身或子模块下")
+            rows_res = await db.execute(select(Module).where(Module.project_id == module.project_id))
+            by_id = {item.id: item for item in rows_res.scalars().all()}
+            if new_parent_id not in by_id:
+                raise HTTPException(status_code=400, detail="父模块不存在或不属于当前项目")
+            cursor: int | None = new_parent_id
+            while cursor is not None:
+                if cursor == module_id:
+                    raise HTTPException(status_code=400, detail="模块不能移动到自身或子模块下")
+                cursor = by_id[cursor].parent_id if cursor in by_id else None
+        payload["parent_id"] = new_parent_id
+
     if payload.get("name") and not payload.get("module_code") and not module.module_code:
         payload["module_code"] = _normalize_code(payload["name"], "MODULE")
 
@@ -602,6 +646,52 @@ async def update_module(
     await db.commit()
     await db.refresh(module)
     return module
+
+
+@router.put("/projects/{project_id}/modules/reorder", response_model=list[ModuleTree])
+async def reorder_modules(
+    project_id: int,
+    body: ModuleReorderRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    await assert_project_access(db, current_user, project_id, ProjectRole.editor)
+    seen_ids: set[int] = set()
+    for item in body.items:
+        if item.id in seen_ids:
+            raise HTTPException(status_code=400, detail="重复的模块 ID")
+        seen_ids.add(item.id)
+
+    result = await db.execute(
+        select(Module).where(Module.project_id == project_id).order_by(Module.sort_order.asc(), Module.id.asc())
+    )
+    by_id = {module.id: module for module in result.scalars().all()}
+    for item in body.items:
+        if item.id not in by_id:
+            raise HTTPException(status_code=400, detail="模块不存在或不属于当前项目")
+        if item.parent_id is not None and item.parent_id not in by_id:
+            raise HTTPException(status_code=400, detail="模块不存在或不属于当前项目")
+
+    next_parent = {mid: mod.parent_id for mid, mod in by_id.items()}
+    for item in body.items:
+        next_parent[item.id] = item.parent_id
+
+    for item in body.items:
+        visited = {item.id}
+        cursor = next_parent[item.id]
+        while cursor is not None:
+            if cursor in visited:
+                raise HTTPException(status_code=400, detail="模块不能移动到自身或子模块下")
+            visited.add(cursor)
+            cursor = next_parent.get(cursor)
+
+    for item in body.items:
+        by_id[item.id].parent_id = item.parent_id
+        by_id[item.id].sort_order = item.sort_order
+
+    await db.commit()
+    await invalidate_stats_cache()
+    return _build_tree(list(by_id.values()))
 
 
 @router.delete("/modules/{module_id}", status_code=status.HTTP_204_NO_CONTENT)

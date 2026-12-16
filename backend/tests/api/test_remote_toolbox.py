@@ -191,3 +191,40 @@ def test_overview_recognizes_online_desktop_client_nodes_for_android_and_adb(mon
     assert by_key["web_worker"].status == "ok"
     assert by_key["web_worker"].code == "online"
     assert by_key["web_worker"].resources[0].id == "desktop-win-1"
+
+
+def test_overview_never_executes_concurrent_queries_on_shared_session(monkeypatch):
+    async def ok_dep():
+        return health.DependencyCheck(status="ok", latency_ms=1.0, code="ok")
+
+    async def empty_workers():
+        return []
+
+    async def web():
+        return _check("web_worker")
+
+    class _StrictSequentialDB:
+        def __init__(self):
+            self.in_flight = False
+            self.calls = 0
+
+        async def execute(self, _statement):
+            assert not self.in_flight, "AsyncSession.execute entered concurrently"
+            self.in_flight = True
+            try:
+                self.calls += 1
+                await asyncio.sleep(0.01)
+                return types.SimpleNamespace(scalars=lambda: types.SimpleNamespace(all=lambda: []))
+            finally:
+                self.in_flight = False
+
+    monkeypatch.setattr(remote_toolbox, "_probe_postgres", ok_dep)
+    monkeypatch.setattr(remote_toolbox, "_probe_redis", ok_dep)
+    monkeypatch.setattr(remote_toolbox, "_probe_minio", ok_dep)
+    monkeypatch.setattr(remote_toolbox, "list_android_workers", empty_workers)
+    monkeypatch.setattr(remote_toolbox, "_load_web_check", web)
+
+    db = _StrictSequentialDB()
+    result = _run(remote_toolbox.get_remote_toolbox_overview(db=db, _engineer=types.SimpleNamespace()))
+    assert db.calls == 2
+    assert any(item.key == "performance_node" and item.status == "warning" for item in result.checks)

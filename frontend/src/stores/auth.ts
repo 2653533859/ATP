@@ -1,13 +1,16 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { authApi } from '@/api'
+import { useAiChatStore } from './aiChat'
 
 export const useAuthStore = defineStore('auth', () => {
   // JWT 仅保存在同源 HttpOnly Cookie，前端不持有也不读取 token。
   const user = ref<{ id: number; username: string; email: string; role: string; is_active?: boolean } | null>(null)
   const initialized = ref(false)
+  let sessionEpoch = 0
 
   async function login(username: string, password: string) {
+    sessionEpoch += 1
     await authApi.login(username, password)
     if (!(await fetchMe())) {
       throw new Error('登录会话建立失败')
@@ -15,12 +18,24 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function fetchMe(): Promise<boolean> {
+    const epoch = sessionEpoch
+    const prevUserId = user.value?.id ?? null
     try {
-      user.value = await authApi.me()
+      const nextUser = await authApi.me()
+      if (epoch !== sessionEpoch) {
+        return false
+      }
+      const nextUserId = nextUser?.id ?? null
+      user.value = nextUser
       initialized.value = true
+      if (prevUserId !== nextUserId) {
+        useAiChatStore().reset()
+      }
       return true
     } catch {
-      clearSession()
+      if (epoch === sessionEpoch) {
+        clearSession()
+      }
       return false
     }
   }
@@ -39,8 +54,10 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function clearSession() {
+    sessionEpoch += 1
     user.value = null
     initialized.value = true
+    useAiChatStore().reset()
   }
 
   return { user, initialized, login, logout, clearSession, fetchMe, restoreSession }

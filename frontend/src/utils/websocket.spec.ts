@@ -59,7 +59,7 @@ describe('createRunWebSocket', () => {
     connection.close()
 
     expect(FakeWebSocket.instances[1].close).toHaveBeenCalledWith(1000)
-    expect(onClose).toHaveBeenCalledOnce()
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   it('resets the retry budget after a successful reconnect', async () => {
@@ -82,5 +82,14 @@ describe('createRunWebSocket', () => {
     createRunWebSocket(8, vi.fn(), undefined, 'mobile')
 
     expect(FakeWebSocket.instances[0].url).toBe('ws://localhost:5173/ws/runs/8?run_type=mobile')
+  })
+
+  it('ignores queued onmessage frames arriving after manual close()', () => {
+    const onMessage = vi.fn()
+    const conn = createRunWebSocket(15, onMessage)
+    const socket = FakeWebSocket.instances[0]
+    conn.close()
+    socket.onmessage?.({ data: JSON.stringify({ type: 'run_status', status: 'passed' }) } as MessageEvent)
+    expect(onMessage).not.toHaveBeenCalled()
   })
 })

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import http.cookiejar
 import logging
 import os
+import time
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from typing import Any, AsyncIterator, Callable
@@ -25,6 +27,23 @@ from atp_device_engine.scrcpy import resolve_scrcpy_server_jar
 from desktop.gateway.config import GatewayConfig
 
 logger = logging.getLogger(__name__)
+type RegistrationContext = tuple[str, str, dict[str, str]]
+
+
+class _NoOpCookieJar(http.cookiejar.CookieJar):
+    """Disable client-level CookieJar mutation so concurrent requests use explicit Cookie headers."""
+
+    def set_cookie(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def set_cookie_if_ok(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def extract_cookies(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def add_cookie_header(self, *args: Any, **kwargs: Any) -> None:
+        return None
 
 
 class DesktopDeviceSyncService:
@@ -64,12 +83,19 @@ class DesktopDeviceSyncService:
 
         self._session_cookies: dict[str, str] = {}
         self._auth_header: str | None = None
+        self._registration: tuple[RegistrationContext, int | None] | None = None
         self._registered_serial_snapshot: tuple[Any, ...] | None = None
         self._offline_miss_counts: dict[str, int] = {}
         self._sync_lock = asyncio.Lock()
+        self._client_lock = asyncio.Lock()
         self._shared_client: httpx.AsyncClient | None = None
         self._shared_client_base_url: str = ""
         self._shared_client_loop: asyncio.AbstractEventLoop | None = None
+        self._client_refs: dict[int, int] = {}
+        self._retired_clients: dict[int, httpx.AsyncClient] = {}
+        self._last_adb_scan_at: float = 0.0
+        self._adb_scan_ttl_sec: float = 2.0
+        self._adb_scan_lock = asyncio.Lock()
 
     @staticmethod
     def _trust_env() -> bool:
@@ -81,6 +107,7 @@ class DesktopDeviceSyncService:
             "timeout": timeout,
             "follow_redirects": False,
             "trust_env": self._trust_env(),
+            "cookies": _NoOpCookieJar(),
             "limits": httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=60.0),
         }
         if self.remote_transport is not None:
@@ -92,37 +119,78 @@ class DesktopDeviceSyncService:
         """Yield a pooled Keep-Alive ``httpx.AsyncClient`` bound to current loop and ``server_url``."""
         loop = asyncio.get_running_loop()
         target_url = (self.config.server_url or "").strip().rstrip("/")
-        if (
-            self._shared_client is None
-            or self._shared_client.is_closed
-            or self._shared_client_base_url != target_url
-            or self._shared_client_loop is not loop
-        ):
-            if self._shared_client is not None and not self._shared_client.is_closed:
-                if self._shared_client_loop is loop:
-                    try:
-                        await self._shared_client.aclose()
-                    except Exception:
-                        pass
-            self._shared_client = self.build_remote_client(timeout=60.0)
-            self._shared_client_base_url = target_url
-            self._shared_client_loop = loop
+        old_to_close: httpx.AsyncClient | None = None
+        old_loop_to_schedule: asyncio.AbstractEventLoop | None = None
+        async with self._client_lock:
+            if (
+                self._shared_client is None
+                or self._shared_client.is_closed
+                or self._shared_client_base_url != target_url
+                or self._shared_client_loop is not loop
+            ):
+                old_client = self._shared_client
+                old_loop = self._shared_client_loop
+                if old_client is not None and not old_client.is_closed:
+                    if self._client_refs.get(id(old_client), 0) > 0:
+                        self._retired_clients[id(old_client)] = old_client
+                    elif old_loop is loop:
+                        old_to_close = old_client
+                    elif old_loop is not None and not old_loop.is_closed():
+                        old_to_close = old_client
+                        old_loop_to_schedule = old_loop
+                self._shared_client = self.build_remote_client(timeout=60.0)
+                self._shared_client_base_url = target_url
+                self._shared_client_loop = loop
+            client = self._shared_client
+            client_id = id(client)
+            self._client_refs[client_id] = self._client_refs.get(client_id, 0) + 1
+        if old_to_close is not None:
+            if old_loop_to_schedule is not None:
+                try:
+                    asyncio.run_coroutine_threadsafe(old_to_close.aclose(), old_loop_to_schedule)
+                except Exception:
+                    pass
+            else:
+                try:
+                    await old_to_close.aclose()
+                except Exception:
+                    pass
         try:
-            yield self._shared_client
+            yield client
         finally:
-            if self._shared_client is not None and not self._shared_client.is_closed:
-                # Keep cookie state strictly driven by browser/session headers per request.
-                self._shared_client.cookies.clear()
+            retired_to_close: httpx.AsyncClient | None = None
+            async with self._client_lock:
+                remaining = self._client_refs.get(client_id, 1) - 1
+                if remaining <= 0:
+                    self._client_refs.pop(client_id, None)
+                    retired = self._retired_clients.pop(client_id, None)
+                    if retired is not None and not retired.is_closed:
+                        retired_to_close = retired
+                else:
+                    self._client_refs[client_id] = remaining
+            if retired_to_close is not None:
+                try:
+                    await retired_to_close.aclose()
+                except Exception:
+                    pass
 
     async def close_remote_client(self) -> None:
-        if self._shared_client is not None and not self._shared_client.is_closed:
+        client_to_close: httpx.AsyncClient | None = None
+        async with self._client_lock:
+            client = self._shared_client
+            self._shared_client = None
+            self._shared_client_base_url = ""
+            self._shared_client_loop = None
+            if client is not None and not client.is_closed:
+                if self._client_refs.get(id(client), 0) > 0:
+                    self._retired_clients[id(client)] = client
+                else:
+                    client_to_close = client
+        if client_to_close is not None:
             try:
-                await self._shared_client.aclose()
+                await client_to_close.aclose()
             except Exception:
                 pass
-        self._shared_client = None
-        self._shared_client_base_url = ""
-        self._shared_client_loop = None
 
     def capture_request_auth(self, *, cookie_header: str | None, authorization: str | None) -> None:
         """Capture user session cookie / bearer token seen by the same-origin proxy."""
@@ -158,17 +226,43 @@ class DesktopDeviceSyncService:
         self._auth_header = None
         self.authenticated = False
         self._registered_serial_snapshot = None
-        if self._shared_client is not None and not self._shared_client.is_closed:
-            self._shared_client.cookies.clear()
+        self._registration = None
 
     def _remote_auth_headers(self) -> dict[str, str]:
         headers = {"X-Requested-With": "XMLHttpRequest"}
         if self._auth_header:
             headers["Authorization"] = self._auth_header
+        cookie_items = list(self._session_cookies.items())
+        if cookie_items:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookie_items)
         return headers
 
     def _has_auth_credentials(self) -> bool:
         return bool(self._auth_header or self._session_cookies)
+
+    def registration_context(self) -> RegistrationContext:
+        return str(httpx.URL(self.config.server_url)).rstrip("/"), self.config.client_id, self._remote_auth_headers()
+
+    @property
+    def outbox_prefix(self) -> str:
+        return f"{str(httpx.URL(self.config.server_url)).rstrip('/')}|{self.config.client_id}|"
+
+    @property
+    def outbox_scope(self) -> str | None:
+        """Only a successful device registration identifies the user of this server and client."""
+        return self.scope_for(self.registration_context())
+
+    def scope_for(self, context: RegistrationContext) -> str | None:
+        registration = self._registration
+        if not registration or registration[0] != context or registration[1] is None:
+            return None
+        server, client_id, _ = context
+        return f"{server}|{client_id}|{registration[1]}"
+
+    def invalidate_registration(self, context: RegistrationContext) -> None:
+        if self._registration and self._registration[0] == context:
+            self._registration = None
+            self.authenticated = False
 
     def update_device_mappings(self, devices_payload: list[dict[str, Any]]) -> None:
         id_to_serial: dict[int, str] = {}
@@ -223,6 +317,7 @@ class DesktopDeviceSyncService:
                 return cleaned
             # Fallback to live check when stream opens immediately after plugging USB cable
             scan_ok, scanned_list = self._scan_adb_once()
+            self._last_adb_scan_at = time.monotonic()
             if scan_ok:
                 scanned = {dev.serial for dev in scanned_list if dev.status == "device"}
                 self.local_serials.update(scanned)
@@ -235,11 +330,47 @@ class DesktopDeviceSyncService:
                 if mapped in self.local_serials or mapped in active_streams:
                     return mapped
                 scan_ok, scanned_list = self._scan_adb_once()
+                self._last_adb_scan_at = time.monotonic()
                 if scan_ok:
                     scanned = {dev.serial for dev in scanned_list if dev.status == "device"}
                     self.local_serials.update(scanned)
                     if mapped in scanned:
                         return mapped
+        return None
+
+    async def aresolve_local_serial(self, *, device_id: int | None = None, serial: str | None = None) -> str | None:
+        """Async variant of resolve_local_serial that runs ADB scans off the event loop with short TTL throttling."""
+        active_streams = self._active_stream_serials()
+        candidate: str | None = None
+        if serial:
+            cleaned = serial.strip()
+            if cleaned in self.local_serials or cleaned in active_streams:
+                return cleaned
+            candidate = cleaned
+        elif device_id is not None:
+            mapped = self.device_id_to_serial.get(int(device_id))
+            if not mapped:
+                return None
+            if mapped in self.local_serials or mapped in active_streams:
+                return mapped
+            candidate = mapped
+        if not candidate:
+            return None
+
+        async with self._adb_scan_lock:
+            active_now = self._active_stream_serials()
+            if candidate in self.local_serials or candidate in active_now:
+                return candidate
+            now = time.monotonic()
+            if (now - self._last_adb_scan_at) < self._adb_scan_ttl_sec:
+                return None
+            scan_ok, scanned_list = await asyncio.to_thread(self._scan_adb_once)
+            self._last_adb_scan_at = time.monotonic()
+            if scan_ok:
+                scanned = {dev.serial for dev in scanned_list if dev.status == "device"}
+                self.local_serials.update(scanned)
+                if candidate in scanned:
+                    return candidate
         return None
 
     async def refresh_local_adb(self) -> list[DeviceInfo]:
@@ -337,6 +468,10 @@ class DesktopDeviceSyncService:
         caps = ["android", "local_mirror"]
         if getattr(self.driver, "adb_binary", None):
             caps.append("adb")
+            from desktop.gateway.agent import agent_available
+
+            if agent_available():
+                caps.append("android_agent")
         if resolve_scrcpy_server_jar(self.config.scrcpy_server_path) is not None:
             caps.append("scrcpy")
         if self.local_ios_devices or self._normalized_platform() == "darwin":
@@ -379,7 +514,12 @@ class DesktopDeviceSyncService:
 
             try:
                 async with self.acquire_remote_client() as client:
-                    if self._registered_serial_snapshot != snapshot:
+                    context = self.registration_context()
+                    registration = self._registration
+                    registering = (
+                        self._registered_serial_snapshot != snapshot or not registration or registration[0] != context
+                    )
+                    if registering:
                         payload = {
                             "client_id": self.config.client_id,
                             "machine_name": self.config.machine_name,
@@ -391,8 +531,7 @@ class DesktopDeviceSyncService:
                         resp = await client.post(
                             "/api/v1/client-devices/register",
                             json=payload,
-                            headers=self._remote_auth_headers(),
-                            cookies=self._session_cookies,
+                            headers=context[2],
                             timeout=15.0,
                         )
                     else:
@@ -405,18 +544,23 @@ class DesktopDeviceSyncService:
                         resp = await client.post(
                             "/api/v1/client-devices/heartbeat",
                             json=payload,
-                            headers=self._remote_auth_headers(),
-                            cookies=self._session_cookies,
+                            headers=context[2],
                             timeout=15.0,
                         )
 
+                    if context != self.registration_context():
+                        return self.info_snapshot()
                     if resp.status_code in {401, 403}:
+                        self.invalidate_registration(context)
                         self.connected = True
                         self.authenticated = False
                         self.last_error = "登录状态已失效，请重新登录"
                         return self.info_snapshot()
                     resp.raise_for_status()
                     data = resp.json()
+                    if registering:
+                        node = data.get("node") if isinstance(data, dict) else None
+                        self._registration = context, node.get("owner_id") if isinstance(node, dict) else None
                     if isinstance(data, dict) and isinstance(data.get("devices"), list):
                         self.update_device_mappings(data["devices"])
                     if isinstance(data, dict) and isinstance(data.get("cancel_job_ids"), list):
@@ -448,7 +592,6 @@ class DesktopDeviceSyncService:
                     "/api/v1/client-devices/logout",
                     json={"client_id": self.config.client_id, "serials": serials},
                     headers=self._remote_auth_headers(),
-                    cookies=self._session_cookies,
                     timeout=8.0,
                 )
                 ok = resp.status_code < 400

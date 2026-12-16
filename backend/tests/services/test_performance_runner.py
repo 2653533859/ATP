@@ -233,3 +233,22 @@ def test_run_k6_script_invokes_metric_callback_while_process_is_running(monkeypa
     )
 
     assert samples == [1]
+
+
+def test_live_k6_reads_completed_lines_once(tmp_path):
+    from app.services.performance import K6LiveMetrics
+
+    path = tmp_path / "samples.csv"
+    rows = []
+    reader = K6LiveMetrics(path, rows.append)
+    path.write_bytes(b"http_reqs,1,5.0,foo\nhttp_req_duration,1,45.0,bar\nhttp_req_failed,1,")
+    reader.collect()
+    with path.open("ab") as stream:
+        stream.write(b"1.0,foo\n")
+    reader.collect()
+    reader.collect()
+    assert len(rows) == 2
+    assert rows[0]["metrics"]["requests"] == 5
+    assert rows[0]["metrics"]["p95_ms"] == 45
+    assert rows[1]["metrics"]["error_rate"] == 1
+    assert rows[1]["metrics"]["requests"] == 0

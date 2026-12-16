@@ -47,6 +47,7 @@ celery_app.conf.update(
         "run_test_plan": {"queue": "default"},
         "check_cron_plans": {"queue": "default"},
         "check_performance_schedules": {"queue": "performance"},
+        "reconcile_performance_dispatch": {"queue": "performance"},
         "heartbeat_performance_node": {"queue": "performance"},
         # Android 专项与设备扫描，通常受真机资源约束
         "run_mobile_special_task": {"queue": "mobile_special"},
@@ -116,6 +117,10 @@ celery_app.conf.update(
         "check-performance-schedules": {
             "task": "check_performance_schedules",
             "schedule": 60.0,
+        },
+        "reconcile-performance-dispatch": {
+            "task": "reconcile_performance_dispatch",
+            "schedule": 30.0,
         },
         "cleanup-expired-files": {
             "task": "cleanup_expired_files",

@@ -230,6 +230,20 @@
 
               <div v-if="showAdvancedFilters" class="filter-advanced-inline">
                 <a-select
+                  v-model:value="filterTags"
+                  mode="tags"
+                  allow-clear
+                  class="case-tag-filter"
+                  :placeholder="t('case.tag_input')"
+                  :options="tagOptions"
+                  :token-separators="[',', '，']"
+                  @change="handleSearch"
+                />
+                <a-radio-group v-if="filterTags.length > 1" v-model:value="tagMatch" @change="handleSearch">
+                  <a-radio-button value="any">{{ t('case.tag_any') }}</a-radio-button>
+                  <a-radio-button value="all">{{ t('case.tag_all') }}</a-radio-button>
+                </a-radio-group>
+                <a-select
                   v-model:value="filterStatus"
                   size="small"
                   :placeholder="t('case.filters.status')"
@@ -275,6 +289,9 @@
             <BatchOperationBar :selected-count="selectedRowKeys.length" @cancel="selectedRowKeys = []">
               <a-button size="small" @click="handleBatchExport">{{ t('case.export_csv') }}</a-button>
               <a-button size="small" @click="handleBatchExportZip">{{ t('case.export_zip') }}</a-button>
+              <a-button size="small" :disabled="!canModifyCases" @click="confirmBatchCopy">
+                {{ t('case.batch_copy') }}
+              </a-button>
               <a-button size="small" :disabled="!canModifyCases" @click="openBatchMove">
                 {{ t('case.batch_move') }}
               </a-button>
@@ -485,6 +502,7 @@
     </a-result>
 
     <CaseFormDrawer
+      v-if="drawerOpen !== undefined"
       :open="drawerOpen"
       :module-id="selectedModuleId"
       :project-id="selectedProjectId"
@@ -495,6 +513,7 @@
     />
 
     <WebCaseDrawer
+      v-if="webDrawerOpen !== undefined"
       :open="webDrawerOpen"
       :module-id="selectedModuleId"
       :project-id="selectedProjectId"
@@ -504,6 +523,7 @@
     />
 
     <AndroidCaseDrawer
+      v-if="androidDrawerOpen !== undefined"
       :open="androidDrawerOpen"
       :module-id="selectedModuleId"
       :project-id="selectedProjectId"
@@ -551,6 +571,7 @@
     </a-modal>
 
     <CaseHistoryDrawer
+      v-if="historyOpen !== undefined"
       :open="historyOpen"
       :case-id="historyCaseId"
       :can-modify="canModifyCases"
@@ -559,6 +580,7 @@
     />
 
     <AIGenerateDrawer
+      v-if="aiDrawerOpen !== undefined"
       :open="aiDrawerOpen"
       :project-id="selectedProjectId"
       :module-id="selectedModuleId"
@@ -614,7 +636,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
 import {
@@ -648,11 +670,6 @@ import type {
   ReviewStatus,
 } from '@/api'
 import ModuleTree from '@/components/common/ModuleTree.vue'
-import CaseFormDrawer from '@/components/common/CaseFormDrawer.vue'
-import WebCaseDrawer from '@/views/case/WebCaseDrawer.vue'
-import AndroidCaseDrawer from '@/views/case/AndroidCaseDrawer.vue'
-import CaseHistoryDrawer from '@/views/case/CaseHistoryDrawer.vue'
-import AIGenerateDrawer from '@/views/case/AIGenerateDrawer.vue'
 import BatchOperationBar from '@/components/common/BatchOperationBar.vue'
 import { canEditProjectByRole } from '@/utils/permissions'
 import {
@@ -662,6 +679,7 @@ import {
 } from '@/utils/caseNavigation'
 import { buildEnvironmentOptions, buildRunDetailLocation, buildRunPayload } from '@/utils/caseExecution'
 import { formatLocalDateTime } from '@/utils/dateTime'
+import { downloadBlob } from '@/utils/download'
 import {
   caseWorkflowGuards,
   collectActiveFilters,
@@ -673,8 +691,28 @@ import {
 } from '@/utils/caseList'
 import { useAuthStore } from '@/stores/auth'
 
+function asyncDrawerComponent(
+  loader: () => Promise<{ default: unknown }>,
+  openFlag: () => Ref<boolean | undefined>,
+) {
+  return defineAsyncComponent({
+    loader: loader as never,
+    onError(error, _retry, fail) {
+      openFlag().value = undefined
+      message.error(error instanceof Error ? error.message : '页面组件加载失败，请重试')
+      fail()
+    },
+  })
+}
+
+const CaseFormDrawer = asyncDrawerComponent(() => import('@/components/common/CaseFormDrawer.vue'), () => drawerOpen)
+const WebCaseDrawer = asyncDrawerComponent(() => import('@/views/case/WebCaseDrawer.vue'), () => webDrawerOpen)
+const AndroidCaseDrawer = asyncDrawerComponent(() => import('@/views/case/AndroidCaseDrawer.vue'), () => androidDrawerOpen)
+const CaseHistoryDrawer = asyncDrawerComponent(() => import('@/views/case/CaseHistoryDrawer.vue'), () => historyOpen)
+const AIGenerateDrawer = asyncDrawerComponent(() => import('@/views/case/AIGenerateDrawer.vue'), () => aiDrawerOpen)
+
 type WorkflowAction = 'submitReview' | 'approve' | 'reject' | 'deprecate' | 'reactivate'
-type FilterKey = 'keyword' | 'type' | 'priority' | 'level' | 'status' | 'review_status' | 'automation_status'
+type FilterKey = 'keyword' | 'type' | 'priority' | 'level' | 'status' | 'review_status' | 'automation_status' | 'tags'
 type FilterTag = { key: FilterKey; label: string }
 type ImportPreview = {
   total: number
@@ -748,21 +786,25 @@ const filterLevel = ref<CaseLevel | undefined>(undefined)
 const filterStatus = ref<CaseStatus | undefined>(undefined)
 const filterReviewStatus = ref<ReviewStatus | undefined>(undefined)
 const filterAutomationStatus = ref<AutomationStatus | undefined>(undefined)
-const drawerOpen = ref(false)
+const filterTags = ref<string[]>([])
+const tagMatch = ref<'any' | 'all'>('any')
+const tagOptions = ref<{ value: string }[]>([])
+// undefined 表示从未打开。首次展示才加载，关闭时保留实例以完成动画和清理。
+const drawerOpen = ref<boolean>()
 const editingCase = ref<CaseSummaryItem | null>(null)
 const createCaseType = ref<CaseType>('api')
-const webDrawerOpen = ref(false)
+const webDrawerOpen = ref<boolean>()
 const webEditingCase = ref<CaseSummaryItem | null>(null)
-const androidDrawerOpen = ref(false)
+const androidDrawerOpen = ref<boolean>()
 const androidEditingCase = ref<CaseSummaryItem | null>(null)
 const runningId = ref<number | null>(null)
 const selectedRowKeys = ref<number[]>([])
 const batchMoveOpen = ref(false)
 const batchMoveTargetId = ref<number | null>(null)
 const batchMoveLoading = ref(false)
-const historyOpen = ref(false)
+const historyOpen = ref<boolean>()
 const historyCaseId = ref<number | null>(null)
-const aiDrawerOpen = ref(false)
+const aiDrawerOpen = ref<boolean>()
 type AIGenerationContext = { datasetId: number | null; datasetVersion: number | null; mockRuleIds: number[] }
 const pendingAiGeneration = ref<AIGenerationContext | null>(null)
 const aiGenerationContext = ref<AIGenerationContext>({ datasetId: null, datasetVersion: null, mockRuleIds: [] })
@@ -881,15 +923,21 @@ function formatDuration(value?: number | null) {
   return value < 1000 ? `${value}ms` : `${(value / 1000).toFixed(1)}s`
 }
 
+let recentRunsLoadSeq = 0
+
 async function loadRecentRuns() {
-  if (!selectedProjectId.value) {
+  const seq = ++recentRunsLoadSeq
+  const projectId = selectedProjectId.value
+  if (!projectId) {
     recentRuns.value = []
     return
   }
   try {
-    const res = await runApi.list({ page_size: 100, project_id: selectedProjectId.value })
+    const res = await runApi.list({ page_size: 100, project_id: projectId })
+    if (seq !== recentRunsLoadSeq || selectedProjectId.value !== projectId) return
     recentRuns.value = res.items || []
   } catch {
+    if (seq !== recentRunsLoadSeq) return
     recentRuns.value = []
   }
 }
@@ -958,6 +1006,7 @@ const caseCreateDisabledTip = computed(() => {
 
 // 非空筛选收集在 utils/caseList；此处仅做 i18n 标签渲染
 const filterTagLabelers: Record<FilterKey, (value: string) => string> = {
+  tags: (value) => `${t(`case.tag_${tagMatch.value}`)} · ${value}`,
   keyword: (value) => t('case.filter_tags.keyword', { value }),
   type: (value) => t('case.filter_tags.type', { value: caseTypeLabel(value as CaseType) }),
   priority: (value) => t('case.filter_tags.priority', { value }),
@@ -969,6 +1018,7 @@ const filterTagLabelers: Record<FilterKey, (value: string) => string> = {
 
 const activeFilterTags = computed<FilterTag[]>(() =>
   collectActiveFilters({
+    tags: filterTags.value.join(', '),
     keyword: keyword.value,
     type: filterType.value,
     priority: filterPriority.value,
@@ -1099,19 +1149,25 @@ async function loadProjects() {
   }
 }
 
+let modulesLoadSeq = 0
+
 async function loadModules() {
-  if (!selectedProjectId.value) {
+  const seq = ++modulesLoadSeq
+  const projectId = selectedProjectId.value
+  if (!projectId) {
     moduleNameMap.value = {}
     return
   }
 
   try {
-    const tree = await projectApi.getModules(selectedProjectId.value)
+    const tree = await projectApi.getModules(projectId)
+    if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
     moduleNameMap.value = flattenModules(tree)
     if (selectedModuleId.value && !moduleNameMap.value[selectedModuleId.value]) {
       selectedModuleId.value = null
     }
   } catch (error: unknown) {
+    if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       moduleNameMap.value = { 1: '用户鉴权', 2: '结算服务', 3: '商品中心' }
       return
@@ -1131,6 +1187,7 @@ async function loadCases() {
   loading.value = true
   try {
     const params: CaseQueryParams = {
+      ...(filterTags.value.length ? { tags: filterTags.value, tag_match: tagMatch.value } : {}),
       project_id: selectedProjectId.value,
       module_id: selectedModuleId.value ?? undefined,
       case_type: filterType.value,
@@ -1143,6 +1200,10 @@ async function loadCases() {
     const result = await caseApi.list(params)
     if (sequence !== casesLoadSeq) return
     cases.value = result
+    if (!filterTags.value.length) {
+      tagOptions.value = [...new Set(result.flatMap(item => item.tags ?? []))].map(value => ({ value }))
+    }
+    selectedRowKeys.value = []
     void loadRecentRuns()
   } catch (error: unknown) {
     if (sequence !== casesLoadSeq) return
@@ -1308,6 +1369,10 @@ async function applyRouteSelection(useDefaultProject = false) {
 
 // a-select @change 的参数类型是 SelectValue；本列选项 value 恒为 number（allow-clear 时为 undefined）
 function handleProjectChange(projectId: unknown) {
+  filterTags.value = []
+  tagOptions.value = []
+  selectedRowKeys.value = []
+  moduleNameMap.value = {}
   selectedProjectId.value = typeof projectId === 'number' ? projectId : null
   selectedModuleId.value = null
   pendingAiGeneration.value = null
@@ -1349,6 +1414,7 @@ function handleSearch() {
 }
 
 function clearFilter(key: FilterKey) {
+  if (key === 'tags') filterTags.value = []
   if (key === 'keyword') keyword.value = ''
   if (key === 'type') filterType.value = undefined
   if (key === 'priority') filterPriority.value = undefined
@@ -1361,6 +1427,8 @@ function clearFilter(key: FilterKey) {
 }
 
 function handleResetFilters() {
+  filterTags.value = []
+  tagMatch.value = 'any'
   keyword.value = ''
   filterType.value = undefined
   filterPriority.value = undefined
@@ -1572,6 +1640,27 @@ function confirmDelete(testCase: CaseSummaryItem) {
   })
 }
 
+function confirmBatchCopy() {
+  if (!canModifyCases.value || !selectedRowKeys.value.length) return
+  const ids = [...selectedRowKeys.value]
+  const project = selectedProjectId.value
+  Modal.confirm({
+    title: t('case.confirm_batch_copy', { count: ids.length }),
+    okText: t('case.batch_copy'),
+    cancelText: t('common.cancel'),
+    async onOk() {
+      if (!canModifyCases.value || selectedProjectId.value !== project) return
+      try {
+        const result = await caseApi.batchCopy(ids)
+        message.success(t('case.batch_copy_done', result))
+        await loadCases()
+      } catch (error) {
+        message.error(errorMessage(error, t('case.batch_copy_failed')))
+      }
+    },
+  })
+}
+
 function confirmBatchDelete() {
   if (!canModifyCases.value) {
     message.warning(t('case.msg.read_only_role'))
@@ -1607,14 +1696,7 @@ async function handleBatchExport() {
   if (!selectedRowKeys.value.length) return
   try {
     const blob = await caseApi.batchExportCsv(selectedRowKeys.value)
-    const url = window.URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `cases-export-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')}.csv`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    window.URL.revokeObjectURL(url)
+    downloadBlob(blob, `cases-export-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')}.csv`)
     message.success(t('case.msg.export_success', { count: selectedRowKeys.value.length }))
   } catch (e: unknown) {
     message.error(errorMessage(e, t('case.msg.export_failed')))
@@ -1625,14 +1707,7 @@ async function handleBatchExportZip() {
   if (!selectedRowKeys.value.length) return
   try {
     const blob = await caseApi.batchExportZip(selectedRowKeys.value)
-    const url = window.URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `cases-export-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')}.zip`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    window.URL.revokeObjectURL(url)
+    downloadBlob(blob, `cases-export-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')}.zip`)
     message.success(t('case.msg.export_zip_success', { count: selectedRowKeys.value.length }))
   } catch (e: unknown) {
     message.error(errorMessage(e, t('case.msg.export_failed')))
@@ -1646,14 +1721,7 @@ async function handleDownloadImportTemplate() {
   }
   try {
     const blob = await caseApi.downloadImportTemplate()
-    const url = window.URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'case-import-template.zip'
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    window.URL.revokeObjectURL(url)
+    downloadBlob(blob, 'case-import-template.zip')
     message.success(t('case.msg.template_downloaded'))
   } catch (e: unknown) {
     message.error(errorMessage(e, t('case.msg.template_download_failed')))
@@ -1825,6 +1893,7 @@ onMounted(async () => {
 .rotate-180 { transform: rotate(180deg); }
 .integrated-sub-strip { display: grid; gap: 10px; margin-bottom: 14px; }
 .api-sub-category-pills, .filter-advanced-inline, .active-filter-row { flex-wrap: wrap; }
+.case-tag-filter { min-width: 14em; max-width: 100%; }
 .sub-pill-btn { padding-inline: 8px; border-radius: var(--radius-sm); }
 .sub-pill-btn.is-active { color: var(--c-primary); background: var(--c-primary-soft); }
 .case-single-line { flex-wrap: wrap; gap: 3px 8px; }

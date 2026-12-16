@@ -5,12 +5,9 @@ parser 路由、空输出→None，以及 PeriodicSampler 的按类型产出、�
 """
 
 import asyncio
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.services.mobile_special import collectors  # noqa: E402
 

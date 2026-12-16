@@ -1,8 +1,5 @@
-import sys
 from datetime import datetime, timezone
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.models.plan import PlanRunStatus, PlanStatus, ScheduleType, TriggerType
 from app.models.suite import SuiteRunStatus, SuiteStatus

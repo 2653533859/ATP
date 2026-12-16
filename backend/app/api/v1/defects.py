@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -16,7 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import assert_project_access, get_current_user, require_engineer
+from app.core.config import settings
 from app.core.database import get_db
+from app.core.encryption import decrypt_config
+from app.core.rate_limit import limiter
 from app.models.bug_tracker import BugTracker
 from app.models.case import StepResult, TestCase, TestRun
 from app.models.defect import Defect, DefectRunLink
@@ -53,7 +58,6 @@ from app.services.defect_external import (
     parse_external_webhook_payload,
     push_defect_status_transition,
 )
-from app.core.encryption import decrypt_config
 from app.services.project_scope import scope_to_visible_projects
 
 router = APIRouter(tags=["缺陷管理"])
@@ -1038,13 +1042,35 @@ async def unlink_defect_external_issue(
     await db.commit()
 
 
+def _verify_defect_webhook_auth(tracker: BugTracker, request: Request, raw_body: bytes) -> None:
+    """Verify per-tracker secret or HMAC-SHA256 signature on incoming external defect webhooks."""
+    config = decrypt_config(getattr(tracker, "config", None) or {})
+    expected_secret = str(config.get("webhook_secret") or "").strip()
+    if not expected_secret:
+        raise HTTPException(status_code=403, detail="未配置 Webhook 密钥，拒绝未认证状态同步")
+
+    headers = getattr(request, "headers", None) or {}
+    provided_secret = (headers.get("x-atp-webhook-secret") or headers.get("x-webhook-secret") or "").strip()
+    if provided_secret and hmac.compare_digest(provided_secret, expected_secret):
+        return
+
+    provided_sig = (headers.get("x-atp-webhook-signature") or headers.get("x-hub-signature-256") or "").strip().lower()
+    if provided_sig:
+        expected_sig = "sha256=" + hmac.new(expected_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(provided_sig, expected_sig):
+            return
+
+    raise HTTPException(status_code=403, detail="Webhook 密钥或签名校验失败")
+
+
 @router.post(
     "/defects/webhook/{tracker_id}",
     response_model=DefectWebhookSyncOut,
 )
+@limiter.limit(settings.RATE_LIMIT_WEBHOOK)
 async def handle_defect_external_webhook(
-    tracker_id: int,
     request: Request,
+    tracker_id: int,
     db: AsyncSession = Depends(get_db),
 ):
     """Webhook 接收外部缺陷跟踪系统（Jira/禅道）的状态变更通知，自动双向同步内部缺陷生命周期。"""
@@ -1054,8 +1080,18 @@ async def handle_defect_external_webhook(
     if not tracker.is_enabled:
         raise HTTPException(status_code=409, detail="该缺陷跟踪配置已禁用")
 
+    raw_body = b""
+    body_fn = getattr(request, "body", None)
+    if callable(body_fn):
+        raw_body = await body_fn()
+
+    _verify_defect_webhook_auth(tracker, request, raw_body)
+
     try:
-        payload = await request.json()
+        if raw_body:
+            payload = json.loads(raw_body.decode("utf-8"))
+        else:
+            payload = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail="无效的 JSON 请求体")
 

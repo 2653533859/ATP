@@ -10,11 +10,10 @@ from contextlib import nullcontext
 import importlib
 import sys
 import types
-from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 _REAL_BOOTSTRAP = importlib.import_module("app.models.bootstrap")
 
@@ -77,6 +76,7 @@ class _FakeDB:
         self.added = []
         self.executed = []
         self.commits = 0
+        self.claim_count = 1
         self._next_id = 800
 
     async def get(self, model, pk):
@@ -91,11 +91,26 @@ class _FakeDB:
     async def commit(self):
         self.commits += 1
 
-    async def refresh(self, obj):
+    async def flush(self):
         return None
+
+    async def refresh(self, obj, **kwargs):
+        return None
+
+    async def scalar(self, query):
+        if not query.is_update:
+            return 0
+        self.executed.append(query)
+        run = next((obj for (model, _), obj in self.objects.items() if model == "MobileSpecialRun"), None)
+        if run is None or run.status != RunStatus.pending:
+            return None
+        run.status = RunStatus.running
+        return run
 
     async def execute(self, query):
         self.executed.append(query)
+        if query.is_update:
+            return _Obj(rowcount=self.claim_count)
         rows = self.execute_rows.pop(0) if self.execute_rows else []
         return _FakeResult(rows)
 
@@ -230,6 +245,169 @@ def test_run_task_returns_when_run_missing(monkeypatch):
     tms.run_mobile_special_task(None, 404)
 
     assert db.commits == 0
+
+
+@pytest.mark.parametrize("status", [RunStatus.running, RunStatus.completed, RunStatus.failed, RunStatus.stopped])
+def test_duplicate_delivery_leaves_existing_run_and_cancel_signal_alone(monkeypatch, status):
+    run = _run(status=status, summary_json={"original": True})
+    db = _FakeDB({("MobileSpecialRun", 10): run})
+    _install_session(monkeypatch, db)
+    clear = Mock()
+    monkeypatch.setattr(tms, "clear_cancel_request", clear)
+    monkeypatch.setattr(tms, "is_cancel_requested", lambda *args, **kwargs: True)
+
+    tms.run_mobile_special_task(None, 10)
+
+    assert run.status == status and run.summary_json == {"original": True}
+    assert not db.added and not db.commits
+    clear.assert_not_called()
+
+
+def test_execution_lease_conflict_keeps_cancel_signal_for_owner(monkeypatch):
+    client = Mock()
+    monkeypatch.setattr(tms, "create_control_client", lambda: client)
+    monkeypatch.setattr(tms, "execution_run_lease", Mock(side_effect=tms.ExecutionLeaseConflict("busy")))
+    db = _FakeDB({("MobileSpecialRun", 10): _run()})
+    _install_session(monkeypatch, db)
+
+    tms.run_mobile_special_task(None, 10)
+
+    assert not db.executed and not db.commits
+    client.delete.assert_not_called()
+    client.close.assert_called_once()
+
+
+def test_concurrent_deliveries_claim_pending_run_once(monkeypatch, tmp_path):
+    """绕过执行租约，直接验证数据库的状态竞争和终态重投。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from app.models.mobile_special import DeviceScopeType, MobileRunEvent, MobileSpecialRun, MobileSpecialTask
+    from app.services import mobile_special_artifacts
+    from app.services.mobile_special import preflight
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'runs.db'}", poolclass=NullPool)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(sys.modules["app.core.database"], "AsyncSessionLocal", sessions)
+    _events(monkeypatch)
+    monkeypatch.setattr(tms, "clear_cancel_request", Mock())
+    monkeypatch.setattr(preflight, "run_android_preflight", AsyncMock(return_value={}))
+    monkeypatch.setattr(mobile_special_artifacts, "capture_mobile_run_artifacts", AsyncMock())
+
+    async def setup():
+        async with engine.begin() as conn:
+            for model in (MobileSpecialTask, MobileSpecialRun, MobileRunEvent):
+                await conn.run_sync(model.__table__.create)
+        async with sessions() as db:
+            db.add(
+                MobileSpecialTask(
+                    id=1,
+                    name="once",
+                    project_id=1,
+                    task_type=TaskType.performance,
+                    device_scope_type=DeviceScopeType.single_device,
+                )
+            )
+            db.add(
+                MobileSpecialRun(
+                    id=10, task_id=1, task_type=TaskType.performance, config_snapshot={"_schedule_identity": "current"}
+                )
+            )
+            await db.commit()
+
+    async def execute(db, run, **kwargs):
+        assert run.status == RunStatus.running
+        run.status = RunStatus.completed
+        await db.commit()
+
+    executor = AsyncMock(side_effect=execute)
+    monkeypatch.setitem(sys.modules, "app.worker.executors", types.SimpleNamespace(run_mobile_special_perf=executor))
+    ready = Barrier(2, timeout=10)
+
+    def deliver():
+        ready.wait()
+        tms.run_mobile_special_task(_Obj(request=_Obj(headers={"atp_run_identity": "current"})), 10)
+
+    try:
+        asyncio.run(setup())
+        tms.run_mobile_special_task(_Obj(request=_Obj(headers={"atp_run_identity": "obsolete"})), 10)
+        executor.assert_not_awaited()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(deliver) for _ in range(2)]
+            for future in futures:
+                future.result()
+        tms.run_mobile_special_task(None, 10)
+        preflight.run_android_preflight.assert_awaited_once()
+        executor.assert_awaited_once()
+        tms.clear_cancel_request.assert_called_once()
+    finally:
+        asyncio.run(engine.dispose())
+
+
+@pytest.mark.parametrize("cancel_during_lease", [False, True])
+def test_cancel_before_preflight_skips_device_io_and_releases_lease(monkeypatch, cancel_during_lease):
+    from app.services import mobile_special_artifacts
+    from app.services.mobile_special import preflight
+
+    run = _run(device_id=77, device_serial="USB")
+    db = _FakeDB({("MobileSpecialRun", 10): run, ("MobileSpecialTask", 1): _task()})
+    _install_session(monkeypatch, db)
+    cancelled = not cancel_during_lease
+
+    async def acquire(*args, **kwargs):
+        nonlocal cancelled
+        cancelled = True
+        return _Obj(lease_token="test")
+
+    monkeypatch.setattr(tms, "is_cancel_requested", lambda *args, **kwargs: cancelled)
+    monkeypatch.setattr(tms, "acquire_device_lease", acquire)
+    monkeypatch.setattr(tms, "release_device_lease", AsyncMock())
+    monkeypatch.setattr(tms, "clear_cancel_request", Mock())
+    monkeypatch.setattr(preflight, "run_android_preflight", AsyncMock())
+    monkeypatch.setattr(preflight, "run_android_postflight", AsyncMock())
+    monkeypatch.setattr(mobile_special_artifacts, "capture_mobile_run_artifacts", AsyncMock())
+
+    tms.run_mobile_special_task(None, 10)
+
+    assert run.status == RunStatus.stopped and run.finished_at is not None
+    assert tms.release_device_lease.await_count == int(cancel_during_lease)
+    preflight.run_android_preflight.assert_not_awaited()
+    preflight.run_android_postflight.assert_not_awaited()
+    mobile_special_artifacts.capture_mobile_run_artifacts.assert_not_awaited()
+    tms.clear_cancel_request.assert_called_once()
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_stop_during_preflight_prevents_executor_and_preserves_stop(monkeypatch, raises):
+    from app.services import mobile_special_artifacts
+    from app.services.mobile_special import preflight
+
+    run = _run(device_id=77, device_serial="USB")
+    db = _FakeDB({("MobileSpecialRun", 10): run, ("MobileSpecialTask", 1): _task()})
+    _install_session(monkeypatch, db)
+    _events(monkeypatch)
+    executor = AsyncMock()
+    monkeypatch.setitem(sys.modules, "app.worker.executors", types.SimpleNamespace(run_mobile_special_perf=executor))
+
+    async def stop(**kwargs):
+        run.status = RunStatus.stopped
+        if raises:
+            raise RuntimeError("preflight interrupted")
+        return {}
+
+    monkeypatch.setattr(preflight, "run_android_preflight", stop)
+    monkeypatch.setattr(preflight, "run_android_postflight", AsyncMock())
+    monkeypatch.setattr(mobile_special_artifacts, "capture_mobile_run_artifacts", AsyncMock())
+    monkeypatch.setattr(tms, "release_device_lease", AsyncMock())
+
+    tms.run_mobile_special_task(None, 10)
+
+    executor.assert_not_awaited()
+    tms.release_device_lease.assert_awaited_once()
+    assert run.status == RunStatus.stopped
 
 
 def test_run_task_records_device_lease_conflict_in_timeline(monkeypatch):
@@ -380,18 +558,22 @@ def test_run_task_resolves_device_serial_from_device(monkeypatch):
 
 
 def test_check_schedules_triggers_due_task_and_advances(monkeypatch):
-    task = _task(cron_expression="*/5 * * * *", next_run_at=None, schedule_enabled=True)
+    task = _task(project_id=17, cron_expression="*/5 * * * *", next_run_at=None, schedule_enabled=True)
     db = _FakeDB(execute_rows=[[task]])
     _install_session(monkeypatch, db)
-    delayed = []
-    monkeypatch.setattr(tms.run_mobile_special_task, "delay", lambda rid: delayed.append(rid), raising=False)
+    publish = Mock()
+    monkeypatch.setattr(tms.run_mobile_special_task, "delay", publish, raising=False)
 
     tms.check_mobile_special_schedules()
 
-    assert len(delayed) == 1
-    created = db.added[0]
+    publish.assert_not_called()
+    created, intent = db.added
+    assert intent.project_id == 17 and intent.run_id == created.id
+    assert intent.task_name == "run_mobile_special_task" and intent.queue == "mobile_special"
+    assert intent.run_identity == created.config_snapshot["_schedule_identity"]
     assert created.trigger_type is TriggerType.schedule
-    assert task.next_run_at is not None and task.last_run_at is not None
+    assert db.executed[1].compile().params["next_run_at"] > task.last_run_at
+    assert db.commits == 1
 
 
 def test_check_schedules_disables_task_on_invalid_cron(monkeypatch):
@@ -402,7 +584,87 @@ def test_check_schedules_disables_task_on_invalid_cron(monkeypatch):
 
     tms.check_mobile_special_schedules()
 
-    assert task.schedule_enabled is False
+    assert db.executed[1].compile().params["schedule_enabled"] is False
+    assert not db.added
+
+
+def test_bound_client_schedule_only_advances_cursor(monkeypatch):
+    task = _task(cron_expression="*/5 * * * *", schedule_enabled=True)
+    dev = _Obj(id=77, connection_mode="client_owned", client_id="desktop", status="offline")
+    db = _FakeDB({("Device", 77): dev}, execute_rows=[[task]])
+    _install_session(monkeypatch, db)
+    tms.check_mobile_special_schedules()
+    assert not db.added and db.commits == 1
+    assert db.executed[1].compile().params["next_run_at"] is not None
+    assert task.last_run_at is None
+
+
+def test_competing_mobile_special_scanner_does_not_dispatch(monkeypatch):
+    task = _task(cron_expression="*/5 * * * *", schedule_enabled=True)
+    db = _FakeDB(execute_rows=[[task]])
+    db.claim_count = 0
+    _install_session(monkeypatch, db)
+    tms.check_mobile_special_schedules()
+    assert not db.added and task.last_run_at is None
+
+
+def test_migrated_device_skips_minute_already_claimed_by_desktop(monkeypatch):
+    task = _task(cron_expression="* * * * *", schedule_enabled=True)
+    db = _FakeDB(execute_rows=[[task]])
+    _install_session(monkeypatch, db)
+    claim = AsyncMock(return_value=False)
+    monkeypatch.setattr("app.services.desktop_runs.claim_server_schedule", claim)
+    tms.check_mobile_special_schedules()
+    claim.assert_awaited_once_with(db, task)
+    assert not db.added and db.commits == 1
+
+
+@pytest.mark.parametrize(
+    "device_id,cron",
+    [(None, "* * * * *"), (77, "* * * * * 15"), (77, "R(0-10) * * * *"), (77, "0 r * * *")],
+)
+def test_server_dispatch_for_serial_only_or_extended_schedules(monkeypatch, device_id, cron):
+    task = _task(device_id=device_id, cron_expression=cron, schedule_enabled=True, config_json={"device_serial": "USB"})
+    dev = _Obj(id=77, connection_mode="client_owned", client_id="desktop")
+    db = _FakeDB({("Device", 77): dev, ("User", 4): _Obj(id=4)}, execute_rows=[[task]])
+    _install_session(monkeypatch, db)
+    dispatched = []
+
+    async def target(*args, **kwargs):
+        return "client:desktop", {
+            "device_id": 77,
+            "device_serial": "USB",
+            "_target_client_id": "desktop",
+            "owner_id": 4,
+        }
+
+    async def dispatch(db, **kwargs):
+        assert db.commits == 0
+        dispatched.append(kwargs["run"])
+        await db.commit()
+
+    monkeypatch.setattr("app.services.execution_routing.resolve_client_device_target", target)
+    monkeypatch.setattr("app.services.desktop_client_service.enqueue_client_special_dispatch", dispatch)
+    tms.check_mobile_special_schedules()
+    assert len(dispatched) == 1 and dispatched == db.added
+    assert db.commits == 1
+
+
+def test_missing_schedule_owner_records_failure_without_borrowing_another_user(monkeypatch):
+    task = _task(
+        device_id=None, cron_expression="* * * * *", schedule_enabled=True, config_json={"device_serial": "USB"}
+    )
+    db = _FakeDB(execute_rows=[[task], [_Obj(id=999)]])
+    _install_session(monkeypatch, db)
+
+    async def target(*args, **kwargs):
+        return "client:desktop", {"device_id": 77, "device_serial": "USB", "_target_client_id": "desktop"}
+
+    monkeypatch.setattr("app.services.execution_routing.resolve_client_device_target", target)
+    tms.check_mobile_special_schedules()
+    assert db.commits == 1
+    assert db.added[0].status == RunStatus.failed
+    assert "派单用户" in db.added[0].summary_json["error_message"]
 
 
 # ── cleanup_stale_mobile_special_runs ───────────────────────

@@ -10,6 +10,7 @@ import {
   formatTrayTooltip,
   normalizeServerUrl,
   parseGatewayReadyLine,
+  isSameOriginUrl,
 } from '../dist-electron/core/gatewayProtocol.js'
 import {
   resolveBundledEnvOverrides,
@@ -103,4 +104,12 @@ test('resolveGatewayLaunchSpec prefers frozen gateway binary and discovers bundl
   } finally {
     fs.rmSync(tmpRes, { recursive: true, force: true })
   }
+})
+
+test('isSameOriginUrl strictly enforces origin equality and rejects embedded credentials or prefixes', () => {
+  assert.equal(isSameOriginUrl('http://127.0.0.1:51234/devices?a=1', 'http://127.0.0.1:51234'), true)
+  assert.equal(isSameOriginUrl('http://127.0.0.1:512340/devices', 'http://127.0.0.1:51234'), false)
+  assert.equal(isSameOriginUrl('http://127.0.0.1:51234@evil.com/steal', 'http://127.0.0.1:51234'), false)
+  assert.equal(isSameOriginUrl('https://127.0.0.1:51234/', 'http://127.0.0.1:51234'), false)
+  assert.equal(isSameOriginUrl('not-a-valid-url', 'http://127.0.0.1:51234'), false)
 })

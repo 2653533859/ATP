@@ -25,6 +25,7 @@ sequenceDiagram
     participant API as API封装(Axios)
     participant BE as FastAPI
     participant DB as PostgreSQL
+    participant D as 持久化投递器
     participant Q as Celery/Redis
     participant WK as Worker
     participant PUB as Redis Pub/Sub
@@ -39,12 +40,14 @@ sequenceDiagram
         DB-->>BE: 返回数据
         BE-->>API: 返回 JSON
         API-->>FE: 更新页面
-    else 执行类请求
-        BE->>DB: 创建执行记录(status=pending)
-        BE->>Q: 投递 Celery 任务
-        BE-->>API: 202 Accepted + run_id
+    else 服务端单用例执行
+        BE->>DB: 在同一事务中提交运行与投递意图
+        BE->>D: 唤醒投递器
+        BE-->>API: 202 Accepted + 运行记录
         API-->>FE: 页面进入执行中状态
         FE->>WS: 订阅 /ws/runs/{run_id}
+        D->>DB: 领取待发布意图
+        D->>Q: 发布任务
         Q->>WK: Worker 消费任务
         WK->>DB: 读取用例/环境/执行记录
         WK->>PUB: 发布 run_status / step_result / completed
@@ -91,22 +94,19 @@ sequenceDiagram
 
 ### 4.2 后端创建执行记录并投递任务
 
-后端在 `backend/app/api/v1/cases.py` 中处理该请求：
+[用例运行入口](../backend/app/api/v1/cases/runs.py)校验项目、执行资格和环境，解析变量后创建 `pending` 的 `TestRun`，按执行目标选择派发方式。
 
-1. 校验当前用例是否存在
-2. 如传入 `env_id`，则读取环境变量并与 `extra_vars` 合并
-3. 创建一条 `TestRun` 记录，初始状态为 `pending`
-4. 调用 `run_test_case.delay(run.id, merged_vars)` 投递 Celery 异步任务
-5. 立即返回 `202 Accepted` 和当前执行记录
+- 服务端调用 `stage_execution`，在同一事务中保存运行和投递意图。提交成功后 `wake_dispatcher()` 唤醒[投递器](../backend/app/services/execution_dispatch.py)，由投递器向 Celery 发布。投递结果为 `uncertain` 时需先核对在途消息，禁止自动重放。
+- 桌面端通过 `enqueue_client_case_dispatch` 创建 `ClientDispatchJob`，由对应的 ATP-Desktop 领取、执行和回报。回退到服务端前先核对任务归属、步骤和终态。
 
-这样做的目的，是让前端快速收到响应，避免 Web / Android / 长链路接口测试阻塞 HTTP 请求线程。
+HTTP `202 Accepted` 表示已受理。队列送达和实际开始执行需分别核对投递与运行状态。
 
 ### 4.3 Worker 执行实际任务
 
 Celery Worker 收到任务后，进入 `backend/app/worker/tasks.py`：
 
 1. 根据 `run_id` 读取 `TestRun` 和 `TestCase`
-2. 将执行状态更新为 `running`
+2. 核对运行身份、投递记录与执行资格，仅允许领取 `pending` 记录。执行期间续租，提交结果前复核租约和运行状态
 3. 根据 `case_type` 路由到不同执行器，例如：
    - API：`run_api_case`
    - GraphQL：`run_graphql_case`
@@ -169,23 +169,10 @@ Worker 通过 `backend/app/core/redis_client.py` 中的 `publish_run_event()`，
 
 ## 6. 套件与计划的调用链差异
 
-除了单用例执行，项目里还有两类类似链路：
+- [套件](../backend/app/api/v1/suites.py)用 `record_suite_dispatch` 保存投递意图，提交后调用 `wake_dispatcher()`。Worker 按套件配置编排子用例。
+- [计划](../backend/app/api/v1/plans.py)用 `stage_execution` 暂存运行和意图，提交后唤醒投递器。定时入口按到期时间和配置版本领取，将下一次运行时间与本次运行、投递意图一起提交。
 
-- 套件执行：后端投递 `run_test_suite.delay(...)`
-- 计划执行：后端投递 `run_test_plan.delay(...)`
-
-它们与单用例执行的共同点是：
-
-- 都由 FastAPI 接收 HTTP 请求
-- 都会先写入数据库中的“运行记录”
-- 都通过 Celery 异步执行
-- 都可通过 Redis / WebSocket 回传实时状态
-
-不同点在于 Worker 内部编排粒度不同：
-
-- 单用例执行关注一个 `TestCase`
-- 套件执行会顺序执行多个用例
-- 计划执行会按计划配置触发套件或用例集合
+双扫描、重复消息、服务重启和桌面回退竞争的验收见[可靠性记录](execution-reliability-plan-2026-12-12.md)。
 
 ## 7. 为什么项目采用这种分层
 
@@ -202,12 +189,8 @@ Worker 通过 `backend/app/core/redis_client.py` 中的 `publish_run_event()`，
 - 前端业务接口：`frontend/src/api/index.ts`
 - FastAPI 入口：`backend/app/main.py`
 - API 路由聚合：`backend/app/api/v1/router.py`
-- 单用例执行入口：`backend/app/api/v1/cases.py`
+- 单用例执行入口：`backend/app/api/v1/cases/runs.py`
 - WebSocket 推送：`backend/app/api/v1/ws.py`
 - Redis 事件发布：`backend/app/core/redis_client.py`
 - Celery 配置：`backend/app/worker/celery_app.py`
 - Worker 任务入口：`backend/app/worker/tasks.py`
-
-## 9. 一句话总结
-
-可以把整条链路理解为：前端通过 Axios 调 FastAPI，FastAPI 负责鉴权与落库，耗时执行交给 Celery Worker，Worker 再通过 Redis + WebSocket 把执行进度实时推回前端。

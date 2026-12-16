@@ -1,4 +1,6 @@
-# ATP 自动化测试平台 UI 视觉与动效主题规范（石墨灰 · Graphite）
+# ATP 自动化测试平台 UI 视觉与动效主题规范（Vercel Geist 双主题）
+
+[DESIGN.md](../DESIGN.md) 提供视觉基准。ATP 将中性色用于布局层次，将蓝色语义变量用于操作和数据。工作台按钮使用应用控件圆角，正文优先使用 Geist，技术字段使用 `--font-mono`。`.graphite-page` 是现有布局类名。
 
 ## 1. 设计目标
 

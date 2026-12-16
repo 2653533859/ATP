@@ -4,9 +4,9 @@ ATP（Automated Testing Platform）是一个面向团队协作的自动化测试
 
 ## 当前状态
 
-截至 2026-10-26，ATP 已实现统一自动化测试平台主线，v2.7.0 的 12 项研发任务在 [`Task.md`](Task.md) 中均已闭环。当前源码还包含 AutoDroid 对照计划的 A1/A2 接口改进与 M1/M2 Android 改进，代码和定向验证已完成，真实环境验收仍待补。功能、部署与未完成计划以 [`docs/project-status-2026-10-26.md`](docs/project-status-2026-10-26.md) 为当前入口，版本交付明细见 [`docs/v2.7.0-release-notes.md`](docs/v2.7.0-release-notes.md)。
+执行可靠性改造已完成隔离联调。ATP-Desktop 0.2.1 已通过 Windows USB 实测，0.2.2 已完成 Windows 打包和解包运行验证。当前进度、实机验收待办和版本记录见[项目任务台账](Task.md)。
 
-最近的 Linux 生产现场记录是 2026-10-16 的 v2.7.0 割接：PostgreSQL 迁移至 `20261015_0081`、Helm revision 65，健康检查和两次真实 API 用例 Canary 通过。该记录不代表实时线上状态，也不证明后续提交已部署；详见 [`docs/evidence/linux-site-production-cutover-v2-7-0-2026-10-16.md`](docs/evidence/linux-site-production-cutover-v2-7-0-2026-10-16.md)。
+Linux 生产现场记录包括 [10 月 16 日 v2.7.0 割接](docs/evidence/linux-site-production-cutover-v2-7-0-2026-10-16.md)、[10 月 27 日 v2.7.1 割接](docs/evidence/linux-site-production-cutover-v2-7-1-2026-10-27.md)及 [11 月 11 日设备控制验证](docs/evidence/device-mirror-control-remote-adb-20261111.md)。每份记录仅覆盖当次部署，当前环境版本需现场核对。
 
 ## 已实现能力
 
@@ -26,6 +26,7 @@ v2.7.0 发布时的 Ruff、格式检查、mypy、Bandit、专项测试和迁移�
 
 - `backend/`：FastAPI API、SQLAlchemy 模型、Celery 任务、执行器、服务层
 - `frontend/`：Vue 3 + TypeScript 前端页面与交互
+- `desktop/`、`atp_device_engine/`：Electron 客户端、本地网关与设备执行引擎
 - `docker/`：容器相关补充资源
 - `docs/`：设计与集成文档
 - `backend/tests/`：后端 API / service / worker / migration 回归测试
@@ -195,7 +196,6 @@ make infra-down
 cd frontend
 npm install
 npm run dev
-npm run type-check
 npm run build
 ```
 
@@ -220,7 +220,7 @@ make test-frontend-build
 | 场景 | 命令 | 说明 |
 | --- | --- | --- |
 | 后端单元 / 契约回归 | `make test-backend` | 跳过真实基础设施 integration 测试 |
-| 前端类型检查 + 构建 | `make test-frontend-build` | 等价于 `npm run type-check && npm run build` |
+| 前端类型检查 + 构建 | `make test-frontend-build` | 在 `frontend/` 执行 `npm run build`，包含类型检查和资源构建 |
 | 前端 E2E | `make test-frontend-e2e` | 使用 Playwright，按 `frontend/playwright.config.ts` 启动 mock dev server |
 | 集成测试 | `make test-integration` | 需要真实 PostgreSQL / Redis / MinIO，并设置 `ATP_INTEGRATION_TESTS=1` |
 | 数据库迁移 | `make migrate` | 从当前库执行 `alembic upgrade head` |
@@ -230,7 +230,7 @@ make test-frontend-build
 
 ## 文档
 
-- 当前项目状态与验收边界：`docs/project-status-2026-10-26.md`
+- [当前项目状态与待验收项](Task.md)、[历史任务归档](docs/archive/task-history-2026.md)、[执行可靠性验收](docs/execution-reliability-plan-2026-12-12.md)
 - 当前进度与模块完成度：`Task.md`
 - 单节点发布范围与技术预览边界：`docs/release-scope-2026-09-01.md`
 - 产品需求与整体范围：`PRD.md`

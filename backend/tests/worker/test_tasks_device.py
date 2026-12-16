@@ -1,9 +1,6 @@
 import base64
 import sys
 import types
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
 def test_scan_adb_devices_skip_sync_when_scan_failed(monkeypatch):

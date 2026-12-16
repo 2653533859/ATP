@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
@@ -35,13 +36,15 @@ from app.models.mobile_special import (
     RunStatus,
     SourceType,
     TaskType,
+    TriggerType,
 )
 from app.models.project import Project
 from app.models.user import User, UserRole
 from app.models.user_project import ProjectRole, UserProject
-from atp_device_engine import AdbDriver
+from atp_device_engine import AdbDriver, DeviceInfo, LocalWalHttpSink
 from desktop.gateway.config import GatewayConfig
 from desktop.gateway.dispatcher import DesktopDispatchWorker
+from desktop.gateway.scheduler import DesktopTaskScheduler
 from desktop.gateway.sync import DesktopDeviceSyncService
 
 
@@ -234,6 +237,125 @@ async def test_mobile_special_trigger_replay_stop_and_offline_guard(phase4_env):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("report_hour", [10, 11], ids=["online", "reconnected"])
+async def test_cron_refuses_a_minute_already_dispatched_by_previous_server(phase4_env, monkeypatch, report_hour):
+    from app.services import desktop_runs
+
+    task = phase4_env["startup_task"]
+    device = phase4_env["device"]
+    now = datetime(2026, 12, 14, 10, 0, 15, tzinfo=timezone.utc)
+    monkeypatch.setattr(desktop_runs, "_now", lambda: now.replace(hour=report_hour))
+    async with phase4_env["sessions"]() as db:
+        db.add(
+            MobileSpecialRun(
+                task_id=task.id, task_type=task.task_type, created_at=now, trigger_type=TriggerType.schedule
+            )
+        )
+        await db.commit()
+    payload = {
+        "task_id": task.id,
+        "client_id": device.client_id,
+        "device_id": device.id,
+        "device_serial": device.serial,
+        "idempotency_key": f"cron-special:{task.id}:2026-12-14T10:00",
+    }
+    async with AsyncClient(transport=ASGITransport(app=phase4_env["app"]), base_url="http://test") as client:
+        response = await client.post("/api/v1/client-special", json=payload)
+        assert response.status_code == 409
+        assert "已由服务端调度" in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("server_first", [True, False])
+async def test_cron_claim_survives_delayed_scan_and_device_migration(phase4_env, server_first):
+    from app.services.desktop_runs import claim_server_schedule
+
+    task = phase4_env["startup_task"]
+    device = phase4_env["device"]
+    task.next_run_at = datetime(2025, 1, 1, 10, 0, tzinfo=timezone.utc)
+    payload = {
+        "task_id": task.id,
+        "client_id": device.client_id,
+        "device_id": device.id,
+        "device_serial": device.serial,
+        "idempotency_key": f"cron-special:{task.id}:2025-01-01T10:00",
+        "claim_id": "a" * 32,
+    }
+    async with phase4_env["sessions"]() as db:
+        # A failed scanner transaction must leave the minute available to either owner.
+        assert await claim_server_schedule(db, task)
+        await db.rollback()
+        if server_first:
+            assert await claim_server_schedule(db, task)
+            db.add(MobileSpecialRun(task_id=task.id, task_type=task.task_type, trigger_type=TriggerType.schedule))
+            await db.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=phase4_env["app"]), base_url="http://test") as client:
+        response = await client.post("/api/v1/client-special", json=payload)
+        assert response.status_code == (409 if server_first else 200)
+    async with phase4_env["sessions"]() as db:
+        assert not await claim_server_schedule(db, task)
+        run = (await db.scalars(select(MobileSpecialRun))).one()
+        assert (run.triggered_by is None) == server_first
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("minute", ["2026-12-14T10:01", "2026-12-14T10:0"])
+async def test_cron_rejects_future_or_noncanonical_minutes(phase4_env, monkeypatch, minute):
+    from app.services import desktop_runs
+
+    now = datetime(2026, 12, 14, 10, 0, 15, tzinfo=timezone.utc)
+    monkeypatch.setattr(desktop_runs, "_now", lambda: now)
+    task = phase4_env["startup_task"]
+    device = phase4_env["device"]
+    payload = {
+        "task_id": task.id,
+        "client_id": device.client_id,
+        "device_id": device.id,
+        "device_serial": device.serial,
+        "idempotency_key": f"cron-special:{task.id}:{minute}",
+    }
+    async with AsyncClient(transport=ASGITransport(app=phase4_env["app"]), base_url="http://test") as client:
+        response = await client.post("/api/v1/client-special", json=payload)
+        assert response.status_code == 409
+        assert "专项调度时间" in response.text
+
+
+@pytest.mark.asyncio
+async def test_cron_upload_deduplicates_and_respects_device_migration(phase4_env, monkeypatch):
+    from app.services import desktop_runs
+
+    now = datetime(2026, 12, 14, 10, 0, 15, tzinfo=timezone.utc)
+    monkeypatch.setattr(desktop_runs, "_now", lambda: now)
+    task = phase4_env["startup_task"]
+    dev = phase4_env["device"]
+    client_id = "desktop-p4-1"
+    payload = {
+        "task_id": task.id,
+        "client_id": client_id,
+        "device_id": dev.id,
+        "device_serial": dev.serial,
+        "idempotency_key": f"cron-special:{task.id}:2025-01-01T10:00",
+    }
+    async with AsyncClient(transport=ASGITransport(app=phase4_env["app"]), base_url="http://test") as client:
+        first = await client.post("/api/v1/client-special", json=payload)
+        second = await client.post("/api/v1/client-special", json=payload)
+        assert first.json()["id"] == second.json()["id"]
+        assert second.json()["deduplicated"] is True
+        async with phase4_env["sessions"]() as db:
+            run = (await db.execute(select(MobileSpecialRun))).scalar_one()
+            assert run.trigger_type == TriggerType.schedule
+            assert run.started_at.replace(tzinfo=timezone.utc) == datetime(2025, 1, 1, 10, tzinfo=timezone.utc)
+            device = await db.get(Device, dev.id)
+            device.connection_mode = "worker_owned"
+            await db.commit()
+        tasks = await client.get("/api/v1/client-tasks", params={"client_id": client_id})
+        assert tasks.json() == []
+        payload["idempotency_key"] = f"cron-special:{task.id}:{now:%Y-%m-%dT%H:%M}"
+        assert (await client.post("/api/v1/client-special", json=payload)).status_code == 409
+
+
+@pytest.mark.asyncio
 async def test_chunked_artifact_resume_recover_and_client_tasks_list(phase4_env):
     app = phase4_env["app"]
     sessions = phase4_env["sessions"]
@@ -367,6 +489,9 @@ class _SyncStartupDriver(AdbDriver):
         super().__init__(adb_binary="adb")
         self._round = 0
 
+    def scan_devices(self):
+        return [DeviceInfo(serial="USB-P4-001", status="device")]
+
     def run(self, *args: str, timeout: int = 10) -> str | None:
         if "get-state" in " ".join(args):
             return "device"
@@ -381,24 +506,7 @@ class _SyncStartupDriver(AdbDriver):
         return True, "ok"
 
 
-@pytest.mark.asyncio
-async def test_desktop_dispatch_worker_claims_startup_job_and_finishes_end_to_end(phase4_env, tmp_path: Path):
-    app = phase4_env["app"]
-    sessions = phase4_env["sessions"]
-    dev = phase4_env["device"]
-    startup_task = phase4_env["startup_task"]
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        run_res = await client.post(
-            f"/api/v1/mobile-special/tasks/{startup_task.id}/run",
-            json={"device_id": dev.id},
-        )
-        assert run_res.status_code == 201
-        run_id = run_res.json()["id"]
-
-    import asyncio
-
+def _desktop_worker(app, tmp_path: Path, driver: _SyncStartupDriver) -> DesktopDispatchWorker:
     loop = asyncio.get_running_loop()
 
     # Bridge DesktopDispatchWorker sync httpx calls onto the active FastAPI event loop
@@ -431,7 +539,7 @@ async def test_desktop_dispatch_worker_claims_startup_job_and_finishes_end_to_en
         server_url="http://test",
         outbox_db_path=str(tmp_path / "gw_p4.db"),
     )
-    sync_svc = DesktopDeviceSyncService(gw_cfg, driver=_SyncStartupDriver(), remote_transport=ASGITransport(app=app))
+    sync_svc = DesktopDeviceSyncService(gw_cfg, driver=driver, remote_transport=ASGITransport(app=app))
     sync_svc._auth_header = "Bearer test-token"
     worker = DesktopDispatchWorker(sync_svc)
     worker._build_sync_httpx_client = lambda timeout=20.0: httpx.Client(  # type: ignore[method-assign]
@@ -440,6 +548,144 @@ async def test_desktop_dispatch_worker_claims_startup_job_and_finishes_end_to_en
         transport=_ASGISyncBridge(app, loop),
     )
 
+    return worker
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interruption", ["offline", "response_lost", "online", "other_claim", "stopped"])
+async def test_restart_recovers_only_interrupted_cron_claims(phase4_env, tmp_path, interruption):
+    task = phase4_env["startup_task"]
+    device = phase4_env["device"]
+    driver = _SyncStartupDriver()
+    worker = _desktop_worker(phase4_env["app"], tmp_path, driver)
+    outbox = worker.sync_service.outbox
+    key = f"cron-special:{task.id}:2025-01-01T10:00"
+    proto = worker._build_protocol_client()
+    try:
+        local_id = outbox.next_local_run_id()
+        online = interruption in {"online", "stopped"}
+        await worker.sync_service.sync_once()
+        assert worker.sync_service.outbox_scope
+        sink = LocalWalHttpSink(
+            outbox, proto if online else None, sink_mode="special", scope=worker.sync_service.outbox_scope
+        )
+        run_id = await asyncio.to_thread(
+            sink.create_special_run,
+            local_id,
+            task.id,
+            device_id=device.id,
+            device_serial=device.serial,
+            idempotency_key=key,
+        )
+        if interruption in {"response_lost", "other_claim"}:
+            claim_id = outbox.list_due()[0]["payload"]["claim_id"]
+            await asyncio.to_thread(
+                proto.create_client_special_run,
+                task_id=task.id,
+                device_id=device.id,
+                device_serial=device.serial,
+                idempotency_key=key,
+                claim_id=claim_id if interruption == "response_lost" else "0" * 32,
+            )
+        if interruption == "stopped":
+            async with phase4_env["sessions"]() as db:
+                run = await db.get(MobileSpecialRun, run_id)
+                run.status = RunStatus.stopped
+                await db.commit()
+    finally:
+        outbox.close()
+
+    worker = _desktop_worker(phase4_env["app"], tmp_path, driver)
+    outbox = worker.sync_service.outbox
+    try:
+        assert outbox.recover_interrupted_schedules() == 1
+        assert outbox.recover_interrupted_schedules() == 0
+        await worker.sync_service.sync_once()
+        await asyncio.to_thread(worker.flush_outbox_due)
+        assert outbox.pending_count() == 0
+        assert outbox.recover_interrupted_schedules() == 0
+        assert await asyncio.to_thread(worker.flush_outbox_due) == 0
+        assert driver._round == 0
+        async with phase4_env["sessions"]() as db:
+            run = (await db.scalars(select(MobileSpecialRun))).one()
+            if interruption == "other_claim":
+                assert run.status == RunStatus.running
+                assert outbox.resolve_run_id(local_id) == local_id
+            elif interruption == "stopped":
+                assert run.status == RunStatus.stopped
+            else:
+                assert run.status == RunStatus.failed
+                assert run.id == outbox.resolve_run_id(local_id)
+                assert "网关" in run.summary_json["error_message"]
+    finally:
+        outbox.close()
+
+
+@pytest.mark.asyncio
+async def test_offline_cron_reconnect_after_restart_replays_results_without_repeating_device_work(phase4_env, tmp_path):
+    app = phase4_env["app"]
+    device = phase4_env["device"]
+    driver = _SyncStartupDriver()
+    minute = datetime(2025, 1, 1, 10, 0, tzinfo=timezone.utc)
+    worker = _desktop_worker(app, tmp_path, driver)
+    service = worker.sync_service
+    try:
+        await service.sync_once()
+        assert service.local_serials == {device.serial}
+        scheduler = DesktopTaskScheduler(worker)
+        tasks = await scheduler.sync_tasks()
+        assert [task["task_id"] for task in tasks] == [phase4_env["startup_task"].id]
+        service.config.server_url = ""
+        [result] = await scheduler.tick(now=minute)
+        assert result["run_id"] < 0 and result["status"] == "completed"
+        assert driver._round == 2
+        assert service.outbox.pending_count() > 0
+    finally:
+        service.outbox.close()
+
+    worker = _desktop_worker(app, tmp_path, driver)
+    service = worker.sync_service
+    try:
+        assert service.outbox.recover_interrupted_schedules() == 0
+        await service.sync_once()
+        assert service.local_serials == {device.serial}
+        scheduler = DesktopTaskScheduler(worker)
+        assert scheduler.cached_tasks == tasks
+        assert await scheduler.tick(now=minute) == []
+        assert await asyncio.to_thread(worker.flush_outbox_due) > 0
+        assert service.outbox.pending_count() == 0
+        assert await asyncio.to_thread(worker.flush_outbox_due) == 0
+        assert driver._round == 2
+        async with phase4_env["sessions"]() as db:
+            run = (await db.scalars(select(MobileSpecialRun))).one()
+            assert run.id == service.outbox.resolve_run_id(result["run_id"])
+            assert run.trigger_type == TriggerType.schedule
+            assert run.status == RunStatus.completed
+            assert run.summary_json["completed_rounds"] == 2
+            assert len((await db.scalars(select(MobileRunEvent))).all()) == 2
+            assert (await db.scalars(select(MobileRunArtifact))).one().run_id == run.id
+    finally:
+        service.outbox.close()
+
+
+@pytest.mark.asyncio
+async def test_desktop_dispatch_worker_claims_startup_job_and_finishes_end_to_end(phase4_env, tmp_path: Path):
+    app = phase4_env["app"]
+    sessions = phase4_env["sessions"]
+    dev = phase4_env["device"]
+    startup_task = phase4_env["startup_task"]
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        run_res = await client.post(
+            f"/api/v1/mobile-special/tasks/{startup_task.id}/run",
+            json={"device_id": dev.id},
+        )
+        assert run_res.status_code == 201
+        run_id = run_res.json()["id"]
+
+    worker = _desktop_worker(app, tmp_path, _SyncStartupDriver())
+    sync_svc = worker.sync_service
     proto = worker._build_protocol_client()
     job = await asyncio.to_thread(proto.claim_job, ["startup", "mobile_special"])
     assert job is not None

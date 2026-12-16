@@ -692,7 +692,7 @@ export interface WebRecordingWorkerStatus {
 
 export type RecordingKind = 'web' | 'android'
 export type RecordingStatus = 'draft' | 'saved' | 'stopped' | 'error'
-export type RecordingSource = 'workbench' | 'case_drawer' | 'resume' | 'assets' | 'mirror' | 'visual_editor'
+export type RecordingSource = 'workbench' | 'case_drawer' | 'resume' | 'assets' | 'mirror' | 'visual_editor' | 'exploration'
 
 export interface RecordingArtifactItem {
   kind: 'trace' | 'har' | 'report' | string
@@ -779,6 +779,8 @@ export interface CaseQueryParams {
   automation_status?: AutomationStatus
   owner_id?: number
   tag?: string
+  tags?: string[]
+  tag_match?: 'any' | 'all'
   keyword?: string
   case_mode?: 'single' | 'scenario'
 }

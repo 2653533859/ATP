@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,7 +10,6 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.models.base import Base
 from app.models.bootstrap import load_all_models
@@ -135,7 +133,7 @@ def test_device_mirror_multi_node_routing_and_timeout_unknown(monkeypatch):
     assert dispatched[0][0][2]["expected_generation"] == 42
 
 
-def test_phase1_blocks_scrcpy_and_interactive_agent_in_multi_node_mode(monkeypatch):
+def test_multi_node_requires_claimed_device_for_agent_and_blocks_scrcpy(monkeypatch):
     from app.api.v1 import android_agent
     from app.device_stream import router as stream_router
 
@@ -148,10 +146,11 @@ def test_phase1_blocks_scrcpy_and_interactive_agent_in_multi_node_mode(monkeypat
     assert exc_scrcpy.value.status_code == 409
     assert "multi_node_feature_disabled" in str(exc_scrcpy.value.detail)
 
+    android_agent._require_android_agent_interactive_allowed()
     with pytest.raises(HTTPException) as exc_agent:
-        android_agent._require_android_agent_interactive_allowed()
+        asyncio.run(android_agent._assert_agent_device_supported(None, None, Device(serial="s")))
     assert exc_agent.value.status_code == 409
-    assert "multi_node_feature_disabled" in str(exc_agent.value.detail)
+    assert "device_unclaimed" in str(exc_agent.value.detail)
 
 
 def test_devices_scan_multi_node_aggregate_and_zero_worker_guard(monkeypatch):

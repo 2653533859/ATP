@@ -10,10 +10,17 @@ Tests:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
+from starlette.requests import Request
 
 from app.api.v1 import defects
 from app.models.bootstrap import load_all_models
@@ -36,12 +43,32 @@ class _Result:
         return self.scalar
 
 
-class _FakeRequest:
-    def __init__(self, payload: dict):
-        self._payload = payload
+def _make_webhook_request(
+    payload: dict,
+    *,
+    secret: str | None = "test-webhook-secret",
+    signature: str | None = None,
+) -> Request:
+    raw = json.dumps(payload).encode("utf-8")
+    headers: list[tuple[bytes, bytes]] = [(b"content-type", b"application/json")]
+    if secret is not None:
+        headers.append((b"x-atp-webhook-secret", secret.encode("utf-8")))
+    if signature is not None:
+        headers.append((b"x-hub-signature-256", signature.encode("utf-8")))
 
-    async def json(self):
-        return self._payload
+    async def _receive():
+        return {"type": "http.request", "body": raw, "more_body": False}
+
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/defects/webhook/1",
+            "headers": headers,
+            "client": ("127.0.0.1", 12345),
+        },
+        receive=_receive,
+    )
 
 
 class _DB:
@@ -121,6 +148,7 @@ def test_handle_defect_external_webhook_jira_syncs_to_closed(monkeypatch):
         id=1,
         project_id=10,
         tracker_type=TrackerType.jira,
+        config={"webhook_secret": "test-webhook-secret"},
         is_enabled=True,
     )
     defect = SimpleNamespace(
@@ -140,7 +168,7 @@ def test_handle_defect_external_webhook_jira_syncs_to_closed(monkeypatch):
         last_error=None,
     )
     db: Any = _DB(tracker=tracker, defect=defect, link=link)
-    req: Any = _FakeRequest(
+    req = _make_webhook_request(
         {
             "issue": {
                 "key": "ATP-888",
@@ -149,13 +177,55 @@ def test_handle_defect_external_webhook_jira_syncs_to_closed(monkeypatch):
         }
     )
 
-    out = asyncio.run(defects.handle_defect_external_webhook(1, req, db))
+    out = asyncio.run(defects.handle_defect_external_webhook(req, 1, db))
     assert out.external_key == "ATP-888"
     assert out.internal_status == "closed"
     assert defect.status == "closed"
     assert link.external_status == "Closed"
     assert link.sync_state == "synced"
     assert db.commits == 1
+
+
+def test_handle_defect_external_webhook_rejects_missing_or_invalid_secret_and_accepts_hmac(monkeypatch):
+    monkeypatch.setattr(defects, "write_audit_log", AsyncMock())
+    payload = {"issue": {"key": "ATP-888", "fields": {"status": {"name": "Closed"}}}}
+    unconfigured = SimpleNamespace(id=1, project_id=10, tracker_type=TrackerType.jira, config={}, is_enabled=True)
+    with pytest.raises(HTTPException) as exc_unconfigured:
+        asyncio.run(
+            defects.handle_defect_external_webhook(
+                _make_webhook_request(payload, secret=None), 1, _DB(tracker=unconfigured)
+            )
+        )
+    assert exc_unconfigured.value.status_code == 403
+
+    configured = SimpleNamespace(
+        id=1, project_id=10, tracker_type=TrackerType.jira, config={"webhook_secret": "top-secret"}, is_enabled=True
+    )
+    with pytest.raises(HTTPException) as exc_wrong:
+        asyncio.run(
+            defects.handle_defect_external_webhook(
+                _make_webhook_request(payload, secret="wrong"), 1, _DB(tracker=configured)
+            )
+        )
+    assert exc_wrong.value.status_code == 403
+
+    defect = SimpleNamespace(id=88, project_id=10, title="Jira 联动缺陷", status="open")
+    link = SimpleNamespace(
+        id=101,
+        defect_id=88,
+        tracker_id=1,
+        external_key="ATP-888",
+        external_status="Open",
+        sync_state="linked",
+        last_synced_at=None,
+        last_error=None,
+    )
+    raw = json.dumps(payload).encode("utf-8")
+    sig = "sha256=" + hmac.new(b"top-secret", raw, hashlib.sha256).hexdigest()
+    req = _make_webhook_request(payload, secret=None, signature=sig)
+    out = asyncio.run(defects.handle_defect_external_webhook(req, 1, _DB(tracker=configured, defect=defect, link=link)))
+    assert out.success is True
+    assert defect.status == "closed"
 
 
 def test_push_defect_to_external_issue_zentao(monkeypatch):

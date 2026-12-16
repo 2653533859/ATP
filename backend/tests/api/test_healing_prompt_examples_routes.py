@@ -1,13 +1,10 @@
 import asyncio
-import sys
 from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.api.v1 import healing_prompt_examples
 from app.models.healing_prompt_example import HealingPromptExample

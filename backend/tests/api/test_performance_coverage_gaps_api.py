@@ -13,14 +13,11 @@ import json
 import sys
 import types
 from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
 async def _noop_async(*_args, **_kwargs):

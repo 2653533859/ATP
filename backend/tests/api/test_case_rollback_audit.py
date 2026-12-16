@@ -1,49 +1,14 @@
 """Q5 长尾 #3 — rollback_case 写审计日志测试。"""
 
 import asyncio
-import sys
-import types
 from datetime import datetime, timezone
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-sys.modules["app.core.database"] = types.SimpleNamespace(get_db=lambda: None)
-
-
-def _p3c_noop(*_a, **_kw):
-    return None
-
-
-async def _p3c_noop_async(*_a, **_kw):
-    return None
-
-
-sys.modules["app.api.deps"] = types.SimpleNamespace(
-    get_current_user=lambda: None,
-    require_admin=_p3c_noop,
-    require_engineer=lambda: None,
-    require_project_access=lambda *a, **kw: _p3c_noop,
-    assert_project_access=_p3c_noop_async,
-    ProjectRole=type("ProjectRole", (), {"owner": "owner", "editor": "editor", "viewer": "viewer"}),
-)
-sys.modules["app.worker.tasks"] = types.SimpleNamespace(
-    run_test_case=types.SimpleNamespace(delay=lambda *_a, **_k: None)
-)
-
-
-async def _noop_invalidate_stats_cache():
-    return None
-
-
-sys.modules["app.api.v1.statistics"] = types.SimpleNamespace(invalidate_stats_cache=_noop_invalidate_stats_cache)
-
-from app.api.v1 import cases  # noqa: E402
-from app.api.v1.cases import workflow  # noqa: E402
-from app.models.bootstrap import load_all_models  # noqa: E402
-from app.models.case import CaseSnapshot, CaseStatus, CaseType, TestCase  # noqa: E402
-from app.models.project import Module  # noqa: E402
-from app.models.user import User, UserRole  # noqa: E402
+from app.api.v1 import cases
+from app.api.v1.cases import workflow
+from app.models.bootstrap import load_all_models
+from app.models.case import CaseSnapshot, CaseStatus, CaseType, TestCase
+from app.models.project import Module
+from app.models.user import User, UserRole
 
 load_all_models()
 

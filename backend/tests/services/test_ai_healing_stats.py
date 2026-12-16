@@ -1,8 +1,3 @@
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
 from app.models.case import RunStatus
 from app.services.ai_healing_stats import _date_key, _is_ai_healing_regression, _is_success_status, _rate
 
