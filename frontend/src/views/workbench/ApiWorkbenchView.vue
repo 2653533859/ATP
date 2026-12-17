@@ -2044,17 +2044,23 @@ onMounted(() => {
   flex-direction: column;
   border-right: 1px solid var(--c-border);
   padding-right: 14px;
-  max-height: max(620px, 72dvh);
-  overflow: auto;
+  max-height: max(620px, 76dvh);
+  overflow: hidden;
 }
-.collections-heading { display: flex; align-items: center; justify-content: space-between; padding: 16px 0; }
+.collections-pane :deep(.module-tree) {
+  flex: 0 1 auto;
+  min-height: 96px;
+  max-height: 210px;
+  height: auto;
+}
+.collections-heading { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; padding: 16px 0; }
 .collections-heading h2 { margin: 3px 0 0; color: var(--c-text); font-size: 15px; font-weight: 600; }
 .collection-plus-btn { color: var(--c-text-secondary); border-radius: 6px; transition: color 0.15s ease, background-color 0.15s ease; }
 .collection-plus-btn:hover { color: var(--c-primary); background: var(--c-bg-hover, rgba(0, 0, 0, 0.04)); }
-.collection-separator { display: flex; justify-content: space-between; padding: 15px 0 8px; color: var(--c-text-secondary); font-size: 12px; font-weight: 500; }
-.collection-filters { display: grid; gap: 8px; padding-bottom: 12px; }
+.collection-separator { display: flex; flex-shrink: 0; justify-content: space-between; padding: 15px 0 8px; color: var(--c-text-secondary); font-size: 12px; font-weight: 500; }
+.collection-filters { display: grid; flex-shrink: 0; gap: 8px; padding-bottom: 12px; }
 .collection-filters :deep(.ant-select) { width: 100%; }
-.request-list { min-height: 220px; max-height: 48vh; flex: 1; overflow: auto; border-top: 1px solid var(--c-border-subtle); }
+.request-list { min-height: 110px; flex: 1; overflow-y: auto; border-top: 1px solid var(--c-border-subtle); }
 .request-list-empty { padding: 27px 18px; color: var(--c-text-tertiary); font-size: 12px; line-height: 1.6; }
 .request-list-item { display: flex; align-items: center; width: 100%; gap: 9px; padding: 9px 8px; border: 0; border-bottom: 1px solid var(--c-border-subtle); border-radius: var(--radius-xs); background: transparent; text-align: left; cursor: pointer; color: var(--c-text); transition: background-color 0.14s ease; }
 .request-list-item:hover, .request-list-item:focus-visible { background: var(--c-bg-muted); outline: none; }
@@ -2067,7 +2073,7 @@ onMounted(() => {
 .request-list-text small { margin-top: 3px; color: var(--c-text-tertiary); font: 11px var(--font-mono); }
 .request-list-state { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: var(--c-border-strong); }
 .request-list-state.run-passed { background: var(--c-success); }.request-list-state.run-failed, .request-list-state.run-error { background: var(--c-error); }
-.collection-actions { display: grid; gap: 7px; padding: 12px 0; }
+.collection-actions { display: grid; flex-shrink: 0; gap: 7px; padding: 12px 0; border-top: 1px solid var(--c-border-subtle); }
 .collection-actions :deep(.ant-btn) { margin: 0; text-align: left; }
 .case-code { margin-top: 4px; color: var(--c-text-tertiary); font-family: 'JetBrains Mono', monospace; font-size: 11px; }
 .detail-headline { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
@@ -2086,8 +2092,9 @@ onMounted(() => {
 
 @container business (max-width: 880px) {
   .workspace-frame { grid-template-columns: minmax(0, 1fr); }
-  .collections-pane { border: none; border-bottom: 1px solid var(--c-border); max-height: 210px; padding: 0; }
-  .request-list { max-height: 220px; }
+  .collections-pane { border: none; border-bottom: 1px solid var(--c-border); max-height: 360px; overflow: hidden; padding: 0; }
+  .collections-pane :deep(.module-tree) { max-height: 140px; }
+  .request-list { min-height: 90px; }
   .top-mode-btn { padding-inline: 7px; }
 }
 
@@ -2129,6 +2136,7 @@ onMounted(() => {
 .workbench-automation-bar {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   gap: 8px;
   padding: 10px 12px;
   background: var(--c-bg-subtle);
@@ -2171,13 +2179,14 @@ onMounted(() => {
 }
 
 .saved-scenarios-section {
+  flex-shrink: 0;
   border-bottom: 1px solid var(--c-border);
   padding-bottom: 8px;
   margin-bottom: 4px;
 }
 
 .scenario-saved-list {
-  max-height: 180px;
+  max-height: 132px;
   overflow-y: auto;
   padding: 0 8px;
   display: flex;

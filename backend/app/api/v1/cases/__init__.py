@@ -44,6 +44,7 @@ from app.worker.tasks import run_test_case
 # === 2. common 辅助函数（先挂上来供子模块通过 _cases.X 访问） ===
 from .common import (
     _assert_can_trigger_run,
+    _assert_module_domain_compatible,
     _build_snapshot,
     _derive_steps_from_config,
     _enforce_snapshot_retention,

@@ -322,6 +322,16 @@ async def update_case(
     db.add(_cases._build_snapshot(case, await _cases._next_snapshot_version(db, case_id), current_user.id))
     await _cases._enforce_snapshot_retention(db, case_id)
 
+    if "module_id" in payload and payload["module_id"] is not None:
+        target_module_id = payload["module_id"]
+        if target_module_id != case.module_id:
+            target_module = await db.get(Module, target_module_id)
+            if not target_module or (module and target_module.project_id != module.project_id):
+                raise HTTPException(status_code=400, detail="目标模块不存在或不属于当前项目")
+            _cases._assert_module_domain_compatible(case.case_type, target_module)
+            case.module_id = target_module.id
+            module = target_module
+
     if "name" in payload:
         case.name = payload["name"]
     if "description" in payload:

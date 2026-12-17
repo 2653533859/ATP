@@ -95,6 +95,7 @@ const globalStubs = {
   ATabs: passthrough('ATabs'),
   ATag: passthrough('ATag'),
   ATextarea: passthrough('ATextarea'),
+  ATreeSelect: passthrough('ATreeSelect'),
   AUpload: passthrough('AUpload'),
   SmartJsonEditor: passthrough('SmartJsonEditor'),
   DownOutlined: true,
@@ -330,6 +331,46 @@ describe('CaseFormDrawer', () => {
     expect(JSON.parse(vm.cfg.body)).toEqual({ request_id: '{{$uuid}}', amount: 10 })
 
     window.localStorage.clear()
+    wrapper.unmount()
+  })
+
+  it('preserves editCase.module_id over sidebar moduleId and allows changing module on save', async () => {
+    const wrapper = mount(CaseFormDrawer, {
+      props: {
+        open: false,
+        moduleId: 7,
+        projectId: 1,
+        editCase: {
+          id: 55,
+          name: '订单查询',
+          case_type: 'api',
+          module_id: 22,
+          priority: 'P1',
+          case_level: 'core',
+          tags: [],
+          config: {
+            steps: [{ name: '查询', method: 'GET', url: 'https://example.test/orders' }],
+          },
+        },
+      },
+      global: { stubs: globalStubs },
+    })
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      form: { module_id: number | null }
+      handleSave: () => Promise<void>
+    }
+    expect(wrapper.find('[data-testid="api-case-module-select"]').exists()).toBe(true)
+    expect(vm.form.module_id).toBe(22)
+
+    await vm.handleSave()
+    expect(caseUpdate).toHaveBeenLastCalledWith(55, expect.objectContaining({ module_id: 22 }))
+
+    vm.form.module_id = 33
+    await vm.handleSave()
+    expect(caseUpdate).toHaveBeenLastCalledWith(55, expect.objectContaining({ module_id: 33 }))
     wrapper.unmount()
   })
 })

@@ -501,3 +501,209 @@ def test_get_case_detail_normalizes_legacy_json_lists():
     payload = cases.TestCaseDetailOut.model_validate(result)
     assert payload.preconditions == []
     assert payload.postconditions == []
+
+
+def test_update_case_changes_module_within_project_and_rejects_cross_project(monkeypatch):
+    from fastapi import HTTPException
+    from app.models.project import Module
+
+    load_all_models()
+    case_obj = _make_case()
+    case_obj.module_id = 10
+
+    class _ModuleUpdateDB(_UpdateDB):
+        def __init__(self, c):
+            super().__init__(c)
+            self.modules = {
+                10: types.SimpleNamespace(id=10, project_id=1),
+                20: types.SimpleNamespace(id=20, project_id=1),
+                99: types.SimpleNamespace(id=99, project_id=2),
+            }
+
+        async def get(self, model, pk):
+            if model is Module:
+                return self.modules.get(pk)
+            return await super().get(model, pk)
+
+    db = _ModuleUpdateDB(case_obj)
+
+    async def fake_detail_loader(_db, case_id):
+        return case_obj
+
+    async def fake_next_snapshot_version(_db, case_id):
+        return 5
+
+    monkeypatch.setattr(cases, "_get_case_detail_or_404", fake_detail_loader)
+    monkeypatch.setattr(cases, "_next_snapshot_version", fake_next_snapshot_version)
+
+    res = asyncio.run(
+        cases.update_case(
+            case_id=7,
+            body=TestCaseUpdate(module_id=20),
+            db=db,
+            current_user=types.SimpleNamespace(id=9),
+        )
+    )
+    assert res.module_id == 20
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            cases.update_case(
+                case_id=7,
+                body=TestCaseUpdate(module_id=99),
+                db=db,
+                current_user=types.SimpleNamespace(id=9),
+            )
+        )
+    assert exc.value.status_code == 400
+
+
+def test_update_case_enforces_module_domain_compatibility(monkeypatch):
+    from app.models.project import Module
+
+    load_all_models()
+    case_obj = _make_case()
+    case_obj.case_type = CaseType.web
+    case_obj.module_id = 10
+
+    class _DomainUpdateDB(_UpdateDB):
+        def __init__(self, c):
+            super().__init__(c)
+            self.modules = {
+                10: types.SimpleNamespace(id=10, project_id=1, module_type="web"),
+                20: types.SimpleNamespace(id=20, project_id=1, module_type="web"),
+                21: types.SimpleNamespace(id=21, project_id=1, module_type="general"),
+                22: types.SimpleNamespace(id=22, project_id=1, module_type="api"),
+            }
+
+        async def get(self, model, pk):
+            if model is Module:
+                return self.modules.get(pk)
+            return await super().get(model, pk)
+
+    db = _DomainUpdateDB(case_obj)
+
+    async def fake_detail_loader(_db, case_id):
+        return case_obj
+
+    async def fake_next_snapshot_version(_db, case_id):
+        return 6
+
+    monkeypatch.setattr(cases, "_get_case_detail_or_404", fake_detail_loader)
+    monkeypatch.setattr(cases, "_next_snapshot_version", fake_next_snapshot_version)
+
+    res_web = asyncio.run(
+        cases.update_case(
+            case_id=7,
+            body=TestCaseUpdate(module_id=20),
+            db=db,
+            current_user=types.SimpleNamespace(id=9),
+        )
+    )
+    assert res_web.module_id == 20
+
+    res_general = asyncio.run(
+        cases.update_case(
+            case_id=7,
+            body=TestCaseUpdate(module_id=21),
+            db=db,
+            current_user=types.SimpleNamespace(id=9),
+        )
+    )
+    assert res_general.module_id == 21
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            cases.update_case(
+                case_id=7,
+                body=TestCaseUpdate(module_id=22),
+                db=db,
+                current_user=types.SimpleNamespace(id=9),
+            )
+        )
+    assert exc.value.status_code == 400
+    assert "不兼容" in exc.value.detail
+
+
+def test_batch_move_cases_enforces_module_domain_compatibility(monkeypatch):
+    from app.models.project import Module
+    from app.schemas.case import CaseBatchMoveIn
+
+    load_all_models()
+    web_case = _make_case()
+    web_case.id = 7
+    web_case.case_type = CaseType.web
+    web_case.module_id = 10
+    web_case.module = Module(id=10, project_id=1, name="Web", module_type="web")
+
+    modules = {
+        10: web_case.module,
+        20: Module(id=20, project_id=1, name="Web2", module_type="web"),
+        21: Module(id=21, project_id=1, name="General", module_type="general"),
+        22: Module(id=22, project_id=1, name="Api", module_type="api"),
+    }
+
+    class _BatchMoveDB:
+        def __init__(self, rows):
+            self.rows = rows
+            self.commit_calls = 0
+
+        async def get(self, model, pk):
+            if model is Module:
+                return modules.get(pk)
+            return None
+
+        async def execute(self, _stmt):
+            return types.SimpleNamespace(scalars=lambda: types.SimpleNamespace(all=lambda: self.rows))
+
+        async def commit(self):
+            self.commit_calls += 1
+
+    async def fake_access(*_args, **_kwargs):
+        return None
+
+    async def fake_audit(*_args, **_kwargs):
+        return None
+
+    async def fake_invalidate():
+        return None
+
+    import app.api.v1.cases.batch as batch_mod
+
+    monkeypatch.setattr(batch_mod, "assert_project_access", fake_access)
+    monkeypatch.setattr(cases, "write_audit_log", fake_audit)
+    monkeypatch.setattr(cases, "invalidate_stats_cache", fake_invalidate)
+
+    db = _BatchMoveDB([web_case])
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            cases.batch_move_cases(
+                body=CaseBatchMoveIn(case_ids=[7], target_module_id=22),
+                db=db,
+                current_user=types.SimpleNamespace(id=9, username="tester"),
+            )
+        )
+    assert exc.value.status_code == 400
+    assert web_case.module_id == 10
+    assert db.commit_calls == 0
+
+    ok_web = asyncio.run(
+        cases.batch_move_cases(
+            body=CaseBatchMoveIn(case_ids=[7], target_module_id=20),
+            db=db,
+            current_user=types.SimpleNamespace(id=9, username="tester"),
+        )
+    )
+    assert ok_web.processed == 1
+    assert web_case.module_id == 20
+
+    ok_general = asyncio.run(
+        cases.batch_move_cases(
+            body=CaseBatchMoveIn(case_ids=[7], target_module_id=21),
+            db=db,
+            current_user=types.SimpleNamespace(id=9, username="tester"),
+        )
+    )
+    assert ok_general.processed == 1
+    assert web_case.module_id == 21

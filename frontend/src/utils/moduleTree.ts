@@ -1,4 +1,15 @@
-import type { ModuleTreeItem } from '@/api'
+import type { CaseType, ModuleDomainType, ModuleTreeItem } from '@/api'
+
+export interface ModuleTreeSelectNode {
+  value: number
+  title: string
+  children?: ModuleTreeSelectNode[]
+}
+
+export interface ModuleMetaInfo {
+  name: string
+  module_type: ModuleDomainType
+}
 
 export interface ModuleReorderItem {
   id: number
@@ -159,4 +170,59 @@ export function computeAlphabeticalSort(tree: ModuleTreeItem[], locale = 'zh-CN'
 
   visit(tree, null)
   return updates
+}
+
+const _DOMAIN_LABELS: Record<ModuleDomainType, string> = {
+  api: 'API',
+  web: 'Web',
+  app: 'App',
+  general: '通用',
+}
+
+export function expectedModuleDomainForCaseType(caseType: CaseType): ModuleDomainType {
+  if (caseType === 'web') return 'web'
+  if (caseType === 'android' || caseType === 'ios') return 'app'
+  return 'api'
+}
+
+export function moduleDomainLabel(domain?: ModuleDomainType | string): string {
+  if (!domain) return _DOMAIN_LABELS.general
+  return _DOMAIN_LABELS[domain as ModuleDomainType] ?? String(domain)
+}
+
+export function flattenModuleIds(tree: ModuleTreeItem[]): number[] {
+  const ids: number[] = []
+  for (const node of tree) {
+    if (typeof node.id === 'number' && node.id > 0) ids.push(node.id)
+    if (node.children?.length) ids.push(...flattenModuleIds(node.children))
+  }
+  return ids
+}
+
+export function findModuleNode(tree: ModuleTreeItem[], nodeId: number): ModuleTreeItem | null {
+  return findNode(tree, nodeId)
+}
+
+export function toModuleTreeSelectData(tree: ModuleTreeItem[]): ModuleTreeSelectNode[] {
+  return tree.map((node) => ({
+    value: node.id,
+    title: node.name,
+    ...(node.children?.length ? { children: toModuleTreeSelectData(node.children) } : {}),
+  }))
+}
+
+export function flattenModuleMeta(
+  nodes: ModuleTreeItem[],
+  acc: Record<number, ModuleMetaInfo> = {},
+): Record<number, ModuleMetaInfo> {
+  for (const node of nodes) {
+    acc[node.id] = {
+      name: node.name,
+      module_type: node.module_type || 'general',
+    }
+    if (node.children?.length) {
+      flattenModuleMeta(node.children, acc)
+    }
+  }
+  return acc
 }

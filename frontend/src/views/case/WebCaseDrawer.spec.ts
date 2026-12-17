@@ -795,4 +795,45 @@ describe('WebCaseDrawer low-code flow', () => {
     expect(loadLastWebCaseModuleId(11, draftUserId)).toBe(10)
     wrapper.unmount()
   })
+
+  it('renders module selector in edit mode and submits updated module_id', async () => {
+    const modules: ModuleTreeItem[] = [
+      { id: 10, name: '登录模块', project_id: 11, sort_order: 1, created_at: '', children: [] },
+      { id: 22, name: '订单模块', project_id: 11, sort_order: 2, created_at: '', children: [] },
+    ]
+    projectGetModules.mockResolvedValueOnce(modules)
+    caseGet.mockResolvedValueOnce({
+      id: 301,
+      name: 'Web 订单回归',
+      description: '',
+      module_id: 10,
+      tags: [],
+      priority: 'P1',
+      case_level: 'core',
+      steps: [],
+      config: {
+        browser: 'chromium',
+        headless: true,
+        steps: [{ action: 'goto', name: '打开首页', params: { url: 'https://example.test' } }],
+      },
+    })
+    caseUpdate.mockResolvedValueOnce({ id: 301 })
+
+    const wrapper = mountDrawer({ id: 301 }, { moduleId: 7 })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="web-case-module-select"]').exists()).toBe(true)
+    const vm = wrapper.vm as unknown as {
+      form: { moduleId: number | null }
+      handleSave: () => Promise<void>
+    }
+    expect(vm.form.moduleId).toBe(10)
+
+    vm.form.moduleId = 22
+    await vm.handleSave()
+    await flushPromises()
+
+    expect(caseUpdate).toHaveBeenCalledWith(301, expect.objectContaining({ module_id: 22 }))
+    wrapper.unmount()
+  })
 })

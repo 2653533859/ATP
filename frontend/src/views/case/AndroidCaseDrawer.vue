@@ -39,7 +39,6 @@
                 :options="moduleSelectOptions"
                 :loading="modulesLoading"
                 :placeholder="t('case.drawer.module_placeholder')"
-                allow-clear
               />
             </a-form-item>
           </a-col>
@@ -1652,6 +1651,13 @@ async function handleSave(runAfter = false) {
   }
 
   if (closing.value || saving.value || !props.open) return
+  const resolvedModuleId = isEdit.value
+    ? targetModuleId.value
+    : (targetModuleId.value || props.moduleId || projectModules.value[0]?.id)
+  if (!resolvedModuleId) {
+    message.warning(t('case.drawer.msg.module_required'))
+    return
+  }
   const runTarget = runAfter && props.allowRun && !deviceMatrixEnabled.value && editMode.value === 'lowcode'
     && resolvedProjectId.value && selectedDeviceId.value && editorLease.value?.device_id === selectedDeviceId.value
     ? { deviceId: selectedDeviceId.value, projectId: resolvedProjectId.value }
@@ -1684,7 +1690,7 @@ async function handleSave(runAfter = false) {
       preconditions: form.preconditions,
       postconditions: form.postconditions,
       steps: managementSteps.value,
-      module_id: (targetModuleId.value || props.moduleId || projectModules.value[0]?.id) ?? undefined,
+      module_id: resolvedModuleId,
       dataset_id: datasetBinding.value.datasetId,
       dataset_version: datasetBinding.value.datasetVersion,
       config: buildConfig(),

@@ -11,12 +11,12 @@
     <a-form :model="form" layout="vertical" ref="formRef">
       <a-divider orientation="left">{{ t('case_form.sections.basic_info') }}</a-divider>
       <a-row :gutter="16">
-        <a-col :span="16">
+        <a-col :span="10">
           <a-form-item :label="t('case_form.basic.name_label')" name="name" :rules="[{ required: true, message: t('case_form.basic.name_required') }]">
             <a-input v-model:value="form.name" :placeholder="t('case_form.basic.name_placeholder')" />
           </a-form-item>
         </a-col>
-        <a-col :span="8">
+        <a-col :span="6">
           <a-form-item :label="t('case_form.basic.type_label')" name="case_type">
             <a-select v-model:value="form.case_type" :disabled="isEdit">
               <a-select-option value="api">{{ t('case_form.case_types.api') }}</a-select-option>
@@ -25,6 +25,18 @@
               <a-select-option value="grpc">{{ t('case_form.case_types.grpc') }}</a-select-option>
               <a-select-option value="ios">{{ t('case_form.case_types.ios') }}</a-select-option>
             </a-select>
+          </a-form-item>
+        </a-col>
+        <a-col :span="8">
+          <a-form-item :label="t('case.detail.module')" name="module_id">
+            <a-tree-select
+              v-model:value="(form.module_id as number | undefined)"
+              :tree-data="moduleTreeSelectData"
+              tree-default-expand-all
+              :loading="drawerModulesLoading"
+              :placeholder="t('case.drawer.module_placeholder')"
+              data-testid="api-case-module-select"
+            />
           </a-form-item>
         </a-col>
       </a-row>
@@ -725,7 +737,8 @@ import {
   type ApiRequestPreviewResult,
   type ApiSchemaAssetItem,
 } from '@/api'
-import type { CaseDetailItem, CaseLevel, CasePriority, CaseSavePayload, CaseSummaryItem, CaseType } from '@/api'
+import type { CaseDetailItem, CaseLevel, CasePriority, CaseSavePayload, CaseSummaryItem, CaseType, ModuleDomainType, ModuleTreeItem } from '@/api'
+import { expectedModuleDomainForCaseType, findModuleNode, flattenModuleIds, toModuleTreeSelectData } from '@/utils/moduleTree'
 import {
   getFirstStep,
   getProtocolConfigError,
@@ -1048,7 +1061,7 @@ type CaseConfigStep = ApiScenarioStep & {
   post_actions?: HookAction[]
 }
 type EditableCase = Pick<CaseSummaryItem, 'id' | 'name' | 'description' | 'case_type' | 'tags' | 'dataset_id' | 'dataset_version' | 'priority' | 'case_level'> &
-  Partial<Pick<CaseDetailItem, 'config' | 'review_status'>>
+  Partial<Pick<CaseDetailItem, 'config' | 'review_status' | 'module_id'>>
 
 const props = defineProps<{
   open: boolean
@@ -1070,6 +1083,7 @@ const form = reactive<{
   name: string
   description: string
   case_type: CaseType
+  module_id: number | null
   tags: string[]
   priority: CasePriority
   case_level: CaseLevel
@@ -1087,6 +1101,7 @@ const form = reactive<{
   name: '',
   description: '',
   case_type: 'api',
+  module_id: null,
   tags: [],
   priority: 'P2',
   case_level: 'regression',
@@ -1103,6 +1118,11 @@ const form = reactive<{
 })
 
 const datasetOptions = ref<{ label: string; value: number }[]>([])
+const drawerModules = ref<ModuleTreeItem[]>([])
+const drawerModulesLoading = ref(false)
+const moduleTreeSelectData = computed(() => toModuleTreeSelectData(drawerModules.value))
+let moduleLoadSeq = 0
+let loadedModuleDomain: ModuleDomainType | null = null
 const datasetVersionOptions = ref<{ label: string; value: number }[]>([])
 const datasetVersionsLoading = ref(false)
 const datasetVersionLoadSeq = ref(0)
@@ -1322,6 +1342,53 @@ async function loadSchemaAssetOptions() {
 
 let loadCaseSeq = 0
 
+async function loadDrawerModules() {
+  const projectId = props.projectId
+  const domain = expectedModuleDomainForCaseType(form.case_type)
+  loadedModuleDomain = domain
+  if (!projectId || typeof projectApi?.getModules !== 'function') {
+    drawerModules.value = []
+    return
+  }
+  const seq = ++moduleLoadSeq
+  drawerModulesLoading.value = true
+  try {
+    const list = await projectApi.getModules(projectId, domain)
+    if (seq !== moduleLoadSeq || !props.open) return
+    let resolved = Array.isArray(list) ? list : []
+    if (isEdit.value && form.module_id && !flattenModuleIds(resolved).includes(form.module_id)) {
+      try {
+        const fullTree = await projectApi.getModules(projectId)
+        if (seq !== moduleLoadSeq || !props.open) return
+        const legacyNode = findModuleNode(Array.isArray(fullTree) ? fullTree : [], form.module_id)
+        if (legacyNode) {
+          resolved = [...resolved, { ...legacyNode, children: [] }]
+        }
+      } catch {
+        // ignore fallback lookup error
+      }
+    }
+    drawerModules.value = resolved
+    if (!isEdit.value) {
+      const validIds = flattenModuleIds(resolved)
+      if (validIds.length > 0 && (!form.module_id || !validIds.includes(form.module_id))) {
+        form.module_id = validIds[0]
+      }
+    }
+  } catch {
+    if (seq === moduleLoadSeq) drawerModules.value = []
+  } finally {
+    if (seq === moduleLoadSeq) drawerModulesLoading.value = false
+  }
+}
+
+watch(() => form.case_type, (nextType) => {
+  if (!props.open || isEdit.value) return
+  if (expectedModuleDomainForCaseType(nextType) !== loadedModuleDomain) {
+    void loadDrawerModules()
+  }
+})
+
 watch(() => props.open, async (v) => {
   resetPreview()
   if (!v) return
@@ -1354,6 +1421,8 @@ watch(() => props.open, async (v) => {
     form.name = c.name
     form.description = c.description ?? ''
     form.case_type = c.case_type
+    form.module_id = c.module_id ?? props.moduleId ?? null
+    void loadDrawerModules()
     form.tags = [...(c.tags ?? [])]
     form.priority = c.priority ?? 'P2'
     form.case_level = c.case_level ?? 'regression'
@@ -1478,6 +1547,8 @@ watch(() => props.open, async (v) => {
     form.name = ''
     form.description = ''
     form.case_type = props.defaultCaseType ?? 'api'
+    form.module_id = props.moduleId ?? null
+    void loadDrawerModules()
     form.tags = []
     form.priority = 'P2'
     form.case_level = 'regression'
@@ -1886,25 +1957,15 @@ async function handleSave() {
     }
   }
 
-  let targetModuleId = props.moduleId || (props.editCase as any)?.module_id || null
-  if (!targetModuleId && props.projectId) {
+  let targetModuleId = form.module_id || (isEdit.value ? props.editCase?.module_id : props.moduleId) || null
+  if (!targetModuleId && props.projectId && typeof projectApi?.getModules === 'function') {
     try {
-      const domain = form.case_type === 'ios' ? 'app' : 'api'
+      const domain = expectedModuleDomainForCaseType(form.case_type)
       let modules = await projectApi.getModules(props.projectId, domain)
       if (!modules?.length) {
         modules = await projectApi.getModules(props.projectId)
       }
-      const findFirst = (list: any[]): number | null => {
-        for (const m of list) {
-          if (m.id) return m.id
-          if (m.children?.length) {
-            const cId = findFirst(m.children)
-            if (cId) return cId
-          }
-        }
-        return null
-      }
-      targetModuleId = findFirst(modules)
+      targetModuleId = flattenModuleIds(Array.isArray(modules) ? modules : [])[0] ?? null
     } catch { /* ignore */ }
   }
   if (!targetModuleId) {

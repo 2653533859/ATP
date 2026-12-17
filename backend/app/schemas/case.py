@@ -76,6 +76,7 @@ class TestCaseUpdate(BaseModel):
     postconditions: list[str] | None = None
     priority: CasePriority | None = None
     case_level: CaseLevel | None = None
+    module_id: int | None = None
     owner_id: int | None = None
     automation_status: AutomationStatus | None = None
     steps: list[CaseStepCreate] | None = None

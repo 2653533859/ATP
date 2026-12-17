@@ -28,7 +28,7 @@
       </div>
       <div class="drawer-core-panel" :inert="!!pendingDraft">
         <a-row :gutter="12" class="case-identity">
-          <a-col :span="!isEdit && (moduleTreeSelectData.length > 0 || !props.moduleId) ? 16 : 24">
+          <a-col :span="moduleTreeSelectData.length > 0 || !props.moduleId || isEdit ? 16 : 24">
             <a-form-item
               :label="t('case.drawer.case_name')"
               name="name"
@@ -37,7 +37,7 @@
               <a-input v-model:value="form.name" :placeholder="t('case.drawer.case_name')" />
             </a-form-item>
           </a-col>
-          <a-col v-if="!isEdit && (moduleTreeSelectData.length > 0 || !props.moduleId)" :span="8">
+          <a-col v-if="moduleTreeSelectData.length > 0 || !props.moduleId || isEdit" :span="8">
             <a-form-item
               :label="t('case.detail.module')"
               name="moduleId"
@@ -442,6 +442,7 @@ import {
   type WebStorageStateItem,
 } from '@/api'
 import { extractApiError } from '@/utils/apiError'
+import { findModuleNode, flattenModuleIds, toModuleTreeSelectData } from '@/utils/moduleTree'
 import MonacoEditor from '@/components/common/MonacoEditor.vue'
 import LowcodeStepEditor from '@/components/common/LowcodeStepEditor.vue'
 import RecordingHistoryDrawer from '@/components/common/RecordingHistoryDrawer.vue'
@@ -533,30 +534,7 @@ const form = reactive({
 })
 const drawerModules = ref<ModuleTreeItem[]>([])
 
-type ModuleTreeSelectNode = {
-  value: number
-  title: string
-  children?: ModuleTreeSelectNode[]
-}
-
-function flattenModuleIds(tree: ModuleTreeItem[]): number[] {
-  const ids: number[] = []
-  for (const node of tree) {
-    if (typeof node.id === 'number' && node.id > 0) ids.push(node.id)
-    if (node.children?.length) ids.push(...flattenModuleIds(node.children))
-  }
-  return ids
-}
-
-function toTreeSelectData(tree: ModuleTreeItem[]): ModuleTreeSelectNode[] {
-  return tree.map((node) => ({
-    value: node.id,
-    title: node.name,
-    ...(node.children?.length ? { children: toTreeSelectData(node.children) } : {}),
-  }))
-}
-
-const moduleTreeSelectData = computed(() => toTreeSelectData(drawerModules.value))
+const moduleTreeSelectData = computed(() => toModuleTreeSelectData(drawerModules.value))
 
 function resolveInitialModuleId(tree: ModuleTreeItem[]): number | null {
   const validIds = new Set(flattenModuleIds(tree))
@@ -587,17 +565,7 @@ async function loadDrawerModules(projectId: number | null, seq: number) {
       try {
         const fullTree = await projectApi.getModules(projectId)
         if (seq !== initSeq.value || !props.open) return
-        const findNode = (nodes: ModuleTreeItem[]): ModuleTreeItem | null => {
-          for (const n of nodes) {
-            if (n.id === form.moduleId) return n
-            if (n.children?.length) {
-              const hit = findNode(n.children)
-              if (hit) return hit
-            }
-          }
-          return null
-        }
-        const legacyNode = findNode(Array.isArray(fullTree) ? fullTree : [])
+        const legacyNode = findModuleNode(Array.isArray(fullTree) ? fullTree : [], form.moduleId)
         if (legacyNode) {
           resolvedList = [...resolvedList, { ...legacyNode, children: [] }]
         }
@@ -1470,6 +1438,7 @@ async function handleSave(runAfter = false) {
         tags: form.tags,
         priority: form.priority,
         case_level: form.case_level,
+        ...(form.moduleId ? { module_id: form.moduleId } : {}),
         dataset_id: datasetBinding.value.datasetId,
         dataset_version: datasetBinding.value.datasetVersion,
         config,

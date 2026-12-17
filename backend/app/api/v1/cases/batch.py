@@ -196,6 +196,9 @@ async def batch_move_cases(
     source_project_ids = await _assert_cases_access(db, current_user, list(rows), ProjectRole.editor)
     if source_project_ids and source_project_ids != {target_module.project_id}:
         raise HTTPException(status_code=400, detail="批量移动不能跨项目")
+    for case in rows:
+        if case.module_id != target_module.id:
+            _cases._assert_module_domain_compatible(case.case_type, target_module)
     found_ids = {row.id for row in rows}
     skipped_ids = [cid for cid in requested_ids if cid not in found_ids]
 

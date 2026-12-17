@@ -563,11 +563,14 @@
       @ok="submitBatchMove"
     >
       <p class="run-tip">{{ t('case.batch_move_tip', { count: selectedRowKeys.length }) }}</p>
+      <p v-if="batchMoveMixedDomains" class="run-tip" style="color: var(--c-warning)">
+        所选用例包含多种类型，仅可移动至「通用」模块
+      </p>
       <a-select
         v-model:value="(batchMoveTargetId as number | undefined)"
         :placeholder="t('case.select_target_module')"
         style="width: 100%"
-        :options="moduleSelectOptions"
+        :options="batchMoveModuleOptions"
         show-search
         :filter-option="filterModuleOption"
       />
@@ -693,6 +696,12 @@ import {
   flattenModules,
   flakyTooltipParams,
 } from '@/utils/caseList'
+import {
+  expectedModuleDomainForCaseType,
+  flattenModuleMeta,
+  moduleDomainLabel,
+  type ModuleMetaInfo,
+} from '@/utils/moduleTree'
 import { useAuthStore } from '@/stores/auth'
 
 function asyncDrawerComponent(
@@ -1058,12 +1067,29 @@ function errorMessage(error: unknown, fallback: string) {
   return fallback
 }
 
-const moduleSelectOptions = computed(() =>
-  Object.entries(moduleNameMap.value).map(([id, name]) => ({
-    value: Number(id),
-    label: name,
-  })),
+const selectedCasesForBatchMove = computed(() =>
+  cases.value.filter((item) => selectedRowKeys.value.includes(item.id)),
 )
+const batchMoveExpectedDomains = computed(() => {
+  const domains = new Set<ModuleDomainType>()
+  for (const item of selectedCasesForBatchMove.value) {
+    domains.add(expectedModuleDomainForCaseType(item.case_type))
+  }
+  return domains
+})
+const batchMoveMixedDomains = computed(() => batchMoveExpectedDomains.value.size > 1)
+const batchMoveModuleOptions = computed(() => {
+  const required = batchMoveExpectedDomains.value
+  return Object.entries(moduleMetaMap.value)
+    .filter(([, meta]) => {
+      if (meta.module_type === 'general') return true
+      return required.size === 1 && required.has(meta.module_type)
+    })
+    .map(([id, meta]) => ({
+      value: Number(id),
+      label: `${meta.name} [${moduleDomainLabel(meta.module_type)}]`,
+    }))
+})
 
 
 function caseTypeLabel(type: CaseType) {
@@ -1164,6 +1190,8 @@ async function loadProjects() {
 }
 
 const allModuleNameMap = ref<Record<number, string>>({})
+const moduleMetaMap = ref<Record<number, ModuleMetaInfo>>({})
+const allModuleMetaMap = ref<Record<number, ModuleMetaInfo>>({})
 let modulesLoadSeq = 0
 
 async function loadModules(reloadIfCleared = false) {
@@ -1172,6 +1200,8 @@ async function loadModules(reloadIfCleared = false) {
   if (!projectId) {
     moduleNameMap.value = {}
     allModuleNameMap.value = {}
+    moduleMetaMap.value = {}
+    allModuleMetaMap.value = {}
     return
   }
 
@@ -1180,20 +1210,25 @@ async function loadModules(reloadIfCleared = false) {
     const tree = domain ? await projectApi.getModules(projectId, domain) : await projectApi.getModules(projectId)
     if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
     const domainMap = flattenModules(tree)
+    const domainMetaMap = flattenModuleMeta(tree)
     if (!domain) {
       allModuleNameMap.value = domainMap
       moduleNameMap.value = domainMap
+      allModuleMetaMap.value = domainMetaMap
+      moduleMetaMap.value = domainMetaMap
     } else {
       if (Object.keys(allModuleNameMap.value).length === 0) {
         try {
           const fullTree = await projectApi.getModules(projectId)
           if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
           allModuleNameMap.value = flattenModules(fullTree)
+          allModuleMetaMap.value = flattenModuleMeta(fullTree)
         } catch {
           // keep fallback domain map
         }
       }
       moduleNameMap.value = { ...allModuleNameMap.value, ...domainMap }
+      moduleMetaMap.value = { ...allModuleMetaMap.value, ...domainMetaMap }
     }
     if (selectedModuleId.value && !domainMap[selectedModuleId.value]) {
       selectedModuleId.value = null
@@ -1206,9 +1241,15 @@ async function loadModules(reloadIfCleared = false) {
     if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       moduleNameMap.value = { 1: '用户鉴权', 2: '结算服务', 3: '商品中心' }
+      moduleMetaMap.value = {
+        1: { name: '用户鉴权', module_type: 'general' },
+        2: { name: '结算服务', module_type: 'general' },
+        3: { name: '商品中心', module_type: 'general' },
+      }
       return
     }
     moduleNameMap.value = {}
+    moduleMetaMap.value = {}
     message.error(errorMessage(error, t('case.msg.load_modules_failed')))
   }
 }
@@ -1901,10 +1942,17 @@ onMounted(async () => {
 }
 .workspace.tree-collapsed { grid-template-columns: minmax(0, 1fr); }
 .side-panel {
+  display: flex;
+  flex-direction: column;
   padding: 12px 12px 0 0;
   border-right: 1px solid var(--c-border);
-  overflow: auto;
+  overflow: hidden;
   max-height: 76dvh;
+}
+.side-panel :deep(.module-tree) {
+  flex: 1;
+  min-height: 0;
+  height: auto;
 }
 .side-panel :deep(.tree-header) { min-height: 32px; }
 .main-panel { min-width: 0; }

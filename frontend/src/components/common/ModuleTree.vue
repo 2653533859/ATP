@@ -42,81 +42,83 @@
       </div>
     </div>
 
-    <a-spin :spinning="loading || reordering" size="small">
-      <a-tree
-        v-if="treeData.length"
-        v-model:selectedKeys="selectedKeys"
-        :tree-data="treeNodes"
-        :field-names="{ title: 'name', key: 'id', children: 'children' }"
-        :draggable="editable && !reordering"
-        block-node
-        @select="onSelect"
-        @drop="handleDrop"
-      >
-        <template #title="node">
-          <div class="tree-node">
-            <span class="node-icon">
-              <FolderOpenOutlined v-if="selectedKeys.includes(node.id)" />
-              <FolderOutlined v-else />
-            </span>
-            <span class="node-name" :title="node.name">{{ node.name }}</span>
-            <span v-if="editable" class="node-actions" @click.stop>
-              <a-dropdown :trigger="['click']" placement="bottomRight">
-                <button
-                  type="button"
-                  class="action-btn-mini node-more-btn"
-                  :aria-label="t('common.actions', '更多操作')"
-                >
-                  <MoreOutlined />
-                </button>
-                <template #overlay>
-                  <a-menu>
-                    <a-menu-item
-                      key="move-up"
-                      :disabled="isMoveDisabled(node.id, 'up')"
-                      :aria-label="t('case.module_tree.move_up')"
-                      @click="handleMove(node.id, 'up')"
-                    >
-                      <ArrowUpOutlined />
-                      <span>{{ t('case.module_tree.move_up') }}</span>
-                    </a-menu-item>
-                    <a-menu-item
-                      key="move-down"
-                      :disabled="isMoveDisabled(node.id, 'down')"
-                      :aria-label="t('case.module_tree.move_down')"
-                      @click="handleMove(node.id, 'down')"
-                    >
-                      <ArrowDownOutlined />
-                      <span>{{ t('case.module_tree.move_down') }}</span>
-                    </a-menu-item>
-                    <a-menu-divider />
-                    <a-menu-item key="rename" @click="showEditModal(node)">
-                      <EditOutlined />
-                      <span>{{ t('case.module_tree.rename_module') }}</span>
-                    </a-menu-item>
-                    <a-menu-item key="new-child" @click="showAddModal(node)">
-                      <PlusOutlined />
-                      <span>{{ t('case.module_tree.new_child') }}</span>
-                    </a-menu-item>
-                    <a-menu-divider />
-                    <a-menu-item
-                      key="delete"
-                      danger
-                      :aria-label="t('case.module_tree.delete_module')"
-                      @click="confirmDelete(node)"
-                    >
-                      <DeleteOutlined />
-                      <span>{{ t('case.module_tree.delete_module') }}</span>
-                    </a-menu-item>
-                  </a-menu>
-                </template>
-              </a-dropdown>
-            </span>
-          </div>
-        </template>
-      </a-tree>
-      <a-empty v-else :description="t('case.module_tree.empty')" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
-    </a-spin>
+    <div class="tree-scroll-body">
+      <a-spin :spinning="loading || reordering" size="small">
+        <a-tree
+          v-if="treeData.length"
+          v-model:selectedKeys="selectedKeys"
+          :tree-data="treeNodes"
+          :field-names="{ title: 'name', key: 'id', children: 'children' }"
+          :draggable="editable && !reordering"
+          block-node
+          @select="onSelect"
+          @drop="handleDrop"
+        >
+          <template #title="node">
+            <div class="tree-node">
+              <span class="node-icon">
+                <FolderOpenOutlined v-if="selectedKeys.includes(node.id)" />
+                <FolderOutlined v-else />
+              </span>
+              <span class="node-name" :title="node.name">{{ node.name }}</span>
+              <span v-if="editable" class="node-actions" @click.stop>
+                <a-dropdown :trigger="['click']" placement="bottomRight">
+                  <button
+                    type="button"
+                    class="action-btn-mini node-more-btn"
+                    :aria-label="t('common.actions', '更多操作')"
+                  >
+                    <MoreOutlined />
+                  </button>
+                  <template #overlay>
+                    <a-menu>
+                      <a-menu-item
+                        key="move-up"
+                        :disabled="isMoveDisabled(node.id, 'up')"
+                        :aria-label="t('case.module_tree.move_up')"
+                        @click="handleMove(node.id, 'up')"
+                      >
+                        <ArrowUpOutlined />
+                        <span>{{ t('case.module_tree.move_up') }}</span>
+                      </a-menu-item>
+                      <a-menu-item
+                        key="move-down"
+                        :disabled="isMoveDisabled(node.id, 'down')"
+                        :aria-label="t('case.module_tree.move_down')"
+                        @click="handleMove(node.id, 'down')"
+                      >
+                        <ArrowDownOutlined />
+                        <span>{{ t('case.module_tree.move_down') }}</span>
+                      </a-menu-item>
+                      <a-menu-divider />
+                      <a-menu-item key="rename" @click="showEditModal(node)">
+                        <EditOutlined />
+                        <span>{{ t('case.module_tree.rename_module') }}</span>
+                      </a-menu-item>
+                      <a-menu-item key="new-child" @click="showAddModal(node)">
+                        <PlusOutlined />
+                        <span>{{ t('case.module_tree.new_child') }}</span>
+                      </a-menu-item>
+                      <a-menu-divider />
+                      <a-menu-item
+                        key="delete"
+                        danger
+                        :aria-label="t('case.module_tree.delete_module')"
+                        @click="confirmDelete(node)"
+                      >
+                        <DeleteOutlined />
+                        <span>{{ t('case.module_tree.delete_module') }}</span>
+                      </a-menu-item>
+                    </a-menu>
+                  </template>
+                </a-dropdown>
+              </span>
+            </div>
+          </template>
+        </a-tree>
+        <a-empty v-else :description="t('case.module_tree.empty')" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
+      </a-spin>
+    </div>
 
     <a-modal
       v-model:open="addVisible"
@@ -428,7 +430,14 @@ defineExpose({ reload: () => loadModules(false) })
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   overflow: hidden;
+}
+.tree-scroll-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 .module-tree :deep(.ant-tree) {
   background: transparent;
@@ -474,6 +483,7 @@ defineExpose({ reload: () => loadModules(false) })
   display: block;
 }
 .tree-header {
+  flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;

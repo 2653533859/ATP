@@ -2225,13 +2225,15 @@ onUnmounted(() => {
   border-right: 1px solid var(--c-border);
   padding-right: 14px;
   min-width: 0;
-  overflow: auto;
+  max-height: calc(100dvh - 210px);
+  min-height: 320px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
 }
-.app-module-rail :deep(.module-tree) { height: auto; }
-.app-rail-divider { border-top: 1px solid var(--c-border); margin: 14px 0; }
-.app-rail-links { display: grid; gap: 2px; }
+.app-module-rail :deep(.module-tree) { flex: 1; min-height: 0; height: auto; }
+.app-rail-divider { flex-shrink: 0; border-top: 1px solid var(--c-border); margin: 12px 0; }
+.app-rail-links { flex-shrink: 0; display: grid; gap: 2px; }
 .app-rail-links button {
   display: flex;
   align-items: center;

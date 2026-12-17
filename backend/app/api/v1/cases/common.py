@@ -349,6 +349,26 @@ def _reset_review_after_edit(case: TestCase) -> None:
     case.review_comment = None
 
 
+_DOMAIN_BY_CASE_TYPE = {
+    CaseType.web.value: "web",
+    CaseType.android.value: "app",
+    CaseType.ios.value: "app",
+    CaseType.api.value: "api",
+    CaseType.graphql.value: "api",
+    CaseType.websocket.value: "api",
+    CaseType.grpc.value: "api",
+}
+
+
+def _assert_module_domain_compatible(case_type: CaseType | str, target_module: Module) -> None:
+    case_type_val = case_type.value if isinstance(case_type, CaseType) else str(case_type)
+    expected_domain = _DOMAIN_BY_CASE_TYPE.get(case_type_val)
+    target_type = getattr(target_module, "module_type", None) or "general"
+    if target_type == "general" or not expected_domain or target_type == expected_domain:
+        return
+    raise HTTPException(status_code=400, detail=f"目标模块（{target_type}）与用例类型（{case_type_val}）不兼容")
+
+
 def _assert_can_trigger_run(case: TestCase) -> None:
     from app.core.case_readiness import execution_block_reason
 
