@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_project_access, get_current_user
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.url_security import validate_public_http_url
 from app.models.environment import Environment
@@ -156,7 +157,10 @@ async def preview_api_request(
         if auth_type in {"basic", "digest"}:
             request_kwargs["auth"] = request_auth
         started = time.monotonic()
-        async with httpx.AsyncClient(timeout=body.timeout, follow_redirects=False) as client:
+        client_kwargs: dict[str, Any] = {"timeout": body.timeout, "follow_redirects": False}
+        if settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS:
+            client_kwargs["verify"] = False
+        async with httpx.AsyncClient(**client_kwargs) as client:
             async with client.stream(body.method, url, **request_kwargs) as response:
                 chunks = bytearray()
                 truncated = False

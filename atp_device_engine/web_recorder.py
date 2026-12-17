@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -115,6 +116,13 @@ class LocalWebRecordingSession:
             self._trial_timer = asyncio.get_running_loop().call_later(300, self._schedule_trial_stop)
 
     async def start(self) -> None:
+        repeated = re.match(r"^((?:https?:?//)+)(.+)$", self.start_url.strip(), re.IGNORECASE)
+        if repeated:
+            tokens = re.findall(r"(https?):?//", repeated.group(1), re.IGNORECASE)
+            if tokens:
+                self.start_url = f"{tokens[-1].lower()}://{repeated.group(2)}"
+        else:
+            self.start_url = self.start_url.strip()
         if self.trial_only:
             self.auto_assert = False
             self.save_storage_state = None
@@ -145,6 +153,7 @@ class LocalWebRecordingSession:
             self._browser = await self._playwright.chromium.launch(**launch_kwargs)
             ctx_kwargs: dict[str, Any] = {
                 "viewport": {"width": self.viewport_width, "height": self.viewport_height},
+                "ignore_https_errors": True,
             }
             if isinstance(self.storage_state, dict) and self.storage_state:
                 ctx_kwargs["storage_state"] = self.storage_state

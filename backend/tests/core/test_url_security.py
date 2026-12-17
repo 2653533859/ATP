@@ -3,7 +3,7 @@ import socket
 import pytest
 
 from app.core.config import settings
-from app.core.url_security import validate_http_url_syntax, validate_public_http_url
+from app.core.url_security import normalize_http_url, validate_http_url_syntax, validate_public_http_url
 
 
 def test_public_url_rejects_hostname_resolving_to_private_address(monkeypatch):
@@ -42,3 +42,16 @@ def test_private_networks_allowed_when_toggle_enabled(monkeypatch):
         validate_http_url_syntax("ftp://192.168.1.151/file")
     with pytest.raises(ValueError, match="用户名或密码"):
         validate_http_url_syntax("http://user:pass@192.168.1.151/")
+
+
+def test_normalize_http_url_fixes_duplicate_or_malformed_schemes():
+    assert normalize_http_url("https://https//192.168.1.151:8195/") == "https://192.168.1.151:8195/"
+    assert normalize_http_url("https//192.168.1.151:8195/login") == "https://192.168.1.151:8195/login"
+    assert (
+        normalize_http_url("  http://https://example.com/a?next=https://b.com ")
+        == "https://example.com/a?next=https://b.com"
+    )
+    assert normalize_http_url("ftp://192.168.1.151/file") == "ftp://192.168.1.151/file"
+    assert validate_http_url_syntax("https://https//example.com/login") == "https://example.com/login"
+    with pytest.raises(ValueError, match="http 或 https"):
+        validate_http_url_syntax("https:///missing-host")

@@ -45,6 +45,7 @@
           v-model:value="startUrl"
           :disabled="active || starting"
           :placeholder="t('case.drawer.web.recorder.start_url_placeholder')"
+          @blur="normalizeStartUrlInput"
           @press-enter="startRecording"
         />
       </a-form-item>
@@ -356,6 +357,7 @@ import WebAssertionSuggestModal from './WebAssertionSuggestModal.vue'
 import { useClientApp } from '@/composables/useClientApp'
 import { extractApiError } from '@/utils/apiError'
 import { safeArtifactUrl } from '@/utils/recordingDraft'
+import { normalizeHttpUrlInput } from '@/utils/urlNormalize'
 import { normalizeRecordingUrl, recordingErrorMessage } from '@/utils/webRecording'
 import {
   caseApi,
@@ -1042,6 +1044,13 @@ const selectedEnvironmentBase = computed(() => {
   const chosen = environments.value.find((env) => env.id === selectedEnvId.value)
   return (chosen?.web_base_url || chosen?.base_url || '').trim().replace(/\/+$/, '')
 })
+
+function normalizeStartUrlInput() {
+  const next = normalizeHttpUrlInput(startUrl.value)
+  if (next !== startUrl.value) {
+    startUrl.value = next
+  }
+}
 
 function resolveRecordingUrl(raw: string) {
   const base = selectedEnvironmentBase.value

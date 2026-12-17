@@ -134,7 +134,13 @@
         <a-tooltip :title="workerHint">
           <span class="record-state" :data-status="workerReady ? 'passed' : 'pending'">{{ workerLabel }}</span>
         </a-tooltip>
-        <a-input v-model:value="recordingUrl" class="start-url" :placeholder="t('ui_workbench.url_placeholder')" allow-clear>
+        <a-input
+          v-model:value="recordingUrl"
+          class="start-url"
+          :placeholder="t('ui_workbench.url_placeholder')"
+          allow-clear
+          @blur="normalizeLaunchUrl"
+        >
           <template #prefix><GlobalOutlined /></template>
         </a-input>
         <a-button :disabled="!canRecord" @click="openRecorder('case')"><VideoCameraOutlined /> {{ t('case.studio.record_new') }}</a-button>
@@ -417,6 +423,7 @@ import {
 } from '@/utils/recordingDraft'
 import { canEditProjectByRole } from '@/utils/permissions'
 import { extractApiError } from '@/utils/apiError'
+import { normalizeHttpUrlInput } from '@/utils/urlNormalize'
 import { buildEnvironmentOptions, buildRunDetailLocation, buildRunPayload } from '@/utils/caseExecution'
 import { useAuthStore } from '@/stores/auth'
 import { useClientApp } from '@/composables/useClientApp'
@@ -507,6 +514,13 @@ const workerLabel = computed(() => {
 })
 const workerHint = computed(() => workerStatus.value?.mode === 'worker' ? t('ui_workbench.worker_remote_hint') : t('ui_workbench.worker_local_hint'))
 const canRecord = computed(() => Boolean(canModify.value && workerReady.value))
+
+function normalizeLaunchUrl() {
+  const next = normalizeHttpUrlInput(recordingUrl.value)
+  if (next !== recordingUrl.value) {
+    recordingUrl.value = next
+  }
+}
 const selectedCase = computed(() => webCases.value.find((item) => item.id === selectedCaseId.value) || null)
 const selectedConfig = computed<Record<string, unknown>>(() =>
   selectedCaseDetail.value?.id === selectedCaseId.value ? (selectedCaseDetail.value?.config || {}) : {},
@@ -1049,6 +1063,7 @@ function openRecorder(mode: RecorderMode) {
     message.warning(t('ui_workbench.worker_unavailable'))
     return
   }
+  normalizeLaunchUrl()
   recorderMode.value = mode
   recordedDraftSteps.value = []
   recordedAssetCount.value = 0

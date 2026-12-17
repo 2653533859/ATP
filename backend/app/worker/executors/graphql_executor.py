@@ -21,6 +21,7 @@ from app.worker.executors._assertion_helpers import (
     compare_assertion_operator,
     render_recursive,
 )
+from app.core.config import settings
 from app.core.tracing import inject_w3c_trace_headers
 from app.worker.executors.events import safe_publish_run_event as _safe_publish_run_event
 
@@ -141,7 +142,10 @@ async def run_graphql_case(db: AsyncSession, run: TestRun, case: TestCase, extra
                 )
                 response_data["messages"] = messages
             else:
-                async with httpx.AsyncClient(timeout=timeout) as client:
+                gql_client_kwargs: dict[str, object] = {"timeout": timeout}
+                if settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS:
+                    gql_client_kwargs["verify"] = False
+                async with httpx.AsyncClient(**gql_client_kwargs) as client:
                     resp = await client.post(endpoint, headers=headers, json=gql_body, auth=request_auth)
 
                 duration = int((time.monotonic() - step_start) * 1000)

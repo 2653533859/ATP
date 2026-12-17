@@ -27,7 +27,13 @@
       <a-select v-model:value="draft.method" class="method-select" :aria-label="t('api_workbench.console.method')">
         <a-select-option v-for="method in methods" :key="method" :value="method">{{ method }}</a-select-option>
       </a-select>
-      <a-input v-model:value="draft.url" class="url-input" placeholder="输入完整 URL 或相对路径（如 /api/v1/users）" @pressEnter="sendRequest" />
+      <a-input
+        v-model:value="draft.url"
+        class="url-input"
+        placeholder="输入完整 URL 或相对路径（如 /api/v1/users）"
+        @blur="normalizeDraftUrl"
+        @pressEnter="sendRequest"
+      />
       <TemplatePickerPopover
         :items="requestTemplatePickerItems"
         :width="390"
@@ -558,8 +564,17 @@ watch(formBody, clearResult, { deep: true })
 onBeforeUnmount(cancelRequest)
 
 import { extractApiError } from '@/utils/apiError'
+import { normalizeHttpUrlInput } from '@/utils/urlNormalize'
+
+function normalizeDraftUrl() {
+  const next = normalizeHttpUrlInput(draft.url)
+  if (next !== draft.url) {
+    draft.url = next
+  }
+}
 
 function payload(): ApiRequestPreviewPayload {
+  normalizeDraftUrl()
   let body: unknown = null
   if (draft.body_type === 'form') body = { ...formBody.value }
   else if (draft.body_type === 'json') body = bodyText.value.trim() ? JSON.parse(bodyText.value) : null

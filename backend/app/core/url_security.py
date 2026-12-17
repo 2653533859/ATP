@@ -3,10 +3,27 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 from urllib.parse import urlparse
 
 from app.core.config import settings
+
+_REPEATED_HTTP_SCHEME_RE = re.compile(r"^((?:https?:?//)+)(.+)$", re.IGNORECASE)
+_SCHEME_TOKEN_RE = re.compile(r"(https?):?//", re.IGNORECASE)
+
+
+def normalize_http_url(value: str) -> str:
+    """规范化重复或漏写冒号的 HTTP/HTTPS 协议前缀（如 `https://https//host` -> `https://host`）。"""
+    normalized = value.strip()
+    match = _REPEATED_HTTP_SCHEME_RE.match(normalized)
+    if not match:
+        return normalized
+    prefix, rest = match.groups()
+    tokens = _SCHEME_TOKEN_RE.findall(prefix)
+    if not tokens:
+        return normalized
+    return f"{tokens[-1].lower()}://{rest}"
 
 
 def _assert_public_ip(value: str) -> None:
@@ -22,7 +39,7 @@ def _assert_public_ip(value: str) -> None:
 
 def validate_http_url_syntax(value: str) -> str:
     """校验 HTTP URL 结构，并立即拒绝显式的非公网 IP/localhost。"""
-    normalized = value.strip()
+    normalized = normalize_http_url(value)
     parsed = urlparse(normalized)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("地址必须是 http 或 https URL")

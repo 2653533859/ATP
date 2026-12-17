@@ -19,6 +19,7 @@ from typing import Any, Literal
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.url_security import validate_http_url_syntax, validate_public_http_url
 from app.services.api_auth import build_digest_auth, resolve_oauth2_client_credentials_token
 from app.services.api_hooks import execute_api_hooks
@@ -727,7 +728,10 @@ async def execute_api_debug_session(
                 restored_cookies = list(session.cookies_after[prev_uid])
 
         owns_client = http_client is None
-        client = http_client or httpx.AsyncClient(follow_redirects=False)
+        client_kwargs: dict[str, Any] = {"follow_redirects": False}
+        if settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS:
+            client_kwargs["verify"] = False
+        client = http_client or httpx.AsyncClient(**client_kwargs)
         if restored_cookies:
             apply_cookies(client.cookies, restored_cookies)
 

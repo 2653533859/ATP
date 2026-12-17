@@ -1,5 +1,7 @@
+import { normalizeHttpUrlInput } from './urlNormalize'
+
 export function normalizeRecordingUrl(value: string): string {
-  const input = value.trim()
+  const input = normalizeHttpUrlInput(value)
   const hasScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(input)
   const localHost = /^(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(input)
   const url = new URL(hasScheme ? input : `${localHost ? 'http' : 'https'}://${input}`)

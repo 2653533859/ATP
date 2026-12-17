@@ -14,6 +14,7 @@ from opentelemetry.trace import Status, StatusCode
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.otel import get_tracer
 from app.core.minio_client import read_bytes
 from app.models.case import TestRun, TestCase, StepResult, RunStatus
@@ -223,7 +224,10 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
     shared_client: httpx.AsyncClient | None = None
     if reuse_api_session:
         if project_id is not None:
-            shared_client = httpx.AsyncClient()
+            shared_client_kwargs: dict[str, Any] = {}
+            if settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS:
+                shared_client_kwargs["verify"] = False
+            shared_client = httpx.AsyncClient(**shared_client_kwargs)
             try:
                 apply_cookies(shared_client.cookies, await load_project_api_session(project_id))
             except Exception:
@@ -388,7 +392,10 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                                 retry_count=step_retry_count,
                             )
                         else:
-                            async with httpx.AsyncClient(timeout=timeout) as client:
+                            client_kwargs: dict[str, Any] = {"timeout": timeout}
+                            if settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS:
+                                client_kwargs["verify"] = False
+                            async with httpx.AsyncClient(**client_kwargs) as client:
                                 resp, streamed_body, retry_meta = await _send_request_with_write_safe_retry(
                                     client,
                                     method,

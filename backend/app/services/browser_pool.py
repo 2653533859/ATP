@@ -115,8 +115,13 @@ class BrowserContextPool:
                 browser = pooled.browser
                 pw = pooled.pw
 
+        effective_context_options = (
+            {"ignore_https_errors": True, **context_options}
+            if settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS
+            else context_options
+        )
         try:
-            browser_context = await browser.new_context(**context_options)
+            browser_context = await browser.new_context(**effective_context_options)
         except Exception as exc:
             logger.warning("Failed to create context on pooled browser, recycling: %s", exc)
             async with self._lock:
@@ -250,8 +255,13 @@ class BrowserContextPool:
         async_playwright_fn: Callable[[], Any] | None,
     ) -> tuple[Any, Any, Any, bool]:
         pw, browser = await self._launch_browser(browser_name, headless, async_playwright_fn)
+        effective_context_options = (
+            {"ignore_https_errors": True, **context_options}
+            if settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS
+            else context_options
+        )
         try:
-            browser_context = await browser.new_context(**context_options)
+            browser_context = await browser.new_context(**effective_context_options)
         except Exception:
             try:
                 if hasattr(browser, "close"):

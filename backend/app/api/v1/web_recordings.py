@@ -251,6 +251,7 @@ class WebRecordingSession:
             context_kwargs: dict[str, Any] = {
                 "viewport": {"width": self.viewport_width, "height": self.viewport_height},
                 "user_agent": user_agent,
+                **({"ignore_https_errors": True} if settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS else {}),
             }
             if not self.trial_only:
                 context_kwargs.update(

@@ -353,7 +353,10 @@ def execute_web_lowcode_case(
         }
         try:
             browser = pw.chromium.launch(**launch_kwargs)
-            ctx_kwargs: dict[str, Any] = {"viewport": {"width": viewport_w, "height": viewport_h}}
+            ctx_kwargs: dict[str, Any] = {
+                "viewport": {"width": viewport_w, "height": viewport_h},
+                "ignore_https_errors": bool(cfg.get("ignore_https_errors", True)),
+            }
             if cfg.get("locale"):
                 ctx_kwargs["locale"] = str(cfg["locale"])
             if cfg.get("user_agent"):
