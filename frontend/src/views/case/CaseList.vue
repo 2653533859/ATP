@@ -41,10 +41,13 @@
           <ModuleTree
             :key="selectedProjectId"
             :project-id="selectedProjectId"
+            :module-type="activeModuleDomain"
+            :selected-module-id="selectedModuleId"
             show-reset
             :reset-disabled="!selectedModuleId"
             @select="onModuleSelect"
             @reset="clearModuleFilter"
+            @changed="loadModules"
           />
         </div>
 
@@ -666,6 +669,7 @@ import type {
   CaseStatus,
   CaseSummaryItem,
   CaseType,
+  ModuleDomainType,
   ProjectItem,
   ReviewStatus,
 } from '@/api'
@@ -780,7 +784,19 @@ const loading = ref(false)
 let casesLoadSeq = 0
 const selectedModuleId = ref<number | null>(null)
 const keyword = ref('')
+type CaseCategory = 'all' | 'api' | 'web' | 'mobile'
+const activeCategoryTab = ref<CaseCategory>('all')
 const filterType = ref<CaseType | undefined>(undefined)
+const activeModuleDomain = computed<ModuleDomainType | undefined>(() => {
+  if (activeCategoryTab.value === 'api') return 'api'
+  if (activeCategoryTab.value === 'web') return 'web'
+  if (activeCategoryTab.value === 'mobile') return 'app'
+  const t = filterType.value
+  if (t === 'web') return 'web'
+  if (t === 'android' || t === 'ios') return 'app'
+  if (t === 'api' || t === 'graphql' || t === 'grpc' || t === 'websocket') return 'api'
+  return undefined
+})
 const filterPriority = ref<CasePriority | undefined>(undefined)
 const filterLevel = ref<CaseLevel | undefined>(undefined)
 const filterStatus = ref<CaseStatus | undefined>(undefined)
@@ -848,8 +864,6 @@ function formatShortTime(value?: string | null): string {
   return formatted ? formatted.slice(5, 16) : ''
 }
 
-type CaseCategory = 'all' | 'api' | 'web' | 'mobile'
-const activeCategoryTab = ref<CaseCategory>('all')
 const showAdvancedFilters = ref(false)
 const recentRuns = ref<RunDetailItem[]>([])
 
@@ -1149,22 +1163,44 @@ async function loadProjects() {
   }
 }
 
+const allModuleNameMap = ref<Record<number, string>>({})
 let modulesLoadSeq = 0
 
-async function loadModules() {
+async function loadModules(reloadIfCleared = false) {
   const seq = ++modulesLoadSeq
   const projectId = selectedProjectId.value
   if (!projectId) {
     moduleNameMap.value = {}
+    allModuleNameMap.value = {}
     return
   }
 
   try {
-    const tree = await projectApi.getModules(projectId)
+    const domain = activeModuleDomain.value
+    const tree = domain ? await projectApi.getModules(projectId, domain) : await projectApi.getModules(projectId)
     if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
-    moduleNameMap.value = flattenModules(tree)
-    if (selectedModuleId.value && !moduleNameMap.value[selectedModuleId.value]) {
+    const domainMap = flattenModules(tree)
+    if (!domain) {
+      allModuleNameMap.value = domainMap
+      moduleNameMap.value = domainMap
+    } else {
+      if (Object.keys(allModuleNameMap.value).length === 0) {
+        try {
+          const fullTree = await projectApi.getModules(projectId)
+          if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
+          allModuleNameMap.value = flattenModules(fullTree)
+        } catch {
+          // keep fallback domain map
+        }
+      }
+      moduleNameMap.value = { ...allModuleNameMap.value, ...domainMap }
+    }
+    if (selectedModuleId.value && !domainMap[selectedModuleId.value]) {
       selectedModuleId.value = null
+      if (reloadIfCleared) {
+        syncRoute()
+        void loadCases()
+      }
     }
   } catch (error: unknown) {
     if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
@@ -1367,12 +1403,22 @@ async function applyRouteSelection(useDefaultProject = false) {
   }
 }
 
+watch(
+  activeModuleDomain,
+  (next, prev) => {
+    if (next !== prev && selectedProjectId.value) {
+      void loadModules(true)
+    }
+  },
+)
+
 // a-select @change 的参数类型是 SelectValue；本列选项 value 恒为 number（allow-clear 时为 undefined）
 function handleProjectChange(projectId: unknown) {
   filterTags.value = []
   tagOptions.value = []
   selectedRowKeys.value = []
   moduleNameMap.value = {}
+  allModuleNameMap.value = {}
   selectedProjectId.value = typeof projectId === 'number' ? projectId : null
   selectedModuleId.value = null
   pendingAiGeneration.value = null
@@ -1872,7 +1918,16 @@ onMounted(async () => {
   border-bottom: 1px solid var(--c-border-subtle);
 }
 .integrated-header-left { min-width: 0; }
-.category-tabs-pill { gap: 18px; overflow-x: auto; }
+.category-tabs-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  overflow-x: auto;
+}
 .category-pill-btn, .sub-pill-btn, .case-link-title, .priority-tag, .level-sub-text, .run-meta-trigger {
   border: none;
   background: transparent;
@@ -1883,11 +1938,20 @@ onMounted(async () => {
 .category-pill-btn, .sub-pill-btn {
   color: var(--c-text-secondary);
   white-space: nowrap;
-  font-size: 13px;
-  line-height: 30px;
+  font-size: 12.5px;
+  line-height: 24px;
 }
-.category-pill-btn { border-bottom: 2px solid transparent; }
-.category-pill-btn.is-active { border-color: var(--c-text); color: var(--c-text); font-weight: 600; }
+.category-pill-btn {
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  transition: all 0.15s ease;
+}
+.category-pill-btn.is-active {
+  background: var(--c-bg-elevated);
+  color: var(--c-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-xs);
+}
 .pill-count { color: var(--c-text-secondary); font-size: 12px; font-weight: 400; }
 .toolbar-main { margin-block: 14px; }
 .rotate-180 { transform: rotate(180deg); }

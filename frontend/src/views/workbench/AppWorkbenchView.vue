@@ -256,123 +256,295 @@
             </button>
           </div>
 
-          <!-- Tab 1: 高密度 Android 用例列表与快捷调度 -->
+          <!-- Tab 1: 高密度 Android 用例列表、选中用例明细与运行观察（三栏结构） -->
           <div v-show="activeTab === 'case'" class="tab-pane case-tab-pane">
-            <div v-if="recordedDraftSteps.length && recordedDraftProjectId === selectedProjectId" class="draft-row">
-              <a-button type="link" :disabled="!canModify" @click="openRecordedDraft">
-                {{ t('app_workbench.edit_recorded_draft', { count: recordedDraftSteps.length }) }}
-              </a-button>
-            </div>
-            <div v-if="!androidCases.length && !loading && positiveInt(route.query.project_id) === selectedProjectId" class="case-empty-card empty-guide-hero">
-              <div class="empty-card-content">
-                <MobileOutlined class="empty-card-icon" />
-                <div class="empty-card-text">
-                  <strong>{{ t('app_workbench.no_cases_title') }}</strong>
-                  <p>当前项目暂无 Android 测试用例，你可以直接新建用例或在左侧连接设备投屏录制。</p>
-                </div>
-              </div>
-              <a-button
-                type="primary"
-                size="small"
-                :disabled="!canModify"
-                @click="openCreateCase"
-              >
-                <PlusOutlined /> {{ t('app_workbench.create_first_case') }}
-              </a-button>
-            </div>
-
-            <div v-else class="dense-case-workspace">
-              <div class="dense-case-toolbar">
-                <div class="dense-toolbar-left">
-                  <input
-                    v-model="caseSearchKeyword"
-                    type="search"
-                    class="dense-search-input"
-                    placeholder="搜索 Android 用例名称或编号..."
-                  />
-                  <button
-                    type="button"
-                    class="target-device-chip"
-                    :aria-expanded="devicePoolVisible"
-                    @click="toggleDevicePool"
-                  >
-                    <span v-if="selectedDevice" class="record-state" :data-status="effectiveDeviceStatus(selectedDevice) === 'online' ? 'passed' : 'pending'">
-                      {{ selectedDevice.name || selectedDevice.model || selectedDevice.serial }} · {{ deviceStatusLabel(effectiveDeviceStatus(selectedDevice)) }}
-                    </span>
-                    <span v-else>{{ t('case.studio.choose_device') }}</span>
-                    <DownOutlined />
+            <div class="app-case-split">
+              <aside v-if="selectedProjectId" class="app-module-rail">
+                <ModuleTree
+                  :key="selectedProjectId"
+                  :project-id="selectedProjectId"
+                  :selected-module-id="selectedModuleId"
+                  module-type="app"
+                  show-reset
+                  :reset-disabled="!selectedModuleId"
+                  :editable="canModify"
+                  @select="handleModuleSelect"
+                  @reset="handleModuleReset"
+                  @changed="loadProjectModules(selectedProjectId, projectDataSequence)"
+                />
+                <div class="app-rail-divider" />
+                <div class="app-rail-links">
+                  <button type="button" @click="switchMainTab('assets')">
+                    <span>APK 资产</span><strong>{{ apks.length }}</strong>
+                  </button>
+                  <button type="button" @click="historyDrawerOpen = true">
+                    <span>录制记录</span><strong>{{ recordingRecords.length }}</strong>
+                  </button>
+                  <button type="button" @click="switchMainTab('special')">
+                    <span>专项任务</span><strong>{{ specialTasks.length }}</strong>
                   </button>
                 </div>
-                <div class="dense-toolbar-right">
-                  <a-button type="link" size="small" class="quick-create-btn" @click="openAndroidCases">
-                    {{ t('app_workbench.manage_cases') }}
+              </aside>
+              <div class="app-case-main">
+                <div v-if="recordedDraftSteps.length && recordedDraftProjectId === selectedProjectId" class="draft-row">
+                  <a-button type="link" :disabled="!canModify" @click="openRecordedDraft">
+                    {{ t('app_workbench.edit_recorded_draft', { count: recordedDraftSteps.length }) }}
                   </a-button>
                 </div>
-              </div>
+                <div v-if="!androidCases.length && !loading && positiveInt(route.query.project_id) === selectedProjectId" class="case-empty-card empty-guide-hero">
+                  <div class="empty-card-content">
+                    <MobileOutlined class="empty-card-icon" />
+                    <div class="empty-card-text">
+                      <strong>{{ t('app_workbench.no_cases_title') }}</strong>
+                      <p>当前项目暂无 Android 测试用例，你可以直接新建用例或在左侧连接设备投屏录制。</p>
+                    </div>
+                  </div>
+                  <a-button
+                    type="primary"
+                    size="small"
+                    :disabled="!canModify"
+                    @click="openCreateCase"
+                  >
+                    <PlusOutlined /> {{ t('app_workbench.create_first_case') }}
+                  </a-button>
+                </div>
 
-              <div class="dense-table-scroll">
-                <table class="atp-dense-table">
-                  <thead>
-                    <tr>
-                      <th>用例名称</th>
-                      <th style="width: 110px">编号</th>
-                      <th style="width: 112px">分级</th>
-                      <th style="width: 96px">可执行状态</th>
-                      <th style="width: 148px; text-align: right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr
-                      v-for="c in filteredAndroidCases"
-                      :key="c.id"
-                      class="dense-case-row"
-                      :class="{ 'is-selected': selectedCaseId === c.id }"
-                      @click="selectedCaseId = c.id"
-                    >
-                      <td class="col-name" :title="c.name">
-                        <button class="dense-name-text" type="button" :aria-pressed="selectedCaseId === c.id">{{ c.name }}</button>
-                      </td>
-                      <td><code class="dense-code">{{ c.case_code }}</code></td>
-                      <td>
-                        {{ c.priority }}
-                        <span class="dense-level">{{ t(`case.levels.${c.case_level}`) }}</span>
-                      </td>
-                      <td>
-                        <span class="record-state" :data-status="c.is_ready_for_execution ? 'passed' : 'pending'">
-                          {{ t(c.is_ready_for_execution ? 'case.studio.ready' : 'case.studio.missing') }}
+                <div v-else class="dense-case-workspace">
+                  <div class="dense-case-toolbar">
+                    <div class="dense-toolbar-left">
+                      <input
+                        v-model="caseSearchKeyword"
+                        type="search"
+                        class="dense-search-input"
+                        placeholder="搜索 Android 用例名称或编号..."
+                      />
+                      <div class="readiness-filter-pills" role="group" aria-label="用例就绪度筛选">
+                        <button type="button" :class="{ active: readinessFilter === 'all' }" @click="readinessFilter = 'all'">
+                          全部 {{ moduleScopedCases.length }}
+                        </button>
+                        <button type="button" :class="{ active: readinessFilter === 'ready' }" @click="readinessFilter = 'ready'">
+                          已就绪 {{ moduleReadyCount }}
+                        </button>
+                        <button type="button" :class="{ active: readinessFilter === 'pending' }" @click="readinessFilter = 'pending'">
+                          待完善 {{ moduleScopedCases.length - moduleReadyCount }}
+                        </button>
+                      </div>
+                    </div>
+                    <div class="dense-toolbar-right">
+                      <button
+                        type="button"
+                        class="target-device-chip"
+                        :aria-expanded="devicePoolVisible"
+                        @click="toggleDevicePool"
+                      >
+                        <span v-if="selectedDevice" class="record-state" :data-status="effectiveDeviceStatus(selectedDevice) === 'online' ? 'passed' : 'pending'">
+                          {{ selectedDevice.name || selectedDevice.model || selectedDevice.serial }} · {{ deviceStatusLabel(effectiveDeviceStatus(selectedDevice)) }}
                         </span>
-                      </td>
-                      <td style="text-align: right">
-                        <div class="dense-row-actions" @click.stop>
-                          <a-button
-                            type="link"
-                            size="small"
-                            :disabled="!canModify || !selectedDevice || effectiveDeviceStatus(selectedDevice) !== 'online' || !c.is_ready_for_execution || Boolean(lease) || runLoading"
-                            @click="runAndroidCaseById(c.id)"
+                        <span v-else>{{ t('case.studio.choose_device') }}</span>
+                        <DownOutlined />
+                      </button>
+                      <a-button type="link" size="small" class="quick-create-btn" @click="openAndroidCases">
+                        {{ t('app_workbench.manage_cases') }}
+                      </a-button>
+                    </div>
+                  </div>
+
+                  <div class="dense-table-scroll">
+                    <table class="atp-dense-table">
+                      <thead>
+                        <tr>
+                          <th>用例名称</th>
+                          <th style="width: 110px">编号</th>
+                          <th style="width: 112px">分级</th>
+                          <th style="width: 96px">可执行状态</th>
+                          <th style="width: 148px; text-align: right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr
+                          v-for="c in filteredAndroidCases"
+                          :key="c.id"
+                          class="dense-case-row"
+                          :class="{ 'is-selected': selectedCaseId === c.id }"
+                          @click="selectedCaseId = c.id"
+                        >
+                          <td class="col-name" :title="c.name">
+                            <button class="dense-name-text" type="button" :aria-pressed="selectedCaseId === c.id">{{ c.name }}</button>
+                          </td>
+                          <td><code class="dense-code">{{ c.case_code }}</code></td>
+                          <td>
+                            {{ c.priority }}
+                            <span class="dense-level">{{ t(`case.levels.${c.case_level}`) }}</span>
+                          </td>
+                          <td>
+                            <span class="record-state" :data-status="c.is_ready_for_execution ? 'passed' : 'pending'">
+                              {{ t(c.is_ready_for_execution ? 'case.studio.ready' : 'case.studio.missing') }}
+                            </span>
+                          </td>
+                          <td style="text-align: right">
+                            <div class="dense-row-actions" @click.stop>
+                              <a-button
+                                type="link"
+                                size="small"
+                                :disabled="!canModify || !selectedDevice || effectiveDeviceStatus(selectedDevice) !== 'online' || !c.is_ready_for_execution || Boolean(lease) || runLoading"
+                                @click="runAndroidCaseById(c.id)"
+                              >
+                                运行
+                              </a-button>
+                              <a-button
+                                type="link"
+                                size="small"
+                                :disabled="!canModify"
+                                @click="openEditCaseById(c.id)"
+                              >
+                                编排步骤
+                              </a-button>
+                            </div>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                    <div v-if="!filteredAndroidCases.length" class="empty-inline-box">
+                      <span>{{ caseSearchKeyword ? `没有匹配 “${caseSearchKeyword}” 的 Android 用例` : '当前模块暂无 Android 用例' }}</span>
+                    </div>
+                  </div>
+
+                  <!-- 选中用例详细信息面板（内联展示步骤管道与执行配置） -->
+                  <section v-if="selectedAndroidCase" class="selected-case-inspector" aria-label="选中用例详情">
+                    <div class="inspector-head">
+                      <div class="inspector-title-group">
+                        <code class="inspector-code">{{ selectedAndroidCase.case_code }}</code>
+                        <h3 class="inspector-title">{{ selectedAndroidCase.name }}</h3>
+                        <span class="inspector-pill">{{ selectedAndroidCase.priority }} · {{ t(`case.levels.${selectedAndroidCase.case_level}`) }}</span>
+                        <span class="record-state" :data-status="selectedAndroidCase.is_ready_for_execution ? 'passed' : 'pending'">
+                          {{ t(selectedAndroidCase.is_ready_for_execution ? 'case.studio.ready' : 'case.studio.missing') }}
+                        </span>
+                      </div>
+                      <div class="inspector-actions">
+                        <a-button
+                          type="primary"
+                          size="small"
+                          :disabled="!canRunAndroidCase || runLoading"
+                          :loading="runLoading"
+                          @click="runAndroidCase"
+                        >
+                          <PlayCircleOutlined /> {{ selectedDevice ? `在 ${selectedDevice.name || selectedDevice.model || selectedDevice.serial} 上运行` : '运行用例' }}
+                        </a-button>
+                        <a-button size="small" :disabled="!canModify" @click="openEditCaseById(selectedAndroidCase.id)">
+                          编排步骤
+                        </a-button>
+                        <a-button size="small" :disabled="!selectedDevice" @click="openPreview">
+                          <EyeOutlined /> 投屏录制
+                        </a-button>
+                      </div>
+                    </div>
+
+                    <p v-if="selectedAndroidCase.summary" class="inspector-summary">{{ selectedAndroidCase.summary }}</p>
+
+                    <div class="inspector-steps">
+                      <div class="inspector-section-head">
+                        <span>低代码步骤预览</span>
+                        <small>{{ selectedCaseSteps.length || selectedAndroidCase.step_count || 0 }} 个步骤</small>
+                      </div>
+                      <a-spin :spinning="caseDetailLoading" size="small">
+                        <div v-if="selectedCaseSteps.length" class="inspector-step-chips">
+                          <span
+                            v-for="(step, idx) in selectedCaseSteps.slice(0, 8)"
+                            :key="idx"
+                            class="inspector-step-chip"
+                            :class="{ 'is-disabled': step.disabled }"
                           >
-                            运行
-                          </a-button>
-                          <a-button
-                            type="link"
-                            size="small"
-                            :disabled="!canModify"
-                            @click="openEditCaseById(c.id)"
-                          >
-                            编排步骤
-                          </a-button>
+                            <b>{{ idx + 1 }}</b>
+                            <span class="chip-action">{{ step.action }}</span>
+                            <span v-if="step.name" class="chip-name">{{ step.name }}</span>
+                          </span>
+                          <span v-if="selectedCaseSteps.length > 8" class="inspector-step-more">
+                            +{{ selectedCaseSteps.length - 8 }} 更多步骤
+                          </span>
                         </div>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-                <div v-if="!filteredAndroidCases.length" class="empty-inline-box">
-                  <span>没有匹配 “{{ caseSearchKeyword }}” 的 Android 用例</span>
+                        <div v-else class="inspector-step-empty">
+                          {{ selectedAndroidCase.script_status === 'generated' ? '当前用例为脚本模式（uiautomator2 + pytest）' : '暂无低代码步骤，点击「编排步骤」或「投屏录制」添加步骤' }}
+                        </div>
+                      </a-spin>
+                    </div>
+
+                    <div class="inspector-meta-grid">
+                      <div>
+                        <span>目标应用包名</span>
+                        <strong>{{ selectedCaseConfigSummary.packageName }}</strong>
+                      </div>
+                      <div>
+                        <span>执行录屏</span>
+                        <strong>{{ selectedCaseConfigSummary.recordVideo }}</strong>
+                      </div>
+                      <div>
+                        <span>严格回放模式</span>
+                        <strong>{{ selectedCaseConfigSummary.strictReplay }}</strong>
+                      </div>
+                      <div>
+                        <span>最近更新</span>
+                        <strong>{{ formatTime(selectedCaseDetail?.updated_at || selectedAndroidCase.updated_at) }}</strong>
+                      </div>
+                    </div>
+                  </section>
+
+                  <div v-if="runAndroidCaseDisabledReason" class="run-guidance">
+                    {{ runAndroidCaseDisabledReason }}
+                  </div>
                 </div>
               </div>
 
-              <div v-if="runAndroidCaseDisabledReason" class="run-guidance">
-                {{ runAndroidCaseDisabledReason }}
-              </div>
+              <!-- 右侧：运行观察与当前真机快捷态 -->
+              <aside class="app-observe-rail">
+                <div class="observe-head">
+                  <h3>运行观察</h3>
+                  <a-button type="link" size="small" @click="switchMainTab('activity')">全部记录</a-button>
+                </div>
+                <div class="observe-kpi-row">
+                  <div>
+                    <strong>{{ androidRunStats.passRate }}</strong>
+                    <span>通过率</span>
+                  </div>
+                  <div>
+                    <strong>{{ androidRunStats.failedCount }}</strong>
+                    <span>失败/异常</span>
+                  </div>
+                  <div>
+                    <strong>{{ androidRunStats.avgDuration }}</strong>
+                    <span>平均耗时</span>
+                  </div>
+                </div>
+                <div v-if="androidRuns.length" class="observe-run-list">
+                  <button
+                    v-for="run in androidRuns.slice(0, 6)"
+                    :key="run.id"
+                    type="button"
+                    class="observe-run-row"
+                    @click="openActivity({ key: `case-${run.id}`, kind: 'case', id: run.id, name: run.case_name || `#${run.id}`, status: run.status, device: run.environment, created_at: run.created_at })"
+                  >
+                    <span class="observe-dot" :class="`status-${run.status}`" />
+                    <span class="observe-run-main">
+                      <strong>{{ run.case_name || `Run #${run.id}` }}</strong>
+                      <small>{{ runStatusLabel(run.status) }} · {{ run.duration_ms != null ? `${(run.duration_ms / 1000).toFixed(1)}s` : '—' }}</small>
+                    </span>
+                  </button>
+                </div>
+                <div v-else class="observe-empty">暂无最近运行记录</div>
+
+                <div v-if="selectedDevice" class="observe-device-card">
+                  <div class="observe-device-top">
+                    <span class="observe-device-dot" :class="`status-${effectiveDeviceStatus(selectedDevice)}`" />
+                    <strong>{{ selectedDevice.name || selectedDevice.model || selectedDevice.serial }}</strong>
+                  </div>
+                  <div class="observe-device-meta">
+                    <span>{{ selectedDevice.os_version ? `Android ${selectedDevice.os_version}` : 'Android 真机' }}</span>
+                    <span>{{ selectedDevice.resolution || '—' }}</span>
+                  </div>
+                  <a-button block size="small" :disabled="effectiveDeviceStatus(selectedDevice) === 'offline'" @click="openPreview">
+                    <EyeOutlined /> 打开真机投屏
+                  </a-button>
+                </div>
+              </aside>
             </div>
           </div>
 
@@ -528,7 +700,7 @@
 
     <AndroidCaseDrawer
       :open="caseDrawerOpen"
-      :module-id="usingRecordedDraft ? draftModuleId : defaultModuleId"
+      :module-id="usingRecordedDraft ? draftModuleId : (selectedModuleId ?? defaultModuleId)"
       :project-id="selectedProjectId"
       :edit-case="editingCase"
       :initial-steps="usingRecordedDraft ? recordedDraftSteps : null"
@@ -655,7 +827,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import {
   AndroidOutlined,
@@ -716,6 +888,7 @@ import { useClientApp } from '@/composables/useClientApp'
 import DeviceMirrorStage from '@/views/device/components/DeviceMirrorStage.vue'
 import AndroidCaseDrawer from '@/views/case/AndroidCaseDrawer.vue'
 import AndroidAgentPanel from '@/views/workbench/AndroidAgentPanel.vue'
+import ModuleTree from '@/components/common/ModuleTree.vue'
 import RecordingHistoryDrawer from '@/components/common/RecordingHistoryDrawer.vue'
 import type { AndroidRecordedStepDraft } from '@/utils/androidRecording'
 import { subscribeMirrorSyncEvent } from '@/utils/mirrorSync'
@@ -812,12 +985,104 @@ function toggleDevicePool() {
     // ignore storage errors
   }
 }
+const selectedModuleId = ref<number | null>(null)
+
+function collectModuleIds(nodes: ModuleTreeItem[], targetId: number): Set<number> | null {
+  for (const node of nodes) {
+    if (node.id === targetId) {
+      const ids = new Set<number>([node.id])
+      const walk = (children: ModuleTreeItem[]) => {
+        for (const ch of children) {
+          ids.add(ch.id)
+          walk(ch.children || [])
+        }
+      }
+      walk(node.children || [])
+      return ids
+    }
+    const found = collectModuleIds(node.children || [], targetId)
+    if (found) return found
+  }
+  return null
+}
+
+const readinessFilter = ref<'all' | 'ready' | 'pending'>('all')
+const selectedCaseDetail = ref<CaseDetailItem | null>(null)
+const caseDetailLoading = ref(false)
+let selectedCaseDetailSeq = 0
+
+function handleModuleSelect(moduleId: number | null) {
+  selectedModuleId.value = moduleId
+}
+
+function handleModuleReset() {
+  selectedModuleId.value = null
+}
+
+const moduleScopedCases = computed(() => {
+  const modIds = selectedModuleId.value != null ? collectModuleIds(projectModules.value, selectedModuleId.value) : null
+  if (!modIds) return androidCases.value
+  return androidCases.value.filter((c) => Boolean(c.module_id && modIds.has(c.module_id)))
+})
+
+const moduleReadyCount = computed(() => moduleScopedCases.value.filter((c) => c.is_ready_for_execution).length)
+
 const filteredAndroidCases = computed(() => {
   const kw = caseSearchKeyword.value.trim().toLowerCase()
-  if (!kw) return androidCases.value
-  return androidCases.value.filter(
-    (c) => c.name.toLowerCase().includes(kw) || c.case_code.toLowerCase().includes(kw),
-  )
+  return moduleScopedCases.value.filter((c) => {
+    if (readinessFilter.value === 'ready' && !c.is_ready_for_execution) return false
+    if (readinessFilter.value === 'pending' && c.is_ready_for_execution) return false
+    if (!kw) return true
+    return c.name.toLowerCase().includes(kw) || c.case_code.toLowerCase().includes(kw)
+  })
+})
+
+type PreviewStep = { action: string; name?: string; disabled?: boolean }
+
+const selectedCaseSteps = computed<PreviewStep[]>(() => {
+  const cfg = selectedCaseDetail.value?.config as Record<string, unknown> | undefined
+  if (!Array.isArray(cfg?.steps)) return []
+  return cfg.steps
+    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+    .map((s) => ({
+      action: String(s.action || 'step'),
+      name: typeof s.name === 'string' && s.name.trim() ? s.name.trim() : undefined,
+      disabled: s.disabled === true,
+    }))
+})
+
+const selectedCaseConfigSummary = computed(() => {
+  const cfg = (selectedCaseDetail.value?.config || {}) as Record<string, unknown>
+  const apkId = typeof cfg.apk_id === 'number' ? cfg.apk_id : undefined
+  const matchedApk = apkId ? apks.value.find((a) => a.id === apkId) : undefined
+  const pkg =
+    (typeof cfg.app_package === 'string' && cfg.app_package.trim()) ||
+    matchedApk?.package_name ||
+    matchedApk?.filename ||
+    '未指定'
+  return {
+    packageName: pkg,
+    recordVideo: cfg.record_video ? '已开启' : '未开启',
+    strictReplay: cfg.strict_replay ? '严格回放' : '标准执行',
+  }
+})
+
+const androidRunStats = computed(() => {
+  const total = androidRuns.value.length
+  if (!total) {
+    return { passRate: '—', failedCount: 0, avgDuration: '—' }
+  }
+  const passed = androidRuns.value.filter((r) => r.status === 'passed').length
+  const failedCount = androidRuns.value.filter((r) => r.status === 'failed' || r.status === 'error').length
+  const durations = androidRuns.value
+    .map((r) => r.duration_ms)
+    .filter((d): d is number => typeof d === 'number' && Number.isFinite(d) && d >= 0)
+  const avgMs = durations.length ? durations.reduce((a, b) => a + b, 0) / durations.length : null
+  return {
+    passRate: `${Math.round((passed / total) * 100)}%`,
+    failedCount,
+    avgDuration: avgMs != null ? `${(avgMs / 1000).toFixed(1)}s` : '—',
+  }
 })
 const selectedSpecialTaskId = ref<number | undefined>(undefined)
 const selectedApkId = ref<number | undefined>(undefined)
@@ -873,7 +1138,54 @@ const projectReady = computed(() => Boolean(selectedProject.value && positiveInt
 const canModify = computed(() => canEditProjectByRole(auth.user?.role, selectedProject.value?.current_user_role))
 const canManageDevices = computed(() => canEditProjectAssets(auth.user?.role))
 const selectedDevice = computed(() => devices.value.find((device) => device.id === selectedDeviceId.value) || null)
-const selectedAndroidCase = computed(() => androidCases.value.find((item) => item.id === selectedCaseId.value) || null)
+const selectedAndroidCase = computed(() => filteredAndroidCases.value.find((item) => item.id === selectedCaseId.value) || null)
+
+async function loadSelectedCaseDetail(caseId: number | null) {
+  const seq = ++selectedCaseDetailSeq
+  if (!caseId) {
+    selectedCaseDetail.value = null
+    caseDetailLoading.value = false
+    return
+  }
+  if (typeof caseApi?.get !== 'function') {
+    selectedCaseDetail.value = null
+    return
+  }
+  caseDetailLoading.value = true
+  try {
+    const detail = await caseApi.get(caseId)
+    if (seq !== selectedCaseDetailSeq || workbenchUnmounted) return
+    selectedCaseDetail.value = detail ?? null
+  } catch {
+    if (seq !== selectedCaseDetailSeq || workbenchUnmounted) return
+    selectedCaseDetail.value = null
+  } finally {
+    if (seq === selectedCaseDetailSeq) {
+      caseDetailLoading.value = false
+    }
+  }
+}
+
+watch(
+  filteredAndroidCases,
+  (list) => {
+    if (!list.length) {
+      selectedCaseId.value = undefined
+      return
+    }
+    if (!selectedCaseId.value || !list.some((item) => item.id === selectedCaseId.value)) {
+      selectedCaseId.value = list[0]?.id
+    }
+  },
+)
+
+watch(
+  () => selectedAndroidCase.value?.id ?? null,
+  (nextId) => {
+    void loadSelectedCaseDetail(nextId)
+  },
+  { immediate: true },
+)
 const selectedSpecialTask = computed(() => specialTasks.value.find((task) => task.id === selectedSpecialTaskId.value) || null)
 const selectedApk = computed(() => apks.value.find((apk) => apk.id === selectedApkId.value) || null)
 const onlineDevices = computed(() => devices.value.filter((device) => effectiveDeviceStatus(device) !== 'offline'))
@@ -1212,7 +1524,7 @@ async function loadSpecialRuns(projectId: number, sequence: number) {
 }
 async function loadProjectModules(projectId: number, sequence: number) {
   try {
-    const tree = await projectApi.getModules(projectId)
+    const tree = await projectApi.getModules(projectId, 'app')
     if (isCurrentProjectData(sequence, projectId)) {
       projectModules.value = tree
     }
@@ -1252,6 +1564,7 @@ async function loadAndroidRuns(projectId: number, sequence: number) {
 async function handleProjectChange(value: unknown) {
   const sequence = ++projectSequence
   selectedProjectId.value = positiveInt(value)
+  selectedModuleId.value = null
   selectedCaseId.value = undefined
   selectedSpecialTaskId.value = undefined
   selectedApkId.value = undefined
@@ -1742,8 +2055,16 @@ async function runAndroidCaseById(caseId: number) {
 
 async function openEditCase() {
   if (!canModify.value || !selectedAndroidCase.value) return
+  const targetId = selectedAndroidCase.value.id
   try {
-    const detail = await caseApi.get(selectedAndroidCase.value.id)
+    const detail =
+      selectedCaseDetail.value?.id === targetId
+        ? selectedCaseDetail.value
+        : await caseApi.get(targetId)
+    if (!detail) {
+      message.error(t('app_workbench.load_case_failed'))
+      return
+    }
     editingCase.value = detail
     usingRecordedDraft.value = false
     activeRecordingRecordId.value = null
@@ -1769,6 +2090,10 @@ async function handleCaseSaved(caseId?: number, runTarget?: { deviceId: number; 
     if (caseId) selectedCaseId.value = caseId
     else if (!wasEdit) selectedCaseId.value = undefined
     await loadProjectData()
+    const activeId = selectedCaseId.value ?? null
+    if (activeId) {
+      void loadSelectedCaseDetail(activeId)
+    }
     if (!runTarget || !caseId || runTarget.projectId !== selectedProjectId.value) return
     const target = devices.value.find(device => device.id === runTarget.deviceId)
     if (!target || selectedCaseId.value !== caseId || !selectedAndroidCase.value?.is_ready_for_execution
@@ -1889,6 +2214,371 @@ onUnmounted(() => {
   min-height: 0;
   overflow: hidden;
 }
+.app-case-split {
+  display: grid;
+  grid-template-columns: 244px minmax(0, 1fr) 256px;
+  gap: 18px;
+  flex: 1;
+  min-height: 0;
+}
+.app-module-rail {
+  border-right: 1px solid var(--c-border);
+  padding-right: 14px;
+  min-width: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+.app-module-rail :deep(.module-tree) { height: auto; }
+.app-rail-divider { border-top: 1px solid var(--c-border); margin: 14px 0; }
+.app-rail-links { display: grid; gap: 2px; }
+.app-rail-links button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--c-text-secondary);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.app-rail-links button:hover {
+  background: var(--c-bg-subtle);
+  color: var(--c-primary);
+}
+.app-rail-links strong {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text);
+}
+.app-case-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  gap: 14px;
+}
+.readiness-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  gap: 2px;
+}
+.readiness-filter-pills button {
+  border: 0;
+  background: transparent;
+  color: var(--c-text-secondary);
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.readiness-filter-pills button.active {
+  background: var(--c-bg-elevated);
+  color: var(--c-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-xs);
+}
+.selected-case-inspector {
+  margin-top: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.inspector-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.inspector-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.inspector-code {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  color: var(--c-text-secondary);
+}
+.inspector-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+.inspector-pill {
+  font-size: 11.5px;
+  padding: 1px 7px;
+  border-radius: var(--radius-xs);
+  background: var(--c-primary-soft);
+  color: var(--c-primary);
+  font-weight: 500;
+}
+.inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.inspector-summary {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--c-text-secondary);
+  line-height: 1.5;
+}
+.inspector-steps {
+  padding-block: 10px;
+  border-block: 1px solid var(--c-border-subtle);
+}
+.inspector-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-secondary);
+  margin-bottom: 8px;
+}
+.inspector-section-head small {
+  font-weight: 400;
+  color: var(--c-text-tertiary);
+}
+.inspector-step-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.inspector-step-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  font-size: 12px;
+  color: var(--c-text);
+}
+.inspector-step-chip.is-disabled { opacity: 0.5; }
+.inspector-step-chip b {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--c-primary);
+}
+.inspector-step-chip .chip-action {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.inspector-step-chip .chip-name {
+  color: var(--c-text-secondary);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inspector-step-more,
+.inspector-step-empty {
+  font-size: 12px;
+  color: var(--c-text-tertiary);
+}
+.inspector-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+.inspector-meta-grid span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--c-text-tertiary);
+}
+.inspector-meta-grid strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--c-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-observe-rail {
+  border-left: 1px solid var(--c-border);
+  padding-left: 16px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+.observe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.observe-head h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+.observe-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border-subtle);
+}
+.observe-kpi-row strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text);
+}
+.observe-kpi-row span {
+  display: block;
+  font-size: 11px;
+  color: var(--c-text-secondary);
+}
+.observe-run-list {
+  display: flex;
+  flex-direction: column;
+}
+.observe-run-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--c-border-subtle);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: var(--c-text);
+}
+.observe-run-row:hover strong { color: var(--c-primary); }
+.observe-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--c-text-tertiary);
+}
+.observe-dot.status-passed { background: var(--c-success); }
+.observe-dot.status-failed, .observe-dot.status-error { background: var(--c-error); }
+.observe-dot.status-running, .observe-dot.status-pending { background: var(--c-primary); }
+.observe-run-main {
+  flex: 1;
+  min-width: 0;
+}
+.observe-run-main strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.observe-run-main small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--c-text-tertiary);
+}
+.observe-empty {
+  font-size: 12px;
+  color: var(--c-text-tertiary);
+  padding: 12px 0;
+}
+.observe-device-card {
+  margin-top: auto;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.observe-device-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--c-text);
+}
+.observe-device-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--c-text-tertiary);
+}
+.observe-device-dot.status-online { background: var(--c-success); }
+.observe-device-dot.status-busy { background: var(--c-primary); }
+.observe-device-dot.status-offline { background: var(--c-text-tertiary); }
+.observe-device-top strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.observe-device-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--c-text-secondary);
+}
+@container business (max-width: 1180px) {
+  .app-case-split {
+    grid-template-columns: 224px minmax(0, 1fr);
+  }
+  .app-observe-rail {
+    grid-column: 1 / -1;
+    border-left: 0;
+    border-top: 1px solid var(--c-border);
+    padding-left: 0;
+    padding-top: 14px;
+  }
+  .observe-run-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 8px;
+  }
+}
+@container business (max-width: 820px) {
+  .app-case-split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .app-module-rail {
+    border-right: 0;
+    border-bottom: 1px solid var(--c-border);
+    padding-right: 0;
+    padding-bottom: 12px;
+    max-height: 200px;
+  }
+}
 .dense-case-workspace {
   display: flex;
   flex-direction: column;
@@ -1941,7 +2631,7 @@ onUnmounted(() => {
   cursor: pointer;
 }
 .target-device-chip span { white-space: normal; overflow-wrap: anywhere; }
-.dense-table-scroll { overflow: auto; max-height: 62dvh; }
+.dense-table-scroll { overflow: auto; max-height: 36dvh; }
 .atp-dense-table { width: 100%; min-width: 660px; border-collapse: collapse; font-size: 13px; }
 .atp-dense-table thead th {
   position: sticky;

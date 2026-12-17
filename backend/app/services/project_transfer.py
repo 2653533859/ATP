@@ -119,6 +119,7 @@ def build_project_export(
                 id=module.id,
                 name=module.name,
                 module_code=module.module_code,
+                module_type=getattr(module, "module_type", None) or "general",
                 parent_id=module.parent_id,
                 sort_order=module.sort_order,
             )

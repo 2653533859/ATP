@@ -263,14 +263,41 @@ export const projectApi = {
     http.post<unknown, ProjectImportPreview>('/projects/import/preview', data),
   importProject: (data: { payload: ProjectExportPayload; conflict_policy: 'fail' | 'rename' }) =>
     http.post<unknown, { project: ProjectItem; imported: Record<string, number>; warnings: string[] }>('/projects/import', data),
-  getModules: (projectId: number) => http.get<unknown, ModuleTreeItem[]>(`/projects/${projectId}/modules`),
+  getModules: (projectId: number, moduleType?: import('@/types/api').ModuleDomainType) =>
+    http.get<unknown, ModuleTreeItem[]>(
+      `/projects/${projectId}/modules`,
+      moduleType ? { params: { module_type: moduleType } } : undefined,
+    ),
 }
 
 export const moduleApi = {
-  create: (data: { name: string; module_code?: string; project_id: number; parent_id?: number | null; sort_order?: number }) => http.post('/modules', data),
-  update: (id: number, data: { name?: string; module_code?: string; parent_id?: number | null; sort_order?: number }) => http.patch(`/modules/${id}`, data),
-  reorder: (projectId: number, items: Array<{ id: number; parent_id: number | null; sort_order: number }>) =>
-    http.put<unknown, ModuleTreeItem[]>(`/projects/${projectId}/modules/reorder`, { items }),
+  create: (data: {
+    name: string
+    module_code?: string
+    module_type?: import('@/types/api').ModuleDomainType
+    project_id: number
+    parent_id?: number | null
+    sort_order?: number
+  }) => http.post('/modules', data),
+  update: (
+    id: number,
+    data: {
+      name?: string
+      module_code?: string
+      module_type?: import('@/types/api').ModuleDomainType
+      parent_id?: number | null
+      sort_order?: number
+    },
+  ) => http.patch(`/modules/${id}`, data),
+  reorder: (
+    projectId: number,
+    items: Array<{ id: number; parent_id: number | null; sort_order: number }>,
+    moduleType?: import('@/types/api').ModuleDomainType,
+  ) =>
+    http.put<unknown, ModuleTreeItem[]>(
+      `/projects/${projectId}/modules/reorder`,
+      moduleType ? { items, module_type: moduleType } : { items },
+    ),
   delete: (id: number) => http.delete(`/modules/${id}`),
 }
 

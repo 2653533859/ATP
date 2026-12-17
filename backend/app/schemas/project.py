@@ -33,10 +33,14 @@ class ProjectTransferAIModel(BaseModel):
     supports_vision: bool = False
 
 
+ModuleType = Literal["api", "web", "app", "general"]
+
+
 class ProjectTransferModule(BaseModel):
     id: int
     name: str = Field(..., min_length=1, max_length=128)
     module_code: str | None = None
+    module_type: ModuleType = "general"
     parent_id: int | None = None
     sort_order: int = 0
 
@@ -130,6 +134,7 @@ class ProjectImportOut(BaseModel):
 class ModuleCreate(BaseModel):
     name: str
     module_code: str | None = None
+    module_type: ModuleType = "general"
     project_id: int
     parent_id: int | None = None
     sort_order: int | None = None
@@ -138,6 +143,7 @@ class ModuleCreate(BaseModel):
 class ModuleUpdate(BaseModel):
     name: str | None = None
     module_code: str | None = None
+    module_type: ModuleType | None = None
     parent_id: int | None = None
     sort_order: int | None = None
 
@@ -146,6 +152,7 @@ class ModuleOut(BaseModel):
     id: int
     name: str
     module_code: str | None
+    module_type: str = "general"
     project_id: int
     parent_id: int | None
     sort_order: int
@@ -166,3 +173,4 @@ class ModuleReorderItem(BaseModel):
 
 class ModuleReorderRequest(BaseModel):
     items: list[ModuleReorderItem] = Field(..., min_length=1)
+    module_type: ModuleType | None = None

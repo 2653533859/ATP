@@ -1019,17 +1019,18 @@ function onLocaleChange(value: unknown) {
   font-variant-numeric: tabular-nums;
 }
 
-/* 顶栏（毛玻璃吸顶） */
+/* 顶栏（极简微透吸顶 48px） */
 .app-header {
   position: sticky;
   top: 0;
   z-index: 15;
-  height: 56px;
+  height: 48px;
   padding: 0 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   background: var(--c-header-bg);
+  backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--c-border);
   transition:
     background-color var(--duration-base) var(--ease-standard),
@@ -1058,12 +1059,12 @@ function onLocaleChange(value: unknown) {
   max-width: min(16vw, 220px);
   min-width: 0;
   padding: 0 10px;
-  height: 30px;
+  height: 28px;
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.4;
   color: var(--c-text-secondary);
-  background: transparent;
+  background: var(--c-bg-subtle);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-sm);
 }
@@ -1103,12 +1104,12 @@ function onLocaleChange(value: unknown) {
 }
 .quick-search-trigger {
   width: 100%;
-  height: 34px;
+  height: 30px;
   padding: 0 12px;
   border-radius: var(--radius-md);
-  background: var(--c-bg-elevated);
+  background: var(--c-bg-subtle);
   border: 1px solid var(--c-border);
-  box-shadow: var(--shadow-xs);
+  box-shadow: none;
   display: flex;
   align-items: center;
   justify-content: space-between;

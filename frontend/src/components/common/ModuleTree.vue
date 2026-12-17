@@ -163,7 +163,7 @@ import {
   SortAscendingOutlined,
 } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { projectApi, moduleApi, type ModuleTreeItem } from '@/api'
+import { projectApi, moduleApi, type ModuleDomainType, type ModuleTreeItem } from '@/api'
 import {
   computeAlphabeticalSort,
   computeDropReorder,
@@ -174,19 +174,21 @@ import {
 
 const props = withDefaults(defineProps<{
   projectId: number
+  moduleType?: ModuleDomainType
   title?: string
   showReset?: boolean
   resetDisabled?: boolean
   editable?: boolean
   selectedModuleId?: number | null
 }>(), {
+  moduleType: undefined,
   title: undefined,
   showReset: false,
   resetDisabled: true,
   editable: true,
   selectedModuleId: undefined,
 })
-const emit = defineEmits<{ select: [moduleId: number | null]; reset: [] }>()
+const emit = defineEmits<{ select: [moduleId: number | null]; reset: []; changed: [] }>()
 const { locale, t } = useI18n()
 const title = computed(() => props.title ?? t('case.module_tree.title'))
 
@@ -211,15 +213,23 @@ let loadSeq = 0
 async function loadModules(clearBeforeLoad = false) {
   const seq = ++loadSeq
   const targetProjectId = props.projectId
+  const targetModuleType = props.moduleType
   if (clearBeforeLoad) {
     treeData.value = []
     selectedKeys.value = []
   }
   loading.value = true
   try {
-    const modules = await projectApi.getModules(targetProjectId)
-    if (seq !== loadSeq || props.projectId !== targetProjectId) return
+    const modules = targetModuleType
+      ? await projectApi.getModules(targetProjectId, targetModuleType)
+      : await projectApi.getModules(targetProjectId)
+    if (seq !== loadSeq || props.projectId !== targetProjectId || props.moduleType !== targetModuleType) return
     treeData.value = modules
+    if (props.selectedModuleId != null) {
+      const hasSelected = (nodes: ModuleTreeItem[], id: number): boolean =>
+        nodes.some((n) => n.id === id || (n.children?.length ? hasSelected(n.children, id) : false))
+      selectedKeys.value = hasSelected(modules, Number(props.selectedModuleId)) ? [Number(props.selectedModuleId)] : []
+    }
   } catch {
     if (seq === loadSeq) {
       treeData.value = []
@@ -269,10 +279,12 @@ async function handleAdd() {
       name: newModuleName.value.trim(),
       project_id: props.projectId,
       parent_id: addParent.value?.id ?? null,
+      ...(props.moduleType ? { module_type: props.moduleType } : {}),
     })
     message.success(t('case.module_tree.msg.create_success'))
     addVisible.value = false
     await loadModules()
+    emit('changed')
   } finally {
     adding.value = false
   }
@@ -296,6 +308,7 @@ async function handleEdit() {
     message.success(t('case.module_tree.msg.update_success'))
     editVisible.value = false
     await loadModules()
+    emit('changed')
   } finally {
     editing.value = false
   }
@@ -330,6 +343,7 @@ async function handleDelete(node: ModuleTreeItem) {
     emit('select', null)
   }
   await loadModules()
+  emit('changed')
 }
 
 function isMoveDisabled(nodeId: number, direction: 'up' | 'down'): boolean {
@@ -342,15 +356,19 @@ function isMoveDisabled(nodeId: number, direction: 'up' | 'down'): boolean {
 async function applyReorder(items: ModuleReorderItem[]) {
   if (!props.editable || reordering.value || !items.length) return
   const requestProjectId = props.projectId
+  const requestModuleType = props.moduleType
   reordering.value = true
   try {
-    const reordered = await moduleApi.reorder(requestProjectId, items)
-    if (props.projectId !== requestProjectId) return
+    const reordered = requestModuleType
+      ? await moduleApi.reorder(requestProjectId, items, requestModuleType)
+      : await moduleApi.reorder(requestProjectId, items)
+    if (props.projectId !== requestProjectId || props.moduleType !== requestModuleType) return
     treeData.value = reordered
     message.success(t('case.module_tree.msg.reorder_success'))
+    emit('changed')
   } catch {
     message.error(t('case.module_tree.msg.reorder_failed'))
-    if (props.projectId === requestProjectId) {
+    if (props.projectId === requestProjectId && props.moduleType === requestModuleType) {
       await loadModules()
     }
   } finally {
@@ -393,9 +411,10 @@ async function handleDrop(info: AntTreeNodeDropEvent) {
 }
 
 watch(
-  () => props.projectId,
-  (next, prev) => {
-    void loadModules(prev !== undefined && next !== prev)
+  [() => props.projectId, () => props.moduleType],
+  ([nextProj, nextType], oldVal) => {
+    const changed = oldVal !== undefined && (nextProj !== oldVal[0] || nextType !== oldVal[1])
+    void loadModules(changed)
   },
   { immediate: true },
 )

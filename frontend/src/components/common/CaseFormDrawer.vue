@@ -1889,7 +1889,11 @@ async function handleSave() {
   let targetModuleId = props.moduleId || (props.editCase as any)?.module_id || null
   if (!targetModuleId && props.projectId) {
     try {
-      const modules = await projectApi.getModules(props.projectId)
+      const domain = form.case_type === 'ios' ? 'app' : 'api'
+      let modules = await projectApi.getModules(props.projectId, domain)
+      if (!modules?.length) {
+        modules = await projectApi.getModules(props.projectId)
+      }
       const findFirst = (list: any[]): number | null => {
         for (const m of list) {
           if (m.id) return m.id

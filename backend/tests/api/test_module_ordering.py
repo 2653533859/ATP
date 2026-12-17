@@ -18,11 +18,20 @@ def _now() -> datetime:
     return datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
 
 
-def _mod(module_id: int, name: str, *, project_id: int = 1, parent_id: int | None = None, sort_order: int = 0):
+def _mod(
+    module_id: int,
+    name: str,
+    *,
+    project_id: int = 1,
+    parent_id: int | None = None,
+    sort_order: int = 0,
+    module_type: str = "general",
+):
     return SimpleNamespace(
         id=module_id,
         name=name,
         module_code=f"M_{module_id}",
+        module_type=module_type,
         project_id=project_id,
         parent_id=parent_id,
         sort_order=sort_order,
@@ -67,12 +76,17 @@ class _FakeDB:
             self._next_id += 1
         self.added.append(obj)
 
+    async def flush(self):
+        return None
+
     async def commit(self):
         self.commits += 1
 
     async def refresh(self, obj):
         if getattr(obj, "created_at", None) is None:
             obj.created_at = _now()
+        if getattr(obj, "updated_at", None) is None:
+            obj.updated_at = _now()
 
 
 def _user(uid: int = 1):
@@ -237,3 +251,192 @@ def test_reorder_modules_rejects_duplicates_unknown_and_cycles(monkeypatch):
             )
         )
     assert cycle_exc.value.status_code == 400
+
+
+def test_module_domain_isolation_and_cross_domain_guards(monkeypatch):
+    async def noop_async(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(prj, "assert_project_access", noop_async)
+    monkeypatch.setattr(prj, "invalidate_stats_cache", noop_async)
+
+    web_parent = _mod(1, "页面功能", sort_order=0)
+    web_parent.module_type = "web"
+    api_mod = _mod(2, "登录接口", sort_order=0)
+    api_mod.module_type = "api"
+    db = _FakeDB(modules=[web_parent, api_mod], scalar=0)
+
+    # Child inherits parent's module_type when omitted, and rejects mismatched domain
+    child = asyncio.run(
+        prj.create_module(
+            body=ModuleCreate(name="首页子模块", project_id=1, parent_id=1),
+            db=db,
+            current_user=_user(),
+        )
+    )
+    assert child.module_type == "web"
+
+    with pytest.raises(HTTPException) as mismatch_create:
+        asyncio.run(
+            prj.create_module(
+                body=ModuleCreate(name="跨域子模块", project_id=1, parent_id=1, module_type="api"),
+                db=db,
+                current_user=_user(),
+            )
+        )
+    assert mismatch_create.value.status_code == 400
+
+    with pytest.raises(HTTPException) as mismatch_reorder:
+        asyncio.run(
+            prj.reorder_modules(
+                project_id=1,
+                body=ModuleReorderRequest(
+                    module_type="web",
+                    items=[ModuleReorderItem(id=2, parent_id=1, sort_order=0)],
+                ),
+                db=db,
+                current_user=_user(),
+            )
+        )
+    assert mismatch_reorder.value.status_code == 400
+
+    web_tree = asyncio.run(
+        prj.reorder_modules(
+            project_id=1,
+            body=ModuleReorderRequest(
+                module_type="web",
+                items=[ModuleReorderItem(id=1, parent_id=None, sort_order=0)],
+            ),
+            db=db,
+            current_user=_user(),
+        )
+    )
+    assert [node.id for node in web_tree] == [1]
+    assert web_tree[0].module_type == "web"
+
+    # Reject reordering out-of-domain item even at root level when body.module_type is specified
+    with pytest.raises(HTTPException) as out_of_domain_reorder:
+        asyncio.run(
+            prj.reorder_modules(
+                project_id=1,
+                body=ModuleReorderRequest(
+                    module_type="web",
+                    items=[ModuleReorderItem(id=2, parent_id=None, sort_order=0)],
+                ),
+                db=db,
+                current_user=_user(),
+            )
+        )
+    assert out_of_domain_reorder.value.status_code == 400
+
+
+def test_update_module_blocks_parent_domain_change_with_children_and_historical_cycles(monkeypatch):
+    from app.schemas.project import ModuleUpdate
+
+    async def noop_async(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(prj, "assert_project_access", noop_async)
+    monkeypatch.setattr(prj, "invalidate_stats_cache", noop_async)
+
+    parent = _mod(1, "父模块", module_type="api")
+    child = _mod(2, "子模块", parent_id=1, module_type="api")
+    cyc_a = _mod(10, "环A", parent_id=11, module_type="api")
+    cyc_b = _mod(11, "环B", parent_id=10, module_type="api")
+    mover = _mod(12, "待移动", module_type="api")
+    db = _FakeDB(modules=[parent, child, cyc_a, cyc_b, mover])
+
+    with pytest.raises(HTTPException) as parent_change_exc:
+        asyncio.run(
+            prj.update_module(
+                module_id=1,
+                body=ModuleUpdate(module_type="web"),
+                db=db,
+                current_user=_user(),
+            )
+        )
+    assert parent_change_exc.value.status_code == 400
+
+    # Historical cycle X -> Y -> X must terminate cleanly instead of hanging
+    updated = asyncio.run(
+        prj.update_module(
+            module_id=12,
+            body=ModuleUpdate(parent_id=10),
+            db=db,
+            current_user=_user(),
+        )
+    )
+    assert updated.parent_id == 10
+
+
+def test_create_project_template_and_transfer_preserve_module_type(monkeypatch):
+    from app.schemas.project import (
+        ProjectCreate,
+        ProjectExportPayload,
+        ProjectImportIn,
+        ProjectTransferModule,
+        ProjectTransferProject,
+    )
+    from app.services.project_transfer import build_project_export
+
+    async def noop_async(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(prj, "assert_project_access", noop_async)
+    monkeypatch.setattr(prj, "invalidate_stats_cache", noop_async)
+
+    db = _FakeDB()
+    asyncio.run(
+        prj.create_project(
+            body=ProjectCreate(name="全链路项目", template="full"),
+            db=db,
+            current_user=_user(),
+        )
+    )
+    created_modules = [obj for obj in db.added if obj.__class__.__name__ == "Module"]
+    assert [(m.name, m.module_type) for m in created_modules] == [
+        ("接口测试", "api"),
+        ("Web UI 测试", "web"),
+        ("Android 测试", "app"),
+    ]
+
+    export_payload = build_project_export(
+        project=SimpleNamespace(
+            id=1,
+            name="P1",
+            project_code="P1",
+            description="",
+            ai_llm_config_id=None,
+            run_retention_days_override=None,
+        ),
+        modules=created_modules,
+        environments=[],
+        variables=[],
+        datasets=[],
+        ai_model=None,
+    )
+    assert [m.module_type for m in export_payload.modules] == ["api", "web", "app"]
+
+    # Cross-domain parent-child in import payload is rejected
+    bad_import = ProjectImportIn(
+        payload=ProjectExportPayload(
+            format_version="1",
+            exported_at="2026-12-17T00:00:00Z",
+            project=ProjectTransferProject(name="BadImport"),
+            modules=[
+                ProjectTransferModule(id=1, name="Root", module_type="api", parent_id=None),
+                ProjectTransferModule(id=2, name="Child", module_type="web", parent_id=1),
+            ],
+        )
+    )
+    with pytest.raises(HTTPException) as bad_imp_exc:
+        asyncio.run(prj.import_project(body=bad_import, db=_FakeDB(), current_user=_user()))
+    assert bad_imp_exc.value.status_code == 400
+
+
+def test_build_tree_clears_dangling_parent_id_when_filtered():
+    orphan = _mod(5, "Web子目录", parent_id=999, module_type="web")
+    tree = prj._build_tree([orphan])
+    assert len(tree) == 1
+    assert tree[0].id == 5
+    assert tree[0].parent_id is None

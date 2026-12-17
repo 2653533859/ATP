@@ -111,6 +111,7 @@
             :key="selectedProjectId"
             :project-id="selectedProjectId"
             :selected-module-id="selectedModuleId"
+            module-type="api"
             show-reset
             :reset-disabled="!selectedModuleId"
             :editable="canModify"
@@ -2009,7 +2010,7 @@ onMounted(() => {
 .assets-sub-btn.is-active { color: var(--c-text); font-weight: 600; border-color: currentColor; }
 .workspace-frame {
   display: grid;
-  grid-template-columns: 242px minmax(0, 1fr);
+  grid-template-columns: 244px minmax(0, 1fr);
   border-top: 1px solid var(--c-border);
   min-height: 520px;
 }
@@ -2055,10 +2056,10 @@ onMounted(() => {
 .collection-filters :deep(.ant-select) { width: 100%; }
 .request-list { min-height: 220px; max-height: 48vh; flex: 1; overflow: auto; border-top: 1px solid var(--c-border-subtle); }
 .request-list-empty { padding: 27px 18px; color: var(--c-text-tertiary); font-size: 12px; line-height: 1.6; }
-.request-list-item { display: flex; align-items: center; width: 100%; gap: 9px; padding: 10px 6px; border: 0; border-bottom: 1px solid var(--c-border-subtle); background: transparent; text-align: left; cursor: pointer; color: var(--c-text); }
+.request-list-item { display: flex; align-items: center; width: 100%; gap: 9px; padding: 9px 8px; border: 0; border-bottom: 1px solid var(--c-border-subtle); border-radius: var(--radius-xs); background: transparent; text-align: left; cursor: pointer; color: var(--c-text); transition: background-color 0.14s ease; }
 .request-list-item:hover, .request-list-item:focus-visible { background: var(--c-bg-muted); outline: none; }
 .request-list-item.is-selected { background: var(--c-primary-soft); box-shadow: inset 3px 0 var(--c-primary); color: var(--c-primary); }
-.request-list-method { width: 36px; flex-shrink: 0; color: var(--c-primary); font: 600 11px var(--font-mono); }
+.request-list-method { min-width: 40px; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--c-primary-soft); text-align: center; flex-shrink: 0; color: var(--c-primary); font: 600 11px var(--font-mono); }
 .request-list-method.method-graphql { color: var(--c-warning); }.request-list-method.method-websocket { color: var(--c-success); }.request-list-method.method-grpc { color: var(--c-info); }
 .request-list-text { min-width: 0; flex: 1; }
 .request-list-text strong, .request-list-text small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -580,9 +580,32 @@ async function loadDrawerModules(projectId: number | null, seq: number) {
   }
   if (!projectId || typeof projectApi?.getModules !== 'function') return
   try {
-    const list = await projectApi.getModules(projectId)
+    const list = await projectApi.getModules(projectId, 'web')
     if (seq !== initSeq.value || !props.open) return
-    drawerModules.value = Array.isArray(list) ? list : []
+    let resolvedList = Array.isArray(list) ? list : []
+    if (isEdit.value && form.moduleId && !flattenModuleIds(resolvedList).includes(form.moduleId)) {
+      try {
+        const fullTree = await projectApi.getModules(projectId)
+        if (seq !== initSeq.value || !props.open) return
+        const findNode = (nodes: ModuleTreeItem[]): ModuleTreeItem | null => {
+          for (const n of nodes) {
+            if (n.id === form.moduleId) return n
+            if (n.children?.length) {
+              const hit = findNode(n.children)
+              if (hit) return hit
+            }
+          }
+          return null
+        }
+        const legacyNode = findNode(Array.isArray(fullTree) ? fullTree : [])
+        if (legacyNode) {
+          resolvedList = [...resolvedList, { ...legacyNode, children: [] }]
+        }
+      } catch {
+        // ignore fallback lookup error
+      }
+    }
+    drawerModules.value = resolvedList
     if (!isEdit.value) {
       const validIds = flattenModuleIds(drawerModules.value)
       if (!form.moduleId || (validIds.length > 0 && !validIds.includes(form.moduleId))) {

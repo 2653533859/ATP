@@ -441,10 +441,13 @@ export interface ApkItem {
   updated_at: string
 }
 
+export type ModuleDomainType = 'api' | 'web' | 'app' | 'general'
+
 export interface ModuleTreeItem {
   id: number
   name: string
   module_code?: string | null
+  module_type?: ModuleDomainType
   project_id: number
   parent_id?: number | null
   sort_order: number

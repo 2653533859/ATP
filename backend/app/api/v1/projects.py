@@ -4,6 +4,7 @@ import json
 import logging
 import re
 from datetime import datetime
+from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -32,6 +33,7 @@ from app.schemas.project import (
     ModuleOut,
     ModuleReorderRequest,
     ModuleTree,
+    ModuleType,
     ModuleUpdate,
     ProjectCreate,
     ProjectCopyIn,
@@ -183,6 +185,7 @@ async def create_project(
             Module(
                 name=module_name,
                 module_code=_normalize_code(module_name, "MODULE"),
+                module_type=template.module_type_for(module_name),
                 project_id=project.id,
                 sort_order=sort_order,
             )
@@ -274,6 +277,11 @@ async def import_project(
     await db.flush()
 
     pending_modules = list(payload.modules)
+    import_types = {item.id: item.module_type for item in pending_modules}
+    for item in pending_modules:
+        if item.parent_id is not None and item.parent_id in import_types:
+            if import_types[item.parent_id] != item.module_type:
+                raise HTTPException(status_code=400, detail="导入的父子模块测试域不一致")
     imported_module_ids: dict[int, int] = {}
     while pending_modules:
         ready = [item for item in pending_modules if item.parent_id is None or item.parent_id in imported_module_ids]
@@ -283,6 +291,7 @@ async def import_project(
             module = Module(
                 name=source_module.name,
                 module_code=source_module.module_code,
+                module_type=source_module.module_type,
                 project_id=project.id,
                 parent_id=imported_module_ids.get(source_module.parent_id),
                 sort_order=source_module.sort_order,
@@ -423,6 +432,7 @@ async def copy_project(
             module = Module(
                 name=source_module.name,
                 module_code=source_module.module_code,
+                module_type=_module_type(source_module),
                 project_id=copied.id,
                 parent_id=copied_ids.get(source_module.parent_id),
                 sort_order=source_module.sort_order,
@@ -540,12 +550,17 @@ def _sort_tree_nodes(nodes: list[ModuleTree]) -> list[ModuleTree]:
     return nodes
 
 
+def _module_type(module: Any) -> str:
+    return getattr(module, "module_type", None) or "general"
+
+
 def _build_tree(modules: list[Module]) -> list[ModuleTree]:
     id_map = {
         module.id: ModuleTree(
             id=module.id,
             name=module.name,
             module_code=getattr(module, "module_code", None),
+            module_type=_module_type(module),
             project_id=module.project_id,
             parent_id=module.parent_id,
             sort_order=module.sort_order,
@@ -559,6 +574,7 @@ def _build_tree(modules: list[Module]) -> list[ModuleTree]:
         if node.parent_id and node.parent_id in id_map:
             id_map[node.parent_id].children.append(node)
         else:
+            node.parent_id = None
             roots.append(node)
     return _sort_tree_nodes(roots)
 
@@ -566,12 +582,14 @@ def _build_tree(modules: list[Module]) -> list[ModuleTree]:
 @router.get("/projects/{project_id}/modules", response_model=list[ModuleTree])
 async def list_modules(
     project_id: int,
+    module_type: ModuleType | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
     _=Depends(require_project_access(ProjectRole.viewer)),
 ):
-    result = await db.execute(
-        select(Module).where(Module.project_id == project_id).order_by(Module.sort_order.asc(), Module.id.asc())
-    )
+    stmt = select(Module).where(Module.project_id == project_id)
+    if module_type is not None:
+        stmt = stmt.where(Module.module_type == module_type)
+    result = await db.execute(stmt.order_by(Module.sort_order.asc(), Module.id.asc()))
     return _build_tree(result.scalars().all())
 
 
@@ -582,20 +600,27 @@ async def create_module(
     current_user: User = Depends(get_current_user),
 ):
     payload = body.model_dump()
+    payload["module_type"] = payload.get("module_type") or "general"
     await assert_project_access(db, current_user, payload["project_id"], ProjectRole.editor)
+    await db.execute(select(Project.id).where(Project.id == payload["project_id"]).with_for_update())
     parent_id = payload.get("parent_id")
+    fields_set = getattr(body, "model_fields_set", set())
     if parent_id is not None:
         parent = await db.get(Module, parent_id)
         if not parent or parent.project_id != payload["project_id"]:
             raise HTTPException(status_code=400, detail="父模块不存在或不属于当前项目")
+        parent_type = _module_type(parent)
+        if "module_type" in fields_set and payload.get("module_type") != parent_type:
+            raise HTTPException(status_code=400, detail="子模块类型必须与父模块一致")
+        payload["module_type"] = parent_type
     if payload.get("sort_order") is None:
-        if parent_id is not None:
-            await db.execute(select(Module.id).where(Module.id == parent_id).with_for_update())
-        else:
-            await db.execute(select(Project.id).where(Project.id == payload["project_id"]).with_for_update())
         parent_filter = Module.parent_id == parent_id if parent_id is not None else Module.parent_id.is_(None)
         max_order_res = await db.execute(
-            select(func.max(Module.sort_order)).where(Module.project_id == payload["project_id"], parent_filter)
+            select(func.max(Module.sort_order)).where(
+                Module.project_id == payload["project_id"],
+                Module.module_type == payload["module_type"],
+                parent_filter,
+            )
         )
         max_order = max_order_res.scalar_one_or_none()
         payload["sort_order"] = (max_order + 1) if max_order is not None else 0
@@ -619,24 +644,42 @@ async def update_module(
     if not module:
         raise HTTPException(status_code=404, detail="模块不存在")
     await assert_project_access(db, current_user, module.project_id, ProjectRole.editor)
+    await db.execute(select(Project.id).where(Project.id == module.project_id).with_for_update())
 
     payload = body.model_dump(exclude_none=True)
     fields_set = getattr(body, "model_fields_set", set())
+    target_module_type = payload.get("module_type") or _module_type(module)
+    rows_res = await db.execute(select(Module).where(Module.project_id == module.project_id))
+    by_id = {item.id: item for item in rows_res.scalars().all()}
+
     if "parent_id" in fields_set:
         new_parent_id = body.parent_id
         if new_parent_id is not None:
             if new_parent_id == module_id:
                 raise HTTPException(status_code=400, detail="模块不能移动到自身或子模块下")
-            rows_res = await db.execute(select(Module).where(Module.project_id == module.project_id))
-            by_id = {item.id: item for item in rows_res.scalars().all()}
             if new_parent_id not in by_id:
                 raise HTTPException(status_code=400, detail="父模块不存在或不属于当前项目")
+            if _module_type(by_id[new_parent_id]) != target_module_type:
+                raise HTTPException(status_code=400, detail="不能将模块移动到不同测试域的父模块下")
+            visited: set[int] = set()
             cursor: int | None = new_parent_id
             while cursor is not None:
                 if cursor == module_id:
                     raise HTTPException(status_code=400, detail="模块不能移动到自身或子模块下")
+                if cursor in visited:
+                    break
+                visited.add(cursor)
                 cursor = by_id[cursor].parent_id if cursor in by_id else None
         payload["parent_id"] = new_parent_id
+    elif "module_type" in fields_set:
+        effective_parent_id = getattr(module, "parent_id", None)
+        if effective_parent_id is not None and effective_parent_id in by_id:
+            if _module_type(by_id[effective_parent_id]) != target_module_type:
+                raise HTTPException(status_code=400, detail="不能将模块移动到不同测试域的父模块下")
+
+    if "module_type" in fields_set and target_module_type != _module_type(module):
+        if any(item.parent_id == module_id and _module_type(item) != target_module_type for item in by_id.values()):
+            raise HTTPException(status_code=400, detail="请先调整子模块后再修改父模块测试域")
 
     if payload.get("name") and not payload.get("module_code") and not module.module_code:
         payload["module_code"] = _normalize_code(payload["name"], "MODULE")
@@ -656,6 +699,7 @@ async def reorder_modules(
     current_user: User = Depends(get_current_user),
 ):
     await assert_project_access(db, current_user, project_id, ProjectRole.editor)
+    await db.execute(select(Project.id).where(Project.id == project_id).with_for_update())
     seen_ids: set[int] = set()
     for item in body.items:
         if item.id in seen_ids:
@@ -669,12 +713,19 @@ async def reorder_modules(
     for item in body.items:
         if item.id not in by_id:
             raise HTTPException(status_code=400, detail="模块不存在或不属于当前项目")
+        if body.module_type is not None and _module_type(by_id[item.id]) != body.module_type:
+            raise HTTPException(status_code=400, detail="排序列表包含其他测试域的模块")
         if item.parent_id is not None and item.parent_id not in by_id:
             raise HTTPException(status_code=400, detail="模块不存在或不属于当前项目")
 
     next_parent = {mid: mod.parent_id for mid, mod in by_id.items()}
     for item in body.items:
         next_parent[item.id] = item.parent_id
+
+    for item in body.items:
+        if item.parent_id is not None:
+            if _module_type(by_id[item.id]) != _module_type(by_id[item.parent_id]):
+                raise HTTPException(status_code=400, detail="不能将模块移动到不同测试域的父模块下")
 
     for item in body.items:
         visited = {item.id}
@@ -691,6 +742,8 @@ async def reorder_modules(
 
     await db.commit()
     await invalidate_stats_cache()
+    if body.module_type is not None:
+        return _build_tree([m for m in by_id.values() if _module_type(m) == body.module_type])
     return _build_tree(list(by_id.values()))
 
 

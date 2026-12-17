@@ -142,6 +142,7 @@ const globalStubs = {
   ATag: passthrough('ATag'),
   ATooltip: passthrough('ATooltip'),
   RecordingHistoryDrawer: passthrough('RecordingHistoryDrawer'),
+  ModuleTree: passthrough('ModuleTree'),
   AndroidOutlined: true,
   AppstoreOutlined: true,
   ExclamationCircleOutlined: true,

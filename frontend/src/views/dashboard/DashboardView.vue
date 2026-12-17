@@ -1507,10 +1507,9 @@ function formatAlertTime(value?: string | null) {
 }
 .metrics {
   margin: 18px 0 22px;
-  padding: 18px 0;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  border-block: 1px solid var(--c-border);
+  gap: 14px;
 }
 .dashboard .metrics .metric {
   display: flex;
@@ -1520,12 +1519,15 @@ function formatAlertTime(value?: string | null) {
   color: var(--c-text-tertiary);
   text-align: start;
   min-width: 0;
-  padding-inline: clamp(12px, 2vw, 30px) 8px;
-  border-left: 1px solid var(--c-border);
+  padding: 16px 18px;
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  transition: border-color var(--duration-fast), box-shadow var(--duration-fast);
 }
-.dashboard .metrics .metric:first-child {
-  padding-left: 0;
-  border-left: 0;
+.dashboard .metrics .metric:hover {
+  border-color: var(--c-border-strong);
+  box-shadow: var(--shadow-xs);
 }
 .workbench-card-value {
   color: var(--c-text);
@@ -1738,8 +1740,7 @@ function formatAlertTime(value?: string | null) {
   .toolbar-right :deep(.ant-segmented-item) { flex: 1; text-align: center; }
 }
 @container (max-width: 595px) {
-  .metrics { grid-template-columns: 1fr 1fr; row-gap: 18px; }
-  .dashboard .metrics .metric:nth-child(odd) { padding-left: 0; border-left: 0; }
+  .metrics { grid-template-columns: 1fr 1fr; gap: 10px; }
   .section-heading, .recent-actions { gap: 8px; }
   .dashboard h1 { font-size: 21px; }
   .totals { gap: 6px 14px; }

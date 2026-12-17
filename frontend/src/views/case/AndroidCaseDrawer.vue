@@ -536,23 +536,39 @@
     </a-modal>
 
     <template #footer>
-      <a-space class="studio-footer" wrap>
-        <a-button :loading="prechecking" @click="handlePrecheck">
-          {{ t('case.drawer.android.precheck_btn') }}
-        </a-button>
-        <a-button :loading="closing" @click="handleClose">
-          {{ t(canStashSteps ? 'case.studio.stash' : 'common.cancel') }}
-        </a-button>
-        <a-button
-          v-if="allowRun && editMode === 'lowcode' && !deviceMatrixEnabled && selectedDeviceId"
-          :disabled="!!pendingDraft || !editorLease || closing || saving || debugActive"
-          data-testid="studio-save-run"
-          @click="handleSave(true)"
-        >{{ t('case.studio.save_run') }}</a-button>
-        <a-button type="primary" :disabled="!!pendingDraft || closing || debugActive" :loading="saving" @click="handleSave()">
-          {{ localCaseId ? t('case.drawer.save_config') : t('case.drawer.create_case') }}
-        </a-button>
-      </a-space>
+      <div class="drawer-footer-bar">
+        <div class="drawer-footer-status">
+          <span
+            class="footer-status-dot"
+            :class="{
+              'is-ready': editMode === 'lowcode' ? lowcodeSteps.length > 0 : Boolean(scriptPath || scriptContent.trim()),
+            }"
+          />
+          <span v-if="editMode === 'lowcode'">
+            {{ lowcodeSteps.length ? `${lowcodeSteps.length} 个步骤 · 配置就绪` : '请添加至少 1 个低代码步骤' }}
+          </span>
+          <span v-else>
+            {{ scriptPath || scriptContent.trim() ? '脚本模式 · 已就绪' : '请上传或编写 Python 脚本' }}
+          </span>
+        </div>
+        <a-space class="studio-footer" wrap>
+          <a-button :loading="prechecking" @click="handlePrecheck">
+            {{ t('case.drawer.android.precheck_btn') }}
+          </a-button>
+          <a-button :loading="closing" @click="handleClose">
+            {{ t(canStashSteps ? 'case.studio.stash' : 'common.cancel') }}
+          </a-button>
+          <a-button
+            v-if="allowRun && editMode === 'lowcode' && !deviceMatrixEnabled && selectedDeviceId"
+            :disabled="!!pendingDraft || !editorLease || closing || saving || debugActive"
+            data-testid="studio-save-run"
+            @click="handleSave(true)"
+          >{{ t('case.studio.save_run') }}</a-button>
+          <a-button type="primary" :disabled="!!pendingDraft || closing || debugActive" :loading="saving" @click="handleSave()">
+            {{ localCaseId ? t('case.drawer.save_config') : t('case.drawer.create_case') }}
+          </a-button>
+        </a-space>
+      </div>
     </template>
   </a-drawer>
 </template>
@@ -675,6 +691,7 @@ const editorLease = ref<DeviceLeaseItem | null>(null)
 const editorLeaseLoading = ref(false)
 const ownsEditorLease = ref(false)
 const projectModules = ref<ModuleTreeItem[]>([])
+const fallbackModuleOption = ref<{ label: string; value: number } | null>(null)
 const modulesLoading = ref(false)
 const targetModuleId = ref<number | undefined>(undefined)
 const moduleSelectOptions = computed(() => {
@@ -683,8 +700,46 @@ const moduleSelectOptions = computed(() => {
       { label: prefix ? `${prefix}${node.name}` : node.name, value: node.id },
       ...flatten(node.children ?? [], `${prefix}${node.name} / `),
     ])
-  return flatten(projectModules.value)
+  const base = flatten(projectModules.value)
+  if (fallbackModuleOption.value && !base.some((o) => o.value === fallbackModuleOption.value!.value)) {
+    return [...base, fallbackModuleOption.value]
+  }
+  return base
 })
+
+watch(
+  [targetModuleId, projectModules],
+  async ([nextId, tree]) => {
+    if (!nextId) {
+      fallbackModuleOption.value = null
+      return
+    }
+    const findInTree = (nodes: ModuleTreeItem[], prefix = ''): string | null => {
+      for (const n of nodes) {
+        if (n.id === nextId) return `${prefix}${n.name}`
+        if (n.children?.length) {
+          const hit = findInTree(n.children, `${prefix}${n.name} / `)
+          if (hit) return hit
+        }
+      }
+      return null
+    }
+    if (findInTree(tree)) {
+      fallbackModuleOption.value = null
+      return
+    }
+    if (fallbackModuleOption.value?.value === nextId) return
+    if (!resolvedProjectId.value || typeof projectApi?.getModules !== 'function') return
+    try {
+      const fullTree = await projectApi.getModules(resolvedProjectId.value)
+      const label = findInTree(Array.isArray(fullTree) ? fullTree : [])
+      fallbackModuleOption.value = label ? { value: nextId, label } : null
+    } catch {
+      // keep silent if lookup fails
+    }
+  },
+  { immediate: true },
+)
 let editorLeaseSeq = 0
 let editorLeaseHeartbeatTimer: ReturnType<typeof setInterval> | null = null
 const apks = ref<Array<{ id: number; filename: string; package_name?: string | null; version_name?: string; object_name?: string }>>([])
@@ -866,7 +921,7 @@ async function loadProjectModules() {
       }
       return
     }
-    const tree = await getModulesFn(resolvedProjectId.value)
+    const tree = await getModulesFn(resolvedProjectId.value, 'app')
     projectModules.value = Array.isArray(tree) ? tree : []
     if (!targetModuleId.value) {
       targetModuleId.value = props.moduleId ?? moduleSelectOptions.value[0]?.value
@@ -1838,5 +1893,39 @@ onBeforeUnmount(() => {
 .ai-example-tag {
   cursor: pointer;
   margin-inline-end: 0;
+}
+.drawer-core-panel {
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 14px 4px;
+  margin-bottom: 12px;
+}
+.drawer-core-panel :deep(.ant-form-item) {
+  margin-bottom: 10px;
+}
+.drawer-footer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+.drawer-footer-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--c-text-secondary);
+}
+.footer-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--c-warning);
+}
+.footer-status-dot.is-ready {
+  background: var(--c-success);
 }
 </style>

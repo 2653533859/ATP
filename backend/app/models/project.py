@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 
-from sqlalchemy import String, Text, ForeignKey, Integer
+from sqlalchemy import ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, TimestampMixin
 
@@ -46,10 +46,12 @@ class Project(Base, TimestampMixin):
 
 class Module(Base, TimestampMixin):
     __tablename__ = "modules"
+    __table_args__ = (Index("ix_modules_project_id_module_type", "project_id", "module_type"),)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     module_code: Mapped[str | None] = mapped_column(String(32))
+    module_type: Mapped[str] = mapped_column(String(16), nullable=False, default="general", server_default="general")
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("modules.id", ondelete="CASCADE"))
     sort_order: Mapped[int] = mapped_column(Integer, default=0)

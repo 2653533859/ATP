@@ -3,8 +3,9 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ModuleTree from './ModuleTree.vue'
 
-const { getModules, reorderModules, messageSuccess, messageWarning, messageError, modalConfirm } = vi.hoisted(() => ({
+const { getModules, createModule, reorderModules, messageSuccess, messageWarning, messageError, modalConfirm } = vi.hoisted(() => ({
   getModules: vi.fn(),
+  createModule: vi.fn(),
   reorderModules: vi.fn(),
   messageSuccess: vi.fn(),
   messageWarning: vi.fn(),
@@ -15,7 +16,7 @@ const { getModules, reorderModules, messageSuccess, messageWarning, messageError
 vi.mock('@/api', () => ({
   projectApi: { getModules },
   moduleApi: {
-    create: vi.fn(),
+    create: createModule,
     update: vi.fn(),
     reorder: reorderModules,
     delete: vi.fn(),
@@ -267,6 +268,66 @@ describe('ModuleTree', () => {
     await vm.handleDelete(initialTree[0])
     const emittedSelects = wrapper.emitted('select') ?? []
     expect(emittedSelects[emittedSelects.length - 1]).toEqual([null])
+    wrapper.unmount()
+  })
+
+  it('scopes getModules, create, and reorder calls to moduleType when specified', async () => {
+    createModule.mockResolvedValue({ id: 99 })
+    const wrapper = mount(ModuleTree, {
+      props: { projectId: 1, moduleType: 'app', editable: true },
+      global: {
+        stubs: {
+          AButton: passthrough,
+          ASpin: passthrough,
+          ATooltip: passthrough,
+          AEmpty: passthrough,
+          ADropdown: dropdownStub,
+          AMenu: passthrough,
+          AMenuItem: menuItemStub,
+          AMenuDivider: true,
+          AModal: true,
+          AInput: true,
+          APopconfirm: popconfirmStub,
+          ATree: treeStub,
+        },
+      },
+    })
+    await flushPromises()
+    expect(getModules).toHaveBeenCalledWith(1, 'app')
+
+    const vm = wrapper.vm as unknown as {
+      newModuleName: string
+      handleAdd: () => Promise<void>
+    }
+    vm.newModuleName = '我的App模块'
+    await vm.handleAdd()
+    expect(createModule).toHaveBeenCalledWith({
+      name: '我的App模块',
+      project_id: 1,
+      parent_id: null,
+      module_type: 'app',
+    })
+
+    await wrapper.find('[data-test="emit-valid-drop"]').trigger('click')
+    await flushPromises()
+    expect(reorderModules).toHaveBeenCalledWith(
+      1,
+      [
+        { id: 11, parent_id: 1, sort_order: 0 },
+        { id: 2, parent_id: 1, sort_order: 1 },
+        { id: 1, parent_id: null, sort_order: 0 },
+      ],
+      'app',
+    )
+
+    await wrapper.setProps({ moduleType: 'web' })
+    await flushPromises()
+    expect(getModules).toHaveBeenCalledWith(1, 'web')
+
+    // Switching back to unscoped (undefined) must clear old domain tree before loading
+    await wrapper.setProps({ moduleType: undefined, selectedModuleId: 1 })
+    await flushPromises()
+    expect(getModules).toHaveBeenCalledWith(1)
     wrapper.unmount()
   })
 })

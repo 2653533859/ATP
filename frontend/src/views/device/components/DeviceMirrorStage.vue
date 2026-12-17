@@ -2126,10 +2126,11 @@ defineExpose({
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  padding: 8px 12px;
+  padding: 10px 14px;
   border-radius: var(--radius-md);
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-xs);
   flex-wrap: wrap;
 }
 .toolbar-left {
@@ -2214,7 +2215,7 @@ defineExpose({
   align-items: stretch;
 }
 .mirror-console-body.with-copilot {
-  grid-template-columns: minmax(340px, 0.92fr) minmax(360px, 1.08fr);
+  grid-template-columns: minmax(340px, 1fr) 380px;
 }
 .mirror-stage-pane {
   display: flex;
@@ -2227,10 +2228,12 @@ defineExpose({
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 8px 10px;
+  gap: 8px;
+  padding: 16px 14px;
   border-radius: var(--radius-lg);
-  background: var(--c-bg-subtle);
+  background-color: var(--c-bg-subtle);
+  background-image: radial-gradient(var(--c-border) 1px, transparent 1px);
+  background-size: 16px 16px;
   border: 1px solid var(--c-border);
 }
 .mirror-stage-row {
@@ -2253,9 +2256,9 @@ defineExpose({
   flex-direction: column;
   align-items: center;
   background: var(--c-bezel);
-  border-radius: 18px;
-  padding: 5px 5px 4px;
-  box-shadow: var(--shadow-lg), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  border-radius: 22px;
+  padding: 7px 7px 6px;
+  box-shadow: var(--shadow-lg), 0 0 0 1px rgba(15, 23, 42, 0.14);
   user-select: none;
   max-width: 100%;
   transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
@@ -2321,12 +2324,12 @@ defineExpose({
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
-  padding: 6px 4px;
+  gap: 3px;
+  padding: 8px 5px;
   border-radius: var(--radius-lg);
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
-  box-shadow: var(--shadow-xs);
+  box-shadow: var(--shadow-sm);
   flex-shrink: 0;
 }
 .rail-divider {
@@ -2463,6 +2466,7 @@ defineExpose({
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
   overflow: hidden;
 }
 .copilot-tabs {
