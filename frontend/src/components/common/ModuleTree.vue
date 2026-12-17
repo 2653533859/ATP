@@ -18,7 +18,7 @@
           :title="t('case.module_tree.sort_alpha_confirm')"
           @confirm="handleSortAlphabetical"
         >
-          <a-tooltip :title="t('case.module_tree.sort_alpha')">
+          <a-tooltip :title="`${t('case.module_tree.sort_alpha')}（${t('case.module_tree.drag_hint')}）`">
             <button
               type="button"
               class="tree-add-btn"
@@ -42,10 +42,6 @@
       </div>
     </div>
 
-    <div v-if="editable && treeData.length > 1" class="tree-sort-hint">
-      {{ t('case.module_tree.drag_hint') }}
-    </div>
-
     <a-spin :spinning="loading || reordering" size="small">
       <a-tree
         v-if="treeData.length"
@@ -65,44 +61,56 @@
             </span>
             <span class="node-name" :title="node.name">{{ node.name }}</span>
             <span v-if="editable" class="node-actions" @click.stop>
-              <a-tooltip :title="t('case.module_tree.move_up')">
+              <a-dropdown :trigger="['click']" placement="bottomRight">
                 <button
                   type="button"
-                  class="action-btn-mini"
-                  :disabled="isMoveDisabled(node.id, 'up')"
-                  :aria-label="t('case.module_tree.move_up')"
-                  @click="handleMove(node.id, 'up')"
+                  class="action-btn-mini node-more-btn"
+                  :aria-label="t('common.actions', '更多操作')"
                 >
-                  <ArrowUpOutlined />
+                  <MoreOutlined />
                 </button>
-              </a-tooltip>
-              <a-tooltip :title="t('case.module_tree.move_down')">
-                <button
-                  type="button"
-                  class="action-btn-mini"
-                  :disabled="isMoveDisabled(node.id, 'down')"
-                  :aria-label="t('case.module_tree.move_down')"
-                  @click="handleMove(node.id, 'down')"
-                >
-                  <ArrowDownOutlined />
-                </button>
-              </a-tooltip>
-              <a-tooltip :title="t('case.module_tree.rename_module')">
-                <EditOutlined class="action-btn-mini" @click="showEditModal(node)" />
-              </a-tooltip>
-              <a-tooltip :title="t('case.module_tree.new_child')">
-                <PlusOutlined class="action-btn-mini" @click="showAddModal(node)" />
-              </a-tooltip>
-              <a-tooltip :title="t('case.module_tree.delete_module')">
-                <a-popconfirm
-                  :title="t('case.module_tree.delete_confirm')"
-                  :ok-text="t('common.delete')"
-                  ok-type="danger"
-                  @confirm="handleDelete(node)"
-                >
-                  <DeleteOutlined class="action-btn-mini delete-btn" />
-                </a-popconfirm>
-              </a-tooltip>
+                <template #overlay>
+                  <a-menu>
+                    <a-menu-item
+                      key="move-up"
+                      :disabled="isMoveDisabled(node.id, 'up')"
+                      :aria-label="t('case.module_tree.move_up')"
+                      @click="handleMove(node.id, 'up')"
+                    >
+                      <ArrowUpOutlined />
+                      <span>{{ t('case.module_tree.move_up') }}</span>
+                    </a-menu-item>
+                    <a-menu-item
+                      key="move-down"
+                      :disabled="isMoveDisabled(node.id, 'down')"
+                      :aria-label="t('case.module_tree.move_down')"
+                      @click="handleMove(node.id, 'down')"
+                    >
+                      <ArrowDownOutlined />
+                      <span>{{ t('case.module_tree.move_down') }}</span>
+                    </a-menu-item>
+                    <a-menu-divider />
+                    <a-menu-item key="rename" @click="showEditModal(node)">
+                      <EditOutlined />
+                      <span>{{ t('case.module_tree.rename_module') }}</span>
+                    </a-menu-item>
+                    <a-menu-item key="new-child" @click="showAddModal(node)">
+                      <PlusOutlined />
+                      <span>{{ t('case.module_tree.new_child') }}</span>
+                    </a-menu-item>
+                    <a-menu-divider />
+                    <a-menu-item
+                      key="delete"
+                      danger
+                      :aria-label="t('case.module_tree.delete_module')"
+                      @click="confirmDelete(node)"
+                    >
+                      <DeleteOutlined />
+                      <span>{{ t('case.module_tree.delete_module') }}</span>
+                    </a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
             </span>
           </div>
         </template>
@@ -141,7 +149,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Empty, message, type TreeProps } from 'ant-design-vue'
+import { Empty, Modal, message, type TreeProps } from 'ant-design-vue'
 import type { AntTreeNodeDropEvent } from 'ant-design-vue/es/tree'
 import {
   ArrowDownOutlined,
@@ -150,6 +158,7 @@ import {
   EditOutlined,
   FolderOpenOutlined,
   FolderOutlined,
+  MoreOutlined,
   PlusOutlined,
   SortAscendingOutlined,
 } from '@ant-design/icons-vue'
@@ -300,6 +309,17 @@ function collectSubtreeIds(root: ModuleTreeItem): Set<number> {
   return ids
 }
 
+function confirmDelete(node: ModuleTreeItem) {
+  if (!props.editable) return
+  Modal.confirm({
+    title: t('case.module_tree.delete_confirm'),
+    okText: t('common.delete'),
+    okType: 'danger',
+    cancelText: t('common.cancel'),
+    onOk: () => handleDelete(node),
+  })
+}
+
 async function handleDelete(node: ModuleTreeItem) {
   if (!props.editable) return
   await moduleApi.delete(node.id)
@@ -388,6 +408,51 @@ defineExpose({ reload: () => loadModules(false) })
   height: 100%;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+.module-tree :deep(.ant-tree) {
+  background: transparent;
+  min-width: 0;
+}
+.module-tree :deep(.ant-tree-treenode) {
+  width: 100%;
+  max-width: 100%;
+  padding: 1px 2px 1px 0;
+  box-sizing: border-box;
+  align-items: center;
+}
+.module-tree :deep(.ant-tree-switcher) {
+  width: 18px;
+  line-height: 30px;
+  flex-shrink: 0;
+}
+.module-tree :deep(.ant-tree-switcher-noop) {
+  width: 8px;
+}
+.module-tree :deep(.ant-tree-node-content-wrapper) {
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding: 3px 6px;
+  border-radius: var(--radius-xs);
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  transition: background-color 0.15s ease;
+}
+.module-tree :deep(.ant-tree-node-content-wrapper:hover) {
+  background: var(--c-bg-subtle);
+}
+.module-tree :deep(.ant-tree-node-content-wrapper.ant-tree-node-selected) {
+  background: var(--c-primary-soft);
+  color: var(--c-primary);
+}
+.module-tree :deep(.ant-tree-title) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  display: block;
 }
 .tree-header {
   display: flex;
@@ -436,11 +501,6 @@ defineExpose({ reload: () => loadModules(false) })
   opacity: 0.45;
   cursor: not-allowed;
 }
-.tree-sort-hint {
-  padding: 0 4px 6px;
-  font-size: 12px;
-  color: var(--c-text-tertiary);
-}
 .tree-node {
   display: flex;
   align-items: center;
@@ -468,12 +528,16 @@ defineExpose({ reload: () => loadModules(false) })
   display: none;
   align-items: center;
   flex-shrink: 0;
-  gap: 2px;
-  padding-left: 4px;
+  padding-left: 2px;
 }
 .tree-node:hover .node-actions,
 .tree-node:focus-within .node-actions {
-  display: flex;
+  display: inline-flex;
+}
+.node-more-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
 }
 .action-btn-mini {
   display: inline-flex;

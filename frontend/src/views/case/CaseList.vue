@@ -1849,7 +1849,7 @@ onMounted(async () => {
 .case-page .is-danger { color: var(--c-error); }
 .workspace {
   display: grid;
-  grid-template-columns: 206px minmax(0, 1fr);
+  grid-template-columns: 244px minmax(0, 1fr);
   border-top: 1px solid var(--c-border);
   gap: 20px;
 }

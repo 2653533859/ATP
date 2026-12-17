@@ -3,12 +3,13 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ModuleTree from './ModuleTree.vue'
 
-const { getModules, reorderModules, messageSuccess, messageWarning, messageError } = vi.hoisted(() => ({
+const { getModules, reorderModules, messageSuccess, messageWarning, messageError, modalConfirm } = vi.hoisted(() => ({
   getModules: vi.fn(),
   reorderModules: vi.fn(),
   messageSuccess: vi.fn(),
   messageWarning: vi.fn(),
   messageError: vi.fn(),
+  modalConfirm: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
@@ -27,6 +28,7 @@ vi.mock('vue-i18n', () => ({
 
 vi.mock('ant-design-vue', () => ({
   Empty: { PRESENTED_IMAGE_SIMPLE: 'simple' },
+  Modal: { confirm: modalConfirm },
   message: {
     success: messageSuccess,
     warning: messageWarning,
@@ -92,6 +94,34 @@ const popconfirmStub = defineComponent({
     ]),
 })
 
+const dropdownStub = defineComponent({
+  setup: (_props, { slots }) => () =>
+    h('div', { class: 'stub-dropdown' }, [
+      slots.default?.(),
+      h('div', { class: 'stub-dropdown-overlay' }, slots.overlay?.()),
+    ]),
+})
+
+const menuItemStub = defineComponent({
+  props: {
+    disabled: { type: Boolean, default: false },
+  },
+  emits: ['click'],
+  setup: (props, { emit, slots, attrs }) => () =>
+    h(
+      'button',
+      {
+        ...attrs,
+        type: 'button',
+        disabled: props.disabled || undefined,
+        onClick: () => {
+          if (!props.disabled) emit('click')
+        },
+      },
+      slots.default?.(),
+    ),
+})
+
 const passthrough = defineComponent({
   setup: (_props, { slots, attrs }) => () => h('div', attrs, slots.default?.()),
 })
@@ -117,6 +147,10 @@ function mountTree(editable = true) {
         ASpin: passthrough,
         ATooltip: passthrough,
         AEmpty: passthrough,
+        ADropdown: dropdownStub,
+        AMenu: passthrough,
+        AMenuItem: menuItemStub,
+        AMenuDivider: true,
         AModal: true,
         AInput: true,
         APopconfirm: popconfirmStub,
