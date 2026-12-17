@@ -204,6 +204,7 @@ describe('ProjectList', () => {
     await vm.handleSave()
     expect(messageWarning).toHaveBeenCalledWith('project.msg.name_required')
 
+    const spy = vi.spyOn(window, 'dispatchEvent')
     vm.form.name = '  New project  '
     vm.form.description = ' description '
     vm.form.ai_llm_config_id = 7
@@ -213,6 +214,8 @@ describe('ProjectList', () => {
       name: 'New project', description: 'description', ai_llm_config_id: 7, template: 'web',
     })
     expect(messageSuccess).toHaveBeenCalledWith('project.msg.create_success')
+    expect(spy.mock.calls.some(([ev]) => ev instanceof CustomEvent && ev.type === 'atp:projects-changed')).toBe(true)
+    spy.mockRestore()
 
     vm.editingId = 1
     vm.form.name = 'Updated'

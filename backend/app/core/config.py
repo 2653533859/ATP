@@ -184,6 +184,7 @@ class Settings(BaseSettings):
 
     # Performance Center guardrails
     PERFORMANCE_TARGET_ALLOWLIST: str = ""  # comma-separated hostnames; empty = allow all
+    OUTBOUND_ALLOW_PRIVATE_NETWORKS: bool = False  # True 时允许服务端访问内网、本机等所有非公网测试环境
     PERFORMANCE_MAX_VUS: int = 50
     PERFORMANCE_MAX_DURATION_SECONDS: int = 900
     PERFORMANCE_METRICS_ENABLED: bool = True

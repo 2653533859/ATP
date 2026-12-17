@@ -1292,9 +1292,7 @@ onMounted(() => {
   flex-direction: column;
   position: sticky;
   top: 56px;
-  height: calc(100dvh - 170px);
-  min-height: 360px;
-  max-height: 760px;
+  height: clamp(320px, calc(100dvh - 340px), 440px);
   overflow: hidden;
   border-right: 1px solid var(--c-border);
   padding-right: 14px;

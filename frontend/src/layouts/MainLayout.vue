@@ -132,7 +132,7 @@
           <a-breadcrumb class="header-breadcrumb">
             <a-breadcrumb-item v-for="key in breadcrumbKeys" :key="key">{{ t(key) }}</a-breadcrumb-item>
           </a-breadcrumb>
-          <a-dropdown>
+          <a-dropdown @openChange="handleProjectDropdownOpenChange">
             <button type="button" class="project-context cursor-pointer" :disabled="projectOptionsLoading">
               <span class="project-name">{{ globalProjectName }}</span>
               <DownOutlined class="project-context-arrow" />
@@ -374,7 +374,7 @@ import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { getLocale, setLocale, type SupportedLocale } from '@/locales'
 import { hasAnyRole, type UserRole } from '@/utils/permissions'
-import { projectContextRenderKey, projectSelectionLocation } from '@/utils/projectContext'
+import { PROJECTS_CHANGED_EVENT, projectContextRenderKey, projectSelectionLocation } from '@/utils/projectContext'
 import { projectApi, webRecordingApi, workbenchApi, type ProjectItem, type WebRecordingWorkersResponse } from '@/api'
 import { supportsFeature } from '@/runtimeMode'
 import {
@@ -657,12 +657,14 @@ onMounted(() => {
     void refreshClientInfo()
   }
   window.addEventListener('keydown', onGlobalKeydown)
+  window.addEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged)
 })
 
 onBeforeUnmount(() => {
   workbenchPolling.stop()
   window.removeEventListener('resize', syncSidebarWidth)
   window.removeEventListener('keydown', onGlobalKeydown)
+  window.removeEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged)
 })
 
 const isDark = computed(() => themeStore.mode === 'dark')
@@ -702,16 +704,52 @@ const globalProjectName = computed(() => {
   return selected?.name ?? (activeProjectId.value ? `项目 #${activeProjectId.value}` : t('layout.project_unselected'))
 })
 
-async function refreshProjectOptions() {
-  projectOptionsLoading.value = true
-  try {
-    projectOptions.value = await projectApi.list()
-  } catch {
-    projectOptions.value = []
-  } finally {
-    projectOptionsLoading.value = false
+let projectOptionsSeq = 0
+let projectOptionsInFlight: Promise<void> | null = null
+
+async function refreshProjectOptions(silent = false) {
+  if (projectOptionsInFlight) return projectOptionsInFlight
+  const seq = ++projectOptionsSeq
+  if (!silent && projectOptions.value.length === 0) {
+    projectOptionsLoading.value = true
+  }
+  const task = (async () => {
+    try {
+      const list = await projectApi.list()
+      if (seq === projectOptionsSeq) {
+        projectOptions.value = Array.isArray(list) ? list : []
+      }
+    } catch {
+      if (!silent || projectOptions.value.length === 0) {
+        projectOptions.value = []
+      }
+    } finally {
+      if (seq === projectOptionsSeq) {
+        projectOptionsLoading.value = false
+      }
+      projectOptionsInFlight = null
+    }
+  })()
+  projectOptionsInFlight = task
+  return task
+}
+
+function handleProjectDropdownOpenChange(open: boolean) {
+  if (open) {
+    void refreshProjectOptions(true)
   }
 }
+
+function onProjectsChanged() {
+  void refreshProjectOptions(true)
+}
+
+watch(activeProjectId, (nextId) => {
+  if (isStandaloneMirror.value || !nextId) return
+  if (!projectOptions.value.some((project) => String(project.id) === nextId)) {
+    void refreshProjectOptions(true)
+  }
+})
 
 async function handleGlobalProjectSelect(info: { key: string | number }) {
   const projectId = Number(info.key)

@@ -236,6 +236,7 @@ import { getProjectErrorMessage } from './project-errors'
 import { useAuthStore } from '@/stores/auth'
 import { downloadBlob } from '@/utils/download'
 import { canEditProjectAssets, canManageProject } from '@/utils/permissions'
+import { notifyProjectsChanged } from '@/utils/projectContext'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -402,6 +403,7 @@ async function handleSave() {
     showModal.value = false
     resetForm()
     await loadProjects()
+    notifyProjectsChanged()
   } catch (error) {
     message.error(getProjectErrorMessage(error, t('project.msg.save_failed')))
   } finally {
@@ -423,6 +425,7 @@ async function handleCopy() {
     copySource.value = null
     copyName.value = ''
     await loadProjects()
+    notifyProjectsChanged()
   } catch (error) {
     message.error(getProjectErrorMessage(error, t('project.msg.copy_failed')))
   } finally {
@@ -489,6 +492,7 @@ async function handleImport() {
     importing.value = false
     resetImport()
     await loadProjects()
+    notifyProjectsChanged()
   } catch (error) {
     message.error(getProjectErrorMessage(error, t('project.msg.import_failed')))
   } finally {
@@ -516,6 +520,7 @@ async function confirmDelete() {
     deleting.value = false
     closeDeleteConfirm()
     await loadProjects()
+    notifyProjectsChanged()
   } catch (error) {
     message.error(getProjectErrorMessage(error, t('project.msg.delete_failed')))
   } finally {
@@ -528,6 +533,7 @@ async function handleArchive(id: number) {
     await projectApi.archive(id)
     message.success(t('project.msg.archive_success'))
     await loadProjects()
+    notifyProjectsChanged()
   } catch (error) {
     message.error(getProjectErrorMessage(error, t('project.msg.archive_failed')))
   }
@@ -538,6 +544,7 @@ async function handleRestore(id: number) {
     await projectApi.restore(id)
     message.success(t('project.msg.restore_success'))
     await loadProjects()
+    notifyProjectsChanged()
   } catch (error) {
     message.error(getProjectErrorMessage(error, t('project.msg.restore_failed')))
   }

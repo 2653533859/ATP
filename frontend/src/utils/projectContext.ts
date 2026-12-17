@@ -37,3 +37,10 @@ export function projectContextRenderKey(
   const projectId = Array.isArray(rawProjectId) ? rawProjectId[0] : rawProjectId
   return `${String(route.name ?? route.path)}:${projectId || 'none'}`
 }
+
+export const PROJECTS_CHANGED_EVENT = 'atp:projects-changed'
+
+export function notifyProjectsChanged(): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent(PROJECTS_CHANGED_EVENT))
+}

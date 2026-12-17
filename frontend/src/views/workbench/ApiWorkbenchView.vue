@@ -2044,7 +2044,7 @@ onMounted(() => {
   flex-direction: column;
   border-right: 1px solid var(--c-border);
   padding-right: 14px;
-  max-height: max(620px, 76dvh);
+  height: clamp(460px, calc(100dvh - 190px), 680px);
   overflow: hidden;
 }
 .collections-pane :deep(.module-tree) {

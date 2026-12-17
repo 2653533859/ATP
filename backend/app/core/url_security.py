@@ -6,8 +6,12 @@ import ipaddress
 import socket
 from urllib.parse import urlparse
 
+from app.core.config import settings
+
 
 def _assert_public_ip(value: str) -> None:
+    if settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS:
+        return
     try:
         address = ipaddress.ip_address(value)
     except ValueError:
@@ -25,7 +29,7 @@ def validate_http_url_syntax(value: str) -> str:
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("地址不能包含用户名或密码")
     hostname = parsed.hostname.rstrip(".").lower()
-    if hostname == "localhost" or hostname.endswith(".localhost"):
+    if not settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS and (hostname == "localhost" or hostname.endswith(".localhost")):
         raise ValueError("不允许访问本机地址")
     _assert_public_ip(hostname)
     return normalized

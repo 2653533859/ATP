@@ -2225,8 +2225,7 @@ onUnmounted(() => {
   border-right: 1px solid var(--c-border);
   padding-right: 14px;
   min-width: 0;
-  max-height: calc(100dvh - 210px);
-  min-height: 320px;
+  height: clamp(300px, calc(100dvh - 340px), 440px);
   overflow: hidden;
   display: flex;
   flex-direction: column;
