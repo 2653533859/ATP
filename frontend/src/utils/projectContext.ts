@@ -119,21 +119,74 @@ export function clearProjectSelectionLocation(
 
 export const PROJECTS_CHANGED_EVENT = 'atp:projects-changed'
 const LAST_PROJECT_STORAGE_KEY = 'atp:last-project-id'
+const BUSINESS_SCOPE_STORAGE_PREFIX = 'atp:business-project-scope:v1:'
 
-export function rememberLastProjectId(projectId: number | undefined | null): void {
+export type BusinessProjectScope =
+  | { mode: 'all' }
+  | { mode: 'project'; projectId: number }
+
+export type ScopeUserId = number | string | null | undefined
+
+function lastProjectStorageKey(userId?: ScopeUserId): string {
+  return userId ? `${LAST_PROJECT_STORAGE_KEY}:${userId}` : LAST_PROJECT_STORAGE_KEY
+}
+
+function businessScopeStorageKey(userId?: ScopeUserId): string {
+  return `${BUSINESS_SCOPE_STORAGE_PREFIX}${userId || 'anon'}`
+}
+
+export function rememberBusinessProjectScope(scope: BusinessProjectScope, userId?: ScopeUserId): void {
   if (typeof window === 'undefined') return
-  if (typeof projectId !== 'number' || !Number.isInteger(projectId) || projectId <= 0) return
+  if (scope.mode === 'project') {
+    if (typeof scope.projectId !== 'number' || !Number.isInteger(scope.projectId) || scope.projectId <= 0) return
+  } else if (scope.mode !== 'all') {
+    return
+  }
   try {
-    window.sessionStorage?.setItem(LAST_PROJECT_STORAGE_KEY, String(projectId))
+    const payload: BusinessProjectScope =
+      scope.mode === 'all' ? { mode: 'all' } : { mode: 'project', projectId: scope.projectId }
+    window.sessionStorage?.setItem(businessScopeStorageKey(userId), JSON.stringify(payload))
   } catch {
     // Ignore storage access errors in restricted contexts.
   }
 }
 
-export function readLastProjectId(): number | undefined {
+export function readBusinessProjectScope(userId?: ScopeUserId): BusinessProjectScope | undefined {
   if (typeof window === 'undefined') return undefined
   try {
-    const raw = window.sessionStorage?.getItem(LAST_PROJECT_STORAGE_KEY)
+    const raw = window.sessionStorage?.getItem(businessScopeStorageKey(userId))
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw) as Partial<BusinessProjectScope> | null
+    if (!parsed || typeof parsed !== 'object') return undefined
+    if (parsed.mode === 'all') return { mode: 'all' }
+    if (
+      parsed.mode === 'project' &&
+      typeof parsed.projectId === 'number' &&
+      Number.isInteger(parsed.projectId) &&
+      parsed.projectId > 0
+    ) {
+      return { mode: 'project', projectId: parsed.projectId }
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function rememberLastProjectId(projectId: number | undefined | null, userId?: ScopeUserId): void {
+  if (typeof window === 'undefined') return
+  if (typeof projectId !== 'number' || !Number.isInteger(projectId) || projectId <= 0) return
+  try {
+    window.sessionStorage?.setItem(lastProjectStorageKey(userId), String(projectId))
+  } catch {
+    // Ignore storage access errors in restricted contexts.
+  }
+}
+
+export function readLastProjectId(userId?: ScopeUserId): number | undefined {
+  if (typeof window === 'undefined') return undefined
+  try {
+    const raw = window.sessionStorage?.getItem(lastProjectStorageKey(userId))
     if (!raw) return undefined
     const parsed = Number(raw)
     return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined

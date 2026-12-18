@@ -1,4 +1,4 @@
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, reactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -27,7 +27,9 @@ const {
   defectList,
   defectCreate,
   getMetrics,
+  routeQuery,
   routerPush,
+  routerReplace,
   messageError,
   messageSuccess,
   messageWarning,
@@ -52,7 +54,9 @@ const {
   defectList: vi.fn(),
   defectCreate: vi.fn(),
   getMetrics: vi.fn(),
+  routeQuery: {} as Record<string, string>,
   routerPush: vi.fn(),
+  routerReplace: vi.fn(),
   messageError: vi.fn(),
   messageSuccess: vi.fn(),
   messageWarning: vi.fn(),
@@ -86,8 +90,11 @@ vi.mock('@/api', () => ({
   },
 }))
 
+const reactiveRouteQuery = reactive(routeQuery)
+
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: routerPush }),
+  useRoute: () => ({ query: reactiveRouteQuery }),
+  useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -138,6 +145,7 @@ function mountPage() {
 describe('PerformanceCenterView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    delete reactiveRouteQuery.project_id
     projectList.mockResolvedValue([{ id: 1, name: 'Demo', owner_id: 1 }])
     environmentList.mockResolvedValue([])
     datasetList.mockResolvedValue([])
@@ -874,5 +882,30 @@ describe('PerformanceCenterView', () => {
     const runsTablePopulated = populatedWrapper.findAll('.table-scroll-probe')[0]
     expect(runsTablePopulated.attributes('data-has-scroll')).toBe('yes')
     populatedWrapper.unmount()
+  })
+
+  it('reacts to top-bar route.query.project_id changes without an in-page project selector and shows empty guidance when cleared', async () => {
+    projectList.mockResolvedValue([
+      { id: 1, name: 'Demo', owner_id: 1 },
+      { id: 2, name: 'Second', owner_id: 1 },
+    ])
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('.project-select').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="performance.select_project"]').exists()).toBe(false)
+    expect(testList).toHaveBeenCalledWith(1)
+
+    reactiveRouteQuery.project_id = '2'
+    await flushPromises()
+    expect(testList).toHaveBeenCalledWith(2)
+    expect(runList).toHaveBeenCalledWith(2)
+    expect(trend).toHaveBeenCalledWith(2, 30)
+
+    reactiveRouteQuery.project_id = ''
+    await flushPromises()
+    expect((wrapper.vm as any).projectId).toBeNull()
+    expect(wrapper.find('.project-empty').exists()).toBe(true)
+    wrapper.unmount()
   })
 })

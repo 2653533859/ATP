@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h, nextTick, reactive, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ApiWorkbenchView from './ApiWorkbenchView.vue'
@@ -35,8 +35,10 @@ const {
   routeQuery: { project_id: '1', scenario_id: '', step_index: '' },
 }))
 
+const reactiveRouteQuery = reactive(routeQuery)
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: routeQuery }),
+  useRoute: () => ({ query: reactiveRouteQuery }),
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 vi.mock('vue-i18n', () => ({
@@ -221,8 +223,9 @@ const apiCase = {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  routeQuery.scenario_id = ''
-  routeQuery.step_index = ''
+  reactiveRouteQuery.project_id = '1'
+  reactiveRouteQuery.scenario_id = ''
+  reactiveRouteQuery.step_index = ''
   projectList.mockResolvedValue([{ id: 1, name: '核心项目', current_user_role: 'owner' }])
   environmentList.mockResolvedValue([{ id: 3, name: '测试环境' }])
   caseList.mockResolvedValue([apiCase, { ...apiCase, id: 102, case_type: 'web' }])
@@ -267,8 +270,8 @@ describe('ApiWorkbenchView', () => {
   })
 
   it('opens a linked scenario at its affected step', async () => {
-    routeQuery.scenario_id = '9'
-    routeQuery.step_index = '1'
+    reactiveRouteQuery.scenario_id = '9'
+    reactiveRouteQuery.step_index = '1'
     apiScenarioList.mockResolvedValueOnce([{
       id: 9, project_id: 1, name: '回归场景', steps: [
         { name: '准备', method: 'GET', url: '/ready' },
@@ -295,7 +298,7 @@ describe('ApiWorkbenchView', () => {
   })
 
   it('applies response suggestions once and rechecks without sending another request', async () => {
-    routeQuery.scenario_id = '9'
+    reactiveRouteQuery.scenario_id = '9'
     apiScenarioList.mockResolvedValueOnce([{
       id: 9, project_id: 1, name: '回归场景', steps: [{ name: '查询', method: 'GET', url: '/orders' }],
     }])
@@ -327,7 +330,7 @@ describe('ApiWorkbenchView', () => {
   })
 
   it('rejects suggestions after the request draft changes', async () => {
-    routeQuery.scenario_id = '9'
+    reactiveRouteQuery.scenario_id = '9'
     apiScenarioList.mockResolvedValueOnce([{
       id: 9, project_id: 1, name: '回归场景', steps: [{ name: '查询', method: 'GET', url: '/orders' }],
     }])
@@ -351,7 +354,7 @@ describe('ApiWorkbenchView', () => {
   })
 
   it('checks body text suggestions against the full cached response', async () => {
-    routeQuery.scenario_id = '9'
+    reactiveRouteQuery.scenario_id = '9'
     apiScenarioList.mockResolvedValueOnce([{
       id: 9, project_id: 1, name: '回归场景', steps: [{ name: '查询', method: 'GET', url: '/orders' }],
     }])
@@ -381,10 +384,11 @@ describe('ApiWorkbenchView', () => {
     wrapper.unmount()
   })
 
-  it('loads the selected project and keeps only API protocols', async () => {
+  it('loads the selected project and keeps only API protocols without an in-page project selector', async () => {
     const wrapper = mountWorkbench()
     await flushPromises()
 
+    expect(wrapper.find('.project-select-dropdown').exists()).toBe(false)
     expect(projectList).toHaveBeenCalledOnce()
     expect(environmentList).toHaveBeenCalledWith(1)
     expect(caseList).toHaveBeenCalledWith({ project_id: 1, module_id: undefined, keyword: undefined })
@@ -530,18 +534,18 @@ describe('ApiWorkbenchView', () => {
     await flushPromises()
 
     const vm = wrapper.vm as unknown as {
-      handleProjectChange: (projectId: number) => Promise<void>
       environments: Array<{ id: number; name: string }>
     }
-    const staleLoad = vm.handleProjectChange(2)
+    reactiveRouteQuery.project_id = '2'
+    await nextTick()
     await flushPromises()
-    const latestLoad = vm.handleProjectChange(3)
+    reactiveRouteQuery.project_id = '3'
+    await nextTick()
     await flushPromises()
 
     latestProjectEnvironments.resolve([{ id: 3, name: '项目三环境' }])
-    await latestLoad
+    await flushPromises()
     secondProjectEnvironments.resolve([{ id: 2, name: '项目二环境' }])
-    await staleLoad
     await flushPromises()
 
     expect(vm.environments).toEqual([{ id: 3, name: '项目三环境' }])
@@ -589,14 +593,15 @@ describe('ApiWorkbenchView', () => {
     await flushPromises()
 
     const vm = wrapper.vm as unknown as {
-      handleProjectChange: (projectId: number | null) => Promise<void>
       cases: Array<typeof apiCase>
     }
-    await vm.handleProjectChange(null)
+    reactiveRouteQuery.project_id = ''
+    await flushPromises()
     staleCases.resolve([apiCase])
     await flushPromises()
 
     expect(vm.cases).toEqual([])
+    expect(wrapper.find('.project-empty').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -690,7 +695,6 @@ describe('ApiWorkbenchView', () => {
       isAutomationMode: boolean
       activeScenarioRecord: { id: number } | null
       selectedBatchCaseIds: number[]
-      handleProjectChange: (id: number) => Promise<void>
     }
 
     vm.isAutomationMode = true
@@ -698,7 +702,8 @@ describe('ApiWorkbenchView', () => {
     vm.selectedBatchCaseIds = [1, 2]
 
     apiScenarioList.mockClear()
-    await vm.handleProjectChange(2)
+    reactiveRouteQuery.project_id = '2'
+    await flushPromises()
 
     expect(vm.activeScenarioRecord).toBeNull()
     expect(vm.selectedBatchCaseIds).toEqual([])
@@ -960,7 +965,6 @@ describe('ApiWorkbenchView', () => {
     const vm = wrapper.vm as unknown as {
       workbenchView: 'assets' | 'debug' | 'automation'
       isAutomationMode: boolean
-      handleProjectChange: (val: number) => Promise<void>
       refreshWorkbench: () => Promise<void>
       handleRequestItemClick: (item: typeof scenarioCase) => Promise<void>
     }
@@ -970,7 +974,8 @@ describe('ApiWorkbenchView', () => {
     expect(vm.workbenchView).toBe('assets')
 
     apiScenarioList.mockClear()
-    await vm.handleProjectChange(2)
+    reactiveRouteQuery.project_id = '2'
+    await flushPromises()
     expect(apiScenarioList).toHaveBeenCalledWith({ project_id: 2 })
 
     apiScenarioList.mockClear()

@@ -3,14 +3,6 @@
     <header class="view-heading">
       <h1>{{ t('performance.title') }}</h1>
       <div class="view-actions">
-        <a-select
-          v-model:value="(projectId as number | undefined)"
-          :options="projectOptions"
-          :placeholder="t('performance.select_project')"
-          :aria-label="t('performance.select_project')"
-          class="project-select"
-          @change="handleProjectChange"
-        />
         <a-button :loading="loading" @click="refreshAll">
           <template #icon><ReloadOutlined /></template>
           {{ t('common.refresh') }}
@@ -36,7 +28,10 @@
       @delete="deleteNode"
     />
 
-    <div class="section-toolbar">
+    <a-empty v-if="!projectId" class="project-empty" :description="t('performance.select_project')" />
+
+    <template v-else>
+      <div class="section-toolbar">
       <h2 class="section-title">{{ t('performance.runs_title') }}</h2>
       <a-space>
         <span class="muted compare-hint">{{ t('performance.compare_hint') }}</span>
@@ -194,6 +189,7 @@
       :compare-rows="compareRows"
       @change-days="loadTrend"
     />
+    </template>
 
     <PerformanceTestEditorDrawer
       v-model:open="editorOpen"
@@ -283,9 +279,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getActivePinia } from 'pinia'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import {
@@ -379,11 +375,26 @@ const asPerfRun = (record: unknown) => record as PerformanceRunItem
 const { t, locale } = useI18n()
 const isEn = computed(() => locale?.value === 'en-US')
 const testsSectionTitle = computed(() => (isEn.value ? 'Performance definitions' : '压测定义'))
+const route = useRoute()
 const router = useRouter()
 
-const projectId = ref<number | null>(null)
+function positiveInt(value: unknown): number | null {
+  const raw = Array.isArray(value) ? value[0] : value
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+function resolveInitialQueryProjectId(): number | null {
+  const fromRoute = positiveInt(route?.query?.project_id)
+  if (fromRoute) return fromRoute
+  if (typeof window !== 'undefined') {
+    return positiveInt(new URLSearchParams(window.location.search).get('project_id'))
+  }
+  return null
+}
+
+const projectId = ref<number | null>(resolveInitialQueryProjectId())
 const projects = ref<ProjectItem[]>([])
-const projectOptions = ref<SelectOption<number>[]>([])
 const currentProject = computed(() => projects.value.find((p) => p.id === projectId.value))
 const canModify = computed(() => {
   if (!getActivePinia()) return true
@@ -447,6 +458,7 @@ const capacityForm = ref<PerformanceCapacityForm>({
 
 // 仅在存在进行中的压测时轮询；标签页隐藏时暂停，上一轮未结束时不叠加请求
 const runPolling = useVisiblePolling(() => loadRuns({ silent: true }), 2000)
+let projectsSequence = 0
 let testsSequence = 0
 let runsSequence = 0
 let trendSequence = 0
@@ -595,30 +607,51 @@ function baselineComparisonSummary(comparison: PerformanceBaselineComparisonItem
   return t(`performance.baseline_verdict_${key}`)
 }
 
+function syncRouteProjectQuery(nextProjectId: number | null) {
+  if (typeof router?.replace !== 'function') return
+  const currentQueryId = positiveInt(route?.query?.project_id)
+  if (currentQueryId === nextProjectId) return
+  const nextQuery = { ...(route?.query || {}) } as Record<string, unknown>
+  if (nextProjectId) {
+    nextQuery.project_id = String(nextProjectId)
+  } else {
+    delete nextQuery.project_id
+  }
+  void router.replace({ query: nextQuery as Record<string, string> })
+}
+
 async function loadProjects() {
+  const sequence = ++projectsSequence
   try {
     const items = await projectApi.list()
+    if (sequence !== projectsSequence) return
     projects.value = items
-    projectOptions.value = items.map((project: ProjectItem) => ({ label: project.name, value: project.id }))
-    const queryValue = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('project_id') : null
-    const queryProjectId = Number(queryValue)
-    const hasQueryProject = Number.isInteger(queryProjectId) && queryProjectId > 0
-      && projectOptions.value.some((option) => option.value === queryProjectId)
+    const queryProjectId = resolveInitialQueryProjectId()
+    const hasQueryProject = Boolean(queryProjectId && items.some((item) => item.id === queryProjectId))
     if (hasQueryProject) {
       projectId.value = queryProjectId
-    } else if ((!projectId.value || !projectOptions.value.some((option) => option.value === projectId.value)) && projectOptions.value.length) {
-      projectId.value = projectOptions.value[0].value
+    } else if (!projectId.value || !items.some((item) => item.id === projectId.value)) {
+      projectId.value = items[0]?.id ?? null
     }
     if (projectId.value) {
+      syncRouteProjectQuery(projectId.value)
       await refreshAll()
+    } else {
+      await handleProjectChange()
     }
   } catch (error) {
-    message.error(extractPerformanceErrorMessage(error, t('workbench.projects_load_failed')))
+    if (sequence === projectsSequence) {
+      message.error(extractPerformanceErrorMessage(error, t('workbench.projects_load_failed')))
+    }
   }
 }
 
 async function handleProjectChange() {
   stopRunPolling()
+  scriptsSequence += 1
+  testsSequence += 1
+  runsSequence += 1
+  trendSequence += 1
   detailOpen.value = false
   selectedRun.value = null
   selectedRunIds.value = []
@@ -627,8 +660,24 @@ async function handleProjectChange() {
   metricSamples.value = []
   internalDefects.value = []
   scripts.value = []
+  tests.value = []
+  runs.value = []
+  trend.value = null
+  environmentOptions.value = []
+  datasetOptions.value = []
+  datasets.value = []
   await refreshAll()
 }
+
+watch(
+  () => route?.query?.project_id,
+  (rawProjectId) => {
+    const nextProjectId = positiveInt(rawProjectId)
+    if (nextProjectId === projectId.value) return
+    projectId.value = nextProjectId
+    void handleProjectChange()
+  },
+)
 
 async function refreshAll() {
   await Promise.all([loadTests(), loadRuns(), loadTrend(), loadEnvironments(), loadDatasets(), loadNodes(), loadExecutors()])
@@ -1402,8 +1451,8 @@ onBeforeUnmount(stopRunPolling)
   min-width: 0;
 }
 
-.project-select {
-  width: 240px;
+.project-empty {
+  padding: var(--space-8) 0;
 }
 
 .muted {
@@ -1440,11 +1489,5 @@ onBeforeUnmount(stopRunPolling)
   font-weight: 600;
   line-height: 1.4;
   color: var(--c-text);
-}
-
-@media (max-width: 640px) {
-  .project-select {
-    width: 100%;
-  }
 }
 </style>

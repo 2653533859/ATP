@@ -850,4 +850,54 @@ describe('AndroidAgentPanel loop', () => {
     expect(wrapper.vm.publishedCaseId).toBe(100)
     expect(wrapper.vm.errorMessage).toBe('')
   })
+
+  it('默认折叠 AI 探索预算编辑器并始终展示预算限制、超限提示和当前模型，支持按需展开收起', async () => {
+    listModels.mockResolvedValueOnce([
+      { id: 8, name: 'GPT-4o Vision', provider: 'openai', model_name: 'gpt-4o', enabled: true, supports_vision: true },
+    ])
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    const toggleBtn = wrapper.find('[data-testid="toggle-budget-editor"]')
+    const summaryStrip = wrapper.find('[data-testid="agent-budget-summary"]')
+    const editorBody = wrapper.find('[data-testid="agent-budget-editor"]')
+    const limitsEl = wrapper.find('[data-testid="agent-budget-limits"]')
+    const warningEl = wrapper.find('[data-testid="agent-budget-warning"]')
+    const modelEl = wrapper.find('[data-testid="agent-budget-model"]')
+
+    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
+    expect(editorBody.attributes('style')).toContain('display: none')
+    expect(summaryStrip.exists()).toBe(true)
+    expect(limitsEl.text()).toContain('30/100')
+    expect(limitsEl.text()).toContain('40/120')
+    expect(warningEl.text()).toContain('超限即停')
+    expect(warningEl.classes()).not.toContain('is-warning')
+    expect(modelEl.text()).toContain('GPT-4o Vision (gpt-4o)')
+
+    // 展开预算编辑器后仍保留摘要条
+    await toggleBtn.trigger('click')
+    await flushPromises()
+    expect(toggleBtn.attributes('aria-expanded')).toBe('true')
+    expect(editorBody.attributes('style') || '').not.toContain('display: none')
+    expect(summaryStrip.exists()).toBe(true)
+
+    const vm = wrapper.vm as unknown as { formMaxSteps: number; formLlmConfigId: number | undefined }
+
+    // 修改预算超过硬上限时高亮超限警告
+    vm.formMaxSteps = 120
+    await flushPromises()
+    expect(limitsEl.text()).toContain('120/100')
+    expect(warningEl.classes()).toContain('is-warning')
+    expect(warningEl.text()).toContain('超限提示')
+
+    // 再次收起并清空模型时，摘要仍显示未选择模型与限制
+    vm.formMaxSteps = 30
+    vm.formLlmConfigId = undefined
+    await toggleBtn.trigger('click')
+    await flushPromises()
+    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
+    expect(editorBody.attributes('style')).toContain('display: none')
+    expect(modelEl.text()).toContain('未选择模型')
+    expect(limitsEl.text()).toContain('30/100')
+  })
 })

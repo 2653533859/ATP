@@ -40,16 +40,6 @@
       </div>
 
       <section class="filter-strip" aria-label="review filters">
-        <a-select
-          v-model:value="projectId"
-          allow-clear
-          show-search
-          :filter-option="filterProject"
-          :aria-label="t('case_reviews.all_projects')"
-          :placeholder="t('case_reviews.all_projects')"
-          :options="projectOptions"
-          class="project-filter"
-        />
         <a-input-search
           v-model:value="searchInput"
           allow-clear
@@ -247,12 +237,10 @@ import CaseHistoryDrawer from './CaseHistoryDrawer.vue'
 import {
   caseApi,
   caseReviewApi,
-  projectApi,
   type CaseDetailItem,
   type CaseReviewHistoryItem,
   type CaseReviewQueueItem,
   type CaseReviewQueueResult,
-  type ProjectItem,
   type ReviewStatus,
 } from '@/api'
 
@@ -262,7 +250,6 @@ type ReviewAction = 'approve' | 'reject'
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const projects = ref<ProjectItem[]>([])
 const projectId = ref(positiveInt(route.query.project_id))
 const reviewStatus = ref<ReviewStatusFilter>(reviewStatusFromQuery(route.query.review_status))
 const searchInput = ref(String(firstQueryValue(route.query.keyword) || ''))
@@ -295,7 +282,6 @@ const emptyQueue = (): CaseReviewQueueResult => ({
 })
 const queue = reactive<CaseReviewQueueResult>(emptyQueue())
 
-const projectOptions = computed(() => projects.value.map(project => ({ label: project.name, value: project.id })))
 const statusTabs = computed(() => [
   { key: 'pending' as ReviewStatusFilter, value: queue.counts.pending, label: t('case_reviews.summary.pending') },
   { key: 'approved' as ReviewStatusFilter, value: queue.counts.approved, label: t('case_reviews.summary.approved') },
@@ -334,10 +320,6 @@ function positiveInt(value: unknown) {
 function reviewStatusFromQuery(value: unknown): ReviewStatusFilter {
   const parsed = firstQueryValue(value)
   return parsed === 'all' || parsed === 'approved' || parsed === 'rejected' || parsed === 'pending' ? parsed : 'pending'
-}
-
-function filterProject(input: string, option: any) {
-  return String(option.label || '').toLowerCase().includes(input.toLowerCase())
 }
 
 function setStatusTabRef(key: ReviewStatusFilter, el: Element | ComponentPublicInstance | null) {
@@ -395,23 +377,6 @@ function applySearch() {
   page.value = 1
   syncQuery()
   void loadQueue()
-}
-
-async function loadProjects() {
-  try {
-    projects.value = await projectApi.list()
-  } catch {
-    if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
-      projects.value = [
-        { id: 1, name: 'LexGuard Mobile Clean' } as unknown as ProjectItem,
-        { id: 2, name: 'ATP 移动端核心业务' } as unknown as ProjectItem,
-      ]
-      projectId.value = 1
-      void loadQueue()
-      return
-    }
-    projects.value = []
-  }
 }
 
 async function loadQueue() {
@@ -640,7 +605,6 @@ watch([projectId, reviewStatus], ([nextProjectId], [prevProjectId]) => {
 })
 
 onMounted(async () => {
-  await loadProjects()
   await loadQueue()
 })
 </script>
@@ -754,7 +718,6 @@ onMounted(async () => {
 }
 
 .filter-strip { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-bottom: var(--space-4); }
-.project-filter { width: 200px; }
 .keyword-filter { width: min(360px, 100%); }
 .queue-loading-placeholder { min-height: 120px; }
 .queue-error-state {

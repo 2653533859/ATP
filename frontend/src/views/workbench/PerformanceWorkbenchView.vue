@@ -6,20 +6,10 @@
         <div class="heading-status">
           <span class="live-dot" :class="{ muted: !onlineNodeCount }" />
           <span>{{ onlineNodeCount ? t('performance_workbench.worker_ready', { count: onlineNodeCount }) : t('performance_workbench.worker_waiting') }}</span>
-          <span v-if="selectedProjectName" class="project-pill-tag tabular-nums">{{ selectedProjectName }} · {{ readyExecutorCount }}</span>
         </div>
       </div>
 
       <div class="view-actions">
-        <label class="sr-only">{{ t('performance_workbench.project_label') }}</label>
-        <a-select
-          v-model:value="projectSelectId"
-          :options="projectOptions"
-          allow-clear
-          class="project-select-dropdown"
-          :placeholder="t('performance_workbench.project_placeholder')"
-          @change="handleProjectChange"
-        />
         <a-button :loading="loading" @click="refreshWorkbench">
           <ReloadOutlined /> {{ t('common.refresh') }}
         </a-button>
@@ -219,13 +209,7 @@ const { chartTheme } = useChartTheme()
 
 const projects = ref<ProjectItem[]>([])
 const selectedProjectId = ref<number | null>(positiveInt(route.query.project_id))
-const projectSelectId = computed<number | undefined>({
-  get: () => selectedProjectId.value ?? undefined,
-  set: (value) => { selectedProjectId.value = positiveInt(value) },
-})
-const projectOptions = computed(() => projects.value.map((item) => ({ label: item.name, value: item.id })))
 const selectedProject = computed(() => projects.value.find((item) => item.id === selectedProjectId.value))
-const selectedProjectName = computed(() => selectedProject.value?.name || '')
 
 const tests = ref<PerformanceTestItem[]>([])
 const runs = ref<PerformanceRunItem[]>([])
@@ -258,6 +242,7 @@ const quickForm = ref<QuickCreateFormState>({
   optionsText: '{\n  "env": {\n    "TARGET_URL": "https://example.test"\n  }\n}',
 })
 
+let projectSequence = 0
 let loadSequence = 0
 let evidenceSequence = 0
 let trendSequence = 0
@@ -267,7 +252,6 @@ const runPolling = useVisiblePolling(() => loadRuns(), 2500)
 const selectedTest = computed(() => tests.value.find((item) => item.id === selectedTestId.value) || null)
 const selectedRun = computed(() => runs.value.find((item) => item.id === selectedRunId.value) || null)
 const canModify = computed(() => canEditProjectByRole(auth.user?.role, selectedProject.value?.current_user_role))
-const readyExecutorCount = computed(() => executors.value.filter((item) => item.ready).length)
 const onlineNodeCount = computed(() => nodes.value.filter((item) => item.status === 'online' && item.enabled).length)
 const activeRunCount = computed(() => runs.value.filter((item) => isActivePerformanceStatus(item.status)).length)
 const completedRuns = computed(() =>
@@ -320,6 +304,9 @@ function nodeStatusLabel(status: string) {
 function clearProjectData() {
   loadSequence += 1
   evidenceSequence += 1
+  loadError.value = ''
+  loading.value = false
+  quickCreateOpen.value = false
   tests.value = []
   runs.value = []
   nodes.value = []
@@ -327,6 +314,9 @@ function clearProjectData() {
   environments.value = []
   selectedTestId.value = null
   selectedRunId.value = null
+  launchEnvironmentId.value = undefined
+  launchNodeIds.value = []
+  launchOptionsText.value = '{}'
   metricSamples.value = []
   trendSequence += 1
   trend.value = null
@@ -338,15 +328,24 @@ function clearProjectData() {
 }
 
 async function loadProjects() {
+  const sequence = ++projectSequence
   try {
-    projects.value = await projectApi.list()
-    if (!selectedProjectId.value || !projects.value.some((item) => item.id === selectedProjectId.value)) {
+    const result = await projectApi.list()
+    if (sequence !== projectSequence) return
+    projects.value = result
+    const requestedProjectId = positiveInt(route.query.project_id)
+    if (requestedProjectId && projects.value.some((item) => item.id === requestedProjectId)) {
+      selectedProjectId.value = requestedProjectId
+    } else if (!selectedProjectId.value || !projects.value.some((item) => item.id === selectedProjectId.value)) {
       selectedProjectId.value = projects.value[0]?.id ?? null
     }
     await loadProjectData()
+    if (sequence !== projectSequence) return
     syncRoute()
   } catch (error: unknown) {
-    loadError.value = extractPerformanceErrorMessage(error, t('performance_workbench.load_failed'))
+    if (sequence === projectSequence) {
+      loadError.value = extractPerformanceErrorMessage(error, t('performance_workbench.load_failed'))
+    }
   }
 }
 
@@ -426,12 +425,18 @@ async function refreshWorkbench() {
   await loadProjectData()
 }
 
-async function handleProjectChange(value: unknown) {
-  selectedProjectId.value = positiveInt(value)
-  clearProjectData()
-  await loadProjectData()
-  syncRoute()
-}
+watch(
+  () => route.query.project_id,
+  (rawProjectId) => {
+    const nextProjectId = positiveInt(rawProjectId)
+    if (nextProjectId === selectedProjectId.value) return
+    selectedProjectId.value = nextProjectId
+    clearProjectData()
+    if (nextProjectId) {
+      void loadProjectData()
+    }
+  },
+)
 
 function syncRoute() {
   void router.replace({ query: selectedProjectId.value ? { project_id: String(selectedProjectId.value) } : {} })
@@ -693,20 +698,6 @@ onBeforeUnmount(stopPolling)
   color: var(--c-text-secondary);
 }
 
-.project-pill-tag {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  padding: 2px 8px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--c-border);
-  background: var(--c-bg-elevated);
-  color: var(--c-text-secondary);
-}
-
-.project-select-dropdown {
-  width: 204px;
-}
-
 .metric-strip strong small {
   margin-left: 4px;
   font-size: 14px;
@@ -775,17 +766,6 @@ onBeforeUnmount(stopPolling)
 .readonly-alert,
 .load-alert {
   margin-bottom: 14px;
-}
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  border: 0;
 }
 
 .live-dot.muted {

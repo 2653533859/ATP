@@ -1,5 +1,5 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, h, reactive, ref } from 'vue'
+import { defineComponent, h, nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import CaseList from './CaseList.vue'
@@ -516,8 +516,23 @@ describe('CaseList mount', () => {
     expect(vm.moduleNameMap[5]).toBeUndefined()
     expect(vm.latestRunMap[200]?.id).toBe(902)
 
-    // Unselecting project renders clean guidance without stale data
-    await vm.handleProjectChange(undefined)
+    // Preserves active filters when top-bar switches route.query.project_id
+    vm.filterPriority = 'P0'
+    getModules.mockResolvedValueOnce([{ id: 5, name: 'Auth', children: [] }])
+    caseList.mockResolvedValueOnce([])
+    reactiveRoute.query = { project_id: '10', keyword: 'smoke' }
+    await nextTick()
+    await flushPromises()
+    expect(vm.selectedProjectId).toBe(10)
+    expect(caseList).toHaveBeenLastCalledWith(expect.objectContaining({
+      project_id: 10,
+      priority: 'P0',
+      keyword: 'smoke',
+    }))
+
+    // Clearing route.query.project_id renders clean guidance without stale data
+    reactiveRoute.query = {}
+    await nextTick()
     await flushPromises()
     expect(vm.cases).toEqual([])
     expect(vm.latestRunMap).toEqual({})
@@ -602,7 +617,8 @@ describe('CaseList mount', () => {
     await flushPromises()
 
     expect(caseList).toHaveBeenCalledTimes(1)
-    expect(wrapper.find('[aria-label="case.select_project"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="case.select_project"]').exists()).toBe(false)
+    expect(wrapper.find('.case-project-select').exists()).toBe(false)
     expect(wrapper.find('[aria-label="case.filters.priority"]').exists()).toBe(true)
     expect(wrapper.find('[aria-label="case.filters.level"]').exists()).toBe(true)
 

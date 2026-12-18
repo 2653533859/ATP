@@ -3,15 +3,6 @@
     <header class="view-heading">
       <h1>{{ t('api_workbench.title') }}</h1>
       <div class="view-actions">
-        <a-select
-          v-model:value="projectSelectId"
-          :options="projectOptions"
-          allow-clear
-          :aria-label="t('api_workbench.project_label')"
-          class="project-select-dropdown"
-          :placeholder="t('api_workbench.project_placeholder')"
-          @change="handleProjectChange"
-        />
         <a-button v-if="selectedCase && selectedCase.case_type === 'api'" @click="openSourceUsagesDrawer(selectedCase.id)">
           {{ t('api_workbench.references') }}
         </a-button>
@@ -999,10 +990,6 @@ const auth = useAuthStore()
 
 const projects = ref<ProjectItem[]>([])
 const selectedProjectId = ref<number | null>(positiveInt(route.query.project_id))
-const projectSelectId = computed<number | undefined>({
-  get: () => selectedProjectId.value ?? undefined,
-  set: (value) => { selectedProjectId.value = positiveInt(value) },
-})
 const selectedModuleId = ref<number | null>(positiveInt(route.query.module_id))
 const linkedStepIndex = ref<number | null>(null)
 const cases = ref<CaseSummaryItem[]>([])
@@ -1015,10 +1002,6 @@ const protocolFilter = ref<ProtocolFilter>('all')
 const loading = ref(false)
 const environmentsLoading = ref(false)
 
-const projectOptions = computed(() => projects.value.map((project) => ({
-  label: project.name,
-  value: project.id,
-})))
 const selectedProject = computed(() => projects.value.find((project) => project.id === selectedProjectId.value))
 const canModify = computed(() => canEditProjectByRole(auth.user?.role, selectedProject.value?.current_user_role))
 function protocolLabel(protocol: ApiCaseType | CaseType) {
@@ -1569,7 +1552,10 @@ async function loadProjects() {
     const result = await projectApi.list()
     if (sequence !== projectSequence) return
     projects.value = result
-    if (!selectedProjectId.value || !projects.value.some((item) => item.id === selectedProjectId.value)) {
+    const requestedProjectId = positiveInt(route.query.project_id)
+    if (requestedProjectId && projects.value.some((item) => item.id === requestedProjectId)) {
+      selectedProjectId.value = requestedProjectId
+    } else if (!selectedProjectId.value || !projects.value.some((item) => item.id === selectedProjectId.value)) {
       selectedProjectId.value = projects.value[0]?.id ?? null
     }
     await Promise.all([loadEnvironments(), loadCases(), loadSchemaAndContractAssets()])
@@ -1589,8 +1575,8 @@ async function loadProjects() {
   }
 }
 
-async function handleProjectChange(value: unknown) {
-  selectedProjectId.value = positiveInt(value)
+async function applyProjectChange(nextProjectId: number | null, options: { syncUrl?: boolean } = {}) {
+  selectedProjectId.value = nextProjectId
   selectedModuleId.value = null
   linkedStepIndex.value = null
   selectedBatchCaseIds.value = []
@@ -1599,13 +1585,24 @@ async function handleProjectChange(value: unknown) {
   initialScenarioSteps.value = null
   scenarios.value = []
   startNewRequest()
+  if (options.syncUrl) {
+    syncRoute()
+  }
   const tasks: Promise<unknown>[] = [loadEnvironments(), loadCases(), loadSchemaAndContractAssets()]
   if (isAutomationMode.value || workbenchView.value === 'assets') {
     tasks.push(loadScenarios())
   }
   await Promise.all(tasks)
-  syncRoute()
 }
+
+watch(
+  () => route.query.project_id,
+  (rawProjectId) => {
+    const nextProjectId = positiveInt(rawProjectId)
+    if (nextProjectId === selectedProjectId.value) return
+    void applyProjectChange(nextProjectId, { syncUrl: Boolean(positiveInt(route.query.module_id)) })
+  },
+)
 
 async function handleModuleSelect(moduleId: number | null) {
   selectedModuleId.value = moduleId
@@ -2257,7 +2254,6 @@ onMounted(() => {
   justify-content: flex-end;
   margin-bottom: 12px;
 }
-.project-select-dropdown { width: 190px; }
 .readonly-alert { margin: 14px 0; }
 .project-empty { min-height: 320px; padding: 100px 0; }
 .mode-bar, .mode-bar-controls, .assets-overview-bar, .assets-bar-tools, .assets-sub-tabs, .workbench-top-mode-switch {

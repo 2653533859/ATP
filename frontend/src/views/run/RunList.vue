@@ -51,79 +51,147 @@
       <span class="scope-note">{{ t('run.page_scope_hint') }}</span>
     </div>
 
-    <a-table
-      class="records-table"
-      :columns="columns"
-      :data-source="filteredRuns"
-      :loading="loading"
-      :pagination="pagination"
-      :locale="{ emptyText: t('run.empty') }"
-      :row-selection="runRowSelection"
-      row-key="id"
-      :scroll="{ x: 1120 }"
-      @change="handleTableChange"
-    >
-      <template #bodyCell="{ column, record }">
-        <template v-if="column.key === 'case_id'">
-          <div class="case-cell">
-            <span class="case-name" :title="caseDisplayName(record)">
-              {{ caseDisplayName(record) }}
-            </span>
-            <div v-if="hasCaseSubMeta(record)" class="case-meta-sub">
-              <span v-if="record.project_name" class="case-project-tag" :title="record.project_name">
-                {{ record.project_name }}
-              </span>
-              <span v-if="caseSecondaryCode(record)" class="case-id-sub">
-                {{ caseSecondaryCode(record) }}
-              </span>
+    <div ref="tableWrapRef" class="run-table-wrap">
+      <a-table
+        class="records-table"
+        :columns="columns"
+        :data-source="filteredRuns"
+        :loading="loading"
+        :pagination="pagination"
+        :locale="{ emptyText: t('run.empty') }"
+        :row-selection="runRowSelection"
+        row-key="id"
+        :scroll="{ x: TABLE_SCROLL_X }"
+        @change="handleTableChange"
+      >
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'case_id'">
+            <div class="case-cell">
+              <a-tooltip :title="caseDisplayName(record)" :trigger="['hover', 'focus']">
+                <span
+                  class="case-name"
+                  tabindex="0"
+                  :aria-label="caseDisplayName(record)"
+                  data-test="run-case-name"
+                >
+                  {{ formattedCaseName(record) }}
+                </span>
+              </a-tooltip>
+              <a-tooltip v-if="caseSubMetaText(record)" :title="caseSubMetaText(record)">
+                <div class="case-meta-sub" data-test="run-case-sub">
+                  {{ caseSubMetaText(record) }}
+                </div>
+              </a-tooltip>
             </div>
-          </div>
-        </template>
-        <template v-else-if="column.key === 'status'">
-          <span class="record-state" :data-status="normalizedStatusKey(record.status)">{{ statusLabel(record.status) }}</span>
-        </template>
-        <template v-else-if="column.key === 'environment'">
-          <a-tooltip v-if="record.environment" :title="record.environment">
-            <span class="env-cell">{{ record.environment }}</span>
-          </a-tooltip>
-          <span v-else class="muted-text">-</span>
-        </template>
-        <template v-else-if="column.key === 'duration_ms'">
-          {{ formatDuration(record.duration_ms) }}
-        </template>
-        <template v-else-if="column.key === 'error_message'">
-          <span v-if="record.error_message" class="error-summary" :title="record.error_message">
-            {{ record.error_message }}
-          </span>
-          <span v-else class="muted-text">-</span>
-        </template>
-        <template v-else-if="column.key === 'created_at'">
-          {{ formatTime(record.created_at) }}
-        </template>
-        <template v-else-if="column.key === 'action'">
-          <a-space :size="4">
-            <a-button type="link" size="small" @click="router.push(`/runs/${record.id}`)">{{ t('common.view_detail') }}</a-button>
-            <a-popconfirm
-              v-if="canDeleteRun && record.status !== 'running' && record.status !== 'pending'"
-              :title="t('common.confirm_delete')"
-              @confirm="handleDeleteRun(record.id)"
+          </template>
+          <template v-else-if="column.key === 'status'">
+            <span class="record-state" :data-status="normalizedStatusKey(record.status)">{{ statusLabel(record.status) }}</span>
+          </template>
+          <template v-else-if="column.key === 'environment'">
+            <a-tooltip v-if="record.environment" :title="record.environment">
+              <span class="env-cell">{{ record.environment }}</span>
+            </a-tooltip>
+            <span v-else class="muted-text">-</span>
+          </template>
+          <template v-else-if="column.key === 'duration_ms'">
+            <span class="duration-cell">{{ formatDuration(record.duration_ms) }}</span>
+          </template>
+          <template v-else-if="column.key === 'error_message'">
+            <a-popover
+              v-if="record.error_message"
+              trigger="click"
+              placement="topLeft"
+              overlay-class-name="run-error-popover"
             >
-              <a-button type="link" size="small" class="delete-action" danger :loading="deletingRunId === record.id">{{ t('common.delete') }}</a-button>
-            </a-popconfirm>
-          </a-space>
+              <template #content>
+                <div class="error-popover-body" data-test="run-error-full">{{ record.error_message }}</div>
+              </template>
+              <button
+                type="button"
+                class="error-summary-btn"
+                :title="record.error_message"
+                :aria-label="record.error_message"
+                data-test="run-error-trigger"
+              >
+                <span class="error-summary">{{ record.error_message }}</span>
+              </button>
+            </a-popover>
+            <span v-else class="muted-text">-</span>
+          </template>
+          <template v-else-if="column.key === 'created_at'">
+            <a-tooltip
+              v-if="formatTime(record.created_at) !== '-'"
+              :title="formatTime(record.created_at)"
+              :trigger="['hover', 'focus']"
+            >
+              <div
+                class="time-cell"
+                tabindex="0"
+                :aria-label="formatTime(record.created_at)"
+                data-test="run-created-at"
+              >
+                <span class="time-date">{{ formatTimeDate(record.created_at) }}</span>
+                <span v-if="formatTimeClock(record.created_at)" class="time-clock">{{ formatTimeClock(record.created_at) }}</span>
+              </div>
+            </a-tooltip>
+            <span v-else class="muted-text">-</span>
+          </template>
+          <template v-else-if="column.key === 'action'">
+            <div class="action-cell">
+              <a-button
+                type="link"
+                size="small"
+                class="action-detail-btn"
+                data-test="run-view-detail"
+                @click="router.push(`/runs/${record.id}`)"
+              >
+                {{ t('common.view_detail') }}
+              </a-button>
+              <a-dropdown
+                v-if="canDeleteRecord(record)"
+                :trigger="['click']"
+                placement="bottomRight"
+                overlay-class-name="atp-compact-dropdown"
+              >
+                <a-button
+                  type="text"
+                  size="small"
+                  class="run-more-btn"
+                  :aria-label="t('common.more')"
+                  :title="t('common.more')"
+                  :loading="deletingRunId === record.id"
+                  data-test="run-more-btn"
+                >
+                  <MoreOutlined />
+                </a-button>
+                <template #overlay>
+                  <a-menu>
+                    <a-menu-item
+                      key="delete"
+                      danger
+                      data-test="run-delete-menu-item"
+                      @click="confirmDeleteRun(record as RunListItem)"
+                    >
+                      {{ t('common.delete') }}
+                    </a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
+            </div>
+          </template>
         </template>
-      </template>
-    </a-table>
+      </a-table>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, reactive, onMounted } from 'vue'
-import { ReloadOutlined } from '@ant-design/icons-vue'
+import { computed, ref, reactive, onMounted, onBeforeUnmount } from 'vue'
+import { MoreOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
-import { message } from 'ant-design-vue'
+import { message, Modal } from 'ant-design-vue'
 import { runApi, type RunListItem } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { projectIdFromQuery } from '@/utils/projectContext'
@@ -137,6 +205,28 @@ const loading = ref(false)
 const deletingRunId = ref<number | null>(null)
 const selectedRunIds = ref<number[]>([])
 const exportingZip = ref(false)
+const tableWrapRef = ref<HTMLElement | null>(null)
+const containerWidth = ref<number | null>(null)
+let resizeObserver: ResizeObserver | null = null
+
+const TABLE_SCROLL_X = 940
+const FIXED_COLUMNS_WIDTH = 784 // selection(~48) + id(64) + status(92) + env(128) + duration(82) + error(150) + time(108) + action(112)
+
+const shouldFixActionColumn = computed(
+  () => containerWidth.value !== null && containerWidth.value > 680 && containerWidth.value < TABLE_SCROLL_X,
+)
+
+const caseColumnInnerWidth = computed(() => {
+  const effectiveContainer = containerWidth.value ?? 1080
+  const caseColWidth = Math.max(156, effectiveContainer - FIXED_COLUMNS_WIDTH)
+  return Math.max(136, caseColWidth - 20)
+})
+
+const caseNameMaxUnits = computed(() => {
+  const charsPerLine = caseColumnInnerWidth.value / 13
+  return Math.max(18, Math.floor(charsPerLine * 1.7))
+})
+
 const canDeleteRun = computed(() => auth.user?.role !== 'viewer')
 const runRowSelection = computed(() => ({
   selectedRowKeys: selectedRunIds.value,
@@ -163,14 +253,19 @@ const statusOptions = computed(() =>
 )
 
 const columns = computed(() => [
-  { title: t('run.columns.id'), dataIndex: 'id', key: 'id', width: 70 },
-  { title: t('case.columns.case'), key: 'case_id', width: 240 },
-  { title: t('run.columns.status'), key: 'status', width: 98 },
-  { title: t('run.columns.environment'), dataIndex: 'environment', key: 'environment', width: 160, ellipsis: true },
-  { title: t('run.labels.duration'), dataIndex: 'duration_ms', key: 'duration_ms', width: 94 },
-  { title: t('run.columns.error_message'), dataIndex: 'error_message', key: 'error_message', width: 178 },
-  { title: t('run.columns.created_at'), dataIndex: 'created_at', key: 'created_at', width: 170 },
-  { title: t('run.columns.action'), key: 'action', width: 142, fixed: 'right' as const },
+  { title: t('run.columns.id'), dataIndex: 'id', key: 'id', width: 64 },
+  { title: t('case.columns.case'), key: 'case_id' },
+  { title: t('run.columns.status'), key: 'status', width: 92 },
+  { title: t('run.columns.environment'), dataIndex: 'environment', key: 'environment', width: 128, ellipsis: true },
+  { title: t('run.labels.duration'), dataIndex: 'duration_ms', key: 'duration_ms', width: 82 },
+  { title: t('run.columns.error_message'), dataIndex: 'error_message', key: 'error_message', width: 150 },
+  { title: t('run.columns.created_at'), dataIndex: 'created_at', key: 'created_at', width: 108 },
+  {
+    title: t('run.columns.action'),
+    key: 'action',
+    width: 112,
+    ...(shouldFixActionColumn.value ? { fixed: 'right' as const } : {}),
+  },
 ])
 
 const filteredRuns = computed(() => {
@@ -203,8 +298,59 @@ const pageStatusCount = computed(() => {
   return result
 })
 
+function charVisualUnits(ch: string): number {
+  const code = ch.codePointAt(0) ?? 0
+  return code <= 0x00ff ? 0.58 : 1
+}
+
+function truncateMiddle(text: string, maxUnits: number): string {
+  const chars = Array.from(text)
+  let total = 0
+  for (const ch of chars) total += charVisualUnits(ch)
+  if (total <= maxUnits || maxUnits < 10) return text
+
+  const ellipsisUnits = 0.8
+  const tailBudget = Math.max(6, Math.floor((maxUnits - ellipsisUnits) * 0.38))
+  const headBudget = Math.max(6, maxUnits - ellipsisUnits - tailBudget)
+
+  let head = ''
+  let headUsed = 0
+  let headIdx = 0
+  while (headIdx < chars.length) {
+    const u = charVisualUnits(chars[headIdx]!)
+    if (headUsed + u > headBudget) break
+    head += chars[headIdx]
+    headUsed += u
+    headIdx += 1
+  }
+
+  let tail = ''
+  let tailUsed = 0
+  let tailIdx = chars.length - 1
+  while (tailIdx > headIdx) {
+    const u = charVisualUnits(chars[tailIdx]!)
+    if (tailUsed + u > tailBudget) break
+    tail = chars[tailIdx] + tail
+    tailUsed += u
+    tailIdx -= 1
+  }
+
+  if (!tail) return text
+  return `${head.trimEnd()}…${tail.trimStart()}`
+}
+
 function caseDisplayName(record: Partial<RunListItem>) {
-  return record.case_name?.trim() || record.case?.name?.trim() || record.case_code?.trim() || `#${record.case_id}`
+  return (
+    record.case_name?.trim() ||
+    record.case?.name?.trim() ||
+    record.case_code?.trim() ||
+    record.case?.case_code?.trim() ||
+    `#${record.case_id}`
+  )
+}
+
+function formattedCaseName(record: Partial<RunListItem>) {
+  return truncateMiddle(caseDisplayName(record), caseNameMaxUnits.value)
 }
 
 function caseSecondaryCode(record: Partial<RunListItem>) {
@@ -215,8 +361,20 @@ function caseSecondaryCode(record: Partial<RunListItem>) {
   return ''
 }
 
-function hasCaseSubMeta(record: Partial<RunListItem>) {
-  return Boolean(record.project_name?.trim() || caseSecondaryCode(record))
+function caseSubMetaText(record: Partial<RunListItem>) {
+  const parts: string[] = []
+  if (routeProjectId.value == null && record.project_name?.trim()) {
+    parts.push(record.project_name.trim())
+  }
+  const secondary = caseSecondaryCode(record)
+  if (secondary) {
+    parts.push(secondary)
+  }
+  return parts.join(' · ')
+}
+
+function canDeleteRecord(record: Partial<RunListItem>) {
+  return canDeleteRun.value && record.status !== 'running' && record.status !== 'pending'
 }
 
 const KNOWN_RUN_STATUSES = new Set(['pending', 'running', 'passed', 'failed', 'error', 'cancelled', 'stopped'])
@@ -264,8 +422,27 @@ function formatDuration(duration?: number | null) {
   return `${(duration / 1000).toFixed(2)} s`
 }
 
-function formatTime(value: string) {
+function formatTime(value?: string | null) {
   return formatLocalDateTime(value)
+}
+
+function formatTimeParts(value?: string | null): { date: string; time: string } {
+  const full = formatLocalDateTime(value)
+  if (!full || full === '-') return { date: '-', time: '' }
+  const sepIndex = full.indexOf(' ')
+  if (sepIndex === -1) return { date: full, time: '' }
+  return {
+    date: full.slice(0, sepIndex),
+    time: full.slice(sepIndex + 1),
+  }
+}
+
+function formatTimeDate(value?: string | null) {
+  return formatTimeParts(value).date
+}
+
+function formatTimeClock(value?: string | null) {
+  return formatTimeParts(value).time
 }
 
 async function loadRuns() {
@@ -362,6 +539,16 @@ async function handleExportZip() {
   }
 }
 
+function confirmDeleteRun(record: RunListItem) {
+  Modal.confirm({
+    title: t('common.confirm_delete'),
+    okText: t('common.delete'),
+    cancelText: t('common.cancel'),
+    okType: 'danger',
+    onOk: () => handleDeleteRun(record.id),
+  })
+}
+
 async function handleDeleteRun(id: number) {
   deletingRunId.value = id
   try {
@@ -375,64 +562,149 @@ async function handleDeleteRun(id: number) {
   }
 }
 
-onMounted(loadRuns)
+onMounted(() => {
+  const el = tableWrapRef.value
+  if (el) {
+    if (el.clientWidth > 0) {
+      containerWidth.value = el.clientWidth
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver((entries) => {
+        const width = entries[0]?.contentRect.width
+        if (typeof width === 'number' && width > 0) {
+          containerWidth.value = width
+        }
+      })
+      resizeObserver.observe(el)
+    }
+  }
+  void loadRuns()
+})
+
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
+  resizeObserver = null
+})
 </script>
 
 <style scoped>
+.run-table-wrap {
+  min-width: 0;
+}
 .case-cell {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 .case-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   font-weight: 500;
   color: var(--c-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  border-radius: var(--radius-xs);
 }
 .case-meta-sub {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
   margin-top: 2px;
-}
-.case-project-tag {
-  display: inline-flex;
-  align-items: center;
-  max-width: 140px;
-  padding: 0 5px;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--c-border);
-  background: var(--c-bg-subtle);
-  color: var(--c-text-secondary);
   font-size: 11px;
-  line-height: 1.5;
+  line-height: 1.4;
+  color: var(--c-text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.case-id-sub {
-  font-size: 11px;
-  color: var(--c-text-tertiary);
-  font-family: var(--font-mono);
 }
 .env-cell {
   display: block;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.duration-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.error-summary-btn {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  border-radius: var(--radius-xs);
+}
 .error-summary {
   display: block;
-  max-width: 178px;
+  width: 100%;
+  max-width: 100%;
   overflow: hidden;
   color: var(--c-error);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.delete-action:not(:hover, :focus-visible) { color: var(--c-text-secondary); }
+.error-popover-body {
+  max-width: 420px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--c-text);
+}
+.time-cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  border-radius: var(--radius-xs);
+}
+.time-date,
+.time-clock {
+  display: block;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.time-date {
+  color: var(--c-text);
+  font-size: 13px;
+}
+.time-clock {
+  color: var(--c-text-secondary);
+  font-size: 12px;
+}
+.action-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+.action-detail-btn {
+  padding-inline: 2px;
+  font-size: 13px;
+}
+.run-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding-inline: 4px;
+  color: var(--c-text-secondary);
+}
+.run-more-btn:hover,
+.run-more-btn:focus-visible {
+  color: var(--c-text);
+}
 .run-filters { margin-bottom: 16px; }
 .run-search { width: 280px; }
 .scope-note {

@@ -1,4 +1,4 @@
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h, reactive, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -46,8 +46,10 @@ const {
   triggerRun: vi.fn(),
 }))
 
+const reactiveRouteQuery = reactive(routeQuery)
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: routeQuery }),
+  useRoute: () => ({ query: reactiveRouteQuery }),
   useRouter: () => ({ push: vi.fn(), replace: routerReplace }),
 }))
 vi.mock('vue-i18n', () => ({
@@ -146,8 +148,9 @@ function mountWorkbench(extraStubs: Record<string, true> = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   authUserRole.value = 'admin'
-  delete routeQuery.run_id
-  delete routeQuery.test_id
+  reactiveRouteQuery.project_id = '1'
+  delete reactiveRouteQuery.run_id
+  delete reactiveRouteQuery.test_id
   projectList.mockResolvedValue([{ id: 1, name: '核心项目', owner_id: 1, current_user_role: 'owner' }])
   testList.mockResolvedValue([testItem])
   runList.mockResolvedValue([runItem])
@@ -239,7 +242,7 @@ describe('PerformanceWorkbenchView', () => {
   })
 
   it('selects a performance run requested by a defect evidence link', async () => {
-    routeQuery.run_id = '201'
+    reactiveRouteQuery.run_id = '201'
     runList.mockResolvedValueOnce([runItem, { ...runItem, id: 201, status: 'failed' }])
     const wrapper = mountWorkbench()
     await flushPromises()
@@ -250,12 +253,30 @@ describe('PerformanceWorkbenchView', () => {
     wrapper.unmount()
   })
 
-  it('clears project-scoped state when the project selection is cleared', async () => {
+  it('reacts to top-bar route.query.project_id switches and clears state when cleared without an in-page selector', async () => {
+    projectList.mockResolvedValue([
+      { id: 1, name: '核心项目', owner_id: 1, current_user_role: 'owner' },
+      { id: 2, name: '扩展项目', owner_id: 1, current_user_role: 'owner' },
+    ])
     const wrapper = mountWorkbench()
     await flushPromises()
     const vm = wrapper.vm as any
 
-    await vm.handleProjectChange(null)
+    expect(wrapper.find('.project-select-dropdown').exists()).toBe(false)
+    expect(wrapper.find('.project-pill-tag').exists()).toBe(false)
+
+    testList.mockResolvedValueOnce([{ ...testItem, id: 109, project_id: 2, name: '项目二压测' }])
+    runList.mockResolvedValueOnce([{ ...runItem, id: 209, project_id: 2, performance_test_id: 109 }])
+    reactiveRouteQuery.project_id = '2'
+    await flushPromises()
+
+    expect(vm.selectedProjectId).toBe(2)
+    expect(testList).toHaveBeenCalledWith(2)
+    expect(runList).toHaveBeenCalledWith(2)
+    expect(trend).toHaveBeenCalledWith(2, 30)
+
+    reactiveRouteQuery.project_id = ''
+    await flushPromises()
 
     expect(vm.selectedProjectId).toBeNull()
     expect(vm.tests).toHaveLength(0)
@@ -263,6 +284,7 @@ describe('PerformanceWorkbenchView', () => {
     expect(vm.nodes).toHaveLength(0)
     expect(vm.selectedRunId).toBeNull()
     expect(vm.trendLoading).toBe(false)
+    expect(wrapper.find('.project-empty').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -384,7 +406,7 @@ describe('PerformanceWorkbenchView', () => {
   })
 
   it('selects a performance test requested by route query test_id before syncRoute clears it', async () => {
-    routeQuery.test_id = '102'
+    reactiveRouteQuery.test_id = '102'
     testList.mockResolvedValueOnce([testItem, { ...testItem, id: 102, name: '下单压测' }])
 
     const wrapper = mountWorkbench()

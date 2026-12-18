@@ -1,10 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, nextTick, reactive } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import CaseReviewWorkbench from './CaseReviewWorkbench.vue'
 
-const { caseGet, caseReviewBatch, caseReviewHistory, caseReviewList, messageError, messageSuccess, messageWarning, projectList, routerPush, routerReplace } = vi.hoisted(() => ({
+const { caseGet, caseReviewBatch, caseReviewHistory, caseReviewList, messageError, messageSuccess, messageWarning, routeQuery, routerPush, routerReplace } = vi.hoisted(() => ({
   caseGet: vi.fn(),
   caseReviewBatch: vi.fn(),
   caseReviewHistory: vi.fn(),
@@ -12,13 +12,15 @@ const { caseGet, caseReviewBatch, caseReviewHistory, caseReviewList, messageErro
   messageError: vi.fn(),
   messageSuccess: vi.fn(),
   messageWarning: vi.fn(),
-  projectList: vi.fn(),
+  routeQuery: {} as Record<string, string | undefined>,
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
 }))
 
+const reactiveRouteQuery = reactive(routeQuery)
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {} }),
+  useRoute: () => ({ query: reactiveRouteQuery }),
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -26,7 +28,6 @@ vi.mock('ant-design-vue', () => ({ message: { error: messageError, success: mess
 vi.mock('@/api', () => ({
   caseApi: { get: caseGet },
   caseReviewApi: { batch: caseReviewBatch, history: caseReviewHistory, list: caseReviewList },
-  projectApi: { list: projectList },
 }))
 vi.mock('./CaseHistoryDrawer.vue', () => ({ default: defineComponent({ name: 'CaseHistoryDrawer', setup: () => () => h('div') }) }))
 
@@ -68,7 +69,6 @@ const tableStub = defineComponent({
   ),
 })
 
-const PROJECTS = [{ id: 7, name: '核心项目' }]
 const ITEM = {
   id: 11,
   project_id: 7,
@@ -97,8 +97,10 @@ const ITEM = {
   updated_at: '2026-08-24T10:00:00Z',
 }
 
+const mountedWrappers: Array<ReturnType<typeof mount>> = []
+
 function mountPage(attachToBody = false) {
-  return mount(CaseReviewWorkbench, {
+  const wrapper = mount(CaseReviewWorkbench, {
     ...(attachToBody ? { attachTo: document.body } : {}),
     global: {
       stubs: {
@@ -119,11 +121,21 @@ function mountPage(attachToBody = false) {
       },
     },
   })
+  mountedWrappers.push(wrapper)
+  return wrapper
 }
+
+afterEach(() => {
+  while (mountedWrappers.length) {
+    mountedWrappers.pop()?.unmount()
+  }
+})
 
 beforeEach(() => {
   vi.clearAllMocks()
-  projectList.mockResolvedValue(PROJECTS)
+  delete reactiveRouteQuery.project_id
+  delete reactiveRouteQuery.review_status
+  delete reactiveRouteQuery.keyword
   caseReviewList.mockResolvedValue({ items: [ITEM], total: 1, page: 1, page_size: 20, counts: { all: 1, pending: 1, approved: 0, rejected: 0 } })
   caseReviewHistory.mockResolvedValue([])
   caseGet.mockResolvedValue({ ...ITEM })
@@ -131,14 +143,16 @@ beforeEach(() => {
 })
 
 describe('CaseReviewWorkbench', () => {
-  it('loads project options and the pending review queue', async () => {
+  it('loads the pending review queue without an in-page project selector', async () => {
     const wrapper = mountPage()
     await flushPromises()
 
-    expect(projectList).toHaveBeenCalledOnce()
+    expect(wrapper.find('.project-filter').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="case_reviews.all_projects"]').exists()).toBe(false)
     expect(caseReviewList).toHaveBeenCalledWith(expect.objectContaining({ review_status: 'pending', page: 1 }))
     expect(wrapper.findAll('.review-row')).toHaveLength(1)
     expect(wrapper.text()).toContain('API-0011')
+    wrapper.unmount()
   })
 
   it('submits a batch review and refreshes the queue', async () => {
@@ -425,6 +439,67 @@ describe('CaseReviewWorkbench', () => {
       expect(cell.find('span').text()).not.toBe('—')
       expect(cell.text()).not.toContain('#null')
     }
+    wrapper.unmount()
+  })
+
+  it('reacts to top-bar route.query.project_id switches while preserving filters and discarding stale queue responses', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    await wrapper.get('[data-status-tab="approved"]').trigger('click')
+    vm.searchInput = 'login'
+    vm.applySearch()
+    await flushPromises()
+
+    let resolveProj7!: (value: unknown) => void
+    let resolveProj8!: (value: unknown) => void
+    caseReviewList.mockReset()
+    caseReviewList
+      .mockImplementationOnce(() => new Promise((r) => { resolveProj7 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveProj8 = r }))
+
+    reactiveRouteQuery.project_id = '7'
+    await nextTick()
+    expect(caseReviewList).toHaveBeenLastCalledWith(expect.objectContaining({
+      project_id: 7,
+      review_status: 'approved',
+      keyword: 'login',
+      page: 1,
+    }))
+
+    reactiveRouteQuery.project_id = '8'
+    await nextTick()
+    expect(caseReviewList).toHaveBeenLastCalledWith(expect.objectContaining({
+      project_id: 8,
+      review_status: 'approved',
+      keyword: 'login',
+      page: 1,
+    }))
+
+    const item8 = { ...ITEM, id: 88, project_id: 8, case_code: 'API-0088' }
+    resolveProj8({ items: [item8], total: 1, page: 1, page_size: 20, counts: { all: 1, pending: 0, approved: 1, rejected: 0 } })
+    await flushPromises()
+
+    // Stale response from project 7 arrives late and must be ignored
+    resolveProj7({ items: [ITEM], total: 1, page: 1, page_size: 20, counts: { all: 1, pending: 0, approved: 1, rejected: 0 } })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('API-0088')
+    expect(wrapper.text()).not.toContain('API-0011')
+
+    // Clearing project_id switches back to global queue while keeping active status & keyword filters
+    caseReviewList.mockResolvedValueOnce({ items: [ITEM], total: 1, page: 1, page_size: 20, counts: { all: 1, pending: 0, approved: 1, rejected: 0 } })
+    reactiveRouteQuery.project_id = undefined
+    await nextTick()
+    await flushPromises()
+
+    expect(caseReviewList).toHaveBeenLastCalledWith(expect.objectContaining({
+      project_id: undefined,
+      review_status: 'approved',
+      keyword: 'login',
+      page: 1,
+    }))
     wrapper.unmount()
   })
 })

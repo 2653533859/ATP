@@ -3,16 +3,6 @@
     <header class="view-heading">
       <h1>{{ t('app_workbench.title') }}</h1>
       <div class="view-actions">
-        <a-select
-          v-model:value="projectSelectId"
-          :options="projectOptions"
-          allow-clear
-          :aria-label="t('app_workbench.project_label')"
-          class="project-select-dropdown"
-          :disabled="Boolean(lease)"
-          :placeholder="t('app_workbench.project_placeholder')"
-          @change="handleProjectChange"
-        />
         <a-button :loading="loading" @click="refreshAll">
           <ReloadOutlined /> {{ t('common.refresh') }}
         </a-button>
@@ -315,13 +305,10 @@
                   </div>
                   <div v-if="!devicePoolVisible" class="onboarding-banner-actions" data-testid="banner-device-actions">
                     <a-button type="primary" size="small" @click="openNodeModal">
-                      <WifiOutlined /> 接入真机指南
+                      <WifiOutlined /> 接入 WiFi / 远程节点
                     </a-button>
                     <a-button size="small" :loading="scanning" :disabled="!canManageDevices" @click="scanDevices">
-                      <ReloadOutlined /> 重新扫描
-                    </a-button>
-                    <a-button size="small" @click="toggleDevicePool">
-                      {{ t('app_workbench.expand_device_pool') }}
+                      <ReloadOutlined /> 扫描本机 ADB
                     </a-button>
                   </div>
                 </div>
@@ -591,10 +578,7 @@
                   <p class="observe-onboarding-hint">在左侧设备池接入 USB 或 WiFi 真机后可进行投屏录制与真机运行；当前仍可手动编排步骤。</p>
                   <div v-if="!devicePoolVisible" class="observe-onboarding-actions" data-testid="observe-device-actions">
                     <a-button block size="small" type="primary" @click="openNodeModal">
-                      <WifiOutlined /> 接入设备
-                    </a-button>
-                    <a-button block size="small" @click="toggleDevicePool">
-                      {{ t('app_workbench.expand_device_pool') }}
+                      <WifiOutlined /> 接入 WiFi / 远程节点
                     </a-button>
                   </div>
                 </div>
@@ -753,13 +737,10 @@
               <div class="mirror-onboarding-actions">
                 <template v-if="!devicePoolVisible">
                   <a-button type="primary" size="small" @click="openNodeModal">
-                    <WifiOutlined /> 接入真机指南
+                    <WifiOutlined /> 接入 WiFi / 远程节点
                   </a-button>
                   <a-button size="small" :loading="scanning" :disabled="!canManageDevices" @click="scanDevices">
-                    <ReloadOutlined /> 重新扫描设备
-                  </a-button>
-                  <a-button size="small" @click="toggleDevicePool">
-                    <MobileOutlined /> {{ t('app_workbench.expand_device_pool') }}
+                    <ReloadOutlined /> 扫描本机 ADB
                   </a-button>
                 </template>
                 <a-button size="small" @click="switchMainTab('case')">
@@ -1027,10 +1008,6 @@ const auth = useAuthStore()
 
 const projects = ref<ProjectItem[]>([])
 const selectedProjectId = ref<number | null>(positiveInt(route.query.project_id))
-const projectSelectId = computed<number | undefined>({
-  get: () => selectedProjectId.value ?? undefined,
-  set: (value) => { selectedProjectId.value = positiveInt(value) },
-})
 const devices = ref<DeviceItem[]>([])
 const workers = ref<AndroidWorkerItem[]>([])
 const apks = ref<ApkItem[]>([])
@@ -1222,7 +1199,6 @@ let leaseHeartbeatTimer: number | null = null
 let projectSequence = 0
 let projectDataSequence = 0
 
-const projectOptions = computed<SelectOption<number>[]>(() => projects.value.map((project) => ({ label: project.name, value: project.id })))
 const selectedProject = computed(() => projects.value.find((project) => project.id === selectedProjectId.value))
 // 补齐 project_id 时主布局会重建工作台，避免在旧实例上响应第一次点选。
 const projectReady = computed(() => Boolean(selectedProject.value && positiveInt(route.query.project_id) === selectedProjectId.value))
@@ -1660,17 +1636,24 @@ async function loadAndroidRuns(projectId: number, sequence: number) {
   }
 }
 
-async function handleProjectChange(value: unknown) {
+async function applyProjectSelection(nextProjectId: number | null) {
   const sequence = ++projectSequence
-  selectedProjectId.value = positiveInt(value)
+  selectedProjectId.value = nextProjectId
   selectedModuleId.value = null
   selectedCaseId.value = undefined
   selectedSpecialTaskId.value = undefined
   selectedApkId.value = undefined
   launchDeviceId.value = null
-  await syncRoute()
   if (sequence === projectSequence && !workbenchUnmounted) await loadProjectData()
 }
+
+watch(
+  () => positiveInt(route.query.project_id),
+  (nextProjectId) => {
+    if (nextProjectId === selectedProjectId.value) return
+    void applyProjectSelection(nextProjectId)
+  },
+)
 
 async function refreshAll() {
   if (isDesktopClient.value) {
@@ -2873,7 +2856,6 @@ onUnmounted(() => {
   color: var(--app-ink);
 }
 
-.project-select-dropdown { width: 184px; }
 .live-dot {
   display: inline-block;
   width: 7px;

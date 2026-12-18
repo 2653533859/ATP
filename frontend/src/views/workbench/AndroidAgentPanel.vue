@@ -221,17 +221,61 @@
           </div>
         </div>
 
-        <div class="field field-budget">
-          <span class="field-label">{{ t('android_agent.budget_label') }}</span>
-          <div class="budget-row">
-            <label class="budget-input">
-              <span>{{ t('android_agent.budget_steps') }}</span>
-              <a-input-number v-model:value="formMaxSteps" :min="1" :max="100" size="small" />
-            </label>
-            <label class="budget-input">
-              <span>{{ t('android_agent.budget_calls') }}</span>
-              <a-input-number v-model:value="formMaxCalls" :min="1" :max="120" size="small" />
-            </label>
+        <div
+          class="field field-budget"
+          :class="{ 'is-expanded': budgetExpanded, 'is-over-limit': isBudgetOverLimit }"
+        >
+          <div class="budget-header-row">
+            <div class="budget-summary-strip" data-testid="agent-budget-summary">
+              <div class="budget-summary-top">
+                <span class="field-label">{{ t('android_agent.budget_label') }}</span>
+                <span class="budget-limits-text tabular-nums" data-testid="agent-budget-limits">
+                  {{
+                    isEn
+                      ? `Steps ${formMaxSteps}/${MAX_STEPS_LIMIT} · Calls ${formMaxCalls}/${MAX_CALLS_LIMIT}`
+                      : `步数 ${formMaxSteps}/${MAX_STEPS_LIMIT} · 调用 ${formMaxCalls}/${MAX_CALLS_LIMIT}`
+                  }}
+                </span>
+              </div>
+              <div class="budget-summary-meta">
+                <span class="budget-model-badge" data-testid="agent-budget-model" :title="activeModelLabel">
+                  {{ isEn ? `Model: ${activeModelLabel}` : `当前模型：${activeModelLabel}` }}
+                </span>
+                <span
+                  class="budget-limit-note"
+                  :class="{ 'is-warning': isBudgetOverLimit }"
+                  data-testid="agent-budget-warning"
+                >
+                  {{ budgetOverLimitNote }}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="budget-toggle-btn"
+              data-testid="toggle-budget-editor"
+              :aria-expanded="budgetExpanded"
+              @click="budgetExpanded = !budgetExpanded"
+            >
+              {{
+                budgetExpanded
+                  ? (isEn ? 'Collapse budget' : '收起预算')
+                  : (isEn ? 'Edit budget' : '调整预算')
+              }}
+            </button>
+          </div>
+
+          <div v-show="budgetExpanded" class="budget-editor-body" data-testid="agent-budget-editor">
+            <div class="budget-row">
+              <label class="budget-input">
+                <span>{{ t('android_agent.budget_steps') }}</span>
+                <a-input-number v-model:value="formMaxSteps" :min="1" :max="MAX_STEPS_LIMIT" size="small" />
+              </label>
+              <label class="budget-input">
+                <span>{{ t('android_agent.budget_calls') }}</span>
+                <a-input-number v-model:value="formMaxCalls" :min="1" :max="MAX_CALLS_LIMIT" size="small" />
+              </label>
+            </div>
           </div>
         </div>
 
@@ -591,7 +635,10 @@ const props = defineProps<{
   canModify: boolean
 }>()
 
-const { t } = useI18n()
+const { locale, t } = useI18n()
+const isEn = computed(() => locale.value === 'en-US')
+const MAX_STEPS_LIMIT = 100
+const MAX_CALLS_LIMIT = 120
 const appInstance = getCurrentInstance()
 
 const models = ref<AgentVisionModelItem[]>([])
@@ -635,6 +682,7 @@ const formOutcome = ref('')
 const formVars = ref<Array<{ key: string; value: string }>>([])
 const formMaxSteps = ref(30)
 const formMaxCalls = ref(40)
+const budgetExpanded = ref(false)
 
 const showCompleteForm = ref(false)
 const completeAssertions = ref<AgentAssertionItem[]>([{ type: 'element_visible', resource_id: '' }])
@@ -678,6 +726,47 @@ const modelOptions = computed(() =>
     label: `${m.name} (${m.supports_vision ? t('android_agent.model_vision_tag') : t('android_agent.model_no_vision_tag')}) · ${m.model_name}`,
   })),
 )
+const selectedModel = computed(() => models.value.find((m) => m.id === formLlmConfigId.value) ?? null)
+const activeModelLabel = computed(() => {
+  if (selectedModel.value) {
+    return `${selectedModel.value.name} (${selectedModel.value.model_name})`
+  }
+  if (session.value?.llm_config_id) {
+    return `#${session.value.llm_config_id}`
+  }
+  return isEn.value ? 'Not selected' : '未选择模型'
+})
+const isFormBudgetOverLimit = computed(() =>
+  !Number.isFinite(formMaxSteps.value) ||
+  formMaxSteps.value < 1 ||
+  formMaxSteps.value > MAX_STEPS_LIMIT ||
+  !Number.isFinite(formMaxCalls.value) ||
+  formMaxCalls.value < 1 ||
+  formMaxCalls.value > MAX_CALLS_LIMIT,
+)
+const isSessionBudgetReached = computed(() =>
+  Boolean(
+    session.value &&
+      ((session.value.budget_max_steps > 0 && session.value.steps_count >= session.value.budget_max_steps) ||
+        (session.value.budget_max_calls > 0 && session.value.model_calls_count >= session.value.budget_max_calls)),
+  ),
+)
+const isBudgetOverLimit = computed(() => isFormBudgetOverLimit.value || isSessionBudgetReached.value)
+const budgetOverLimitNote = computed(() => {
+  if (isFormBudgetOverLimit.value) {
+    return isEn.value
+      ? `Over limit: max ${MAX_STEPS_LIMIT} steps / ${MAX_CALLS_LIMIT} calls`
+      : `超限提示：最大 ${MAX_STEPS_LIMIT} 步 / ${MAX_CALLS_LIMIT} 次调用`
+  }
+  if (isSessionBudgetReached.value) {
+    return isEn.value
+      ? 'Budget limit reached: session pauses automatically'
+      : '超限提示：当前会话已达预算上限并自动收敛'
+  }
+  return isEn.value
+    ? `Auto-stops when reaching limit (max ${MAX_STEPS_LIMIT} steps / ${MAX_CALLS_LIMIT} calls)`
+    : `超限即停：达到预算上限后自动收敛（上限 ${MAX_STEPS_LIMIT} 步 / ${MAX_CALLS_LIMIT} 次调用）`
+})
 const deviceOptions = computed(() =>
   props.devices.map((device) => ({
     value: device.id,
@@ -1777,11 +1866,11 @@ defineExpose({
 }
 
 .field-title {
-  grid-column: span 5;
+  grid-column: span 4;
 }
 
 .field-model {
-  grid-column: span 4;
+  grid-column: span 5;
 }
 
 .field-device {
@@ -1810,11 +1899,92 @@ defineExpose({
 .field-budget {
   grid-column: span 5;
   align-self: stretch;
-  justify-content: space-between;
+  justify-content: center;
   padding: 12px 14px;
   border: 1px solid var(--c-border-subtle);
   border-radius: var(--radius-md);
   background: var(--c-bg-subtle);
+  transition: border-color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard);
+}
+
+.field-budget.is-over-limit {
+  border-color: var(--c-warning);
+  background: var(--c-warning-soft);
+}
+
+.budget-header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.budget-summary-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.budget-summary-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.budget-limits-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.budget-summary-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.budget-model-badge {
+  font-size: 11.5px;
+  color: var(--c-text-secondary);
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.budget-limit-note {
+  font-size: 11.5px;
+  color: var(--c-text-tertiary);
+  line-height: 1.4;
+}
+
+.budget-limit-note.is-warning {
+  color: var(--c-warning);
+  font-weight: 600;
+}
+
+.budget-toggle-btn {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-elevated);
+  color: var(--c-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.budget-toggle-btn:hover {
+  border-color: var(--c-primary-border-hover);
+  background: var(--c-primary-soft);
+}
+
+.budget-editor-body {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--c-border-subtle);
 }
 
 .field-control,

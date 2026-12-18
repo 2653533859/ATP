@@ -1,5 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AppWorkbenchView from './AppWorkbenchView.vue'
@@ -48,8 +48,10 @@ const {
   runList: vi.fn(),
 }))
 
+const routeQuery = reactive<{ project_id?: string }>({ project_id: '1' })
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: { project_id: '1' } }),
+  useRoute: () => ({ query: routeQuery }),
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 vi.mock('vue-i18n', () => ({
@@ -199,6 +201,7 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
+  routeQuery.project_id = '1'
   projectList.mockResolvedValue([{ id: 1, name: '移动项目', current_user_role: 'owner' }])
   deviceList.mockResolvedValue([
     { id: 10, serial: 'emulator-5554', name: 'Pixel 7', model: 'Pixel 7', brand: 'Google', os_version: '14', sdk_version: '34', resolution: '1080x2400', status: 'online', created_at: '', updated_at: '' },
@@ -377,17 +380,16 @@ describe('AppWorkbenchView', () => {
     await flushPromises()
     const vm = wrapper.vm as unknown as {
       androidCases: Array<{ id: number; name: string }>
-      handleProjectChange: (projectId: number) => Promise<void>
       selectedProjectId: number | null
     }
 
-    const latestProjectLoad = vm.handleProjectChange(2)
+    routeQuery.project_id = '2'
     await flushPromises()
     expect(caseList).toHaveBeenCalledTimes(2)
 
     const latestCase = { ...androidCase, id: 202, name: '最新项目用例' }
     latestProjectCases.resolve([latestCase])
-    await latestProjectLoad
+    await flushPromises()
 
     firstProjectCases.resolve([androidCase])
     await flushPromises()
@@ -395,6 +397,29 @@ describe('AppWorkbenchView', () => {
     expect(vm.selectedProjectId).toBe(2)
     expect(vm.androidCases).toEqual([latestCase])
 
+    wrapper.unmount()
+  })
+
+  it('omits in-page project selector, reacts to top-bar route project_id, and keeps empty guidance when unselected', async () => {
+    projectList.mockResolvedValueOnce([
+      { id: 1, name: '移动项目', current_user_role: 'owner' },
+      { id: 2, name: '新项目', current_user_role: 'owner' },
+    ])
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    expect(wrapper.find('.project-select-dropdown').exists()).toBe(false)
+    expect(wrapper.find('.project-empty').exists()).toBe(false)
+
+    caseList.mockClear()
+    routeQuery.project_id = '2'
+    await flushPromises()
+    expect(caseList).toHaveBeenCalledWith({ project_id: 2, case_type: 'android' })
+
+    routeQuery.project_id = undefined
+    await flushPromises()
+    expect(wrapper.find('.project-empty').exists()).toBe(true)
+    expect(wrapper.find('.project-empty').attributes('description')).toBe('app_workbench.select_project_hint')
     wrapper.unmount()
   })
 
@@ -918,9 +943,16 @@ describe('AppWorkbenchView device status polling', () => {
     expect(emptyWrapper.find('[data-testid="device-onboarding-banner"]').exists()).toBe(true)
     expect(emptyWrapper.find('[data-testid="observe-device-onboarding"]').exists()).toBe(true)
     expect(emptyWrapper.find('[data-testid="device-pool-onboarding"]').exists()).toBe(true)
-    // Initially devicePoolVisible is false, so main onboarding area exposes connect/scan actions
+    // Initially devicePoolVisible is false, so main onboarding area exposes distinct device actions and strictly ONE expand-pool entry
     expect(emptyWrapper.find('[data-testid="banner-device-actions"]').exists()).toBe(true)
     expect(emptyWrapper.find('[data-testid="observe-device-actions"]').exists()).toBe(true)
+    expect(emptyWrapper.findAll('[data-test="toggle-device-pool"]')).toHaveLength(1)
+    expect(emptyWrapper.text().match(/app_workbench\.expand_device_pool/g)).toHaveLength(1)
+    expect(emptyWrapper.find('[data-testid="banner-device-actions"]').text()).toContain('接入 WiFi / 远程节点')
+    expect(emptyWrapper.find('[data-testid="banner-device-actions"]').text()).toContain('扫描本机 ADB')
+    expect(emptyWrapper.find('[data-testid="banner-device-actions"]').text()).not.toContain('app_workbench.expand_device_pool')
+    expect(emptyWrapper.find('[data-testid="observe-device-actions"]').text()).toContain('接入 WiFi / 远程节点')
+    expect(emptyWrapper.find('[data-testid="observe-device-actions"]').text()).not.toContain('app_workbench.expand_device_pool')
 
     // Expanding device pool deduplicates connect/scan actions from main onboarding area
     await emptyWrapper.find('[data-test="toggle-device-pool"]').trigger('click')
@@ -936,6 +968,7 @@ describe('AppWorkbenchView device status polling', () => {
     emptyVm.switchMainTab('mirror')
     await flushPromises()
     expect(emptyWrapper.find('[data-testid="mirror-device-onboarding"]').exists()).toBe(true)
+    expect(emptyWrapper.find('[data-testid="mirror-device-onboarding"]').text()).not.toContain('app_workbench.expand_device_pool')
     expect(emptyWrapper.findComponent({ name: 'DeviceMirrorStage' }).exists()).toBe(false)
     expect(emptyWrapper.text()).not.toContain('连接中')
     emptyWrapper.unmount()
@@ -954,6 +987,59 @@ describe('AppWorkbenchView device status polling', () => {
     expect(offlineWrapper.find('[data-testid="mirror-device-onboarding"]').text()).toContain('离线')
     expect(offlineWrapper.text()).not.toContain('连接中')
     offlineWrapper.unmount()
+  })
+
+  it('transitions cleanly across no-device, connected, and disconnected device states while keeping pool collapse preference', async () => {
+    localStorage.setItem('atp.appWorkbench.devicePoolVisible', '0')
+    deviceList.mockResolvedValueOnce([])
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      devicePoolVisible: boolean
+      canRunAndroidCase: boolean
+      devices: Array<Record<string, unknown>>
+      selectedDeviceId: number | null
+      runAndroidCaseDisabledReason: string
+    }
+
+    // 1. No-device state: single expand-pool entry, onboarding banner & observe onboarding visible
+    expect(vm.devicePoolVisible).toBe(false)
+    expect(wrapper.find('[data-testid="device-onboarding-banner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="observe-device-onboarding"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="toggle-device-pool"]').text()).toContain('app_workbench.expand_device_pool')
+    expect(wrapper.text().match(/app_workbench\.expand_device_pool/g)).toHaveLength(1)
+
+    // 2. Device connected (online): banner clears, observe card displays online device, execution enabled
+    vm.devices = [
+      { id: 10, serial: 'emulator-5554', name: 'Pixel 7', model: 'Pixel 7', status: 'online', os_version: '14', resolution: '1080x2400' },
+    ]
+    vm.selectedDeviceId = 10
+    await flushPromises()
+    expect(wrapper.find('[data-testid="device-onboarding-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="observe-device-onboarding"]').exists()).toBe(false)
+    expect(wrapper.find('.observe-device-card').text()).toContain('Pixel 7')
+    expect(vm.canRunAndroidCase).toBe(true)
+    expect(vm.devicePoolVisible).toBe(false)
+
+    // 3. Device disconnected (offline): banner & offline guidance appear, collapse preference preserved
+    vm.devices = [
+      { id: 10, serial: 'emulator-5554', name: 'Pixel 7', model: 'Pixel 7', status: 'offline', os_version: '14', resolution: '1080x2400' },
+    ]
+    await flushPromises()
+    expect(wrapper.find('[data-testid="device-onboarding-banner"]').exists()).toBe(true)
+    expect(vm.canRunAndroidCase).toBe(false)
+    expect(vm.runAndroidCaseDisabledReason).toContain('离线')
+    expect(vm.devicePoolVisible).toBe(false)
+    expect(wrapper.text().match(/app_workbench\.expand_device_pool/g)).toHaveLength(1)
+
+    // Expanding pool reveals offline guidance and persists preference
+    await wrapper.find('[data-test="toggle-device-pool"]').trigger('click')
+    await flushPromises()
+    expect(vm.devicePoolVisible).toBe(true)
+    expect(localStorage.getItem('atp.appWorkbench.devicePoolVisible')).toBe('1')
+    expect(wrapper.find('.offline-guidance').exists()).toBe(true)
+    wrapper.unmount()
   })
 
   it('lets recent runs and APK asset cards grow naturally while preserving compact module rail', async () => {

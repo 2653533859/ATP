@@ -11,15 +11,6 @@
         </div>
       </div>
       <div class="view-actions">
-        <a-select
-          v-model:value="(selectedProjectId as number | undefined)"
-          :aria-label="t('case.select_project')"
-          :placeholder="t('case.select_project')"
-          class="case-project-select"
-          :options="projectOptions"
-          allow-clear
-          @change="handleProjectChange"
-        />
         <a-button @click="router.push({ name: 'projects' })">{{ t('case.project_management') }}</a-button>
         <a-button :disabled="!selectedProjectId" @click="refreshCurrentProject">{{ t('common.refresh') }}</a-button>
       </div>
@@ -1499,7 +1490,7 @@ async function applyRouteSelection(useDefaultProject = false) {
     aiDatasetVersion: routeAIDatasetVersion,
     aiMockRuleIds: routeAIMockRuleIds,
   } = readCaseRouteSelection(route)
-  const fallbackProjectId = useDefaultProject ? (projects.value[0]?.id ?? null) : selectedProjectId.value
+  const fallbackProjectId = useDefaultProject ? (projects.value[0]?.id ?? null) : null
   const nextProjectId = routeProjectId ?? fallbackProjectId
   const projectChanged = nextProjectId !== selectedProjectId.value
 
@@ -1533,7 +1524,7 @@ async function applyRouteSelection(useDefaultProject = false) {
     openPendingAIGeneration()
   }
 
-  if (!routeProjectId && selectedProjectId.value) {
+  if ((!routeProjectId && selectedProjectId.value) || (routeModuleId && !selectedModuleId.value)) {
     skipNextRouteApplyKey = syncRoute()
   }
 }
@@ -2043,7 +2034,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.case-project-select { width: 190px; }
 .case-inline-metrics, .integrated-header-left, .category-tabs-pill, .category-pill-btn,
 .api-sub-category-pills, .filter-advanced-inline, .active-filter-row, .atp-row-actions,
 .case-single-line, .case-type-badge, .run-badge-line {

@@ -3,15 +3,6 @@
     <header class="view-heading">
       <h1>{{ t('ui_workbench.title') }}</h1>
       <div class="view-actions">
-        <a-select
-          v-model:value="projectSelectId"
-          :options="projectOptions"
-          allow-clear
-          :aria-label="t('ui_workbench.project_label')"
-          class="project-select-dropdown"
-          :placeholder="t('ui_workbench.project_placeholder')"
-          @change="handleProjectChange"
-        />
         <a-button :loading="loading" @click="refreshWorkbench">
           <ReloadOutlined /> {{ t('common.refresh') }}
         </a-button>
@@ -401,7 +392,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import {
   CheckCircleOutlined,
@@ -562,11 +553,6 @@ let detailSequence = 0
 let moduleSequence = 0
 let projectDataSequence = 0
 
-const projectSelectId = computed<number | undefined>({
-  get: () => selectedProjectId.value ?? undefined,
-  set: (value) => { selectedProjectId.value = positiveInt(value) },
-})
-const projectOptions = computed<SelectOption<number>[]>(() => projects.value.map((item) => ({ label: item.name, value: item.id })))
 const selectedProject = computed(() => projects.value.find((item) => item.id === selectedProjectId.value))
 const selectedModuleName = computed(() => selectedModuleId.value ? (moduleNameMap.value[selectedModuleId.value] || t('ui_workbench.module_fallback', { id: selectedModuleId.value })) : '')
 const canModify = computed(() => canEditProjectByRole(auth.user?.role, selectedProject.value?.current_user_role))
@@ -1027,7 +1013,12 @@ async function loadProjects() {
     const result = await projectApi.list()
     if (unmounted) return
     projects.value = result
-    if (!selectedProjectId.value || !projects.value.some((item) => item.id === selectedProjectId.value)) selectedProjectId.value = projects.value[0]?.id ?? null
+    const requestedProjectId = positiveInt(route.query.project_id)
+    if (requestedProjectId && projects.value.some((item) => item.id === requestedProjectId)) {
+      selectedProjectId.value = requestedProjectId
+    } else if (!selectedProjectId.value || !projects.value.some((item) => item.id === selectedProjectId.value)) {
+      selectedProjectId.value = projects.value[0]?.id ?? null
+    }
     await enterProject()
   } catch (error: unknown) {
     message.error(errorMessage(error, t('ui_workbench.load_failed')))
@@ -1036,14 +1027,28 @@ async function loadProjects() {
 
 async function refreshWorkbench() { await loadProjects() }
 
-async function handleProjectChange(value: unknown) {
+async function applyProjectChange(nextProjectId: number | null) {
   keyword.value = ''
   recordingUrl.value = ''
-  selectedProjectId.value = positiveInt(value)
+  selectedProjectId.value = nextProjectId
   selectedModuleId.value = null
   clearProjectData()
-  await enterProject()
+  if (positiveInt(route.query.module_id)) {
+    await syncRoute()
+  }
+  if (!unmounted && selectedProjectId.value === nextProjectId) {
+    await loadProjectData()
+  }
 }
+
+watch(
+  () => route.query.project_id,
+  (rawProjectId) => {
+    const nextProjectId = positiveInt(rawProjectId)
+    if (nextProjectId === selectedProjectId.value) return
+    void applyProjectChange(nextProjectId)
+  },
+)
 
 async function handleModuleSelect(moduleId: number | null) {
   const seq = ++moduleSequence
@@ -1357,7 +1362,6 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.project-select-dropdown { width: 184px; }
 .browser-launch-bar {
   padding: 10px 14px;
   border: 1px solid var(--c-border);

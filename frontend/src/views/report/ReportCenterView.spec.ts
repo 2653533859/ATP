@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick, reactive, ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ReportCenterView from './ReportCenterView.vue'
 
@@ -88,6 +88,14 @@ const OVERVIEW = {
   ],
 }
 
+const selectStub = defineComponent({
+  name: 'ASelect',
+  props: ['value', 'options', 'ariaLabel'],
+  emits: ['update:value', 'change'],
+  setup: (props, { attrs }) => () =>
+    h('div', { ...attrs, 'data-value': String(props.value ?? '') }),
+})
+
 const stubs = {
   AAlert: defineComponent({
     name: 'AAlert',
@@ -104,12 +112,19 @@ const stubs = {
   }),
   AMenu: passthrough('AMenu'),
   AMenuItem: menuItemStub,
-  ASelect: passthrough('ASelect'),
+  ASelect: selectStub,
   ASpin: passthrough('ASpin'),
   ATable: passthrough('ATable'),
   ATag: passthrough('ATag'),
   DownOutlined: true,
   VChart: passthrough('VChart'),
+}
+
+const mountedWrappers: Array<ReturnType<typeof mount>> = []
+function mountView() {
+  const wrapper = mount(ReportCenterView, { global: { stubs } })
+  mountedWrappers.push(wrapper)
+  return wrapper
 }
 
 beforeEach(() => {
@@ -140,11 +155,17 @@ beforeEach(() => {
   exportCsv.mockResolvedValue(new Blob(['csv']))
 })
 
+afterEach(() => {
+  while (mountedWrappers.length) {
+    mountedWrappers.pop()?.unmount()
+  }
+})
+
 describe('ReportCenterView', () => {
   it('restores project and period from the report deep link', async () => {
     projectList.mockResolvedValueOnce([{ id: 1, name: '核心项目' }, { id: 3, name: '深度链接项目' }])
     reactiveRoute.query = { project_id: '3', days: '90' }
-    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    const wrapper = mountView()
     await flushPromises()
 
     expect(reportOverview).toHaveBeenCalledWith({ project_id: 3, days: 90, recent_limit: 20 })
@@ -154,7 +175,7 @@ describe('ReportCenterView', () => {
   })
 
   it('loads the project-scoped report and prepares two recent runs for comparison', async () => {
-    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    const wrapper = mountView()
     await flushPromises()
 
     expect(projectList).toHaveBeenCalledOnce()
@@ -172,7 +193,7 @@ describe('ReportCenterView', () => {
   })
 
   it('compares selected runs and reports export failures', async () => {
-    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    const wrapper = mountView()
     await flushPromises()
     const vm = wrapper.vm as any
     await vm.compareRuns()
@@ -201,7 +222,7 @@ describe('ReportCenterView', () => {
         { ...OVERVIEW.recent_runs[1], id: 58, case_id: 9 },
       ],
     })
-    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    const wrapper = mountView()
     await flushPromises()
 
     const vm = wrapper.vm as any
@@ -238,7 +259,7 @@ describe('ReportCenterView', () => {
       resolveOverview = resolve
     }))
 
-    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    const wrapper = mountView()
     await nextTick()
     const vm = wrapper.vm as any
     expect(vm.reportState).toBe('loading')
@@ -277,7 +298,7 @@ describe('ReportCenterView', () => {
       recent_runs: [],
     })
 
-    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    const wrapper = mountView()
     await flushPromises()
     const vm = wrapper.vm as any
 
@@ -291,7 +312,11 @@ describe('ReportCenterView', () => {
     expect(wrapper.find('[data-test="metric-coverage"]').text()).toContain('—')
     expect(wrapper.find('[data-test="metric-pass-rate"]').text()).toContain('—')
     expect(wrapper.find('[data-test="metric-pass-rate"] .has-errors').exists()).toBe(false)
-    expect(wrapper.find('[data-test="trend-empty"]').exists()).toBe(true)
+    expect(wrapper.find('.trend-card').exists()).toBe(false)
+    expect(wrapper.find('.protocol-card').exists()).toBe(false)
+    // Merged compact notice sits below metric-strip
+    const html = wrapper.html()
+    expect(html.indexOf('metric-strip')).toBeLessThan(html.indexOf('report-empty-sample-banner'))
     wrapper.unmount()
   })
 
@@ -315,7 +340,7 @@ describe('ReportCenterView', () => {
       recent_runs: [],
     })
 
-    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    const wrapper = mountView()
     await flushPromises()
     const vm = wrapper.vm as any
 
@@ -326,7 +351,8 @@ describe('ReportCenterView', () => {
     expect(wrapper.find('[data-test="metric-coverage"]').text()).toContain('0.0%')
     expect(wrapper.find('[data-test="metric-coverage"]').text()).toContain('0 / 12')
     expect(wrapper.find('[data-test="metric-pass-rate"]').text()).toContain('—')
-    expect(wrapper.find('[data-test="trend-empty"]').exists()).toBe(true)
+    expect(wrapper.find('.trend-card').exists()).toBe(false)
+    expect(wrapper.find('.protocol-card').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -349,7 +375,7 @@ describe('ReportCenterView', () => {
       case_type_stats: [{ case_type: 'api', total_runs: 5, passed_runs: 0, failed_runs: 4, error_runs: 1, pass_rate: 0 }],
     })
 
-    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    const wrapper = mountView()
     await flushPromises()
     const vm = wrapper.vm as any
 
@@ -372,7 +398,7 @@ describe('ReportCenterView', () => {
       ],
     })
 
-    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    const wrapper = mountView()
     await flushPromises()
     const vm = wrapper.vm as any
 
@@ -388,7 +414,7 @@ describe('ReportCenterView', () => {
   it('shows error state without fake zeros on load failure and recovers via retry', async () => {
     reportOverview.mockRejectedValueOnce(new Error('network timeout'))
 
-    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    const wrapper = mountView()
     await flushPromises()
     const vm = wrapper.vm as any
 
@@ -415,7 +441,7 @@ describe('ReportCenterView', () => {
       resolveCompare = resolve
     }))
 
-    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    const wrapper = mountView()
     await flushPromises()
     const vm = wrapper.vm as any
 
@@ -446,7 +472,7 @@ describe('ReportCenterView', () => {
   it('streamlines cross-page quick links into a compact dropdown preserving project_id', async () => {
     projectList.mockResolvedValueOnce([{ id: 1, name: '核心项目' }, { id: 7, name: '关联项目' }])
     reactiveRoute.query = { project_id: '7' }
-    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    const wrapper = mountView()
     await flushPromises()
 
     expect(wrapper.find('[data-test="report-quick-links-btn"]').text()).toContain('report_center.quick_links')
@@ -460,16 +486,25 @@ describe('ReportCenterView', () => {
     wrapper.unmount()
   })
 
-  it('validates URL project_id against projects.value, watches route project_id, and avoids undefined vs null reload mismatch', async () => {
+  it('R05: blocks overview query when URL project_id is inaccessible, supports reset CTA, and avoids redundant reload on null vs undefined', async () => {
     projectList.mockResolvedValueOnce([{ id: 1, name: '核心项目' }, { id: 2, name: '二号项目' }])
     reactiveRoute.query = { project_id: '999' }
     reportOverview.mockResolvedValue({ ...OVERVIEW, project_id: null })
 
-    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    const wrapper = mountView()
     await flushPromises()
     const vm = wrapper.vm as any
 
     expect(vm.projectId).toBeUndefined()
+    expect(reportOverview).not.toHaveBeenCalled()
+    const invalidCard = wrapper.find('[data-test="report-invalid-project-state"]')
+    expect(invalidCard.exists()).toBe(true)
+    expect(invalidCard.text()).toContain('不可访问或不存在，请重新选择')
+
+    // Reset CTA clears project_id and loads All Projects report
+    await wrapper.find('[data-test="report-reset-all-projects-btn"]').trigger('click')
+    await flushPromises()
+    expect(routerReplace).toHaveBeenCalledWith({ query: {} })
     expect(reportOverview).toHaveBeenCalledTimes(1)
     expect(reportOverview).toHaveBeenCalledWith({ project_id: undefined, days: 30, recent_limit: 20 })
 
@@ -489,12 +524,72 @@ describe('ReportCenterView', () => {
     wrapper.unmount()
   })
 
-  it('persists days selection across mounts and offers one-click expansion to 30 days on 7d empty samples with project cases', async () => {
-    const first = mount(ReportCenterView, { global: { stubs } })
+  it('R05: shows project load error with retry button and never widens to all projects when projectApi.list fails', async () => {
+    projectList.mockRejectedValueOnce(new Error('projects unavailable'))
+    reactiveRoute.query = { project_id: '3' }
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(reportOverview).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="report-projects-error-state"]').exists()).toBe(true)
+
+    projectList.mockResolvedValueOnce([{ id: 3, name: '恢复项目' }])
+    reportOverview.mockResolvedValueOnce({ ...OVERVIEW, project_id: 3 })
+    await wrapper.find('[data-test="report-projects-retry-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="report-projects-error-state"]').exists()).toBe(false)
+    expect(reportOverview).toHaveBeenCalledTimes(1)
+    expect(reportOverview).toHaveBeenCalledWith({ project_id: 3, days: 30, recent_limit: 20 })
+    wrapper.unmount()
+  })
+
+  it('R01/R04: waits for loadProjects before firing first overview request and aligns export parameters with route scope', async () => {
+    let resolveProjects!: (val: Array<{ id: number; name: string }>) => void
+    projectList.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveProjects = resolve
+    }))
+    reactiveRoute.query = { project_id: '2', days: '7' }
+
+    const wrapper = mountView()
+    await nextTick()
+    expect(reportOverview).not.toHaveBeenCalled()
+
+    resolveProjects([{ id: 1, name: '项目 A' }, { id: 2, name: '项目 B' }])
+    reportOverview.mockResolvedValueOnce({ ...OVERVIEW, project_id: 2, days: 7 })
+    await flushPromises()
+
+    expect(reportOverview).toHaveBeenCalledTimes(1)
+    expect(reportOverview).toHaveBeenCalledWith({ project_id: 2, days: 7, recent_limit: 20 })
+    // P2-01: no redundant in-page project select; read-only scope pill displays active project
+    expect(wrapper.find('.project-select').exists()).toBe(false)
+    expect(wrapper.find('[data-test="report-scope-indicator"]').text()).toContain('项目 B')
+
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:report')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    await (wrapper.vm as any).exportTrend()
+    expect(exportCsv).toHaveBeenCalledWith({
+      chart: 'pass_rate_trend',
+      project_id: 2,
+      days: 7,
+      aggregate: 'daily',
+    })
+    createObjectURL.mockRestore()
+    revokeObjectURL.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('R06 & P2-02: collapses empty charts below metrics at 7d, expands to 30d restoring charts, and preserves project & period across remount', async () => {
+    projectList.mockResolvedValue([{ id: 1, name: '核心项目' }, { id: 2, name: '新数字人管理后台' }])
+    reactiveRoute.query = { project_id: '2' }
+    const first = mountView()
     await flushPromises()
     const vm = first.vm as any
     reportOverview.mockResolvedValueOnce({
       ...OVERVIEW,
+      project_id: 2,
       days: 7,
       total_cases: 6,
       executed_cases: 0,
@@ -512,27 +607,30 @@ describe('ReportCenterView', () => {
     await flushPromises()
 
     expect(window.sessionStorage.getItem('atp.reportCenter.days.v1')).toBe('7')
-    expect(first.find('.trend-card').classes()).toContain('is-empty-compact')
-    expect(first.find('.protocol-card').classes()).toContain('is-empty-compact')
+    expect(first.find('.trend-card').exists()).toBe(false)
+    expect(first.find('.protocol-card').exists()).toBe(false)
     const expandBtn = first.find('[data-test="expand-to-30-days-btn"]')
     expect(expandBtn.exists()).toBe(true)
     expect(expandBtn.text()).toContain('查看近 30 天')
 
-    reportOverview.mockResolvedValueOnce({ ...OVERVIEW, days: 30 })
+    reportOverview.mockResolvedValueOnce({ ...OVERVIEW, project_id: 2, days: 30 })
     await expandBtn.trigger('click')
     await flushPromises()
     expect(vm.days).toBe(30)
-    expect(reportOverview).toHaveBeenLastCalledWith({ project_id: undefined, days: 30, recent_limit: 20 })
+    expect(reportOverview).toHaveBeenLastCalledWith({ project_id: 2, days: 30, recent_limit: 20 })
+    expect(first.find('.trend-card').exists()).toBe(true)
+    expect(first.find('.protocol-card').exists()).toBe(true)
     first.unmount()
 
-    // Returning from platform pages without query.days restores persisted period (e.g. 90)
-    window.sessionStorage.setItem('atp.reportCenter.days.v1', '90')
-    reactiveRoute.query = {}
-    reportOverview.mockResolvedValueOnce({ ...OVERVIEW, days: 90 })
-    const restored = mount(ReportCenterView, { global: { stubs } })
+    // Returning from platform pages with project_id=2 and without query.days restores persisted period (e.g. 30)
+    window.sessionStorage.setItem('atp.reportCenter.days.v1', '30')
+    reactiveRoute.query = { project_id: '2' }
+    reportOverview.mockResolvedValueOnce({ ...OVERVIEW, project_id: 2, days: 30 })
+    const restored = mountView()
     await flushPromises()
-    expect((restored.vm as any).days).toBe(90)
-    expect(reportOverview).toHaveBeenLastCalledWith({ project_id: undefined, days: 90, recent_limit: 20 })
+    expect((restored.vm as any).projectId).toBe(2)
+    expect((restored.vm as any).days).toBe(30)
+    expect(reportOverview).toHaveBeenLastCalledWith({ project_id: 2, days: 30, recent_limit: 20 })
     restored.unmount()
   })
 })

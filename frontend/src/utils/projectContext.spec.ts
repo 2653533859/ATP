@@ -5,7 +5,9 @@ import {
   projectContextRenderKey,
   projectIdFromQuery,
   projectSelectionLocation,
+  readBusinessProjectScope,
   readLastProjectId,
+  rememberBusinessProjectScope,
   rememberLastProjectId,
   resolveRouteProjectScope,
   selectAvailableProjectId,
@@ -149,6 +151,66 @@ describe('last project persistence', () => {
     })
     expect(() => rememberLastProjectId(5)).not.toThrow()
     expect(readLastProjectId()).toBeUndefined()
+
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      value: originalStorage,
+    })
+  })
+
+  it('isolates remembered last project id by userId when provided', () => {
+    rememberLastProjectId(10, 1)
+    rememberLastProjectId(20, 2)
+    expect(readLastProjectId(1)).toBe(10)
+    expect(readLastProjectId(2)).toBe(20)
+    expect(readLastProjectId()).toBeUndefined()
+  })
+})
+
+describe('business project scope persistence', () => {
+  beforeEach(() => {
+    window.sessionStorage.clear()
+  })
+
+  it('distinguishes explicit all-projects mode from specific project and isolates by user', () => {
+    expect(readBusinessProjectScope(1)).toBeUndefined()
+
+    rememberBusinessProjectScope({ mode: 'project', projectId: 12 }, 1)
+    expect(readBusinessProjectScope(1)).toEqual({ mode: 'project', projectId: 12 })
+    expect(window.sessionStorage.getItem('atp:business-project-scope:v1:1')).toBeTruthy()
+    expect(readBusinessProjectScope(2)).toBeUndefined()
+    expect(readBusinessProjectScope()).toBeUndefined()
+
+    rememberBusinessProjectScope({ mode: 'all' }, 1)
+    expect(readBusinessProjectScope(1)).toEqual({ mode: 'all' })
+
+    // Invalid project id does not overwrite explicit all-projects selection
+    rememberBusinessProjectScope({ mode: 'project', projectId: 0 }, 1)
+    rememberBusinessProjectScope({ mode: 'project', projectId: -5 }, 1)
+    expect(readBusinessProjectScope(1)).toEqual({ mode: 'all' })
+
+    // Anonymous fallback uses :anon
+    rememberBusinessProjectScope({ mode: 'project', projectId: 7 })
+    expect(readBusinessProjectScope()).toEqual({ mode: 'project', projectId: 7 })
+    expect(window.sessionStorage.getItem('atp:business-project-scope:v1:anon')).toBeTruthy()
+  })
+
+  it('returns undefined when stored scope payload is malformed or storage throws', () => {
+    window.sessionStorage.setItem('atp:business-project-scope:v1:9', '{bad-json')
+    expect(readBusinessProjectScope(9)).toBeUndefined()
+
+    window.sessionStorage.setItem('atp:business-project-scope:v1:9', JSON.stringify({ mode: 'project', projectId: -1 }))
+    expect(readBusinessProjectScope(9)).toBeUndefined()
+
+    const originalStorage = window.sessionStorage
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      get() {
+        throw new Error('storage blocked')
+      },
+    })
+    expect(() => rememberBusinessProjectScope({ mode: 'all' }, 9)).not.toThrow()
+    expect(readBusinessProjectScope(9)).toBeUndefined()
 
     Object.defineProperty(window, 'sessionStorage', {
       configurable: true,

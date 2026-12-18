@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import SpecialTaskListView from './SpecialTaskListView.vue'
@@ -14,7 +14,6 @@ const {
   deleteTask,
   triggerTask,
   routerPush,
-  routeQuery,
   authState,
 } = vi.hoisted(() => ({
   projectList: vi.fn(),
@@ -26,9 +25,10 @@ const {
   deleteTask: vi.fn(),
   triggerTask: vi.fn(),
   routerPush: vi.fn(),
-  routeQuery: {} as Record<string, string>,
   authState: { user: { role: 'admin' } },
 }))
+
+const routeQuery = reactive<Record<string, string | undefined>>({})
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (k: string) => k }) }))
 vi.mock('vue-router', () => ({
@@ -89,6 +89,7 @@ function mountView() {
         ACheckbox: passthrough('ACheckbox'),
         ADivider: passthrough('ADivider'),
         ADrawer: passthrough('ADrawer'),
+        AEmpty: passthrough('AEmpty'),
         AForm: passthrough('AForm'),
         AFormItem: passthrough('AFormItem'),
         AInput: passthrough('AInput'),
@@ -317,6 +318,32 @@ describe('SpecialTaskListView regressions', () => {
     await flushPromises()
 
     expect(vm.apkOptions.map((o) => o.value)).toEqual([401])
+    wrapper.unmount()
+  })
+
+  it('omits in-page project selector, reacts to top-bar route project_id changes, and shows empty state when unselected', async () => {
+    projectList.mockResolvedValueOnce([
+      { id: 3, name: 'Mobile', current_user_role: 'owner' },
+      { id: 4, name: 'Mobile 2', current_user_role: 'owner' },
+    ])
+    routeQuery.project_id = '3'
+    const wrapper = mountView()
+    await flushPromises()
+
+    // Toolbar only has task-type filter select, no in-page project selector
+    expect(wrapper.findAll('.toolbar-right a-select-stub, .toolbar-right select')).toHaveLength(0)
+    expect(wrapper.find('.toolbar-right').text()).not.toContain('mobile_special.select_project')
+    expect(wrapper.find('.project-empty').exists()).toBe(false)
+
+    listTasks.mockClear()
+    routeQuery.project_id = '4'
+    await flushPromises()
+    expect(listTasks).toHaveBeenCalledWith({ project_id: 4 })
+
+    routeQuery.project_id = undefined
+    await flushPromises()
+    expect(wrapper.find('.project-empty').exists()).toBe(true)
+    expect(wrapper.find('.project-empty').attributes('description')).toBe('mobile_special.select_project')
     wrapper.unmount()
   })
 })

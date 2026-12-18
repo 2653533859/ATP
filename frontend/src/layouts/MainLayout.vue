@@ -386,7 +386,9 @@ import {
   projectContextRenderKey,
   projectIdFromQuery,
   projectSelectionLocation,
+  readBusinessProjectScope,
   readLastProjectId,
+  rememberBusinessProjectScope,
   rememberLastProjectId,
   resolveRouteProjectScope,
 } from '@/utils/projectContext'
@@ -543,21 +545,41 @@ function openQuickSearch() {
   })
 }
 
+function isAccessibleProjectId(projectId: number | undefined): projectId is number {
+  return Boolean(
+    projectId &&
+      (projectOptions.value.length === 0 || projectOptions.value.some((project) => project.id === projectId)),
+  )
+}
+
 function targetRouteLocation(targetPath: string) {
   const targetScope = resolveRouteProjectScope(targetPath)
   if (targetScope === 'platform') {
     return targetPath
   }
-  const currentProjectId = projectIdFromQuery(route.query.project_id ?? route.params.projectId)
-  const restoredProjectId =
-    !currentProjectId && targetScope === 'single' ? readLastProjectId() : undefined
-  const validRestoredId =
-    restoredProjectId &&
-    (projectOptions.value.length === 0 || projectOptions.value.some((project) => project.id === restoredProjectId))
-      ? restoredProjectId
-      : undefined
-  const projectId = currentProjectId ?? validRestoredId
-  return projectId ? { path: targetPath, query: { project_id: String(projectId) } } : targetPath
+  const currentScope = resolveRouteProjectScope(route.path)
+  const currentProjectId =
+    currentScope === 'platform'
+      ? undefined
+      : projectIdFromQuery(route.query.project_id ?? route.params.projectId)
+  if (currentProjectId) {
+    return { path: targetPath, query: { project_id: String(currentProjectId) } }
+  }
+  const userId = auth.user?.id
+  if (targetScope === 'cross') {
+    if (currentScope === 'cross') {
+      return targetPath
+    }
+    const rememberedScope = readBusinessProjectScope(userId)
+    if (rememberedScope?.mode === 'project' && isAccessibleProjectId(rememberedScope.projectId)) {
+      return { path: targetPath, query: { project_id: String(rememberedScope.projectId) } }
+    }
+    return targetPath
+  }
+  const restoredProjectId = readLastProjectId(userId)
+  return isAccessibleProjectId(restoredProjectId)
+    ? { path: targetPath, query: { project_id: String(restoredProjectId) } }
+    : targetPath
 }
 
 function navTo(path: string) {
@@ -570,7 +592,11 @@ function executeSearch() {
   if (keyword) {
     quickSearchOpen.value = false
     const query: Record<string, string> = { keyword }
-    const projectId = projectIdFromQuery(route.query.project_id ?? route.params.projectId)
+    const currentScope = resolveRouteProjectScope(route.path)
+    const projectId =
+      currentScope === 'platform'
+        ? readLastProjectId(auth.user?.id)
+        : projectIdFromQuery(route.query.project_id ?? route.params.projectId)
     if (projectId) query.project_id = String(projectId)
     void router.push({ path: '/cases', query })
   }
@@ -802,15 +828,25 @@ watch(
     if (isStandaloneMirror.value) return
     const nextScope = resolveRouteProjectScope(nextPath)
     const currentProjectId = projectIdFromQuery(queryProjectId ?? paramProjectId)
-    if (nextScope !== 'platform' && currentProjectId) {
-      rememberLastProjectId(currentProjectId)
-    } else if (previousRouteScope === 'platform' && nextScope === 'single' && !currentProjectId) {
-      const rememberedId = readLastProjectId()
-      if (
-        rememberedId &&
-        (projectOptions.value.length === 0 || projectOptions.value.some((project) => project.id === rememberedId))
-      ) {
-        void router.replace(projectSelectionLocation(route, rememberedId)).catch(() => undefined)
+    const userId = auth.user?.id
+    if (nextScope !== 'platform') {
+      if (currentProjectId) {
+        rememberLastProjectId(currentProjectId, userId)
+        rememberBusinessProjectScope({ mode: 'project', projectId: currentProjectId }, userId)
+      } else if (previousRouteScope === 'platform') {
+        if (nextScope === 'single') {
+          const rememberedId = readLastProjectId(userId)
+          if (isAccessibleProjectId(rememberedId)) {
+            void router.replace(projectSelectionLocation(route, rememberedId)).catch(() => undefined)
+          }
+        } else if (nextScope === 'cross') {
+          const rememberedScope = readBusinessProjectScope(userId)
+          if (rememberedScope?.mode === 'project' && isAccessibleProjectId(rememberedScope.projectId)) {
+            void router.replace(projectSelectionLocation(route, rememberedScope.projectId)).catch(() => undefined)
+          }
+        }
+      } else if (nextScope === 'cross') {
+        rememberBusinessProjectScope({ mode: 'all' }, userId)
       }
     }
     previousRouteScope = nextScope
@@ -819,7 +855,11 @@ watch(
 )
 
 async function handleGlobalProjectSelect(info: { key: string | number }) {
+  const userId = auth.user?.id
   if (info.key === '__all__') {
+    if (routeProjectScope.value === 'cross') {
+      rememberBusinessProjectScope({ mode: 'all' }, userId)
+    }
     if (!activeProjectId.value) return
     await router.push(clearProjectSelectionLocation(route))
     message.success(currentLocale.value === 'en-US' ? 'Switched to all projects' : '已切换至全部项目')
@@ -828,6 +868,8 @@ async function handleGlobalProjectSelect(info: { key: string | number }) {
   const projectId = Number(info.key)
   const project = projectOptions.value.find((item) => item.id === projectId)
   if (!project || String(projectId) === activeProjectId.value) return
+  rememberLastProjectId(projectId, userId)
+  rememberBusinessProjectScope({ mode: 'project', projectId }, userId)
   await router.push(projectSelectionLocation(route, projectId))
   message.success(t('layout.project_switched', { name: project.name }))
 }

@@ -1,26 +1,37 @@
 <template>
   <div class="graphite-page report-page">
     <header class="view-heading">
-      <h1>{{ t('report_center.title') }}</h1>
+      <div class="heading-main">
+        <div class="heading-title-row">
+          <h1>{{ t('report_center.title') }}</h1>
+          <span
+            class="scope-pill"
+            :class="{
+              'is-project-scoped': Boolean(projectId),
+              'is-scope-warning': Boolean(invalidProjectId || projectLoadError),
+            }"
+            :data-scope="projectLoadError ? 'error' : invalidProjectId ? 'invalid' : projectId ? 'project' : 'cross'"
+            data-test="report-scope-indicator"
+          >
+            {{ scopeLabel }}
+          </span>
+        </div>
+      </div>
       <div class="view-actions">
-        <a-select
-          v-model:value="projectId"
-          allow-clear
-          show-search
-          :filter-option="filterProject"
-          :placeholder="t('report_center.all_projects')"
-          :aria-label="t('report_center.all_projects')"
-          :options="projectOptions"
-          class="project-select"
-        />
         <a-select
           v-model:value="days"
           :options="dayOptions"
           :aria-label="isEn ? 'Time range' : '统计周期'"
           class="days-select"
         />
-        <a-button :loading="loading" @click="loadReport">{{ t('report_center.refresh') }}</a-button>
-        <a-button :loading="exporting" @click="exportTrend">{{ t('report_center.export_trend') }}</a-button>
+        <a-button :loading="projectsLoading || loading" @click="handleRefreshClick">{{ t('report_center.refresh') }}</a-button>
+        <a-button
+          :loading="exporting"
+          :disabled="projectsLoading || projectLoadError || Boolean(invalidProjectId)"
+          @click="exportTrend"
+        >
+          {{ t('report_center.export_trend') }}
+        </a-button>
         <a-dropdown :trigger="['click']" placement="bottomRight">
           <a-button data-test="report-quick-links-btn">
             {{ t('report_center.quick_links') }} <DownOutlined />
@@ -42,26 +53,43 @@
       </div>
     </header>
 
-    <a-spin v-if="reportState !== 'error'" :spinning="isInitialOrActiveLoading">
-      <div
-        v-if="reportState === 'empty_sample'"
-        class="report-empty-banner"
-        data-test="report-empty-sample-banner"
-      >
-        <strong>{{ emptySampleTitle }}</strong>
-        <span>{{ emptySampleDescription }}</span>
-        <a-button
-          v-if="canExpandTo30Days"
-          size="small"
-          type="link"
-          class="expand-range-btn"
-          data-test="expand-to-30-days-btn"
-          @click="expandTo30Days"
-        >
-          {{ expandTo30DaysLabel }}
+    <section v-if="projectLoadError" class="report-error-card" data-test="report-projects-error-state" role="alert">
+      <strong>{{ isEn ? 'Failed to load accessible projects' : '项目列表加载失败' }}</strong>
+      <p>
+        {{
+          isEn
+            ? 'Unable to verify project scope. Retry loading projects without widening to all projects.'
+            : '无法校验当前统计范围，请重试加载项目列表（未静默扩大至全部项目）。'
+        }}
+      </p>
+      <a-button type="primary" data-test="report-projects-retry-btn" @click="retryInitialLoad">
+        {{ retryLabel }}
+      </a-button>
+    </section>
+
+    <section v-else-if="invalidProjectId" class="report-error-card" data-test="report-invalid-project-state" role="alert">
+      <strong>
+        {{
+          isEn
+            ? `Project #${invalidProjectId} is inaccessible or does not exist. Please reselect.`
+            : `项目 #${invalidProjectId} 不可访问或不存在，请重新选择`
+        }}
+      </strong>
+      <p>
+        {{
+          isEn
+            ? 'Select an accessible project in the top bar, or reset to all projects.'
+            : '请在顶栏重新选择可访问项目，或点击下方按钮重置为全部项目（未静默扩大统计范围）。'
+        }}
+      </p>
+      <div class="report-error-actions">
+        <a-button type="primary" data-test="report-reset-all-projects-btn" @click="resetToAllProjects">
+          {{ isEn ? 'Reset to all projects' : '重置为全部项目' }}
         </a-button>
       </div>
+    </section>
 
+    <a-spin v-else-if="reportState !== 'error'" :spinning="isInitialOrActiveLoading">
       <section class="metric-strip">
         <div data-test="metric-quality-score">
           <span>{{ t('report_center.score.title') }}</span>
@@ -93,8 +121,33 @@
         </div>
       </section>
 
-      <section class="report-two-column">
-        <article class="report-card trend-card" :class="{ 'is-empty-compact': !hasExecutionSamples || !hasTrendSamples }">
+      <div
+        v-if="reportState === 'empty_sample'"
+        class="report-empty-banner"
+        data-test="report-empty-sample-banner"
+      >
+        <div class="report-empty-banner-copy">
+          <strong>{{ emptySampleTitle }}</strong>
+          <span>{{ emptySampleDescription }} {{ emptyChartsCollapsedNote }}</span>
+        </div>
+        <a-button
+          v-if="canExpandTo30Days"
+          size="small"
+          type="link"
+          class="expand-range-btn"
+          data-test="expand-to-30-days-btn"
+          @click="expandTo30Days"
+        >
+          {{ expandTo30DaysLabel }}
+        </a-button>
+      </div>
+
+      <section :class="reportState === 'empty_sample' ? 'report-single-column' : 'report-two-column'">
+        <article
+          v-if="reportState !== 'empty_sample'"
+          class="report-card trend-card"
+          :class="{ 'is-empty-compact': !hasExecutionSamples || !hasTrendSamples }"
+        >
           <div class="card-heading">
             <div>
               <h2>{{ t('report_center.trend.title') }}</h2>
@@ -118,7 +171,7 @@
           />
         </article>
 
-        <article class="report-card health-card">
+        <article class="report-card health-card" :class="{ 'is-standalone-health': reportState === 'empty_sample' }">
           <div class="card-heading">
             <div>
               <h2>{{ t('report_center.health.title') }}</h2>
@@ -151,7 +204,11 @@
         </article>
       </section>
 
-      <section class="report-card protocol-card" :class="{ 'is-empty-compact': !hasExecutionSamples || !overview.case_type_stats.length }">
+      <section
+        v-if="reportState !== 'empty_sample'"
+        class="report-card protocol-card"
+        :class="{ 'is-empty-compact': !hasExecutionSamples || !overview.case_type_stats.length }"
+      >
         <div class="card-heading runs-heading">
           <div>
             <h2>{{ t('report_center.protocol.title') }}</h2>
@@ -338,7 +395,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { DownOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
@@ -367,6 +424,11 @@ const emptySampleDescription = computed(() => {
     ? 'No completed runs in this period yet. Run test cases to generate pass rates, quality score, and trends.'
     : '当前统计周期内暂无已完成的执行记录，完成首次执行后生成通过率、质量评分与趋势。'
 })
+const emptyChartsCollapsedNote = computed(() =>
+  isEn.value
+    ? 'Execution trend and case type distribution charts are collapsed until runs complete.'
+    : '执行趋势与用例类型分布图表已收起，待周期内产生执行样本后展示。',
+)
 const noExecutionSampleShort = computed(() => (isEn.value ? 'No run samples' : '暂无执行样本'))
 const route = useRoute()
 const router = useRouter()
@@ -375,7 +437,11 @@ const { chartTheme } = useChartTheme()
 const REPORT_DAYS_STORAGE_KEY = 'atp.reportCenter.days.v1'
 
 const projects = ref<ProjectItem[]>([])
-const projectId = ref<number | undefined>(positiveInt(route.query.project_id))
+const projectsLoading = ref(false)
+const projectsLoaded = ref(false)
+const projectLoadError = ref(false)
+const invalidProjectId = ref<number | undefined>(undefined)
+const projectId = ref<number | undefined>(undefined)
 const days = ref(resolveInitialDays(route.query.days))
 const loading = ref(false)
 const hasLoadedReport = ref(false)
@@ -411,7 +477,22 @@ const emptyOverview = (selectedProjectId = projectId.value, selectedDays = days.
 })
 const overview = reactive<ReportOverviewItem>(emptyOverview())
 
-const projectOptions = computed(() => projects.value.map((item) => ({ label: item.name, value: item.id })))
+const currentProject = computed(() => projects.value.find((item) => item.id === projectId.value))
+const scopeLabel = computed(() => {
+  if (projectLoadError.value) {
+    return isEn.value ? 'Project scope unavailable' : '项目范围加载失败'
+  }
+  if (invalidProjectId.value) {
+    return isEn.value ? `Invalid project #${invalidProjectId.value}` : `项目 #${invalidProjectId.value} 不可访问`
+  }
+  if (projectId.value) {
+    const projectName = currentProject.value?.name ?? `#${projectId.value}`
+    return isEn.value ? `Project · ${projectName}` : `项目范围 · ${projectName}`
+  }
+  return isEn.value
+    ? `Cross-project · ${t('report_center.all_projects')}`
+    : `跨项目 · ${t('report_center.all_projects')}`
+})
 const dayOptions = computed(() => [
   { label: t('report_center.days.7'), value: 7 },
   { label: t('report_center.days.30'), value: 30 },
@@ -427,7 +508,12 @@ function buildRunOptions() {
 const runOptions = computed(() => buildRunOptions())
 type ReportDataState = 'loading' | 'error' | 'empty_sample' | 'valid_value'
 
-const isInitialOrActiveLoading = computed(() => loading.value || (!hasLoadedReport.value && !loadError.value))
+const isInitialOrActiveLoading = computed(
+  () =>
+    projectsLoading.value ||
+    loading.value ||
+    (!hasLoadedReport.value && !loadError.value && !projectLoadError.value && !invalidProjectId.value),
+)
 
 const reportState = computed<ReportDataState>(() => {
   if (isInitialOrActiveLoading.value) return 'loading'
@@ -637,10 +723,6 @@ function expandTo30Days() {
   days.value = 30
 }
 
-function filterProject(input: string, option: any) {
-  return String(option.label || '').toLowerCase().includes(input.toLowerCase())
-}
-
 function formatTime(value?: string | null) {
   return formatLocalDateTime(value)
 }
@@ -728,28 +810,77 @@ function openAsset(path: '/cases' | '/suites' | '/plans') {
   })
 }
 
-async function loadProjects() {
+function syncRequestedProjectFromRoute() {
+  const requestedPid = positiveInt(route.query.project_id)
+  if (!requestedPid) {
+    invalidProjectId.value = undefined
+    projectId.value = undefined
+    return
+  }
+  if (projects.value.some((p) => p.id === requestedPid)) {
+    invalidProjectId.value = undefined
+    projectId.value = requestedPid
+    return
+  }
+  invalidProjectId.value = requestedPid
+  projectId.value = undefined
+}
+
+async function loadProjects(): Promise<boolean> {
+  projectsLoading.value = true
+  projectLoadError.value = false
   try {
     projects.value = await projectApi.list()
-    if (projectId.value && !projects.value.some((p) => p.id === projectId.value)) {
-      projectId.value = undefined
-      if (typeof router?.replace === 'function') {
-        const nextQuery = { ...route.query }
-        delete nextQuery.project_id
-        void router.replace({ query: nextQuery })
-      }
-    }
+    projectsLoaded.value = true
+    syncRequestedProjectFromRoute()
+    return true
   } catch {
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       projects.value = [
         { id: 1, name: 'LexGuard Mobile Clean' } as unknown as ProjectItem,
         { id: 2, name: 'ATP 移动端核心业务' } as unknown as ProjectItem,
       ]
-      projectId.value = 1
-      void loadReport()
-      return
+      projectsLoaded.value = true
+      syncRequestedProjectFromRoute()
+      return true
     }
     projects.value = []
+    projectsLoaded.value = false
+    projectLoadError.value = true
+    return false
+  } finally {
+    projectsLoading.value = false
+  }
+}
+
+async function retryInitialLoad() {
+  routeWatchReady = false
+  const projectsOk = await loadProjects()
+  await nextTick()
+  routeWatchReady = true
+  if (projectsOk && !invalidProjectId.value) {
+    await loadReport()
+  }
+}
+
+async function handleRefreshClick() {
+  if (projectLoadError.value || invalidProjectId.value) {
+    await retryInitialLoad()
+    return
+  }
+  await loadReport()
+}
+
+async function resetToAllProjects() {
+  invalidProjectId.value = undefined
+  projectId.value = undefined
+  if (typeof router?.replace === 'function') {
+    const nextQuery = { ...route.query }
+    delete nextQuery.project_id
+    await Promise.resolve(router.replace({ query: nextQuery })).catch(() => undefined)
+  }
+  if (projectsLoaded.value) {
+    await loadReport()
   }
 }
 
@@ -843,6 +974,7 @@ async function compareRuns() {
 }
 
 async function exportTrend() {
+  if (projectLoadError.value || invalidProjectId.value) return
   exporting.value = true
   try {
     const blob = await statisticsApi.exportCsv({ chart: 'pass_rate_trend', project_id: projectId.value, days: days.value, aggregate: 'daily' })
@@ -862,12 +994,13 @@ async function exportTrend() {
 
 watch(
   () => route.query.project_id,
-  (raw) => {
-    if (!projects.value.length) return
-    const nextPid = positiveInt(raw)
-    const validPid = nextPid && projects.value.some((p) => p.id === nextPid) ? nextPid : undefined
-    if (validPid !== projectId.value) {
-      projectId.value = validPid
+  () => {
+    if (!projectsLoaded.value) return
+    const wasInvalid = Boolean(invalidProjectId.value)
+    const prevPid = projectId.value
+    syncRequestedProjectFromRoute()
+    if (wasInvalid && !invalidProjectId.value && projectId.value === prevPid && routeWatchReady) {
+      void loadReport()
     }
   },
 )
@@ -885,14 +1018,30 @@ watch(
 
 watch([projectId, days], ([nextProjectId, nextDays]) => {
   saveReportDays(nextDays)
-  void router.replace({
-    query: {
+  const queryProjectId = nextProjectId
+    ? String(nextProjectId)
+    : invalidProjectId.value
+      ? String(invalidProjectId.value)
+      : undefined
+  if (typeof router?.replace === 'function') {
+    const nextQuery: Record<string, unknown> = {
       ...route.query,
-      project_id: nextProjectId ? String(nextProjectId) : undefined,
       days: String(nextDays),
-    },
-  })
-  if (routeWatchReady && (nextDays !== overview.days || (nextProjectId ?? null) !== (overview.project_id ?? null))) {
+    }
+    if (queryProjectId) {
+      nextQuery.project_id = queryProjectId
+    } else {
+      delete nextQuery.project_id
+    }
+    void router.replace({ query: nextQuery as typeof route.query })
+  }
+  if (
+    routeWatchReady &&
+    projectsLoaded.value &&
+    !projectLoadError.value &&
+    !invalidProjectId.value &&
+    (nextDays !== overview.days || (nextProjectId ?? null) !== (overview.project_id ?? null))
+  ) {
     void loadReport()
   }
 })
@@ -906,9 +1055,12 @@ onMounted(async () => {
       },
     })
   }
-  await loadProjects()
+  const projectsOk = await loadProjects()
+  await nextTick()
   routeWatchReady = true
-  await loadReport()
+  if (projectsOk && !invalidProjectId.value) {
+    await loadReport()
+  }
 })
 </script>
 
@@ -921,20 +1073,63 @@ onMounted(async () => {
   color: var(--report-ink);
 }
 
-.project-select { width: 184px; }
+.heading-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.heading-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.scope-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-subtle);
+  color: var(--c-text-secondary);
+  font-size: var(--ds-text-body-sm, 12px);
+  font-weight: 500;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.scope-pill.is-project-scoped {
+  border-color: var(--c-primary-border-hover);
+  background: var(--c-primary-soft);
+  color: var(--c-primary);
+}
+.scope-pill.is-scope-warning {
+  border-color: var(--c-warning);
+  background: var(--c-warning-soft);
+  color: var(--c-warning);
+}
 .days-select { width: 116px; }
 .report-empty-banner {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-2) var(--space-3);
   margin-bottom: var(--space-4);
-  padding: 10px 14px;
+  padding: 12px 14px;
   border: 1px solid var(--c-border);
   border-radius: var(--radius-md);
   background: var(--c-bg-subtle);
   font-size: 13px;
   color: var(--report-muted);
+}
+.report-empty-banner-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-3);
 }
 .report-empty-banner strong {
   color: var(--report-ink);
@@ -944,6 +1139,20 @@ onMounted(async () => {
   padding-inline: 2px;
   height: auto;
   font-weight: 500;
+}
+.report-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.report-single-column {
+  display: block;
+}
+.report-card.is-standalone-health {
+  border-left: 0;
+  padding-left: 0;
+  border-top: 1px solid var(--report-line);
+  padding-top: var(--space-5);
 }
 .report-card.is-empty-compact {
   padding-bottom: var(--space-3);
@@ -1056,7 +1265,6 @@ section.report-card { border-top: 1px solid var(--report-line); padding-top: var
   .compare-controls { align-items: stretch; flex-direction: column; }
   .compare-arrow { display: none; }
   .trend-chart { height: 240px; }
-  .project-select { flex: 1; min-width: 122px; }
 }
 @media (max-width: 1120px) {
   .report-two-column, .protocol-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }

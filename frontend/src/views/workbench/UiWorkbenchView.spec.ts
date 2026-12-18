@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h, reactive, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import UiWorkbenchView from './UiWorkbenchView.vue'
@@ -20,6 +20,7 @@ const {
   recordingRecordList,
   routerPush,
   routerReplace,
+  routeQuery,
   runList,
   workerStatus,
 } = vi.hoisted(() => ({
@@ -36,12 +37,15 @@ const {
   recordingRecordList: vi.fn(),
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
+  routeQuery: { project_id: '1', module_id: '7' } as Record<string, string>,
   runList: vi.fn(),
   workerStatus: vi.fn(),
 }))
 
+const reactiveRouteQuery = reactive(routeQuery)
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: { project_id: '1', module_id: '7' } }),
+  useRoute: () => ({ query: reactiveRouteQuery }),
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 vi.mock('vue-i18n', () => ({
@@ -139,6 +143,8 @@ const webCase = {
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
+  reactiveRouteQuery.project_id = '1'
+  reactiveRouteQuery.module_id = '7'
   projectList.mockResolvedValue([{ id: 1, name: '核心项目', current_user_role: 'owner' }])
   moduleList.mockResolvedValue([{ id: 7, name: '登录模块', project_id: 1, parent_id: null, sort_order: 1, created_at: '', children: [] }])
   caseList.mockResolvedValue([webCase, { ...webCase, id: 52, case_type: 'api', name: '接口用例' }])
@@ -262,11 +268,14 @@ describe('UiWorkbenchView', () => {
     wrapper.unmount()
   })
 
-  it('clears project-scoped state when the project selection is cleared', async () => {
+  it('reacts to top-bar route.query.project_id switches and clears state when cleared without an in-page project selector', async () => {
+    projectList.mockResolvedValue([
+      { id: 1, name: '核心项目', current_user_role: 'owner' },
+      { id: 2, name: '扩展项目', current_user_role: 'owner' },
+    ])
     const wrapper = mountWorkbench()
     await flushPromises()
     const vm = wrapper.vm as unknown as {
-      handleProjectChange: (value: unknown) => Promise<void>
       selectedProjectId: number | null
       webCases: unknown[]
       recentRuns: unknown[]
@@ -276,7 +285,19 @@ describe('UiWorkbenchView', () => {
       workerStatus: unknown
     }
 
-    await vm.handleProjectChange(null)
+    expect(wrapper.find('.project-select-dropdown').exists()).toBe(false)
+
+    moduleList.mockResolvedValueOnce([{ id: 17, name: '项目二模块', project_id: 2, parent_id: null, sort_order: 1, created_at: '', children: [] }])
+    caseList.mockResolvedValueOnce([{ ...webCase, id: 88, project_id: 2, module_id: 17, name: '项目二用例' }])
+    reactiveRouteQuery.project_id = '2'
+    await flushPromises()
+
+    expect(vm.selectedProjectId).toBe(2)
+    expect(moduleList).toHaveBeenCalledWith(2, 'web')
+    expect(caseList).toHaveBeenCalledWith(expect.objectContaining({ project_id: 2, module_id: undefined, case_type: 'web' }))
+
+    reactiveRouteQuery.project_id = ''
+    await flushPromises()
 
     expect(vm.selectedProjectId).toBeNull()
     expect(vm.webCases).toHaveLength(0)
@@ -285,6 +306,7 @@ describe('UiWorkbenchView', () => {
     expect(vm.pageObjects).toHaveLength(0)
     expect(vm.baselines).toHaveLength(0)
     expect(vm.workerStatus).toBeNull()
+    expect(wrapper.find('.project-empty').exists()).toBe(true)
     wrapper.unmount()
   })
 

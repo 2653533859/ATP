@@ -7,15 +7,6 @@
       </div>
       <div class="toolbar-right">
         <a-select
-          v-model:value="(selectedProjectId as number | undefined)"
-          :placeholder="t('mobile_special.select_project')"
-          style="width: 200px"
-          :options="projectOptions"
-          allow-clear
-          size="small"
-          @change="onProjectChange"
-        />
-        <a-select
           v-model:value="(selectedTaskType as TaskType | undefined)"
           :placeholder="t('mobile_special.task_type')"
           style="width: 140px"
@@ -31,7 +22,8 @@
     </header>
 
     <a-spin :spinning="loading">
-      <div v-if="!loading && selectedProjectId && !tasks.length && canModify" class="empty-template-bar" data-testid="empty-template-bar">
+      <a-empty v-if="!loading && !selectedProjectId" class="project-empty" :description="t('mobile_special.select_project')" />
+      <div v-else-if="!loading && selectedProjectId && !tasks.length && canModify" class="empty-template-bar" data-testid="empty-template-bar">
         <div class="empty-template-head">
           <strong>快速从模板创建专项任务</strong>
           <span>选择常用压测或性能模板，直接进入创建抽屉并保留设备与应用包配置。</span>
@@ -51,7 +43,7 @@
         </div>
       </div>
 
-      <div v-if="tasks.length > 0 || loading || !selectedProjectId || !canModify" class="table-panel" data-testid="special-task-table-panel">
+      <div v-if="selectedProjectId && (tasks.length > 0 || loading || !canModify)" class="table-panel" data-testid="special-task-table-panel">
         <a-table
           :data-source="tasks"
           :columns="columns"
@@ -191,7 +183,7 @@
             @click="advancedOptionsExpanded = !advancedOptionsExpanded"
           >
             <span class="advanced-toggle-main">
-              <strong>AI 探索预算与高级选项</strong>
+              <strong>高级执行与调度选项</strong>
               <span class="advanced-summary">{{ advancedOptionsSummary }}</span>
             </span>
             <span class="advanced-toggle-action">{{ advancedOptionsExpanded ? '收起' : '展开' }}</span>
@@ -343,7 +335,7 @@
 </style>
 
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, onMounted, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -420,7 +412,6 @@ const saving = ref(false)
 const triggeringTaskId = ref<number | null>(null)
 const tasks = ref<MobileSpecialTaskItem[]>([])
 const projects = ref<ProjectItem[]>([])
-const projectOptions = ref<SelectOption<number>[]>([])
 const deviceOptions = ref<SelectOption<number>[]>([])
 const apkOptions = ref<ApkOption[]>([])
 
@@ -637,15 +628,29 @@ async function loadDevicePackages(deviceIdArg?: unknown) {
   }
 }
 
+function parseProjectId(value: unknown): number | null {
+  const raw = Array.isArray(value) ? value[0] : value
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+watch(
+  () => parseProjectId(route.query.project_id),
+  (nextProjectId) => {
+    if (nextProjectId === selectedProjectId.value) return
+    selectedProjectId.value = nextProjectId
+    onProjectChange()
+  },
+)
+
 onMounted(async () => {
   try {
     const list = await projectApi.list()
     projects.value = list
-    projectOptions.value = list.map((p) => ({ label: p.name, value: p.id }))
-    const queryPid = Number(route.query.project_id)
-    const initialPid = Number.isInteger(queryPid) && queryPid > 0 && list.some((p) => p.id === queryPid)
+    const queryPid = parseProjectId(route.query.project_id)
+    const initialPid = queryPid && list.some((p) => p.id === queryPid)
       ? queryPid
-      : list[0]?.id
+      : list[0]?.id ?? null
     if (initialPid) {
       selectedProjectId.value = initialPid
       await Promise.all([loadDevices(), loadApks(), loadTasks()])

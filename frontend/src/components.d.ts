@@ -93,6 +93,7 @@ declare module 'vue' {
     AUpload: typeof import('ant-design-vue/es')['Upload']
     BatchOperationBar: typeof import('./components/common/BatchOperationBar.vue')['default']
     BrandLogoMark: typeof import('./components/common/BrandLogoMark.vue')['default']
+    CaseAuthFields: typeof import('./components/common/case-form/CaseAuthFields.vue')['default']
     CaseDatasetBinding: typeof import('./components/common/CaseDatasetBinding.vue')['default']
     CaseFormDrawer: typeof import('./components/common/CaseFormDrawer.vue')['default']
     CaseStepEditor: typeof import('./components/case/CaseStepEditor.vue')['default']
@@ -101,7 +102,10 @@ declare module 'vue' {
     FixtureActionsEditor: typeof import('./components/common/FixtureActionsEditor.vue')['default']
     FluencyStagesEditor: typeof import('./components/common/FluencyStagesEditor.vue')['default']
     GeneratedScriptModal: typeof import('./components/common/GeneratedScriptModal.vue')['default']
+    GraphqlCaseFields: typeof import('./components/common/case-form/GraphqlCaseFields.vue')['default']
     GroupRecoveryPanel: typeof import('./components/common/GroupRecoveryPanel.vue')['default']
+    GrpcCaseFields: typeof import('./components/common/case-form/GrpcCaseFields.vue')['default']
+    IosCaseFields: typeof import('./components/common/case-form/IosCaseFields.vue')['default']
     KvEditor: typeof import('./components/common/KvEditor.vue')['default']
     LazyChartCard: typeof import('./components/dashboard/LazyChartCard.vue')['default']
     LowcodeStepEditor: typeof import('./components/common/LowcodeStepEditor.vue')['default']
@@ -119,5 +123,6 @@ declare module 'vue' {
     WebAssertionSuggestModal: typeof import('./components/common/WebAssertionSuggestModal.vue')['default']
     WebAssetFieldEditor: typeof import('./components/common/WebAssetFieldEditor.vue')['default']
     WebRecorderModal: typeof import('./components/common/WebRecorderModal.vue')['default']
+    WebsocketCaseFields: typeof import('./components/common/case-form/WebsocketCaseFields.vue')['default']
   }
 }
