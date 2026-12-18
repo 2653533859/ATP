@@ -918,6 +918,19 @@ describe('AppWorkbenchView device status polling', () => {
     expect(emptyWrapper.find('[data-testid="device-onboarding-banner"]').exists()).toBe(true)
     expect(emptyWrapper.find('[data-testid="observe-device-onboarding"]').exists()).toBe(true)
     expect(emptyWrapper.find('[data-testid="device-pool-onboarding"]').exists()).toBe(true)
+    // Initially devicePoolVisible is false, so main onboarding area exposes connect/scan actions
+    expect(emptyWrapper.find('[data-testid="banner-device-actions"]').exists()).toBe(true)
+    expect(emptyWrapper.find('[data-testid="observe-device-actions"]').exists()).toBe(true)
+
+    // Expanding device pool deduplicates connect/scan actions from main onboarding area
+    await emptyWrapper.find('[data-test="toggle-device-pool"]').trigger('click')
+    await flushPromises()
+    expect(emptyWrapper.find('[data-testid="banner-device-actions"]').exists()).toBe(false)
+    expect(emptyWrapper.find('[data-testid="observe-device-actions"]').exists()).toBe(false)
+    expect(emptyWrapper.find('[data-testid="device-pool-onboarding"]').text()).toContain('接入真机')
+    expect(emptyWrapper.find('[data-testid="device-pool-onboarding"]').text()).toContain('重新扫描')
+    await emptyWrapper.find('[data-test="toggle-device-pool"]').trigger('click')
+    await flushPromises()
 
     const emptyVm = emptyWrapper.vm as unknown as { switchMainTab: (tab: string) => void }
     emptyVm.switchMainTab('mirror')

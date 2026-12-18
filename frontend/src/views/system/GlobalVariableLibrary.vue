@@ -1,6 +1,6 @@
 <template>
   <div class="page-shell system-page global-variable-page">
-    <div class="page-hero">
+    <div class="page-hero gv-hero">
       <div class="gv-heading-main">
         <div class="gv-title-row">
           <h2 class="page-title">{{ t('system_pages.global_variable.title') }}</h2>
@@ -111,6 +111,12 @@
               <a-tag :color="record.scope_type === 'global' ? 'blue' : 'purple'">
                 {{ record.scope_type === 'global' ? platformScopeTag : projectScopeTag(record.project_id) }}
               </a-tag>
+            </template>
+            <template v-else-if="column.key === 'description'">
+              <a-tooltip v-if="record.description" :title="record.description">
+                <span class="gv-desc-cell" data-test="gv-desc-cell">{{ record.description }}</span>
+              </a-tooltip>
+              <span v-else class="gv-desc-muted">—</span>
             </template>
             <template v-else-if="column.key === 'action'">
               <a-button v-if="canMutateVariable(asVariable(record))" type="link" size="small" @click="openEdit(asVariable(record))">
@@ -240,8 +246,8 @@ const scopeSubtitleText = computed(() => {
   }
   if (currentProject.value) {
     return isEn.value
-      ? `Scoped to project "${currentProject.value.name}". Values never carry over across project switches.`
-      : `仅作用于当前项目「${currentProject.value.name}」；切换项目或范围时自动清空旧视图与明文状态。`
+      ? 'Scoped exclusively to the selected project; switching projects clears prior values and revealed secrets.'
+      : '仅在当前所选项目内生效；切换项目或作用域时自动清空旧视图与明文状态。'
   }
   return isEn.value
     ? 'Choose a project to manage variables scoped exclusively to that project.'
@@ -250,6 +256,9 @@ const scopeSubtitleText = computed(() => {
 
 function projectScopeTag(projectId?: number | null) {
   if (!projectId) return t('system_pages.global_variable.project')
+  if (selectedScope.value === 'project' && selectedProjectId.value === projectId) {
+    return t('system_pages.global_variable.project')
+  }
   const name = projects.value.find((item) => item.id === projectId)?.name
   return name ? `${t('system_pages.global_variable.project')} · ${name}` : `${t('system_pages.global_variable.project')} #${projectId}`
 }
@@ -267,12 +276,18 @@ function canMutateVariable(variable: GlobalVariableItem) {
 }
 
 const columns = computed(() => [
-  { title: t('system_pages.global_variable.columns.key'), key: 'key', dataIndex: 'key', width: '22%' },
-  { title: t('system_pages.global_variable.columns.value'), key: 'value', dataIndex: 'value', width: '28%' },
-  { title: t('system_pages.global_variable.columns.secret'), key: 'is_secret', dataIndex: 'is_secret', width: '9%' },
-  { title: t('system_pages.global_variable.columns.type'), key: 'scope_type', dataIndex: 'scope_type', width: '16%' },
-  { title: t('system_pages.global_variable.columns.description'), key: 'description', dataIndex: 'description', ellipsis: true },
-  { title: t('system_pages.global_variable.columns.action'), key: 'action', width: '12%' },
+  { title: t('system_pages.global_variable.columns.key'), key: 'key', dataIndex: 'key', width: '18%' },
+  { title: t('system_pages.global_variable.columns.value'), key: 'value', dataIndex: 'value', width: '24%' },
+  { title: t('system_pages.global_variable.columns.secret'), key: 'is_secret', dataIndex: 'is_secret', width: '8%' },
+  { title: t('system_pages.global_variable.columns.type'), key: 'scope_type', dataIndex: 'scope_type', width: '11%' },
+  {
+    title: t('system_pages.global_variable.columns.description'),
+    key: 'description',
+    dataIndex: 'description',
+    width: '28%',
+    ellipsis: { showTitle: false },
+  },
+  { title: t('system_pages.global_variable.columns.action'), key: 'action', width: '11%' },
 ])
 
 function errorMessage(error: unknown, fallback: string) {
@@ -553,7 +568,12 @@ async function handleDelete(id: number) {
 </script>
 
 <style scoped>
+.gv-hero {
+  flex-wrap: wrap;
+}
+
 .gv-heading-main {
+  flex: 1 1 320px;
   min-width: 0;
 }
 
@@ -570,6 +590,18 @@ async function handleDelete(id: number) {
 
 .gv-scope-subtitle {
   margin-bottom: 0;
+  max-width: none;
+}
+
+.gv-desc-cell {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gv-desc-muted {
+  color: var(--c-text-tertiary);
 }
 
 .gv-actions {

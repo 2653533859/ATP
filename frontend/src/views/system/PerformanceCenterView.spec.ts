@@ -822,4 +822,57 @@ describe('PerformanceCenterView', () => {
     expect(messageError).toHaveBeenCalledWith('projects failed')
     wrapper.unmount()
   })
+
+  it('disables horizontal scroll on empty runs table and renders explicit definitions section title', async () => {
+    const scrollTracker = defineComponent({
+      name: 'ATable',
+      props: ['scroll', 'dataSource'],
+      setup(props, { slots }) {
+        return () => h('div', {
+          class: 'table-scroll-probe',
+          'data-has-scroll': props.scroll ? 'yes' : 'no',
+        }, [slots.default?.()])
+      },
+    })
+
+    const mountWithProbe = () => mount(PerformanceCenterView, {
+      global: {
+        stubs: {
+          ...Object.fromEntries([
+            'ABadge', 'AAlert', 'AButton', 'ACard', 'ACol', 'ADrawer', 'AEmpty', 'AForm', 'AFormItem',
+            'AInput', 'AInputNumber', 'AModal', 'APopconfirm', 'AProgress', 'ARadioButton', 'ARadioGroup',
+            'ARow', 'ASelect', 'ASpace', 'ASpaceCompact', 'ASpin', 'AStatistic', 'ASwitch', 'ATag',
+            'ATextarea', 'ATooltip', 'AUpload', 'ADescriptions', 'ADescriptionsItem', 'KvEditor',
+          ].map((name) => [name, passthrough])),
+          ATable: scrollTracker,
+        },
+      },
+    })
+
+    runList.mockResolvedValueOnce([])
+    const emptyWrapper = mountWithProbe()
+    await flushPromises()
+    const runsTableEmpty = emptyWrapper.findAll('.table-scroll-probe')[0]
+    expect(runsTableEmpty.attributes('data-has-scroll')).toBe('no')
+    expect(emptyWrapper.find('[data-test="perf-tests-title"]').text()).toBe('压测定义')
+    emptyWrapper.unmount()
+
+    runList.mockResolvedValueOnce([{
+      id: 91,
+      project_id: 1,
+      performance_test_id: 10,
+      status: 'success',
+      progress_percent: 100,
+      duration_ms: 1000,
+      options_snapshot: {},
+      summary: { rps: 12, p95_ms: 90, p99_ms: 140, error_rate: 0 },
+      created_at: '2026-08-25T10:00:00Z',
+      updated_at: '2026-08-25T10:01:00Z',
+    }])
+    const populatedWrapper = mountWithProbe()
+    await flushPromises()
+    const runsTablePopulated = populatedWrapper.findAll('.table-scroll-probe')[0]
+    expect(runsTablePopulated.attributes('data-has-scroll')).toBe('yes')
+    populatedWrapper.unmount()
+  })
 })

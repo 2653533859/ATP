@@ -115,6 +115,11 @@ function mountPage() {
         ATable: tableStub,
         ATag: passthrough('ATag'),
         ATextarea: passthrough('ATextarea'),
+        ATooltip: defineComponent({
+          name: 'ATooltip',
+          props: { title: { type: String, default: '' } },
+          setup: (props, { slots }) => () => h('span', { 'data-tooltip': props.title }, slots.default?.()),
+        }),
       },
     },
   })
@@ -331,6 +336,23 @@ describe('GlobalVariableLibrary', () => {
     vm.switchScope('global')
     await flushPromises()
     expect(vm.revealedValues).toEqual({})
+    wrapper.unmount()
+  })
+
+  it('deduplicates repeated project name in subtitle and widens description with tooltip', async () => {
+    mockRoute.query = { project_id: '2' }
+    variableList.mockResolvedValueOnce([{ ...PROJECT_B_VAR, description: 'Beta environment base URL description' }])
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(wrapper.get('[data-test="scope-badge"]').text()).toContain('Beta')
+    expect(wrapper.get('[data-test="scope-subtitle"]').text()).not.toContain('Beta')
+    const descCol = vm.columns.find((col: { key: string }) => col.key === 'description')
+    expect(descCol.width).toBe('28%')
+    expect(wrapper.get('[data-test="gv-desc-cell"]').text()).toBe('Beta environment base URL description')
+    expect(wrapper.find('[data-tooltip="Beta environment base URL description"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

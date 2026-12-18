@@ -70,11 +70,17 @@
       :columns="columns"
       :data-source="suites"
       :loading="loading"
+      :locale="{ emptyText: emptyTablePrompt }"
       row-key="id"
       size="middle"
       :pagination="{ pageSize: 20 }"
       :row-selection="{ selectedRowKeys, onChange: (keys: (string | number)[]) => (selectedRowKeys = keys as number[]) }"
     >
+      <template #emptyText>
+        <div class="table-empty-guide" data-test="suite-empty-guide">
+          {{ emptyTablePrompt }}
+        </div>
+      </template>
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'case_count'">
           <a-tag
@@ -624,6 +630,17 @@ import {
 } from '@/utils/suiteList'
 
 const { t, locale } = useI18n()
+const isEn = computed(() => locale.value === 'en-US')
+const emptyTablePrompt = computed(() => {
+  if (!projectFilter.value) {
+    return isEn.value
+      ? 'No suites found. Select a project and prepare at least 1 test case with edit permission to create a suite.'
+      : '暂无测试套件。请先选择项目并准备至少 1 条测试用例（需编辑权限），再点击「新建套件」。'
+  }
+  return isEn.value
+    ? 'No test suites in this project yet. Prepare at least 1 test case first, then click New Suite to configure execution strategy.'
+    : '当前项目暂无测试套件。请先在用例库准备至少 1 条测试用例，再点击右上角「新建套件」编排串行或并行策略。'
+})
 const auth = useAuthStore()
 
 type CaseSelectionScope = 'all' | 'selected' | 'unselected'
@@ -1723,5 +1740,11 @@ onUnmounted(() => {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+}
+.table-empty-guide {
+  padding: var(--space-4) var(--space-3);
+  color: var(--c-text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
 }
 </style>

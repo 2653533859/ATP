@@ -51,7 +51,7 @@
         </div>
       </div>
 
-      <div class="table-panel">
+      <div v-if="tasks.length > 0 || loading || !selectedProjectId || !canModify" class="table-panel" data-testid="special-task-table-panel">
         <a-table
           :data-source="tasks"
           :columns="columns"
@@ -61,11 +61,16 @@
         >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
-            <a v-if="canModify" style="font-weight: 500" @click="openEdit(asTask(record))">{{ record.name }}</a>
-            <span v-else style="font-weight: 500">{{ record.name }}</span>
+            <a v-if="canModify" class="task-name-link" @click="openEdit(asTask(record))">{{ record.name }}</a>
+            <span v-else class="task-name-text">{{ record.name }}</span>
           </template>
           <template v-else-if="column.key === 'task_type'">
             <a-tag :color="taskTypeColor(record.task_type)">{{ taskTypeLabel(record.task_type) }}</a-tag>
+          </template>
+          <template v-else-if="column.key === 'app_package'">
+            <span class="task-package-label" :title="record.app_package || undefined">
+              {{ record.app_package || '—' }}
+            </span>
           </template>
           <template v-else-if="column.key === 'schedule_enabled'">
             <a-tag :color="record.schedule_enabled ? 'green' : 'default'">
@@ -315,12 +320,12 @@
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 12px 18px;
+  padding: 10px 16px;
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xs);
-  margin-bottom: 14px;
+  margin-bottom: 10px;
 }
 .toolbar-left .toolbar-title {
   margin: 0;
@@ -442,9 +447,9 @@ const deviceScopeOptions = computed(() => [
 const columns = computed(() => [
   { title: t('mobile_special.columns.name'), key: 'name', dataIndex: 'name' },
   { title: t('mobile_special.columns.task_type'), key: 'task_type', dataIndex: 'task_type', width: 120 },
-  { title: t('mobile_special.columns.app_package'), key: 'app_package', dataIndex: 'app_package', width: 180, ellipsis: true },
-  { title: t('mobile_special.columns.schedule'), key: 'schedule_enabled', dataIndex: 'schedule_enabled', width: 100 },
-  { title: t('mobile_special.columns.last_run_at'), key: 'last_run_at', dataIndex: 'last_run_at', width: 160 },
+  { title: t('mobile_special.columns.app_package'), key: 'app_package', dataIndex: 'app_package', width: 220 },
+  { title: t('mobile_special.columns.schedule'), key: 'schedule_enabled', dataIndex: 'schedule_enabled', width: 104 },
+  { title: t('mobile_special.columns.last_run_at'), key: 'last_run_at', dataIndex: 'last_run_at', width: 168 },
   { title: t('mobile_special.columns.action'), key: 'action', width: 180 },
 ])
 
@@ -986,8 +991,8 @@ async function handleDelete(id: number) {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3);
-  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-2);
   background: var(--c-bg-subtle);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-md);
@@ -1013,7 +1018,7 @@ async function handleDelete(id: number) {
 }
 .quick-template-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: var(--space-2);
 }
 .template-card {
@@ -1021,6 +1026,7 @@ async function handleDelete(id: number) {
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
+  min-width: 0;
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-sm);
@@ -1042,11 +1048,30 @@ async function handleDelete(id: number) {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--c-text);
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 .template-card-desc {
   font-size: 11.5px;
   color: var(--c-text-secondary);
   line-height: 1.4;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.task-name-link,
+.task-name-text,
+.task-package-label {
+  display: inline-block;
+  font-weight: 500;
+  word-break: normal;
+  overflow-wrap: break-word;
+  white-space: normal;
+}
+.task-package-label {
+  font-weight: 400;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--c-text-secondary);
 }
 .advanced-options-section {
   margin: var(--space-3) 0;

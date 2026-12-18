@@ -461,4 +461,18 @@ describe('MockRuleList mount', () => {
     expect(ruleCreate).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'Rule B', path: '/b' }))
     wrapper.unmount()
   })
+
+  it('adds separation classes and wider spacing between delay and action columns', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      columns: Array<{ key?: string; width?: number; className?: string }>
+    }
+    const delayCol = vm.columns.find((col) => col.key === 'delay_ms')
+    const actionCol = vm.columns.find((col) => col.key === 'action')
+    expect(delayCol?.width).toBeGreaterThanOrEqual(100)
+    expect(delayCol?.className).toBe('mock-delay-col')
+    expect(actionCol?.className).toBe('mock-action-col')
+    wrapper.unmount()
+  })
 })

@@ -76,11 +76,17 @@
       :columns="columns"
       :data-source="filteredPlans"
       :loading="loading"
+      :locale="{ emptyText: emptyTablePrompt }"
       row-key="id"
       size="middle"
       :pagination="{ pageSize: 20, showSizeChanger: true }"
       :row-selection="{ selectedRowKeys, onChange: (keys: (string | number)[]) => (selectedRowKeys = keys as number[]) }"
     >
+      <template #emptyText>
+        <div class="table-empty-guide" data-test="plan-empty-guide">
+          {{ emptyTablePrompt }}
+        </div>
+      </template>
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'schedule_type'">
           <a-tag :color="scheduleColor(record.schedule_type)">{{ scheduleLabel(record.schedule_type) }}</a-tag>
@@ -507,6 +513,21 @@ const asPlan = (record: unknown) => record as PlanItem
 const i18n = useI18n()
 const { t } = i18n
 const isEn = computed(() => (i18n as { locale?: { value?: string } }).locale?.value === 'en-US')
+const emptyTablePrompt = computed(() => {
+  if (!projectId.value) {
+    return isEn.value
+      ? 'Select a project above to view or create test plans.'
+      : '请先在顶部选择项目，再查看或创建测试计划。'
+  }
+  if (!plans.value.length) {
+    return isEn.value
+      ? 'No test plans in this project yet. Prepare at least 1 suite with edit permission, then click New Plan to configure a schedule.'
+      : '当前项目暂无测试计划。请先准备至少 1 个测试套件并具备编辑权限，再点击右上角「新建计划」配置调度。'
+  }
+  return isEn.value
+    ? 'No test plans match the current status filter.'
+    : '当前状态筛选下暂无匹配计划，可切换状态筛选查看全部。'
+})
 const router = useRouter()
 const auth = useAuthStore()
 
@@ -1441,5 +1462,11 @@ async function refreshPlanRecovery() {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+}
+.table-empty-guide {
+  padding: var(--space-4) var(--space-3);
+  color: var(--c-text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
 }
 </style>

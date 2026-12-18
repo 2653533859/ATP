@@ -7,15 +7,12 @@
           <div class="page-header-title-row">
             <h2 class="case-detail-title" :title="detailTitle">{{ detailTitle }}</h2>
             <a-space v-if="caseDetail" wrap size="small">
+              <a-tag :color="caseTypeColor(caseDetail.case_type)">{{ caseTypeLabel(caseDetail.case_type) }}</a-tag>
               <a-tag :color="statusColor(caseDetail.status)">{{ statusLabel(caseDetail.status) }}</a-tag>
-              <a-tag :color="reviewStatusColor(caseDetail.review_status)">{{ reviewStatusLabel(caseDetail.review_status) }}</a-tag>
               <a-tooltip :title="stabilityHint">
                 <a-tag :color="stabilityTagColor" data-test="case-stability-tag">{{ stabilityTagLabel }}</a-tag>
               </a-tooltip>
-              <a-tag :color="caseTypeColor(caseDetail.case_type)">{{ caseTypeLabel(caseDetail.case_type) }}</a-tag>
               <a-tag v-if="caseDetail.ai_generated" color="purple">{{ t('case.detail.ai_generated') }}</a-tag>
-              <a-tag v-if="caseDetail.script_status" :color="scriptStatusColor(caseDetail.script_status)">{{ scriptStatusLabel(caseDetail.script_status) }}</a-tag>
-              <a-tag v-if="caseDetail.automation_status" :color="automationStatusColor(caseDetail.automation_status)">{{ automationStatusLabel(caseDetail.automation_status) }}</a-tag>
             </a-space>
           </div>
           <p class="page-header-code">{{ detailCode }}</p>
@@ -59,131 +56,25 @@
 
     <a-spin :spinning="loading">
       <template v-if="caseDetail">
-        <div class="summary-grid">
-          <a-card class="summary-card" :bordered="false">
-            <div class="summary-label">{{ t('common.project') }}</div>
-            <div class="summary-value">{{ projectName }}</div>
-            <div class="summary-hint">{{ t('case.detail.current_project') }}</div>
-          </a-card>
-
-          <a-card class="summary-card" :bordered="false">
-            <div class="summary-label">{{ t('common.module') }}</div>
-            <div class="summary-value">{{ moduleName }}</div>
-            <div class="summary-hint">{{ t('case.detail.current_module') }}</div>
-          </a-card>
-
-          <a-card class="summary-card" :bordered="false">
-            <div class="summary-label">{{ t('case.filters.review_status') }}</div>
-            <div class="summary-value">
+        <div class="summary-strip" data-test="case-summary-strip">
+          <div class="summary-strip-item">
+            <span class="summary-label">{{ t('case.filters.review_status') }}</span>
+            <div class="summary-inline">
               <a-tag :color="reviewStatusColor(caseDetail.review_status)">{{ reviewStatusLabel(caseDetail.review_status) }}</a-tag>
+              <span class="summary-hint-inline">{{ t('case.detail.reviewed_at', { time: formatDateTime(caseDetail.reviewed_at) }) }}</span>
             </div>
-            <div class="summary-hint">{{ t('case.detail.reviewed_at', { time: formatDateTime(caseDetail.reviewed_at) }) }}</div>
-          </a-card>
-
-          <a-card class="summary-card" :bordered="false">
-            <div class="summary-label">{{ t('case.detail.execution_status') }}</div>
-            <div class="summary-value">
-              <a-space wrap size="small">
-                <a-tooltip :title="stabilityHint">
-                  <a-tag :color="stabilityTagColor" data-test="stability-summary-tag">{{ stabilityTagLabel }}</a-tag>
-                </a-tooltip>
-                <a-tag :color="executionStatusColor">{{ executionStatusLabel }}</a-tag>
-              </a-space>
+          </div>
+          <div class="summary-strip-item">
+            <span class="summary-label">{{ t('case.detail.execution_status') }}</span>
+            <div class="summary-inline">
+              <a-tag :color="executionStatusColor">{{ executionStatusLabel }}</a-tag>
+              <span class="summary-hint-inline">{{ stabilityHint }}</span>
+              <span v-if="!caseDetail.is_ready_for_execution" class="summary-hint-inline">· {{ executionStatusHint }}</span>
             </div>
-            <div class="summary-hint">{{ stabilityHint }}</div>
-            <div v-if="!caseDetail.is_ready_for_execution" class="summary-hint">{{ executionStatusHint }}</div>
-          </a-card>
+          </div>
         </div>
 
-        <a-row :gutter="[16, 16]" class="detail-grid">
-          <a-col :xs="24" :xl="16">
-            <a-card class="detail-card" :title="t('case.detail.basic_info')" :bordered="false">
-              <a-descriptions bordered size="small" :column="2">
-                <a-descriptions-item :label="t('case.detail.code')">{{ caseDetail.case_code }}</a-descriptions-item>
-                <a-descriptions-item :label="t('common.type')">
-                  <a-tag :color="caseTypeColor(caseDetail.case_type)">{{ caseTypeLabel(caseDetail.case_type) }}</a-tag>
-                </a-descriptions-item>
-                <a-descriptions-item :label="t('common.project')">{{ projectName }}</a-descriptions-item>
-                <a-descriptions-item :label="t('common.module')">{{ moduleName }}</a-descriptions-item>
-                <a-descriptions-item :label="t('case.filters.priority')">
-                  <a-tag :color="priorityColor(caseDetail.priority)">{{ caseDetail.priority }}</a-tag>
-                </a-descriptions-item>
-                <a-descriptions-item :label="t('case.filters.level')">{{ caseLevelLabel(caseDetail.case_level) }}</a-descriptions-item>
-                <a-descriptions-item :label="t('case.columns.lifecycle')">
-                  <a-tag :color="statusColor(caseDetail.status)">{{ statusLabel(caseDetail.status) }}</a-tag>
-                </a-descriptions-item>
-                <a-descriptions-item :label="t('case.filters.review_status')">
-                  <a-tag :color="reviewStatusColor(caseDetail.review_status)">{{ reviewStatusLabel(caseDetail.review_status) }}</a-tag>
-                </a-descriptions-item>
-                <a-descriptions-item :label="t('case.filters.automation_status')">
-                  <a-tag :color="automationStatusColor(caseDetail.automation_status)">{{ automationStatusLabel(caseDetail.automation_status) }}</a-tag>
-                </a-descriptions-item>
-                <a-descriptions-item :label="t('case.detail.script_status')">
-                  <a-tag :color="scriptStatusColor(caseDetail.script_status)">{{ scriptStatusLabel(caseDetail.script_status) }}</a-tag>
-                </a-descriptions-item>
-                <a-descriptions-item :label="t('case.detail.executable')">
-                  <a-tag :color="caseDetail.is_ready_for_execution ? 'success' : 'default'">
-                    {{ caseDetail.is_ready_for_execution ? t('common.yes') : t('common.no') }}
-                  </a-tag>
-                </a-descriptions-item>
-                <a-descriptions-item :label="t('case.detail.stability')" :span="2">
-                  <a-space wrap size="small">
-                    <a-tag :color="stabilityTagColor" data-test="basic-stability-tag">{{ stabilityTagLabel }}</a-tag>
-                    <span class="stability-detail-hint">{{ stabilityHint }}</span>
-                  </a-space>
-                </a-descriptions-item>
-                <a-descriptions-item :label="t('case.detail.summary')" :span="2">{{ caseDetail.summary || '-' }}</a-descriptions-item>
-                <a-descriptions-item :label="t('common.description')" :span="2">{{ caseDetail.description || '-' }}</a-descriptions-item>
-                <a-descriptions-item :label="t('case.detail.tags')" :span="2">
-                  <a-space wrap>
-                    <a-tag v-for="tag in caseDetail.tags" :key="tag" color="blue">{{ tag }}</a-tag>
-                    <span v-if="!caseDetail.tags.length">-</span>
-                  </a-space>
-                </a-descriptions-item>
-                <a-descriptions-item v-if="aiSourceSummary" :label="t('case.detail.ai_source')" :span="2">
-                  {{ aiSourceSummary }}
-                </a-descriptions-item>
-                <a-descriptions-item :label="t('common.created_at')">{{ formatDateTime(caseDetail.created_at) }}</a-descriptions-item>
-                <a-descriptions-item :label="t('common.updated_at')">{{ formatDateTime(caseDetail.updated_at) }}</a-descriptions-item>
-                <a-descriptions-item :label="t('case.detail.creator_id')">{{ caseDetail.creator_id }}</a-descriptions-item>
-                <a-descriptions-item :label="t('case.detail.owner_id')">{{ caseDetail.owner_id ?? '-' }}</a-descriptions-item>
-              </a-descriptions>
-            </a-card>
-          </a-col>
-
-          <a-col :xs="24" :xl="8">
-            <a-card class="detail-card" :title="t('case.detail.review_info')" :bordered="false">
-              <a-descriptions bordered size="small" :column="1">
-                <a-descriptions-item :label="t('case.detail.submitted_at')">{{ formatDateTime(caseDetail.submitted_at) }}</a-descriptions-item>
-                <a-descriptions-item :label="t('case.detail.review_time')">{{ formatDateTime(caseDetail.reviewed_at) }}</a-descriptions-item>
-                <a-descriptions-item :label="t('case.detail.reviewer')">{{ caseDetail.reviewed_by ?? '-' }}</a-descriptions-item>
-                <a-descriptions-item :label="t('case.detail.remarks')">{{ caseDetail.review_comment || '-' }}</a-descriptions-item>
-              </a-descriptions>
-            </a-card>
-          </a-col>
-
-          <a-col :xs="24" :xl="12">
-            <a-card class="detail-card detail-card--compact" :title="t('case.detail.preconditions')" :bordered="false">
-              <template v-if="caseDetail.preconditions.length">
-                <div class="condition-tags">
-                  <a-tag v-for="item in caseDetail.preconditions" :key="item">{{ item }}</a-tag>
-                </div>
-              </template>
-              <a-empty v-else :description="t('case.detail.no_preconditions')" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
-            </a-card>
-          </a-col>
-
-          <a-col :xs="24" :xl="12">
-            <a-card class="detail-card detail-card--compact" :title="t('case.detail.postconditions')" :bordered="false">
-              <template v-if="caseDetail.postconditions.length">
-                <div class="condition-tags">
-                  <a-tag v-for="item in caseDetail.postconditions" :key="item">{{ item }}</a-tag>
-                </div>
-              </template>
-              <a-empty v-else :description="t('case.detail.no_postconditions')" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
-            </a-card>
-          </a-col>
-
+        <a-row :gutter="[14, 14]" class="detail-grid">
           <!-- API 自动化场景步骤流水线 -->
           <a-col v-if="apiScenarioSteps.length" :span="24">
             <a-card class="detail-card table-card" :title="`自动化场景执行流 (${apiScenarioSteps.length} 步骤)`" :bordered="false">
@@ -242,6 +133,77 @@
                 :description="t('case.detail.no_standard_steps')"
                 :image="Empty.PRESENTED_IMAGE_SIMPLE"
               />
+            </a-card>
+          </a-col>
+
+          <a-col :xs="24" :xl="16">
+            <a-card class="detail-card" :title="t('case.detail.basic_info')" :bordered="false">
+              <a-descriptions bordered size="small" :column="2">
+                <a-descriptions-item :label="t('case.detail.code')">{{ caseDetail.case_code }}</a-descriptions-item>
+                <a-descriptions-item :label="t('case.filters.priority')">
+                  <a-tag :color="priorityColor(caseDetail.priority)">{{ caseDetail.priority }}</a-tag>
+                </a-descriptions-item>
+                <a-descriptions-item :label="t('case.filters.level')">{{ caseLevelLabel(caseDetail.case_level) }}</a-descriptions-item>
+                <a-descriptions-item :label="t('case.filters.automation_status')">
+                  <a-tag :color="automationStatusColor(caseDetail.automation_status)">{{ automationStatusLabel(caseDetail.automation_status) }}</a-tag>
+                </a-descriptions-item>
+                <a-descriptions-item :label="t('case.detail.script_status')">
+                  <a-tag :color="scriptStatusColor(caseDetail.script_status)">{{ scriptStatusLabel(caseDetail.script_status) }}</a-tag>
+                </a-descriptions-item>
+                <a-descriptions-item :label="t('case.detail.executable')">
+                  <a-tag :color="caseDetail.is_ready_for_execution ? 'success' : 'default'">
+                    {{ caseDetail.is_ready_for_execution ? t('common.yes') : t('common.no') }}
+                  </a-tag>
+                </a-descriptions-item>
+                <a-descriptions-item :label="t('case.detail.summary')" :span="2">{{ caseDetail.summary || '-' }}</a-descriptions-item>
+                <a-descriptions-item :label="t('common.description')" :span="2">{{ caseDetail.description || '-' }}</a-descriptions-item>
+                <a-descriptions-item :label="t('case.detail.tags')" :span="2">
+                  <a-space wrap>
+                    <a-tag v-for="tag in caseDetail.tags" :key="tag" color="blue">{{ tag }}</a-tag>
+                    <span v-if="!caseDetail.tags.length">-</span>
+                  </a-space>
+                </a-descriptions-item>
+                <a-descriptions-item v-if="aiSourceSummary" :label="t('case.detail.ai_source')" :span="2">
+                  {{ aiSourceSummary }}
+                </a-descriptions-item>
+                <a-descriptions-item :label="t('common.created_at')">{{ formatDateTime(caseDetail.created_at) }}</a-descriptions-item>
+                <a-descriptions-item :label="t('common.updated_at')">{{ formatDateTime(caseDetail.updated_at) }}</a-descriptions-item>
+                <a-descriptions-item :label="t('case.detail.creator_id')">{{ caseDetail.creator_id }}</a-descriptions-item>
+                <a-descriptions-item :label="t('case.detail.owner_id')">{{ caseDetail.owner_id ?? '-' }}</a-descriptions-item>
+              </a-descriptions>
+            </a-card>
+          </a-col>
+
+          <a-col :xs="24" :xl="8">
+            <a-card class="detail-card" :title="t('case.detail.review_info')" :bordered="false">
+              <a-descriptions bordered size="small" :column="1">
+                <a-descriptions-item :label="t('case.detail.submitted_at')">{{ formatDateTime(caseDetail.submitted_at) }}</a-descriptions-item>
+                <a-descriptions-item :label="t('case.detail.review_time')">{{ formatDateTime(caseDetail.reviewed_at) }}</a-descriptions-item>
+                <a-descriptions-item :label="t('case.detail.reviewer')">{{ caseDetail.reviewed_by ?? '-' }}</a-descriptions-item>
+                <a-descriptions-item :label="t('case.detail.remarks')">{{ caseDetail.review_comment || '-' }}</a-descriptions-item>
+              </a-descriptions>
+            </a-card>
+          </a-col>
+
+          <a-col :xs="24" :xl="12">
+            <a-card class="detail-card detail-card--compact" :title="t('case.detail.preconditions')" :bordered="false">
+              <template v-if="caseDetail.preconditions.length">
+                <div class="condition-tags">
+                  <a-tag v-for="item in caseDetail.preconditions" :key="item">{{ item }}</a-tag>
+                </div>
+              </template>
+              <a-empty v-else :description="t('case.detail.no_preconditions')" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
+            </a-card>
+          </a-col>
+
+          <a-col :xs="24" :xl="12">
+            <a-card class="detail-card detail-card--compact" :title="t('case.detail.postconditions')" :bordered="false">
+              <template v-if="caseDetail.postconditions.length">
+                <div class="condition-tags">
+                  <a-tag v-for="item in caseDetail.postconditions" :key="item">{{ item }}</a-tag>
+                </div>
+              </template>
+              <a-empty v-else :description="t('case.detail.no_postconditions')" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
             </a-card>
           </a-col>
 
@@ -905,11 +867,11 @@ onBeforeUnmount(() => {
 .case-detail-page {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
 }
 
 .header-card,
-.summary-card,
+.summary-strip,
 .detail-card {
   border-radius: var(--radius-lg);
   border: 1px solid var(--c-border);
@@ -917,7 +879,7 @@ onBeforeUnmount(() => {
 }
 
 .header-card :deep(.ant-card-body) {
-  padding: 20px 24px;
+  padding: 14px 18px;
 }
 
 .page-header {
@@ -987,14 +949,26 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
 }
 
-.summary-grid {
+.summary-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--c-bg-elevated);
 }
 
-.summary-card :deep(.ant-card-body) {
-  padding: 18px 20px;
+.summary-strip-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.summary-inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .summary-label {
@@ -1002,20 +976,11 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
-.summary-value {
-  margin-top: var(--space-2);
-  color: var(--c-text);
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.5;
-  word-break: break-word;
-}
-
-.summary-hint {
-  margin-top: var(--space-2);
+.summary-hint-inline {
   color: var(--c-text-tertiary);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .detail-card :deep(.ant-card-head) {
@@ -1155,12 +1120,6 @@ onBeforeUnmount(() => {
   color: var(--c-text-tertiary);
 }
 
-@media (max-width: 1280px) {
-  .summary-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 @media (max-width: 960px) {
   .page-header {
     flex-direction: column;
@@ -1171,7 +1130,7 @@ onBeforeUnmount(() => {
     width: 100%;
   }
 
-  .summary-grid {
+  .summary-strip {
     grid-template-columns: 1fr;
   }
 }

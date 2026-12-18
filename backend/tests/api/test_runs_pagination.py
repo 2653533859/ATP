@@ -269,3 +269,91 @@ def test_list_runs_and_run_out_coerce_null_result_summary():
         }
     )
     assert out.result_summary == {}
+
+
+class _MetadataExecResult:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def all(self):
+        return list(self._rows)
+
+
+class _EnrichedFakeDB:
+    def __init__(self, runs, metadata_rows, count=None):
+        self.runs = runs
+        self.metadata_rows = metadata_rows
+        self.count = count if count is not None else len(runs)
+        self.statements = []
+
+    async def execute(self, stmt):
+        self.statements.append(stmt)
+        if len(self.statements) == 1:
+            return _ExecResult(self.runs)
+        return _MetadataExecResult(self.metadata_rows)
+
+    async def scalar(self, _stmt):
+        return self.count
+
+
+def test_list_runs_enriches_case_and_project_metadata_for_offset_and_cursor():
+    from types import SimpleNamespace
+
+    load_all_models()
+    runs = [
+        _make_run(11, case_id=101, created_at=datetime(2026, 5, 20, 12, 0, 0, tzinfo=timezone.utc)),
+        _make_run(10, case_id=102, created_at=datetime(2026, 5, 20, 11, 0, 0, tzinfo=timezone.utc)),
+    ]
+    runs[0].error_message = "Authorization: Bearer SECRET_TOKEN_123"
+    meta_rows = [
+        (101, "登录鉴权校验", "AUTH-101", 7, "核心电商平台"),
+        (102, "订单结算校验", "ORD-102", 8, "支付中台"),
+    ]
+    user = SimpleNamespace(id=3, role="tester")
+
+    offset_db = _EnrichedFakeDB(runs=runs, metadata_rows=meta_rows, count=2)
+    offset_page = asyncio.run(
+        runs_module.list_runs(
+            case_id=None,
+            project_id=None,
+            page=1,
+            page_size=20,
+            cursor=None,
+            limit=20,
+            db=offset_db,
+            _=user,
+        )
+    )
+    assert isinstance(offset_page, PaginatedRunsOut)
+    assert offset_page.items[0].case_name == "登录鉴权校验"
+    assert offset_page.items[0].case_code == "AUTH-101"
+    assert offset_page.items[0].project_id == 7
+    assert offset_page.items[0].project_name == "核心电商平台"
+    assert "SECRET_TOKEN_123" not in (offset_page.items[0].error_message or "")
+    assert offset_page.items[1].case_name == "订单结算校验"
+    assert offset_page.items[1].project_name == "支付中台"
+
+    meta_sql = str(offset_db.statements[1])
+    assert "JOIN modules" in meta_sql
+    assert "JOIN projects" in meta_sql
+    assert "user_projects" in meta_sql
+
+    cursor_db = _EnrichedFakeDB(runs=runs, metadata_rows=meta_rows)
+    cursor_str = base64.urlsafe_b64encode(b"2026-05-20T13:00:00+00:00|99").decode()
+    cursor_page = asyncio.run(
+        runs_module.list_runs(
+            case_id=None,
+            project_id=None,
+            page=1,
+            page_size=20,
+            cursor=cursor_str,
+            limit=1,
+            db=cursor_db,
+            _=user,
+        )
+    )
+    assert isinstance(cursor_page, RunCursorPage)
+    assert cursor_page.has_more is True
+    assert len(cursor_page.items) == 1
+    assert cursor_page.items[0].case_name == "登录鉴权校验"
+    assert cursor_page.items[0].project_name == "核心电商平台"

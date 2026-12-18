@@ -203,7 +203,7 @@
             :title="`${t('system_pages.dataset.row_count')}: ${record.row_count} · ${t('system_pages.dataset.schema_field_count')}: ${record.schema_field_count}`"
           >
             <span class="dataset-counts tabular-nums">
-              {{ record.row_count }} / {{ record.schema_field_count }}
+              {{ formatRowSchemaSummary(record.row_count, record.schema_field_count) }}
             </span>
           </a-tooltip>
         </template>
@@ -683,11 +683,15 @@ const columns = computed(() => [
   {
     title: `${t('system_pages.dataset.row_count')} / ${t('system_pages.dataset.schema_field_count')}`,
     key: 'row_schema',
-    width: 136,
+    width: 156,
   },
   { title: t('system_pages.dataset.updated_at'), dataIndex: 'updated_at', key: 'updated_at', width: 112 },
   { title: t('common.actions'), key: 'actions', width: 240 },
 ])
+
+function formatRowSchemaSummary(rowCount: number, fieldCount: number): string {
+  return isEn.value ? `${rowCount} rows · ${fieldCount} fields` : `${rowCount} 行 · ${fieldCount} 字段`
+}
 
 function formatShortTime(value?: string | null): string {
   const formatted = formatLocalDateTime(value, '')

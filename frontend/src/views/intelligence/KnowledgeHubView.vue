@@ -78,7 +78,7 @@
       </a-tooltip>
     </section>
 
-    <section class="knowledge-grid" :class="{ 'reader-expanded': readerExpanded }">
+    <section class="knowledge-grid" :class="{ 'reader-expanded': readerExpanded, 'no-results-single': !showReaderPane }">
 
       <main v-if="!readerExpanded" class="result-panel panel">
         <div class="result-heading">
@@ -134,7 +134,7 @@
         </div>
       </main>
 
-      <aside class="reader-panel panel" data-test="knowledge-reader-pane">
+      <aside v-if="showReaderPane" class="reader-panel panel" data-test="knowledge-reader-pane">
         <template v-if="selectedItem">
           <div class="reader-heading">
             <span class="panel-kicker">EVIDENCE READER</span>
@@ -278,6 +278,7 @@ let loadSequence = 0
 let detailSequence = 0
 
 const hasActiveFilters = computed(() => Boolean(keyword.value.trim() || sourceFilter.value || statusFilter.value))
+const showReaderPane = computed(() => results.value.length > 0)
 
 const sourceTypes: KnowledgeSourceType[] = ['standard', 'solution', 'runbook', 'experience', 'defect', 'requirement', 'execution']
 const projectOptions = computed(() => projects.value.map((project) => ({ label: project.name, value: project.id })))
@@ -373,6 +374,7 @@ async function loadKnowledge() {
       loadingDetail.value = false
       selectedItem.value = null
       selectedDetail.value = null
+      readerExpanded.value = false
     }
     if (requested) {
       requestedKnowledgeId.value = null
@@ -681,7 +683,8 @@ onMounted(() => { void loadProjects() })
 .source-row-icon { display: grid; place-items: center; flex: 0 0 auto; width: 28px; height: 28px; border-radius: var(--radius-sm); background: var(--c-bg-subtle); color: var(--c-text-secondary); }
 .source-row-icon.source-standard { background: var(--c-primary-soft); color: var(--c-primary); } .source-row-icon.source-solution { background: var(--c-warning-soft); color: var(--c-warning); } .source-row-icon.source-runbook { background: var(--c-bg-subtle); color: var(--c-text-secondary); } .source-row-icon.source-experience { background: var(--c-success-soft); color: var(--c-success); } .source-row-icon.source-defect { background: var(--c-error-soft); color: var(--c-error); } .source-row-icon.source-requirement { background: var(--c-primary-soft); color: var(--c-primary); } .source-row-icon.source-execution { background: var(--c-bg-subtle); color: var(--c-text-secondary); }
 .knowledge-grid { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(400px, 1.15fr); gap: var(--space-4); align-items: start; }
-.knowledge-grid.reader-expanded { grid-template-columns: minmax(0, 1fr); }
+.knowledge-grid.reader-expanded,
+.knowledge-grid.no-results-single { grid-template-columns: minmax(0, 1fr); }
 .panel { border: 1px solid var(--c-border); border-radius: var(--radius-lg); background: var(--c-bg-elevated); box-shadow: var(--shadow-xs); }
 .result-panel { min-height: 540px; padding: var(--space-4); }
 .reader-panel { position: sticky; top: var(--space-3); max-height: calc(100dvh - 110px); min-height: 540px; padding: var(--space-4); display: flex; flex-direction: column; overflow: hidden; background: var(--c-bg-elevated); }

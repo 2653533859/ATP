@@ -21,7 +21,7 @@ from app.api.deps import assert_project_access, get_current_user
 from app.core.database import get_db
 from app.models.case import CaseType, RunStatus, TestCase, TestRun
 from app.api.execution_context import request_execution_context
-from app.models.project import Module
+from app.models.project import Module, Project
 from app.models.user import User
 from app.models.user_project import ProjectRole
 from app.services.audit import write_audit_log
@@ -140,14 +140,49 @@ def _serialize_redacted_run_out(run: Any) -> TestRunOut:
     )
 
 
-def _serialize_redacted_run_list_item(run: Any) -> TestRunListItem:
+def _serialize_redacted_run_list_item(run: Any, case_meta: dict[str, Any] | None = None) -> TestRunListItem:
     item = TestRunListItem.model_validate(run)
-    return item.model_copy(
-        update={
-            "error_message": redact_sensitive_text(item.error_message),
-            "result_summary": redact_sensitive_data(item.result_summary),
-        }
+    updates: dict[str, Any] = {
+        "error_message": redact_sensitive_text(item.error_message),
+        "result_summary": redact_sensitive_data(item.result_summary),
+    }
+    if case_meta:
+        for field in ("case_name", "case_code", "project_id", "project_name"):
+            if getattr(item, field) is None and case_meta.get(field) is not None:
+                updates[field] = case_meta[field]
+    return item.model_copy(update=updates)
+
+
+async def _load_run_case_metadata(
+    db: AsyncSession, rows: list[Any], current_user: User | None = None
+) -> dict[int, dict[str, Any]]:
+    case_ids = sorted({cid for r in rows if isinstance((cid := getattr(r, "case_id", None)), int)})
+    if not case_ids or not hasattr(db, "execute"):
+        return {}
+    stmt = (
+        select(TestCase.id, TestCase.name, TestCase.case_code, Module.project_id, Project.name)
+        .join(Module, TestCase.module_id == Module.id)
+        .join(Project, Module.project_id == Project.id)
+        .where(TestCase.id.in_(case_ids))
     )
+    if current_user is not None:
+        stmt = stmt.where(Module.project_id.in_(visible_project_ids(current_user)))
+    result = await db.execute(stmt)
+    all_fn = getattr(result, "all", None)
+    if not callable(all_fn):
+        return {}
+    metadata_by_case_id: dict[int, dict[str, Any]] = {}
+    for row in all_fn():
+        if isinstance(row, tuple) or (hasattr(row, "__len__") and len(row) == 5):
+            cid, cname, ccode, pid, pname = row[0], row[1], row[2], row[3], row[4]
+            if isinstance(cid, int):
+                metadata_by_case_id[cid] = {
+                    "case_name": cname,
+                    "case_code": ccode,
+                    "project_id": pid,
+                    "project_name": pname,
+                }
+    return metadata_by_case_id
 
 
 def _redact_run_response(run: Any) -> Any:
@@ -413,9 +448,13 @@ async def list_runs(
         rows = list(result.scalars().all())
         has_more = len(rows) > limit
         rows = rows[:limit]
+        case_meta_map = await _load_run_case_metadata(db, rows, _)
         next_cursor = _encode_cursor(rows[-1].created_at, rows[-1].id) if has_more and rows else None
         return RunCursorPage(
-            items=[_serialize_redacted_run_list_item(item) for item in rows],
+            items=[
+                _serialize_redacted_run_list_item(item, case_meta_map.get(getattr(item, "case_id", None)))
+                for item in rows
+            ],
             next_cursor=next_cursor,
             has_more=has_more,
         )
@@ -424,8 +463,12 @@ async def list_runs(
     query = base.order_by(TestRun.created_at.desc(), TestRun.id.desc())
     query = query.offset((page - 1) * page_size).limit(page_size)
     result = await db.execute(query)
+    rows = list(result.scalars().all())
+    case_meta_map = await _load_run_case_metadata(db, rows, _)
     return PaginatedRunsOut(
-        items=[_serialize_redacted_run_list_item(item) for item in result.scalars().all()],
+        items=[
+            _serialize_redacted_run_list_item(item, case_meta_map.get(getattr(item, "case_id", None))) for item in rows
+        ],
         total=total or 0,
         page=page,
         page_size=page_size,

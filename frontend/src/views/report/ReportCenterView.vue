@@ -50,6 +50,16 @@
       >
         <strong>{{ emptySampleTitle }}</strong>
         <span>{{ emptySampleDescription }}</span>
+        <a-button
+          v-if="canExpandTo30Days"
+          size="small"
+          type="link"
+          class="expand-range-btn"
+          data-test="expand-to-30-days-btn"
+          @click="expandTo30Days"
+        >
+          {{ expandTo30DaysLabel }}
+        </a-button>
       </div>
 
       <section class="metric-strip">
@@ -84,7 +94,7 @@
       </section>
 
       <section class="report-two-column">
-        <article class="report-card trend-card">
+        <article class="report-card trend-card" :class="{ 'is-empty-compact': !hasExecutionSamples || !hasTrendSamples }">
           <div class="card-heading">
             <div>
               <h2>{{ t('report_center.trend.title') }}</h2>
@@ -99,7 +109,13 @@
             :theme="chartTheme"
             autoresize
           />
-          <a-empty v-else data-test="trend-empty" :description="t('report_center.runs.empty')" />
+          <a-empty
+            v-else
+            data-test="trend-empty"
+            class="report-empty-compact"
+            :image-style="{ height: '36px' }"
+            :description="t('report_center.runs.empty')"
+          />
         </article>
 
         <article class="report-card health-card">
@@ -135,7 +151,7 @@
         </article>
       </section>
 
-      <section class="report-card protocol-card">
+      <section class="report-card protocol-card" :class="{ 'is-empty-compact': !hasExecutionSamples || !overview.case_type_stats.length }">
         <div class="card-heading runs-heading">
           <div>
             <h2>{{ t('report_center.protocol.title') }}</h2>
@@ -155,7 +171,13 @@
             </div>
           </div>
         </div>
-        <a-empty v-else :description="t('report_center.protocol.empty')" />
+        <a-empty
+          v-else
+          data-test="protocol-empty"
+          class="report-empty-compact"
+          :image-style="{ height: '36px' }"
+          :description="t('report_center.protocol.empty')"
+        />
       </section>
 
       <section class="report-card runs-card">
@@ -331,19 +353,30 @@ const { t } = i18n
 const isEn = computed(() => (i18n as { locale?: { value?: string } }).locale?.value === 'en-US')
 const retryLabel = computed(() => (isEn.value ? 'Retry' : '重试'))
 const emptySampleTitle = computed(() => (isEn.value ? 'Pending execution' : '待执行 · 暂无执行样本'))
-const emptySampleDescription = computed(() =>
-  isEn.value
-    ? 'No completed runs in this period yet. Run test cases to generate pass rates, quality score, and trends.'
-    : '当前统计周期内暂无已完成的执行记录，完成首次执行后生成通过率、质量评分与趋势。',
+const canExpandTo30Days = computed(
+  () => reportState.value === 'empty_sample' && days.value < 30 && (overview.total_cases > 0 || overview.open_defects > 0),
 )
+const expandTo30DaysLabel = computed(() => (isEn.value ? 'View last 30 days' : '查看近 30 天'))
+const emptySampleDescription = computed(() => {
+  if (canExpandTo30Days.value) {
+    return isEn.value
+      ? `No completed runs in the last ${days.value} days, though this project has existing cases or history.`
+      : `近 ${days.value} 天暂无已完成执行，但项目已有用例或历史记录，可扩大周期查看。`
+  }
+  return isEn.value
+    ? 'No completed runs in this period yet. Run test cases to generate pass rates, quality score, and trends.'
+    : '当前统计周期内暂无已完成的执行记录，完成首次执行后生成通过率、质量评分与趋势。'
+})
 const noExecutionSampleShort = computed(() => (isEn.value ? 'No run samples' : '暂无执行样本'))
 const route = useRoute()
 const router = useRouter()
 const { chartTheme } = useChartTheme()
 
+const REPORT_DAYS_STORAGE_KEY = 'atp.reportCenter.days.v1'
+
 const projects = ref<ProjectItem[]>([])
 const projectId = ref<number | undefined>(positiveInt(route.query.project_id))
-const days = ref(reportDays(route.query.days))
+const days = ref(resolveInitialDays(route.query.days))
 const loading = ref(false)
 const hasLoadedReport = ref(false)
 const exporting = ref(false)
@@ -570,9 +603,38 @@ function positiveInt(value: unknown) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
 }
 
-function reportDays(value: unknown) {
+function parseReportDays(value: unknown): number | undefined {
   const parsed = positiveInt(value)
-  return parsed === 7 || parsed === 30 || parsed === 90 || parsed === 365 ? parsed : 30
+  return parsed === 7 || parsed === 30 || parsed === 90 || parsed === 365 ? parsed : undefined
+}
+
+function loadSavedReportDays(): number | undefined {
+  try {
+    return parseReportDays(window.sessionStorage.getItem(REPORT_DAYS_STORAGE_KEY))
+  } catch {
+    return undefined
+  }
+}
+
+function saveReportDays(value: number) {
+  try {
+    window.sessionStorage.setItem(REPORT_DAYS_STORAGE_KEY, String(value))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function resolveInitialDays(queryDays: unknown): number {
+  const explicit = parseReportDays(queryDays)
+  if (explicit !== undefined) {
+    saveReportDays(explicit)
+    return explicit
+  }
+  return loadSavedReportDays() ?? 30
+}
+
+function expandTo30Days() {
+  days.value = 30
 }
 
 function filterProject(input: string, option: any) {
@@ -810,7 +872,19 @@ watch(
   },
 )
 
+watch(
+  () => route.query.days,
+  (raw) => {
+    const nextDays = parseReportDays(raw)
+    if (nextDays !== undefined && nextDays !== days.value) {
+      days.value = nextDays
+      saveReportDays(nextDays)
+    }
+  },
+)
+
 watch([projectId, days], ([nextProjectId, nextDays]) => {
+  saveReportDays(nextDays)
   void router.replace({
     query: {
       ...route.query,
@@ -824,6 +898,14 @@ watch([projectId, days], ([nextProjectId, nextDays]) => {
 })
 
 onMounted(async () => {
+  if (!parseReportDays(route.query.days) && days.value !== 30 && typeof router?.replace === 'function') {
+    void router.replace({
+      query: {
+        ...route.query,
+        days: String(days.value),
+      },
+    })
+  }
   await loadProjects()
   routeWatchReady = true
   await loadReport()
@@ -857,6 +939,25 @@ onMounted(async () => {
 .report-empty-banner strong {
   color: var(--report-ink);
   font-weight: 600;
+}
+.expand-range-btn {
+  padding-inline: 2px;
+  height: auto;
+  font-weight: 500;
+}
+.report-card.is-empty-compact {
+  padding-bottom: var(--space-3);
+}
+.report-card.is-empty-compact .card-heading {
+  margin-bottom: var(--space-2);
+}
+.report-empty-compact {
+  margin: 4px 0;
+  padding: var(--space-2) 0;
+}
+.report-empty-compact :deep(.ant-empty-image) {
+  height: 36px;
+  margin-bottom: 6px;
 }
 .report-error-card {
   display: flex;

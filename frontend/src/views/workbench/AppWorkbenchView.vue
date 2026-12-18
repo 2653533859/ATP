@@ -111,7 +111,13 @@
                     清理离线 ({{ offlineDeviceCount }})
                   </a-button>
                 </a-popconfirm>
-                <a-button size="small" :loading="scanning" :disabled="!canManageDevices" @click="scanDevices">
+                <a-button
+                  v-if="displayDevices.length > 0 || (deviceFilter === 'online' && devices.length > 0)"
+                  size="small"
+                  :loading="scanning"
+                  :disabled="!canManageDevices"
+                  @click="scanDevices"
+                >
                   <ReloadOutlined />
                 </a-button>
               </div>
@@ -305,16 +311,16 @@
                 >
                   <div class="onboarding-banner-text">
                     <strong>未连接在线真机 · 可直接手动编排用例</strong>
-                    <span>{{ isDesktopClient ? '通过 USB 连接手机并开启调试授权，或配置局域网 WiFi 真机；未接入设备时仍可新建与编辑用例步骤。' : '启动 ATP-Desktop 客户端接入本机 USB 真机，或连接云端节点 WiFi 真机；未接入设备时仍可新建与编辑用例步骤。' }}</span>
+                    <span>{{ isDesktopClient ? '可在左侧设备池通过 USB 或局域网 WiFi 接入真机；未接入设备时仍可新建与编辑用例步骤。' : '可在左侧设备池连接 ATP-Desktop 本机 USB 真机或云端 WiFi 真机；未接入设备时仍可新建与编辑用例步骤。' }}</span>
                   </div>
-                  <div class="onboarding-banner-actions">
+                  <div v-if="!devicePoolVisible" class="onboarding-banner-actions" data-testid="banner-device-actions">
                     <a-button type="primary" size="small" @click="openNodeModal">
                       <WifiOutlined /> 接入真机指南
                     </a-button>
                     <a-button size="small" :loading="scanning" :disabled="!canManageDevices" @click="scanDevices">
                       <ReloadOutlined /> 重新扫描
                     </a-button>
-                    <a-button v-if="!devicePoolVisible" size="small" @click="toggleDevicePool">
+                    <a-button size="small" @click="toggleDevicePool">
                       {{ t('app_workbench.expand_device_pool') }}
                     </a-button>
                   </div>
@@ -582,12 +588,12 @@
                     <span class="observe-device-dot status-offline" />
                     <strong>尚未接入真机</strong>
                   </div>
-                  <p class="observe-onboarding-hint">接入 USB 或 WiFi 真机后可进行投屏录制与真机运行；当前仍可手动编排步骤。</p>
-                  <div class="observe-onboarding-actions">
+                  <p class="observe-onboarding-hint">在左侧设备池接入 USB 或 WiFi 真机后可进行投屏录制与真机运行；当前仍可手动编排步骤。</p>
+                  <div v-if="!devicePoolVisible" class="observe-onboarding-actions" data-testid="observe-device-actions">
                     <a-button block size="small" type="primary" @click="openNodeModal">
                       <WifiOutlined /> 接入设备
                     </a-button>
-                    <a-button v-if="!devicePoolVisible" block size="small" @click="toggleDevicePool">
+                    <a-button block size="small" @click="toggleDevicePool">
                       {{ t('app_workbench.expand_device_pool') }}
                     </a-button>
                   </div>
@@ -745,15 +751,17 @@
                   : '请先连接 USB 真机（开启调试授权）或接入局域网 WiFi 设备；未接入设备时，也可先返回「Android 用例」手动编排步骤。' }}
               </p>
               <div class="mirror-onboarding-actions">
-                <a-button type="primary" size="small" @click="openNodeModal">
-                  <WifiOutlined /> 接入真机指南
-                </a-button>
-                <a-button size="small" :loading="scanning" :disabled="!canManageDevices" @click="scanDevices">
-                  <ReloadOutlined /> 重新扫描设备
-                </a-button>
-                <a-button v-if="!devicePoolVisible" size="small" @click="toggleDevicePool">
-                  <MobileOutlined /> {{ t('app_workbench.expand_device_pool') }}
-                </a-button>
+                <template v-if="!devicePoolVisible">
+                  <a-button type="primary" size="small" @click="openNodeModal">
+                    <WifiOutlined /> 接入真机指南
+                  </a-button>
+                  <a-button size="small" :loading="scanning" :disabled="!canManageDevices" @click="scanDevices">
+                    <ReloadOutlined /> 重新扫描设备
+                  </a-button>
+                  <a-button size="small" @click="toggleDevicePool">
+                    <MobileOutlined /> {{ t('app_workbench.expand_device_pool') }}
+                  </a-button>
+                </template>
                 <a-button size="small" @click="switchMainTab('case')">
                   返回编排用例
                 </a-button>
@@ -2645,9 +2653,10 @@ onUnmounted(() => {
 .observe-device-dot.status-busy { background: var(--c-primary); }
 .observe-device-dot.status-offline { background: var(--c-text-tertiary); }
 .observe-device-top strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  word-break: normal;
+  overflow-wrap: break-word;
+  line-height: 1.35;
 }
 .observe-device-meta {
   display: flex;
@@ -3213,9 +3222,10 @@ onUnmounted(() => {
   font-size: 13px;
   font-weight: 600;
   color: var(--c-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  word-break: normal;
+  overflow-wrap: break-word;
+  line-height: 1.35;
 }
 
 .device-status-badge {
@@ -3311,9 +3321,10 @@ onUnmounted(() => {
   font-size: 13px;
   font-weight: 600;
   color: var(--c-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  word-break: normal;
+  overflow-wrap: break-word;
+  line-height: 1.35;
 }
 .device-specs {
   display: flex;
@@ -3426,9 +3437,9 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   text-align: center;
-  gap: 16px;
-  margin-top: 24px;
-  padding: 40px 24px;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 24px 20px;
   border: 1px dashed var(--c-border);
   border-radius: 12px;
   background: var(--c-bg-subtle);

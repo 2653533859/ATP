@@ -117,6 +117,45 @@ const tableStub = defineComponent({
   },
 })
 
+const dropdownStub = defineComponent({
+  name: 'ADropdown',
+  setup: (_props, { slots }) => () => h('div', { class: 'dropdown-stub' }, [slots.default?.(), slots.overlay?.()]),
+})
+
+const menuStub = defineComponent({
+  name: 'AMenu',
+  emits: ['click'],
+  setup: (_props, { slots, emit }) => () => h('div', {
+    class: 'menu-stub',
+    onClick: (event: Event) => {
+      const target = (event.target as HTMLElement | null)?.closest('[data-menu-key]')
+      const key = target?.getAttribute('data-menu-key')
+      if (key) emit('click', { key })
+    },
+  }, slots.default?.()),
+})
+
+const menuItemStub = defineComponent({
+  name: 'AMenuItem',
+  props: { disabled: Boolean },
+  setup: (props, { slots, attrs }) => () => {
+    const testId = String(attrs['data-test'] || '')
+    const key = testId.replace(/^asset-more-/, '')
+    return h('button', {
+      type: 'button',
+      disabled: props.disabled,
+      'data-menu-key': key || undefined,
+      'data-test': attrs['data-test'],
+    }, slots.default?.())
+  },
+})
+
+const tooltipStub = defineComponent({
+  name: 'ATooltip',
+  props: ['title'],
+  setup: (props, { slots }) => () => h('span', { 'data-tooltip': props.title }, slots.default?.()),
+})
+
 const globalStubs = {
   AAlert: passthrough('AAlert'),
   AButton: buttonStub,
@@ -124,11 +163,18 @@ const globalStubs = {
   ADescriptions: passthrough('ADescriptions'),
   ADescriptionsItem: passthrough('ADescriptionsItem'),
   ADrawer: passthrough('ADrawer'),
-  AEmpty: passthrough('AEmpty'),
+  ADropdown: dropdownStub,
+  AEmpty: defineComponent({
+    name: 'AEmpty',
+    props: ['description'],
+    setup: (props) => () => h('div', { class: 'a-empty-stub' }, props.description),
+  }),
   AForm: passthrough('AForm'),
   AFormItem: passthrough('AFormItem'),
   AInput: passthrough('AInput'),
   AInputSearch: passthrough('AInputSearch'),
+  AMenu: menuStub,
+  AMenuItem: menuItemStub,
   AModal: passthrough('AModal'),
   APopconfirm: passthrough('APopconfirm'),
   APopover: passthrough('APopover'),
@@ -137,6 +183,7 @@ const globalStubs = {
   ASpin: passthrough('ASpin'),
   ATable: tableStub,
   ATag: passthrough('ATag'),
+  ATooltip: tooltipStub,
   ApiOutlined: defineComponent({ render: () => h('span') }),
   ClusterOutlined: defineComponent({ render: () => h('span') }),
   DownOutlined: defineComponent({ render: () => h('span') }),
@@ -936,6 +983,56 @@ describe('ApiWorkbenchView', () => {
     await flushPromises()
     expect(vm.workbenchView).toBe('automation')
     expect(vm.isAutomationMode).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('renders case_code as a single-line tooltip subtitle, keeps only primary buttons + More menu, and clarifies scenario counts', async () => {
+    const scenarioCase = {
+      ...apiCase,
+      id: 202,
+      name: '复杂多步骤登录下单流程',
+      case_code: 'CASE-API-2026-LONG-SCENARIO-CODE-0001',
+      is_scenario: true,
+    }
+    caseList.mockResolvedValue([apiCase, scenarioCase])
+    caseGet.mockResolvedValue({ ...apiCase, config: { steps: [] } })
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    // Single-collection badge distinguishes multi-step scenario cases from standalone scenarios
+    expect(wrapper.find('[data-test="collection-scenario-case-badge"]').text()).toBe('多步用例')
+
+    await wrapper.find('[data-test="mode-assets"]').trigger('click')
+    await flushPromises()
+
+    // Meta and tabs clarify multi-step scenario cases vs standalone saved scenarios
+    expect(wrapper.find('[data-test="assets-mode-meta"]').text()).toContain('含多步骤场景用例 1')
+    expect(wrapper.find('[data-test="assets-mode-meta"]').text()).toContain('独立自动化场景 0')
+    expect(wrapper.find('[data-test="assets-tab-scenarios"]').text()).toContain('独立自动化场景 (0)')
+
+    // Case code is placed in the name cell subtitle with full tooltip, not a separate table column
+    const headers = wrapper.findAll('.assets-overview-pane thead th').map((th) => th.text())
+    expect(headers).not.toContain('编号')
+    const firstRow = wrapper.findAll('.assets-overview-pane .dense-asset-row')[0]
+    expect(firstRow.find('.asset-name-cell [data-test="asset-case-code"]').text()).toBe('API-001')
+    const secondRow = wrapper.findAll('.assets-overview-pane .dense-asset-row')[1]
+    expect(secondRow.find('[data-test="asset-scenario-case-tag"]').text()).toContain('多步骤场景用例')
+    expect(secondRow.find('[data-tooltip="CASE-API-2026-LONG-SCENARIO-CODE-0001"]').exists()).toBe(true)
+
+    // Only primary 调试 and 运行 buttons + 更多 dropdown trigger exist inline
+    const inlineButtons = firstRow.findAll('.dense-row-actions > button').map((btn) => btn.text().trim())
+    expect(inlineButtons).toEqual(['调试', '运行'])
+    expect(firstRow.find('[data-test="asset-more-btn"]').exists()).toBe(true)
+
+    await firstRow.find('[data-test="asset-more-edit"]').trigger('click')
+    await flushPromises()
+    expect(caseGet).toHaveBeenCalledWith(101)
+
+    // Switching to scenarios sub-tab shows clear explanation when saved scenarios = 0 while multi-step case exists
+    await wrapper.find('[data-test="assets-tab-scenarios"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="saved-scenarios-empty"]').text()).toContain('多步骤场景用例')
     wrapper.unmount()
   })
 })

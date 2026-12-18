@@ -395,4 +395,48 @@ describe('AILLMConfigList', () => {
     expect(messageSuccess).not.toHaveBeenCalledWith(expect.stringContaining('gpt-4o'))
     wrapper.unmount()
   })
+
+  it('folds description into the name subtitle with tooltip and keeps total column widths within 1060px', async () => {
+    const desc = 'Primary production gateway for UI & API case generation'
+    configList.mockResolvedValueOnce([
+      {
+        id: 21,
+        name: 'Gateway Prod',
+        provider: 'openai_compatible',
+        endpoint: 'https://llm.example.com/v1',
+        model_name: 'deepseek-chat',
+        default_params: {},
+        enabled: true,
+        supports_vision: false,
+        description: desc,
+        has_api_key: true,
+      },
+      {
+        id: 22,
+        name: 'Gateway Empty Desc',
+        provider: 'anthropic',
+        endpoint: null,
+        model_name: 'claude-3-7-sonnet',
+        default_params: {},
+        enabled: true,
+        supports_vision: true,
+        description: null,
+        has_api_key: false,
+      },
+    ])
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.columns.find((col: { key: string }) => col.key === 'description')).toBeUndefined()
+    const totalWidth = (vm.columns as Array<{ width?: number }>).reduce((sum, col) => sum + (col.width ?? 0), 0)
+    expect(totalWidth).toBeLessThanOrEqual(1060)
+
+    const descCells = wrapper.findAll('[data-test="config-desc-cell"]')
+    expect(descCells).toHaveLength(1)
+    expect(descCells[0].text()).toBe(desc)
+    expect(wrapper.find(`[data-tooltip="${desc}"]`).exists()).toBe(true)
+    wrapper.unmount()
+  })
 })

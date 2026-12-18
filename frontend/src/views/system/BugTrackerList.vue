@@ -5,21 +5,18 @@
         <h2 class="page-title">{{ t('system_pages.bug_tracker.title') }}</h2>
         <p class="page-subtitle">{{ t('system_pages.bug_tracker.subtitle') }}</p>
       </div>
-      <a-button size="small" data-test="bug-tracker-go-internal" @click="goToInternalDefects">
-        {{ t('system_pages.bug_tracker.go_internal_defects') }}
-      </a-button>
     </header>
 
-    <section class="scope-boundary-grid" data-test="bug-tracker-scope-boundary">
-      <div class="scope-card">
-        <div class="scope-card-title">{{ t('system_pages.bug_tracker.scope_internal_label') }}</div>
-        <p class="scope-card-desc">{{ t('system_pages.bug_tracker.scope_internal_desc') }}</p>
+    <div class="scope-boundary-bar" data-test="bug-tracker-scope-boundary">
+      <div class="scope-boundary-copy">
+        <a-tag color="blue">{{ t('system_pages.bug_tracker.scope_external_label') }}</a-tag>
+        <span class="scope-boundary-sep">·</span>
+        <span class="scope-boundary-text">{{ t('system_pages.bug_tracker.scope_internal_label') }}：{{ t('system_pages.bug_tracker.scope_internal_desc') }}</span>
       </div>
-      <div class="scope-card scope-card--active">
-        <div class="scope-card-title">{{ t('system_pages.bug_tracker.scope_external_label') }}</div>
-        <p class="scope-card-desc">{{ t('system_pages.bug_tracker.scope_external_desc') }}</p>
-      </div>
-    </section>
+      <a-button type="link" size="small" class="scope-go-link" data-test="bug-tracker-go-internal" @click="goToInternalDefects">
+        {{ t('system_pages.bug_tracker.go_internal_defects') }} →
+      </a-button>
+    </div>
 
     <div class="page-toolbar toolbar">
       <a-space>
@@ -516,32 +513,35 @@ async function handleDelete(id: number, targetProjectId?: number) {
   flex-direction: column;
   gap: var(--space-4);
 }
-.scope-boundary-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-3);
-}
-.scope-card {
-  padding: var(--space-3) var(--space-4);
+.scope-boundary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-md);
 }
-.scope-card--active {
-  border-color: var(--c-primary);
-  background: var(--c-primary-soft);
+.scope-boundary-copy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
 }
-.scope-card-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--c-text);
-  margin-bottom: var(--space-1);
+.scope-boundary-sep {
+  color: var(--c-text-tertiary);
 }
-.scope-card-desc {
-  margin: 0;
+.scope-boundary-text {
   font-size: 12px;
   color: var(--c-text-secondary);
   line-height: 1.5;
+}
+.scope-go-link {
+  padding-inline: 0;
+  flex-shrink: 0;
 }
 .toolbar {
   display: flex;
@@ -549,10 +549,5 @@ async function handleDelete(id: number, targetProjectId?: number) {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-3);
-}
-@media (max-width: 720px) {
-  .scope-boundary-grid {
-    grid-template-columns: 1fr;
-  }
 }
 </style>

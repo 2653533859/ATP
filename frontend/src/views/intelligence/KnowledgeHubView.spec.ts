@@ -211,11 +211,14 @@ describe('KnowledgeHubView', () => {
     await searchGroup.get('[data-test="knowledge-search-btn"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-test="empty-reset-btn"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="knowledge-reader-pane"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('knowledge_hub.reader_hint')
 
     await wrapper.get('[data-test="empty-reset-btn"]').trigger('click')
     await flushPromises()
     expect(vm.keyword).toBe('')
     expect(knowledgeList).toHaveBeenLastCalledWith({ project_id: 1, keyword: undefined, source_type: undefined, status: undefined })
+    expect(wrapper.find('[data-test="knowledge-reader-pane"]').exists()).toBe(true)
 
     await wrapper.get('[data-test="reader-expand-btn"]').trigger('click')
     expect(wrapper.find('.knowledge-grid.reader-expanded').exists()).toBe(true)

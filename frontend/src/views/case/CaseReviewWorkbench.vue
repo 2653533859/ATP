@@ -110,11 +110,11 @@
               {{ formatTime(record.submitted_at || record.updated_at) }}
             </template>
             <template v-else-if="column.key === 'reviewer'">
-              <div v-if="record.reviewer_name || record.reviewed_at" class="reviewer-cell">
-                <strong>{{ record.reviewer_name || `#${record.reviewed_by}` }}</strong>
-                <span>{{ formatTime(record.reviewed_at) }}</span>
+              <div v-if="hasReviewerCellContent(record as ReviewerCellInput)" class="reviewer-cell" data-test="reviewer-cell">
+                <strong>{{ formatReviewerDisplay(record as ReviewerCellInput) }}</strong>
+                <span v-if="record.reviewed_at">{{ formatTime(record.reviewed_at) }}</span>
               </div>
-              <span v-else class="muted">—</span>
+              <span v-else class="muted" data-test="reviewer-empty">—</span>
             </template>
             <template v-else-if="column.key === 'actions'">
               <a-space size="small" wrap>
@@ -571,6 +571,43 @@ function historyActionLabel(item: CaseReviewHistoryItem) {
 
 function formatTime(value?: string | null) {
   return formatLocalDateTime(value, '—')
+}
+
+type ReviewerCellInput = {
+  reviewer_name?: string | null
+  reviewed_by?: number | string | null
+  reviewer_id?: number | string | null
+  reviewed_at?: string | null
+}
+
+function resolveReviewerId(record: ReviewerCellInput): string | null {
+  const raw = record.reviewed_by ?? record.reviewer_id
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? String(raw) : null
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return null
+    const parsed = Number(trimmed)
+    return Number.isFinite(parsed) && parsed > 0 ? String(parsed) : trimmed
+  }
+  return null
+}
+
+function formatReviewerDisplay(record: ReviewerCellInput): string {
+  const name = typeof record.reviewer_name === 'string' ? record.reviewer_name.trim() : ''
+  if (name) return name
+  const id = resolveReviewerId(record)
+  if (id) return `#${id}`
+  return '—'
+}
+
+function hasReviewerCellContent(record: ReviewerCellInput): boolean {
+  return Boolean(
+    (typeof record.reviewer_name === 'string' && record.reviewer_name.trim()) ||
+    resolveReviewerId(record) ||
+    record.reviewed_at,
+  )
 }
 
 function errorMessage(error: unknown, fallback: string) {

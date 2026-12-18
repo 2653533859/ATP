@@ -241,6 +241,7 @@ describe('BugTrackerList mount', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-test="bug-tracker-scope-boundary"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-test="bug-tracker-go-internal"]')).toHaveLength(1)
     expect(wrapper.text()).toContain('system_pages.bug_tracker.scope_internal_label')
     expect(wrapper.text()).toContain('system_pages.bug_tracker.scope_external_label')
 

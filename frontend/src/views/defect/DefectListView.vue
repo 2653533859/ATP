@@ -22,30 +22,26 @@
       </div>
     </header>
 
-    <section class="defect-summary" aria-label="defect summary">
-      <div class="summary-card summary-card-accent">
-        <div class="summary-label-row">
+    <section class="defect-summary-section" aria-label="defect summary">
+      <div class="defect-summary-meta">
+        <span class="summary-scope-tag" data-test="defect-kpi-scope">{{ currentPageScopeLabel }}</span>
+      </div>
+      <div class="defect-summary">
+        <div class="summary-card summary-card-accent">
           <span class="summary-label">{{ t('defect.status.open') }}</span>
-          <span class="summary-scope-tag" data-test="defect-kpi-scope">{{ currentPageScopeLabel }}</span>
+          <strong>{{ openCount }}</strong>
+          <span class="summary-hint">{{ t('defect.status.in_progress') }} · {{ inProgressCount }}</span>
         </div>
-        <strong>{{ openCount }}</strong>
-        <span class="summary-hint">{{ t('defect.status.in_progress') }} · {{ inProgressCount }}</span>
-      </div>
-      <div class="summary-card">
-        <div class="summary-label-row">
+        <div class="summary-card">
           <span class="summary-label">{{ t('defect.table.evidence') }}</span>
-          <span class="summary-scope-tag" data-test="defect-kpi-scope">{{ currentPageScopeLabel }}</span>
+          <strong>{{ evidenceCount }}</strong>
+          <span class="summary-hint">{{ t('defect.evidence.linked_runs', { count: evidenceCount }) }}</span>
         </div>
-        <strong>{{ evidenceCount }}</strong>
-        <span class="summary-hint">{{ t('defect.evidence.linked_runs', { count: evidenceCount }) }}</span>
-      </div>
-      <div class="summary-card">
-        <div class="summary-label-row">
+        <div class="summary-card">
           <span class="summary-label">{{ t('defect.table.occurrence') }}</span>
-          <span class="summary-scope-tag" data-test="defect-kpi-scope">{{ currentPageScopeLabel }}</span>
+          <strong>{{ occurrenceCount }}</strong>
+          <span class="summary-hint">{{ t('defect.status.resolved') }} · {{ resolvedCount }}</span>
         </div>
-        <strong>{{ occurrenceCount }}</strong>
-        <span class="summary-hint">{{ t('defect.status.resolved') }} · {{ resolvedCount }}</span>
       </div>
     </section>
 
@@ -156,9 +152,6 @@
       <a-empty v-else :description="emptyStateDescription" class="empty-state" data-test="defect-empty-state">
         <a-button v-if="hasActiveFilters" data-test="defect-empty-clear-btn" @click="clearFilters">
           {{ t('defect.clear_filters') }}
-        </a-button>
-        <a-button v-else-if="canEditDefect" type="primary" @click="openCreate()">
-          {{ t('defect.new') }}
         </a-button>
       </a-empty>
       <div class="table-footer">
@@ -1347,11 +1340,23 @@ onMounted(async () => {
   color: var(--c-text);
 }
 
+.defect-summary-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: 18px;
+}
+
+.defect-summary-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
 .defect-summary {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
-  margin-bottom: 18px;
 }
 
 .summary-card {

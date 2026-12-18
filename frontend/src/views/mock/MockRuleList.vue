@@ -81,7 +81,7 @@
       row-key="id"
       size="middle"
       :pagination="{ pageSize: 20 }"
-      :scroll="rules.length ? { x: 1640 } : undefined"
+      :scroll="rules.length ? { x: 1720 } : undefined"
       :row-selection="{
         selectedRowKeys: selectedRuleIds,
         onChange: handleRuleSelectionChange,
@@ -550,14 +550,21 @@ const columns = computed(() => [
   { title: t('mock.columns.path'), dataIndex: 'path', key: 'path', ellipsis: true },
   { title: t('mock.columns.conditions'), key: 'conditions', width: 180 },
   { title: t('mock.columns.version'), dataIndex: 'version', key: 'version', width: 70 },
-  { title: t('mock.columns.template'), key: 'render_template', width: 70 },
-  { title: t('mock.columns.recording'), key: 'record_requests', width: 70 },
-  { title: t('mock.columns.status_code'), key: 'status_code', width: 80 },
-  { title: t('mock.columns.delay'), dataIndex: 'delay_ms', width: 80, customRender: ({ text }: TableTextRender) => `${text ?? 0}ms` },
-  { title: t('mock.columns.status'), key: 'is_enabled', width: 70 },
-  { title: t('mock.columns.updated_at'), dataIndex: 'updated_at', width: 170,
+  { title: t('mock.columns.template'), key: 'render_template', width: 84 },
+  { title: t('mock.columns.recording'), key: 'record_requests', width: 84 },
+  { title: t('mock.columns.status_code'), key: 'status_code', width: 88 },
+  {
+    title: t('mock.columns.delay'),
+    dataIndex: 'delay_ms',
+    key: 'delay_ms',
+    width: 112,
+    className: 'mock-delay-col',
+    customRender: ({ text }: TableTextRender) => `${text ?? 0}ms`,
+  },
+  { title: t('mock.columns.status'), key: 'is_enabled', width: 84 },
+  { title: t('mock.columns.updated_at'), dataIndex: 'updated_at', width: 176,
     customRender: ({ text }: TableTextRender) => typeof text === 'string' ? formatLocalDateTime(text) : '-' },
-  { title: t('mock.columns.action'), key: 'action', width: 540, fixed: 'right' as const },
+  { title: t('mock.columns.action'), key: 'action', width: 540, fixed: 'right' as const, className: 'mock-action-col' },
 ])
 
 const logColumns = computed(() => [
@@ -1062,5 +1069,14 @@ async function handlePromoteSample(sampleIndex: number) {
   margin: -4px 0 12px;
   color: var(--c-text-tertiary);
   font-size: 12px;
+}
+:deep(.ant-table-thead > tr > th.mock-delay-col),
+:deep(.ant-table-tbody > tr > td.mock-delay-col) {
+  padding-right: 20px;
+}
+:deep(.ant-table-thead > tr > th.mock-action-col),
+:deep(.ant-table-tbody > tr > td.mock-action-col) {
+  padding-left: 18px;
+  border-left: 1px solid var(--c-border-subtle);
 }
 </style>

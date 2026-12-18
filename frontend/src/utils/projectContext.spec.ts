@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
   clearProjectSelectionLocation,
   projectContextRenderKey,
   projectIdFromQuery,
   projectSelectionLocation,
+  readLastProjectId,
+  rememberLastProjectId,
   resolveRouteProjectScope,
   selectAvailableProjectId,
 } from './projectContext'
@@ -112,5 +114,45 @@ describe('project context', () => {
     expect(resolveRouteProjectScope('/knowledge')).toBe('single')
     expect(resolveRouteProjectScope('/hermes')).toBe('single')
     expect(resolveRouteProjectScope('/ios-assets')).toBe('single')
+  })
+})
+
+describe('last project persistence', () => {
+  beforeEach(() => {
+    window.sessionStorage.clear()
+  })
+
+  it('remembers and reads a positive project id from sessionStorage', () => {
+    expect(readLastProjectId()).toBeUndefined()
+
+    rememberLastProjectId(12)
+    expect(readLastProjectId()).toBe(12)
+
+    // Invalid or non-positive values do not overwrite a valid remembered id
+    rememberLastProjectId(0)
+    rememberLastProjectId(-3)
+    rememberLastProjectId(Number.NaN)
+    rememberLastProjectId(undefined)
+    expect(readLastProjectId()).toBe(12)
+  })
+
+  it('returns undefined when sessionStorage contains invalid values or throws', () => {
+    window.sessionStorage.setItem('atp:last-project-id', 'invalid')
+    expect(readLastProjectId()).toBeUndefined()
+
+    const originalStorage = window.sessionStorage
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      get() {
+        throw new Error('storage blocked')
+      },
+    })
+    expect(() => rememberLastProjectId(5)).not.toThrow()
+    expect(readLastProjectId()).toBeUndefined()
+
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      value: originalStorage,
+    })
   })
 })

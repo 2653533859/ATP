@@ -36,9 +36,14 @@
           <ReloadOutlined /> {{ t('common.refresh') }}
         </a-button>
       </div>
-      <div v-if="projectId" class="alert-scope-meta">
-        <a-tag color="blue">{{ currentProject?.name || `#${projectId}` }}</a-tag>
-        <a-tag v-if="!canManageAlerts" color="default">
+      <div class="alert-scope-meta">
+        <a-tag v-if="projectId" color="blue" data-test="alert-local-scope-tag">
+          {{ isEn ? `Local scope: ${currentProject?.name || `#${projectId}`}` : `页内局部生效：${currentProject?.name || `#${projectId}`}` }}
+        </a-tag>
+        <a-tag v-else color="default" data-test="alert-local-scope-tag">
+          {{ isEn ? 'Local page scope' : '页内局部项目选择' }}
+        </a-tag>
+        <a-tag v-if="projectId && !canManageAlerts" color="default">
           {{ isEn ? 'Read-only' : '只读权限' }}
         </a-tag>
       </div>
@@ -71,18 +76,8 @@
         :message="noProjectTitle"
         :description="noProjectDescription"
       />
-      <div class="alert-state-selector">
-        <a-select
-          v-model:value="projectId"
-          :placeholder="t('system_pages.dashboard_alert.select_project')"
-          :loading="projectsLoading"
-          class="alert-project-select"
-          allow-clear
-          :options="projectOptions"
-          @change="handleProjectChange"
-        />
+      <div v-if="projectOptions.length" class="alert-state-selector">
         <a-button
-          v-if="projectOptions.length"
           type="primary"
           @click="selectFirstProject"
         >
@@ -326,8 +321,8 @@ const noProjectDescription = computed(() => {
       : '当前账号下暂无可访问的项目，请先在项目中心创建或加入项目。'
   }
   return isEn.value
-    ? 'Alert rules, notification channels, and triggered events are scoped per project. Choose a project below or from the top bar.'
-    : '看板告警规则、通知渠道与触发事件均按项目隔离统计。请在下方选择目标项目，或在顶部项目栏切换有效项目。'
+    ? 'Alert rules, notification channels, and triggered events apply locally to the project chosen in the toolbar above (the top bar remains Platform-scoped).'
+    : '看板告警规则、通知渠道与触发事件仅对当前页内所选项目局部生效（顶栏保持「平台范围」）。请在上方下拉框选择目标项目，或点击下方快捷入口进入。'
 })
 
 const form = reactive<RuleForm>({
@@ -482,9 +477,13 @@ async function loadRules(targetProjectId: number, seq: number) {
     const list = await dashboardAlertApi.listRules({ project_id: targetProjectId })
     if (seq !== loadSeq || projectId.value !== targetProjectId) return
     rules.value = list
-  } catch {
+  } catch (error: unknown) {
     if (seq !== loadSeq || projectId.value !== targetProjectId) return
-    message.error(t('system_pages.dashboard_alert.msg.load_rules_failed'))
+    if (isForbiddenError(error)) {
+      warnUnauthorized()
+    } else {
+      message.error(t('system_pages.dashboard_alert.msg.load_rules_failed'))
+    }
   } finally {
     if (seq === loadSeq) {
       loading.value = false
@@ -524,8 +523,13 @@ async function loadData() {
 
 async function handleProjectChange(nextValue?: unknown) {
   formOpen.value = false
-  const nextId = typeof nextValue === 'number' && Number.isInteger(nextValue) && nextValue > 0 ? nextValue : undefined
-  invalidQueryProjectId.value = undefined
+  const parsedId = typeof nextValue === 'number' && Number.isInteger(nextValue) && nextValue > 0 ? nextValue : undefined
+  const isAccessible = !parsedId || projects.value.length === 0 || projects.value.some((project) => project.id === parsedId)
+  const nextId = isAccessible ? parsedId : undefined
+  invalidQueryProjectId.value = !isAccessible ? parsedId : undefined
+  if (!isAccessible) {
+    projectId.value = undefined
+  }
   if (router && route) {
     const nextQuery = { ...route.query }
     if (nextId) {
@@ -543,6 +547,10 @@ async function selectFirstProject() {
   if (!firstId) return
   projectId.value = firstId
   await handleProjectChange(firstId)
+}
+
+function isForbiddenError(error: unknown): boolean {
+  return (error as { response?: { status?: number } } | null)?.response?.status === 403
 }
 
 function warnUnauthorized(): false {
@@ -627,8 +635,12 @@ async function handleSave() {
     message.success(isEdit.value ? t('system_pages.dashboard_alert.msg.update_success') : t('system_pages.dashboard_alert.msg.create_success'))
     formOpen.value = false
     await loadData()
-  } catch {
-    message.error(t('system_pages.dashboard_alert.msg.save_failed'))
+  } catch (error: unknown) {
+    if (isForbiddenError(error)) {
+      warnUnauthorized()
+    } else {
+      message.error(t('system_pages.dashboard_alert.msg.save_failed'))
+    }
   } finally {
     saving.value = false
   }
@@ -643,8 +655,12 @@ async function handleDelete(id: number) {
     await dashboardAlertApi.deleteRule(id)
     message.success(t('system_pages.dashboard_alert.msg.delete_success'))
     await loadData()
-  } catch {
-    message.error(t('system_pages.dashboard_alert.msg.delete_failed'))
+  } catch (error: unknown) {
+    if (isForbiddenError(error)) {
+      warnUnauthorized()
+    } else {
+      message.error(t('system_pages.dashboard_alert.msg.delete_failed'))
+    }
   }
 }
 
@@ -688,8 +704,12 @@ async function handleDeleteEvent(id: number) {
     if (projectId.value) {
       await loadEvents(projectId.value, loadSeq)
     }
-  } catch {
-    message.error(t('system_pages.dashboard_alert.msg.delete_failed'))
+  } catch (error: unknown) {
+    if (isForbiddenError(error)) {
+      warnUnauthorized()
+    } else {
+      message.error(t('system_pages.dashboard_alert.msg.delete_failed'))
+    }
   }
 }
 

@@ -271,4 +271,18 @@ describe('SecurityGovernanceView', () => {
     vi.unstubAllGlobals()
     wrapper.unmount()
   })
+
+  it('allocates dedicated widths for name and key_prefix so both stay identifiable in tables', async () => {
+    const wrapper = mount(SecurityGovernanceView, { global: { stubs } })
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    const nameCol = vm.keyColumns.find((col: { key: string }) => col.key === 'name')
+    const prefixCol = vm.keyColumns.find((col: { key: string }) => col.key === 'key_prefix')
+    expect(nameCol.width).toBeGreaterThanOrEqual(160)
+    expect(prefixCol.width).toBeGreaterThanOrEqual(150)
+    const totalWidth = (vm.keyColumns as Array<{ width?: number }>).reduce((sum, col) => sum + (col.width ?? 0), 0)
+    expect(totalWidth).toBeLessThanOrEqual(1093)
+    wrapper.unmount()
+  })
 })

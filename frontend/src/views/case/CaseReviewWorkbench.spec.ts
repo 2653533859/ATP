@@ -60,7 +60,9 @@ const tableStub = defineComponent({
       ? (props.dataSource || []).map((record: Record<string, unknown>) => h(
           'div',
           { class: 'review-row', key: String(record.id) },
-          slots.bodyCell?.({ column: { key: 'case' }, record }),
+          ((props.columns as Array<{ key?: string }>) || [{ key: 'case' }]).map((col) =>
+            slots.bodyCell?.({ column: col, record }),
+          ),
         ))
       : [slots.emptyText?.()],
   ),
@@ -332,6 +334,97 @@ describe('CaseReviewWorkbench', () => {
     expect(document.activeElement).toBe(pendingTab.element)
     expect(pendingTab.attributes('aria-selected')).toBe('true')
 
+    wrapper.unmount()
+  })
+
+  it('renders reviewer_name with timestamp when name is present', async () => {
+    caseReviewList.mockResolvedValueOnce({
+      items: [{
+        ...ITEM,
+        id: 31,
+        review_status: 'approved',
+        reviewer_name: 'Alice',
+        reviewed_by: 9,
+        reviewed_at: '2026-08-24T12:30:00Z',
+      }],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      counts: { all: 1, pending: 0, approved: 1, rejected: 0 },
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const cell = wrapper.get('[data-test="reviewer-cell"]')
+    expect(cell.find('strong').text()).toBe('Alice')
+    expect(cell.find('span').text()).not.toBe('')
+    expect(cell.find('span').text()).not.toBe('—')
+    expect(cell.text()).not.toContain('#null')
+    wrapper.unmount()
+  })
+
+  it('renders #id with timestamp when only reviewer id is present', async () => {
+    caseReviewList.mockResolvedValueOnce({
+      items: [{
+        ...ITEM,
+        id: 32,
+        review_status: 'approved',
+        reviewer_name: null,
+        reviewed_by: 42,
+        reviewed_at: '2026-08-24T12:30:00Z',
+      }],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      counts: { all: 1, pending: 0, approved: 1, rejected: 0 },
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const cell = wrapper.get('[data-test="reviewer-cell"]')
+    expect(cell.find('strong').text()).toBe('#42')
+    expect(cell.find('span').text()).not.toBe('')
+    expect(cell.find('span').text()).not.toBe('—')
+    expect(cell.text()).not.toContain('#null')
+    wrapper.unmount()
+  })
+
+  it('renders em-dash with timestamp and never #null when both reviewer name and id are null or empty', async () => {
+    caseReviewList.mockResolvedValueOnce({
+      items: [
+        {
+          ...ITEM,
+          id: 33,
+          review_status: 'approved',
+          reviewer_name: null,
+          reviewed_by: null,
+          reviewed_at: '2026-08-24T12:30:00Z',
+        },
+        {
+          ...ITEM,
+          id: 34,
+          review_status: 'approved',
+          reviewer_name: '   ',
+          reviewed_by: null,
+          reviewed_at: '2026-08-24T13:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      counts: { all: 2, pending: 0, approved: 2, rejected: 0 },
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const cells = wrapper.findAll('[data-test="reviewer-cell"]')
+    expect(cells).toHaveLength(2)
+    for (const cell of cells) {
+      expect(cell.find('strong').text()).toBe('—')
+      expect(cell.find('span').text()).not.toBe('')
+      expect(cell.find('span').text()).not.toBe('—')
+      expect(cell.text()).not.toContain('#null')
+    }
     wrapper.unmount()
   })
 })

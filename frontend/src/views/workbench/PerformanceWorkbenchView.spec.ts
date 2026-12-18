@@ -394,4 +394,30 @@ describe('PerformanceWorkbenchView', () => {
     expect(routerReplace).toHaveBeenCalledWith({ query: { project_id: '1' } })
     wrapper.unmount()
   })
+
+  it('displays em-dash for pass rate when completed runs is 0, 0% when all failed, and actual percentage otherwise', async () => {
+    runList.mockResolvedValueOnce([{ ...runItem, id: 201, status: 'running' }])
+    const emptyWrapper = mountWorkbench()
+    await flushPromises()
+    expect(emptyWrapper.find('[data-test="perf-pass-rate-signal"] strong').text()).toBe('—')
+    emptyWrapper.unmount()
+
+    runList.mockResolvedValueOnce([
+      { ...runItem, id: 202, status: 'failed' },
+      { ...runItem, id: 203, status: 'cancelled' },
+    ])
+    const failedWrapper = mountWorkbench()
+    await flushPromises()
+    expect(failedWrapper.find('[data-test="perf-pass-rate-signal"] strong').text()).toBe('0%')
+    failedWrapper.unmount()
+
+    runList.mockResolvedValueOnce([
+      { ...runItem, id: 204, status: 'success' },
+      { ...runItem, id: 205, status: 'failed' },
+    ])
+    const partialWrapper = mountWorkbench()
+    await flushPromises()
+    expect(partialWrapper.find('[data-test="perf-pass-rate-signal"] strong').text()).toBe('50%')
+    partialWrapper.unmount()
+  })
 })

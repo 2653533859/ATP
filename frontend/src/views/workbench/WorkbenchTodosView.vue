@@ -17,18 +17,6 @@
         </a-tooltip>
       </div>
       <div class="heading-actions toolbar-right">
-        <a-select
-          v-model:value="projectId"
-          allow-clear
-          size="small"
-          class="project-select"
-          :placeholder="t('workbench.all_projects')"
-          @change="handleProjectChange"
-        >
-          <a-select-option v-for="project in projects" :key="project.id" :value="project.id">
-            {{ project.name }}
-          </a-select-option>
-        </a-select>
         <a-button size="small" :loading="loading" @click="loadOverview">
           <ReloadOutlined /> {{ t('common.refresh') }}
         </a-button>
@@ -337,7 +325,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { useRoute, useRouter } from 'vue-router'
@@ -585,6 +573,17 @@ function handleProjectChange() {
   clearSelection()
   loadOverview()
 }
+
+watch(
+  () => route.query.project_id,
+  (nextQueryProjectId) => {
+    const parsed = toProjectId(nextQueryProjectId)
+    if (parsed !== projectId.value) {
+      projectId.value = parsed
+      handleProjectChange()
+    }
+  },
+)
 
 function handleTodoPageChange(nextPage: number) {
   todoPage.value = Math.min(Math.max(nextPage, 1), maxTodoPage)

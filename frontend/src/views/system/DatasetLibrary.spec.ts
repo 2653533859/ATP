@@ -552,7 +552,7 @@ describe('DatasetLibrary mount', () => {
     expect(wrapper.find('.dataset-name-text').attributes('title')).toBe(longName)
     expect(wrapper.find('.cell-format_storage').text()).toContain('CSV')
     expect(wrapper.find('.cell-format_storage').text()).toContain('system_pages.dataset.storage_minio')
-    expect(wrapper.find('.cell-row_schema').text()).toBe('42 / 6')
+    expect(wrapper.find('.cell-row_schema').text()).toBe('42 行 · 6 字段')
     expect(wrapper.find('.dataset-time').text()).toBe(expectedFullTime.slice(5, 16))
     expect(wrapper.find('.dataset-time').attributes('title')).toBe(expectedFullTime)
 

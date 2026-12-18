@@ -277,25 +277,36 @@
         </div>
 
         <div class="failure-section">
-          <div class="section-header section-header-row">
+          <button
+            type="button"
+            class="section-header section-header-row failure-section-toggle"
+            data-test="failures-toggle"
+            :aria-expanded="failuresExpanded"
+            @click="failuresExpanded = !failuresExpanded"
+          >
             <span class="section-title">{{ t('hermes.recent_failures') }}</span>
-            <span class="failure-count-pill tabular-nums" :class="{ 'is-warn': failedTasks.length > 0 }">{{ failedTasks.length }}</span>
-          </div>
-          <a-empty v-if="!failedTasks.length" :description="t('hermes.no_failures')" :image="false" style="margin: 16px 0" />
-          <div v-else class="failure-list">
-            <button
-              v-for="task in failedTasks"
-              :key="`${task.task_type}-${task.run_id}`"
-              type="button"
-              class="failure-item"
-              @click="analyzeFailureTask(task)"
-            >
-              <div class="failure-row-top">
-                <i class="failure-dot" />
-                <span class="failure-name">{{ task.name }}</span>
-              </div>
-              <span class="failure-meta tabular-nums">#{{ task.run_id }} · {{ task.status }}</span>
-            </button>
+            <span class="failure-toggle-meta">
+              <span class="failure-count-pill tabular-nums" :class="{ 'is-warn': failedTasks.length > 0 }">{{ failedTasks.length }}</span>
+              <span class="failure-toggle-caret" aria-hidden="true">{{ failuresExpanded ? '▾' : '▸' }}</span>
+            </span>
+          </button>
+          <div v-if="failuresExpanded" class="failure-body" data-test="failures-body">
+            <a-empty v-if="!failedTasks.length" :description="t('hermes.no_failures')" :image="false" style="margin: 16px 0" />
+            <div v-else class="failure-list">
+              <button
+                v-for="task in failedTasks"
+                :key="`${task.task_type}-${task.run_id}`"
+                type="button"
+                class="failure-item"
+                @click="analyzeFailureTask(task)"
+              >
+                <div class="failure-row-top">
+                  <i class="failure-dot" />
+                  <span class="failure-name">{{ task.name }}</span>
+                </div>
+                <span class="failure-meta tabular-nums">#{{ task.run_id }} · {{ task.status }}</span>
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -369,6 +380,7 @@ const totalRuns = ref(0)
 const passRate = ref(0)
 const openDefectsCount = ref(0)
 const failedTasks = ref<WorkbenchTaskItem[]>([])
+const failuresExpanded = ref(false)
 
 const currentMessages = computed(() => chatStore.currentMessages)
 const projectOptions = computed(() => projects.value.map((p) => ({ label: p.name, value: p.id })))
@@ -426,6 +438,7 @@ function resetProjectSnapshot() {
   passRate.value = 0
   openDefectsCount.value = 0
   failedTasks.value = []
+  failuresExpanded.value = false
   contextLoading.value = false
 }
 
@@ -493,6 +506,7 @@ async function loadProjectSnapshot() {
     passRate.value = overview?.pass_rate ?? 0
     openDefectsCount.value = defects?.total ?? 0
     failedTasks.value = tasks?.items ?? []
+    failuresExpanded.value = failedTasks.value.length > 0
   } finally {
     if (seq === snapshotSeq && selectedProjectId.value === pid) {
       contextLoading.value = false
@@ -1479,6 +1493,34 @@ onBeforeUnmount(() => {
 
 .section-header {
   margin-bottom: 10px;
+}
+
+.failure-section-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-body);
+  cursor: pointer;
+}
+
+.failure-section-toggle:hover {
+  border-color: var(--c-primary-border-hover);
+}
+
+.failure-toggle-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.failure-toggle-caret {
+  font-size: 11px;
+  color: var(--c-text-tertiary);
 }
 
 .section-title {

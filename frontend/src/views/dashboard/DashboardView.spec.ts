@@ -15,6 +15,7 @@ const {
   statisticsOverview,
   statisticsPassRateTrend,
   storageAlert,
+  themeMode,
   toolboxOverview,
   userRole,
   userSettingGet,
@@ -30,6 +31,7 @@ const {
   statisticsOverview: vi.fn(),
   statisticsPassRateTrend: vi.fn(),
   storageAlert: vi.fn(),
+  themeMode: { value: 'light' as 'light' | 'dark' },
   toolboxOverview: vi.fn(),
   userRole: { value: 'admin' as string },
   userSettingGet: vi.fn(),
@@ -44,12 +46,40 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: ref('zh-CN'), t: (key: st
 // 该视图只读取当前用户角色来决定是否展示服务状态卡，按本文件既有风格直接替掉 store，
 // 而不是为一个字段引入 Pinia。
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { role: userRole.value } }) }))
+vi.mock('@/stores/theme', async () => {
+  const { ref } = await import('vue')
+  const modeRef = ref<'light' | 'dark'>(themeMode.value)
+  return {
+    useThemeStore: () => ({
+      get mode() {
+        return modeRef.value
+      },
+      setMode: (next: 'light' | 'dark') => {
+        modeRef.value = next
+        themeMode.value = next
+      },
+    }),
+    __setMockThemeMode: (next: 'light' | 'dark') => {
+      modeRef.value = next
+      themeMode.value = next
+    },
+  }
+})
 vi.mock('vue-echarts', () => ({ default: defineComponent({ name: 'VChart', setup: () => () => h('div', { 'data-test': 'chart' }) }) }))
 vi.mock('vuedraggable', () => ({ default: defineComponent({ name: 'Draggable', setup: (_p, { slots }) => () => h('div', slots.default?.({ element: { key: 'pass_rate_trend', visible: true }, index: 0 })) }) }))
 vi.mock('@/components/dashboard/LazyChartCard.vue', () => ({
   default: defineComponent({ name: 'LazyChartCard', emits: ['visible'], setup: (_p, { slots, emit }) => () => h('section', { 'data-test': 'lazy-card', onClick: () => emit('visible') }, slots.default?.()) }),
 }))
-vi.mock('@/utils/chartTheme', () => ({ useChartTheme: () => ({ chartTheme: 'light' }) }))
+vi.mock('@/utils/chartTheme', async () => {
+  const { computed } = await import('vue')
+  const themeMod = await import('@/stores/theme')
+  return {
+    useChartTheme: () => {
+      const store = themeMod.useThemeStore()
+      return { chartTheme: computed(() => (store.mode === 'dark' ? 'atp-dark' : 'atp-light')) }
+    },
+  }
+})
 vi.mock('@/api', () => ({
   caseApi: { list: caseList },
   dashboardAlertApi: { listEvents: dashboardAlertEvents },
@@ -114,11 +144,13 @@ function mountDashboard() {
   })
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks()
   localStorage.clear()
   routeQuery.value = {}
   userRole.value = 'admin'
+  const themeMod = (await import('@/stores/theme')) as unknown as { __setMockThemeMode?: (m: 'light' | 'dark') => void }
+  themeMod.__setMockThemeMode?.('light')
   projectList.mockResolvedValue([{ id: 10, name: 'Core' }])
   statisticsOverview.mockResolvedValue({ total_cases: 4, pending_reviews: 12, total_runs: 8, pass_rate: 75, recent_runs_7d: 3 })
   statisticsPassRateTrend.mockResolvedValue([{ date: '2026-07-11', total: 5, passed: 4, rate: 80 }])
@@ -468,5 +500,73 @@ describe('DashboardView W01 improvements', () => {
     expect(statisticsOverview).toHaveBeenCalledTimes(1)
     expect(statisticsPassRateTrend).toHaveBeenCalled()
     expect(runList).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows project_name alongside case_name on recent runs and hides specific project in global header scope', async () => {
+    localStorage.setItem('atp:dashboard:scope', 'global')
+    localStorage.setItem('atp:dashboard:project_id', '10')
+    routeQuery.value = { project_id: '10' }
+    runList.mockResolvedValue({
+      items: [
+        {
+          id: 401,
+          case_id: 41,
+          case_name: 'Payment Flow',
+          case_code: 'PAY-041',
+          project_id: 10,
+          project_name: 'Core',
+          status: 'passed',
+          duration_ms: 210,
+        },
+      ],
+    })
+
+    const wrapper = mountDashboard()
+    await flushPromises()
+
+    const scopeBadge = wrapper.get('[data-testid="dashboard-scope-badge"]')
+    expect(scopeBadge.attributes('data-scope')).toBe('global')
+    expect(scopeBadge.text()).toContain('dashboard.scope_global_label')
+    expect(scopeBadge.text()).not.toContain('Core')
+    // Strips stale project_id carried into global dashboard route
+    expect(routerReplace).toHaveBeenCalledWith({ query: {} })
+
+    const row = wrapper.get('.runs-table tbody tr')
+    expect(row.find('.run-link').text()).toBe('Payment Flow')
+    expect(row.find('.run-project-tag').text()).toBe('Core')
+    expect(row.find('.run-code-sub').text()).toBe('PAY-041 · #41')
+  })
+
+  it('enhances run volume bar contrast in dark mode and preserves filters across remount', async () => {
+    const wrapper = mountDashboard()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    const lightColor = vm.passRateOption.series[1].itemStyle.color
+
+    const themeMod = (await import('@/stores/theme')) as unknown as { __setMockThemeMode: (m: 'light' | 'dark') => void }
+    themeMod.__setMockThemeMode('dark')
+    await flushPromises()
+
+    const darkColor = vm.passRateOption.series[1].itemStyle.color
+    expect(darkColor).not.toBe(lightColor)
+    expect(darkColor).toContain('0.48')
+
+    // Change filters and remount without query params (simulating returning from detail/menu)
+    vm.dashboardScope = 'project'
+    vm.projectId = 10
+    vm.days = 7
+    vm.caseType = 'web'
+    await flushPromises()
+    wrapper.unmount()
+
+    routeQuery.value = {}
+    const remounted = mountDashboard()
+    await flushPromises()
+    const remountedVm = remounted.vm as any
+    expect(remountedVm.dashboardScope).toBe('project')
+    expect(remountedVm.projectId).toBe(10)
+    expect(remountedVm.days).toBe(7)
+    expect(remountedVm.caseType).toBe('web')
   })
 })

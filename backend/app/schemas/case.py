@@ -241,6 +241,10 @@ class FailureDiagnosisOut(BaseModel):
 class TestRunListItem(BaseModel):
     id: int
     case_id: int
+    case_name: str | None = None
+    case_code: str | None = None
+    project_id: int | None = None
+    project_name: str | None = None
     triggered_by: int
     trace_id: str | None = None
     status: RunStatus

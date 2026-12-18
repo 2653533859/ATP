@@ -14,11 +14,21 @@
         :columns="columns"
         :locale="{ emptyText: t('common.no_data') }"
         :pagination="{ pageSize: 20 }"
-        :scroll="{ x: 1020 }"
+        :scroll="{ x: 1060 }"
         row-key="id"
       >
         <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'provider'">
+          <template v-if="column.key === 'name'">
+            <div class="llm-name-cell-wrap">
+              <a-tooltip :title="record.name">
+                <span class="llm-name-title" data-test="config-name-cell">{{ record.name }}</span>
+              </a-tooltip>
+              <a-tooltip v-if="record.description" :title="record.description">
+                <span class="llm-name-desc" data-test="config-desc-cell">{{ record.description }}</span>
+              </a-tooltip>
+            </div>
+          </template>
+          <template v-else-if="column.key === 'provider'">
             <a-tag :color="providerColor(record.provider)">{{ providerLabel(record.provider) }}</a-tag>
           </template>
           <template v-else-if="column.key === 'model_name'">
@@ -421,27 +431,32 @@ const providerLabel = (p: LLMProvider) => providerLabelMap.value[p] ?? p
 const providerColor = (p: LLMProvider) => providerColorMap[p] ?? 'default'
 
 const columns = computed(() => [
-  { title: t('system_pages.ai_llm.columns.name'), dataIndex: 'name', key: 'name', width: 140, ellipsis: true },
-  { title: t('system_pages.ai_llm.columns.provider'), key: 'provider', width: 120 },
+  {
+    title: t('system_pages.ai_llm.columns.name'),
+    dataIndex: 'name',
+    key: 'name',
+    width: 170,
+    ellipsis: { showTitle: false },
+  },
+  { title: t('system_pages.ai_llm.columns.provider'), key: 'provider', width: 116 },
   {
     title: t('system_pages.ai_llm.columns.model'),
     dataIndex: 'model_name',
     key: 'model_name',
-    width: 240,
+    width: 220,
     ellipsis: { showTitle: false },
   },
   {
     title: baseUrlColumnTitle.value,
     dataIndex: 'endpoint',
     key: 'endpoint',
-    width: 180,
+    width: 168,
     ellipsis: { showTitle: false },
   },
-  { title: t('system_pages.ai_llm.columns.api_key'), key: 'has_api_key', width: 115 },
-  { title: t('system_pages.ai_llm.columns.vision'), dataIndex: 'supports_vision', key: 'supports_vision', width: 88 },
-  { title: t('system_pages.ai_llm.columns.status'), key: 'enabled', width: 80 },
-  { title: t('system_pages.ai_llm.columns.description'), dataIndex: 'description', key: 'description', ellipsis: true },
-  { title: t('system_pages.ai_llm.columns.action'), key: 'action', width: 130 },
+  { title: t('system_pages.ai_llm.columns.api_key'), key: 'has_api_key', width: 112 },
+  { title: t('system_pages.ai_llm.columns.vision'), dataIndex: 'supports_vision', key: 'supports_vision', width: 82 },
+  { title: t('system_pages.ai_llm.columns.status'), key: 'enabled', width: 76 },
+  { title: t('system_pages.ai_llm.columns.action'), key: 'action', width: 116 },
 ])
 
 type ErrorLike = {
@@ -768,6 +783,32 @@ onMounted(loadConfigs)
 </script>
 
 <style scoped>
+.llm-name-cell-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.llm-name-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--c-text);
+}
+
+.llm-name-desc {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--c-text-secondary);
+}
+
 .llm-model-cell-wrap {
   display: flex;
   align-items: center;

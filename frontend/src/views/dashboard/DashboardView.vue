@@ -26,6 +26,14 @@
     <header class="dashboard-toolbar dashboard-header">
       <div class="toolbar-left">
         <h1>{{ t('dashboard.title') }}</h1>
+        <span
+          class="scope-badge"
+          :class="{ 'is-project': dashboardScope === 'project' }"
+          :data-scope="dashboardScope"
+          data-testid="dashboard-scope-badge"
+        >
+          {{ dashboardScopeLabel }}
+        </span>
         <span v-if="workbenchUpdatedAt" class="updated-time">{{ t('dashboard.workbench.updated_at', { at: workbenchUpdatedAt }) }}</span>
       </div>
       <div class="toolbar-right">
@@ -128,6 +136,10 @@
               <button type="button" class="run-link" tabindex="-1" @click.stop="goToRunDetail(run.id)">
                 {{ recentRunCaseLabel(run) }}
               </button>
+              <div v-if="recentRunMeta(run)" class="run-meta">
+                <span v-if="run.project_name" class="run-project-tag">{{ run.project_name }}</span>
+                <span v-if="recentRunSecondaryLabel(run)" class="run-code-sub">{{ recentRunSecondaryLabel(run) }}</span>
+              </div>
             </td>
             <td class="run-result">
               <span class="run-status" :class="'run-status-' + run.status">{{ runStatusLabel(run.status) }}</span>
@@ -266,8 +278,9 @@ import VChart from 'vue-echarts'
 import { ArrowRightOutlined, DownloadOutlined, RightOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import LazyChartCard from '@/components/dashboard/LazyChartCard.vue'
 import { useChartTheme } from '@/utils/chartTheme'
-import { dashboardAlertApi, projectApi, remoteToolboxApi, runApi, statisticsApi, storageApi, userSettingsApi, type DashboardAlertEventItem, type RemoteToolboxCheckItem, type RunDetailItem, type StatisticsAggregateTrendItem, type StatisticsCaseTypeDistributionItem, type StatisticsExecutorTopItem, type StatisticsTriggerTypeStatItem, type StorageAlertPayload } from '@/api'
+import { dashboardAlertApi, projectApi, remoteToolboxApi, runApi, statisticsApi, storageApi, userSettingsApi, type DashboardAlertEventItem, type RemoteToolboxCheckItem, type RunListItem, type StatisticsAggregateTrendItem, type StatisticsCaseTypeDistributionItem, type StatisticsExecutorTopItem, type StatisticsTriggerTypeStatItem, type StorageAlertPayload } from '@/api'
 import { useAuthStore } from '@/stores/auth'
+import { useThemeStore } from '@/stores/theme'
 import { hasAnyRole } from '@/utils/permissions'
 import { supportsFeature } from '@/runtimeMode'
 import { formatLocalDateTime } from '@/utils/dateTime'
@@ -284,6 +297,17 @@ const router = useRouter()
 const { t, locale } = useI18n()
 const { chartTheme } = useChartTheme()
 const auth = useAuthStore()
+const themeStore = useThemeStore()
+const isDarkTheme = computed(() => themeStore.mode === 'dark' || chartTheme.value === 'atp-dark')
+
+function runVolumeBarColor(): string {
+  // 深色模式下提高执行量柱透明度与明度，保证与 --c-bg-elevated (#141414) 形成清晰对比
+  return isDarkTheme.value ? 'rgba(148, 163, 184, 0.48)' : 'rgba(100, 116, 139, 0.28)'
+}
+
+function runVolumeBarBorderColor(): string {
+  return isDarkTheme.value ? 'rgba(203, 213, 225, 0.68)' : 'rgba(100, 116, 139, 0.42)'
+}
 
 type DashboardCaseType = 'api' | 'graphql' | 'websocket' | 'grpc' | 'web' | 'android' | 'ios'
 type Aggregate = 'daily' | 'weekly' | 'monthly'
@@ -370,6 +394,9 @@ type AggregateTrendItem = StatisticsAggregateTrendItem
 
 const DASHBOARD_SCOPE_KEY = 'atp:dashboard:scope'
 const DASHBOARD_PROJECT_KEY = 'atp:dashboard:project_id'
+const DASHBOARD_DAYS_KEY = 'atp:dashboard:days'
+const DASHBOARD_CASE_TYPE_KEY = 'atp:dashboard:case_type'
+const DASHBOARD_AGGREGATE_KEY = 'atp:dashboard:aggregate'
 const DASHBOARD_LAYOUT_KEY = 'atp:dashboard:layout'
 const DASHBOARD_LAYOUT_SETTING_KEY = 'dashboard.layout'
 
@@ -416,18 +443,34 @@ function initialDays(): number {
     const parsed = Number(fromQuery)
     if (VALID_DAYS.has(parsed)) return parsed
   }
+  try {
+    const raw = localStorage.getItem(DASHBOARD_DAYS_KEY)
+    const parsed = raw ? Number(raw) : NaN
+    if (VALID_DAYS.has(parsed)) return parsed
+  } catch {
+  }
   return 30
 }
 
 function initialCaseType(): DashboardCaseType | undefined {
   const fromQuery = querySingleValue(route?.query?.case_type) as DashboardCaseType | undefined
   if (fromQuery && VALID_CASE_TYPES.has(fromQuery)) return fromQuery
+  try {
+    const raw = localStorage.getItem(DASHBOARD_CASE_TYPE_KEY) as DashboardCaseType | null
+    if (raw && VALID_CASE_TYPES.has(raw)) return raw
+  } catch {
+  }
   return undefined
 }
 
 function initialAggregate(): Aggregate | 'auto' {
   const fromQuery = querySingleValue(route?.query?.aggregate) as Aggregate | 'auto' | undefined
   if (fromQuery && VALID_AGGREGATES.has(fromQuery)) return fromQuery
+  try {
+    const raw = localStorage.getItem(DASHBOARD_AGGREGATE_KEY) as (Aggregate | 'auto') | null
+    if (raw && VALID_AGGREGATES.has(raw)) return raw
+  } catch {
+  }
   return 'auto'
 }
 
@@ -474,7 +517,7 @@ const servicesLoading = ref(false)
 const serviceOverviewStatus = ref<'ok' | 'degraded' | 'error' | null>(null)
 const storageAlert = ref<StorageAlertPayload | null>(null)
 const dashboardAlertEvents = ref<DashboardAlertEventItem[]>([])
-const recentRuns = ref<RunDetailItem[]>([])
+const recentRuns = ref<RunListItem[]>([])
 const projectOptions = ref<Array<{ label: string; value: number }>>([])
 const passRateChartRef = ref<ChartRef | null>(null)
 const durationChartRef = ref<ChartRef | null>(null)
@@ -526,6 +569,18 @@ const effectiveAggregate = computed<Aggregate>(() => {
   return days.value > 90 ? 'weekly' : 'daily'
 })
 const effectiveProjectId = computed(() => dashboardScope.value === 'project' ? projectId.value : undefined)
+const activeProjectName = computed(() => {
+  if (dashboardScope.value !== 'project' || !projectId.value) return ''
+  return projectOptions.value.find(option => option.value === projectId.value)?.label ?? `#${projectId.value}`
+})
+const dashboardScopeLabel = computed(() => {
+  if (dashboardScope.value === 'global') {
+    return `${t('dashboard.scope_global_label')} · ${t('dashboard.all_projects')}`
+  }
+  return t('dashboard.scope_project_label', {
+    project: activeProjectName.value || t('dashboard.select_project'),
+  })
+})
 
 const emptyDescription = computed(() => {
   return caseType.value
@@ -600,7 +655,11 @@ function buildPassRateOption(data: PassRateTrendItem[] = []) {
         type: 'bar' as const,
         yAxisIndex: 1,
         data: data.map(item => item.total),
-        itemStyle: { color: 'rgba(128, 142, 160, 0.22)' },
+        itemStyle: {
+          color: runVolumeBarColor(),
+          borderColor: runVolumeBarBorderColor(),
+          borderWidth: 1,
+        },
       },
     ],
   }
@@ -775,7 +834,11 @@ function buildAggregateTrendOption(data: AggregateTrendItem[] = [], label: strin
         type: 'bar' as const,
         yAxisIndex: 1,
         data: data.map(item => item.total),
-        itemStyle: { color: 'rgba(128, 142, 160, 0.22)' },
+        itemStyle: {
+          color: runVolumeBarColor(),
+          borderColor: runVolumeBarBorderColor(),
+          borderWidth: 1,
+        },
       },
     ],
   }
@@ -801,6 +864,10 @@ function goToDashboardAlerts() {
 }
 
 function goToRuns() {
+  if (effectiveProjectId.value) {
+    void router.push({ name: 'runs', query: { project_id: String(effectiveProjectId.value) } })
+    return
+  }
   void router.push({ name: 'runs' })
 }
 
@@ -808,10 +875,8 @@ function goToToolbox() {
   void router.push({ name: 'system-toolbox' })
 }
 
-type RecentRunDisplayItem = RunDetailItem & {
-  case_code?: string | null
+type RecentRunDisplayItem = RunListItem & {
   case_title?: string | null
-  case?: { name?: string | null; case_code?: string | null }
 }
 
 function recentRunCaseLabel(run: RecentRunDisplayItem): string {
@@ -820,6 +885,18 @@ function recentRunCaseLabel(run: RecentRunDisplayItem): string {
   const code = run.case_code?.trim() || run.case?.case_code?.trim()
   if (code) return code
   return `#${run.case_id}`
+}
+
+function recentRunSecondaryLabel(run: RecentRunDisplayItem): string {
+  const name = run.case_name?.trim() || run.case?.name?.trim() || run.case_title?.trim()
+  const code = run.case_code?.trim() || run.case?.case_code?.trim()
+  if (name && code) return `${code} · #${run.case_id}`
+  if (name || code) return `#${run.case_id}`
+  return ''
+}
+
+function recentRunMeta(run: RecentRunDisplayItem): boolean {
+  return Boolean(run.project_name?.trim() || recentRunSecondaryLabel(run))
 }
 
 function syncFiltersToRoute() {
@@ -1309,7 +1386,7 @@ async function loadWorkbench(generation = loadGeneration) {
         { id: 104, case_id: 12, case_title: '用户登录流程 - 账密正常鉴权', status: 'passed', created_at: new Date(Date.now() - 1000 * 60 * 15).toISOString(), duration_ms: 1840 },
         { id: 103, case_id: 15, case_title: '商品详情页加载与结算校验', status: 'passed', created_at: new Date(Date.now() - 1000 * 60 * 42).toISOString(), duration_ms: 3210 },
         { id: 102, case_id: 8, case_title: 'API 契约测试 - /v1/auth/token', status: 'passed', created_at: new Date(Date.now() - 1000 * 60 * 78).toISOString(), duration_ms: 450 },
-      ] as unknown as RunDetailItem[]
+      ] as unknown as RunListItem[]
       workbenchUpdatedAt.value = new Date().toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
       return
     }
@@ -1486,6 +1563,45 @@ watch(projectId, (id) => {
   }
 })
 
+watch([days, caseType, aggregate], ([nextDays, nextCaseType, nextAggregate]) => {
+  try {
+    localStorage.setItem(DASHBOARD_DAYS_KEY, String(nextDays))
+    if (nextCaseType) localStorage.setItem(DASHBOARD_CASE_TYPE_KEY, nextCaseType)
+    else localStorage.removeItem(DASHBOARD_CASE_TYPE_KEY)
+    if (nextAggregate !== 'auto') localStorage.setItem(DASHBOARD_AGGREGATE_KEY, nextAggregate)
+    else localStorage.removeItem(DASHBOARD_AGGREGATE_KEY)
+  } catch {
+  }
+})
+
+function withUpdatedVolumeBarTheme<
+  S extends { type: string },
+  T extends { series: S[] },
+>(option: T): T {
+  if (option.series.length < 2) return option
+  return {
+    ...option,
+    series: option.series.map((seriesItem, idx) =>
+      idx === 1 && seriesItem.type === 'bar'
+        ? {
+            ...seriesItem,
+            itemStyle: {
+              color: runVolumeBarColor(),
+              borderColor: runVolumeBarBorderColor(),
+              borderWidth: 1,
+            },
+          }
+        : seriesItem,
+    ),
+  }
+}
+
+watch(isDarkTheme, () => {
+  passRateOption.value = withUpdatedVolumeBarTheme(passRateOption.value)
+  planTrendOption.value = withUpdatedVolumeBarTheme(planTrendOption.value)
+  suiteTrendOption.value = withUpdatedVolumeBarTheme(suiteTrendOption.value)
+})
+
 watch(dashboardLayout, (layout) => {
   saveDashboardLayoutLocal(layout)
   if (!applyingRemoteLayout.value) {
@@ -1502,6 +1618,7 @@ watch(locale, async () => {
 })
 
 onMounted(() => {
+  syncFiltersToRoute()
   void loadDashboardLayoutSetting()
   void loadProjects()
   void loadFirstScreen()
@@ -1578,7 +1695,24 @@ function formatAlertTime(value?: string | null) {
   letter-spacing: -0.02em;
 }
 .dashboard h2 { font-size: 16px; }
-.toolbar-left { gap: 14px; }
+.toolbar-left { gap: 12px; }
+.scope-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-subtle);
+  color: var(--c-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.scope-badge.is-project {
+  border-color: var(--c-primary-border-hover);
+  background: var(--c-primary-soft);
+  color: var(--c-primary);
+}
 .toolbar-right { max-width: 100%; }
 .project-filter { width: 160px; }
 .type-filter { width: 130px; }
@@ -1729,6 +1863,33 @@ function formatAlertTime(value?: string | null) {
   inset: 0;
 }
 .run-link:hover { color: var(--c-primary); }
+.run-meta {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--c-text-tertiary);
+}
+.run-project-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-subtle);
+  color: var(--c-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.run-code-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
 .run-id, .run-time, .run-duration {
   font: 13px/1.55 var(--font-mono);
   color: var(--c-text-secondary);

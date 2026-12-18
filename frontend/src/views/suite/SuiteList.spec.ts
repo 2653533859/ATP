@@ -155,15 +155,17 @@ const tableStub = defineComponent({
             'data-test': 'select-first-row',
             onClick: () => props.rowSelection?.onChange?.([1]),
           }),
-          ...(props.dataSource || []).map((record: Record<string, unknown>) =>
-            h('div', { class: 'suite-row', key: record.id as number }, [
-              h('span', { class: 'suite-name' }, String(record.name ?? record.case_name ?? record.id)),
-              slots.bodyCell?.({ column: { key: 'project' }, record }),
-              slots.bodyCell?.({ column: { key: 'strategy' }, record }),
-              slots.bodyCell?.({ column: { key: 'case_count' }, record }),
-              slots.bodyCell?.({ column: { key: 'action' }, record }),
-            ]),
-          ),
+          ...(props.dataSource?.length
+            ? props.dataSource.map((record: Record<string, unknown>) =>
+                h('div', { class: 'suite-row', key: record.id as number }, [
+                  h('span', { class: 'suite-name' }, String(record.name ?? record.case_name ?? record.id)),
+                  slots.bodyCell?.({ column: { key: 'project' }, record }),
+                  slots.bodyCell?.({ column: { key: 'strategy' }, record }),
+                  slots.bodyCell?.({ column: { key: 'case_count' }, record }),
+                  slots.bodyCell?.({ column: { key: 'action' }, record }),
+                ]),
+              )
+            : [slots.emptyText?.()]),
         ],
       )
   },
@@ -475,6 +477,19 @@ describe('SuiteList mount', () => {
     await flushPromises()
     expect(vm.projectFilter).toBeUndefined()
     expect(suiteList).toHaveBeenCalledWith(undefined)
+    wrapper.unmount()
+  })
+
+  it('shows concise first-time creation guidance in a single empty table state', async () => {
+    suiteList.mockResolvedValue([])
+    const wrapper = mountSuiteList()
+    await flushPromises()
+    expect(wrapper.findAll('[data-test="suite-empty-guide"]')).toHaveLength(1)
+    expect(wrapper.find('[data-test="suite-empty-guide"]').text()).toContain('测试用例')
+
+    await chooseProject(wrapper)
+    expect(wrapper.findAll('[data-test="suite-empty-guide"]')).toHaveLength(1)
+    expect(wrapper.find('[data-test="suite-empty-guide"]').text()).toContain('新建套件')
     wrapper.unmount()
   })
 })

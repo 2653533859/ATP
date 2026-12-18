@@ -504,7 +504,7 @@ describe('DefectListView', () => {
     await flushPromises()
     const vm = wrapper.vm as any
 
-    expect(wrapper.findAll('[data-test="defect-kpi-scope"]')).toHaveLength(3)
+    expect(wrapper.findAll('[data-test="defect-kpi-scope"]')).toHaveLength(1)
     expect(wrapper.find('[data-test="defect-create-btn"]').exists()).toBe(true)
 
     vm.unlinkExternalLink(sampleDefect.external_links[0])
@@ -523,6 +523,12 @@ describe('DefectListView', () => {
     routeQuery.defect_id = '30'
     vm.clearFilters()
     expect(routerReplace).toHaveBeenLastCalledWith({ query: {} })
+
+    vm.selectedDefect = null
+    defectList.mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20 })
+    await vm.loadDefects()
+    await flushPromises()
+    expect(wrapper.findAll('button').filter((b) => b.text() === 'defect.new')).toHaveLength(1)
     wrapper.unmount()
 
     authUser.role = 'viewer'

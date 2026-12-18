@@ -114,6 +114,7 @@ const stubs = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  window.sessionStorage.removeItem('atp.reportCenter.days.v1')
   reactiveRoute.query = {}
   projectList.mockResolvedValue([{ id: 1, name: '核心项目' }])
   reportOverview.mockResolvedValue(OVERVIEW)
@@ -486,5 +487,52 @@ describe('ReportCenterView', () => {
     await flushPromises()
     expect(reportOverview).not.toHaveBeenCalled()
     wrapper.unmount()
+  })
+
+  it('persists days selection across mounts and offers one-click expansion to 30 days on 7d empty samples with project cases', async () => {
+    const first = mount(ReportCenterView, { global: { stubs } })
+    await flushPromises()
+    const vm = first.vm as any
+    reportOverview.mockResolvedValueOnce({
+      ...OVERVIEW,
+      days: 7,
+      total_cases: 6,
+      executed_cases: 0,
+      coverage_rate: 0,
+      total_runs: 0,
+      passed_runs: 0,
+      failed_runs: 0,
+      error_runs: 0,
+      pass_rate: 0,
+      trend: [],
+      case_type_stats: [],
+      recent_runs: [],
+    })
+    vm.days = 7
+    await flushPromises()
+
+    expect(window.sessionStorage.getItem('atp.reportCenter.days.v1')).toBe('7')
+    expect(first.find('.trend-card').classes()).toContain('is-empty-compact')
+    expect(first.find('.protocol-card').classes()).toContain('is-empty-compact')
+    const expandBtn = first.find('[data-test="expand-to-30-days-btn"]')
+    expect(expandBtn.exists()).toBe(true)
+    expect(expandBtn.text()).toContain('查看近 30 天')
+
+    reportOverview.mockResolvedValueOnce({ ...OVERVIEW, days: 30 })
+    await expandBtn.trigger('click')
+    await flushPromises()
+    expect(vm.days).toBe(30)
+    expect(reportOverview).toHaveBeenLastCalledWith({ project_id: undefined, days: 30, recent_limit: 20 })
+    first.unmount()
+
+    // Returning from platform pages without query.days restores persisted period (e.g. 90)
+    window.sessionStorage.setItem('atp.reportCenter.days.v1', '90')
+    reactiveRoute.query = {}
+    reportOverview.mockResolvedValueOnce({ ...OVERVIEW, days: 90 })
+    const restored = mount(ReportCenterView, { global: { stubs } })
+    await flushPromises()
+    expect((restored.vm as any).days).toBe(90)
+    expect(reportOverview).toHaveBeenLastCalledWith({ project_id: undefined, days: 90, recent_limit: 20 })
+    restored.unmount()
   })
 })

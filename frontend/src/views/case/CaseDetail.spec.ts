@@ -353,4 +353,50 @@ describe('CaseDetail scenario flow visibility', () => {
     expect(vm.runEnvOptions).toEqual([{ label: 'Prod', value: 20 }])
     wrapper.unmount()
   })
+
+  it('condenses repeated project/module/review badges across header, summary strip, and basic info while prioritizing steps', async () => {
+    projectList.mockResolvedValueOnce([{ id: 1, name: 'CoreProject', current_user_role: 'editor' }])
+    projectGetModules.mockResolvedValueOnce([{ id: 2, name: 'AuthModule', children: [] }])
+    caseGet.mockResolvedValueOnce({
+      id: 21,
+      project_id: 1,
+      case_code: 'WEB-21',
+      name: 'Web Login',
+      case_type: 'web',
+      status: 'active',
+      review_status: 'approved',
+      priority: 'P1',
+      case_level: 'smoke',
+      automation_status: 'auto',
+      script_status: 'generated',
+      is_ready_for_execution: true,
+      module_id: 2,
+      creator_id: 1,
+      tags: [],
+      preconditions: [],
+      postconditions: [],
+      steps: [{ id: 1, step_no: 1, action: 'goto', test_data: '/login', expected_result: '200', is_key_step: true, remarks: '' }],
+      config: {},
+      created_at: '',
+      updated_at: '',
+    })
+
+    const wrapper = mountDetail()
+    await flushPromises()
+
+    const headerHtml = wrapper.find('.header-card').html()
+    const summaryStrip = wrapper.find('[data-test="case-summary-strip"]')
+    expect(summaryStrip.exists()).toBe(true)
+    // Review status is shown in summary strip rather than repeated in title badges or basic info card
+    expect(headerHtml).not.toContain('case.review_statuses.approved')
+    expect(summaryStrip.text()).toContain('case.review_statuses.approved')
+    const basicInfoText = wrapper.findAll('[data-card-title="case.detail.basic_info"]')[0].text()
+    expect(basicInfoText).not.toContain('CoreProject')
+    expect(basicInfoText).not.toContain('AuthModule')
+
+    // Step card precedes Basic Info card so step summary has breathing room above the fold
+    const html = wrapper.html()
+    expect(html.indexOf('case.detail.standard_steps')).toBeLessThan(html.indexOf('case.detail.basic_info'))
+    wrapper.unmount()
+  })
 })

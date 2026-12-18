@@ -128,8 +128,30 @@
                   <span class="muted-cell">{{ asElement(record).page_url || '-' }}</span>
                 </template>
                 <template v-else-if="column.key === 'locator'">
-                  <span class="mono">{{ locatorLabel(asElement(record).locator) }}</span>
-                  <a-tag v-if="asElement(record).fallback_locators?.length" color="blue">+{{ asElement(record).fallback_locators.length }}</a-tag>
+                  <div class="locator-cell">
+                    <span
+                      class="mono locator-text"
+                      :class="{ 'is-expanded': isLocatorExpanded(asElement(record).id) }"
+                      data-test="element-locator-text"
+                      :title="locatorLabel(asElement(record).locator)"
+                    >{{ locatorLabel(asElement(record).locator) }}</span>
+                    <div
+                      v-if="asElement(record).fallback_locators?.length || isLongLocator(asElement(record).locator)"
+                      class="locator-meta"
+                    >
+                      <a-tag v-if="asElement(record).fallback_locators?.length" color="blue">+{{ asElement(record).fallback_locators.length }}</a-tag>
+                      <button
+                        v-if="isLongLocator(asElement(record).locator)"
+                        type="button"
+                        class="locator-toggle-btn"
+                        data-test="toggle-locator-btn"
+                        :aria-expanded="isLocatorExpanded(asElement(record).id)"
+                        @click="toggleLocatorExpanded(asElement(record).id)"
+                      >
+                        {{ isLocatorExpanded(asElement(record).id) ? collapseLabel : expandLabel }}
+                      </button>
+                    </div>
+                  </div>
                 </template>
                 <template v-else-if="column.key === 'version'">
                   <span class="tabular-nums">v{{ asElement(record).version }}</span>
@@ -187,7 +209,6 @@
             <div v-else-if="filteredPageObjects.length === 0" class="assets-state-panel" data-test="tab-empty-page_objects">
               <a-empty :description="keyword.trim() ? emptySearchText : emptyPageObjectsText">
                 <a-button v-if="keyword.trim()" size="small" @click="keyword = ''">{{ t('common.reset') }}</a-button>
-                <a-button v-else-if="canModify" type="primary" size="small" @click="openPageObjectCreate">{{ t('web_assets.new_page_object') }}</a-button>
               </a-empty>
             </div>
             <a-table
@@ -264,7 +285,6 @@
             <div v-else-if="filteredVisualBaselines.length === 0" class="assets-state-panel" data-test="tab-empty-visual_baselines">
               <a-empty :description="keyword.trim() ? emptySearchText : emptyVisualBaselinesText">
                 <a-button v-if="keyword.trim()" size="small" @click="keyword = ''">{{ t('common.reset') }}</a-button>
-                <a-button v-else-if="canModify" type="primary" size="small" @click="openVisualBaselineCreate">{{ t('web_assets.new_visual_baseline') }}</a-button>
               </a-empty>
             </div>
             <a-table
@@ -665,6 +685,7 @@ const repairLoading = ref(false)
 const repairAsset = ref<WebElementAssetItem | null>(null)
 const repairCandidates = ref<WebLocatorRepairCandidate[]>([])
 const selectedRepairIndex = ref<number | null>(null)
+const expandedLocatorIds = ref<number[]>([])
 let loadSeq = 0
 let repairSeq = 0
 
@@ -676,6 +697,8 @@ const readOnlyBadgeText = computed(() => (isEnglishLocale.value ? 'Read-only' : 
 const loadingProjectsText = computed(() => (isEnglishLocale.value ? 'Loading projects...' : '正在加载项目...'))
 const loadingAssetsText = computed(() => (isEnglishLocale.value ? 'Loading Web assets...' : '正在加载 Web 资产...'))
 const retryLabel = computed(() => (isEnglishLocale.value ? 'Retry' : '重试'))
+const expandLabel = computed(() => (isEnglishLocale.value ? 'Expand' : '展开'))
+const collapseLabel = computed(() => (isEnglishLocale.value ? 'Collapse' : '收起'))
 const enterFirstProjectLabel = computed(() => {
   const name = projectOptions.value[0]?.label || ''
   return isEnglishLocale.value ? `Enter ${name}` : `进入 ${name}`
@@ -800,6 +823,23 @@ function locatorLabel(locator: Record<string, unknown>) {
   return `${String(locator.strategy || 'locator')}: ${String(locator.value || '')}`
 }
 
+function isLongLocator(locator: Record<string, unknown>) {
+  const text = locatorLabel(locator)
+  return text.includes('\n') || text.length > 48
+}
+
+function isLocatorExpanded(id: number) {
+  return expandedLocatorIds.value.includes(id)
+}
+
+function toggleLocatorExpanded(id: number) {
+  if (expandedLocatorIds.value.includes(id)) {
+    expandedLocatorIds.value = expandedLocatorIds.value.filter((item) => item !== id)
+  } else {
+    expandedLocatorIds.value = [...expandedLocatorIds.value, id]
+  }
+}
+
 function formatTime(value?: string | null) {
   return formatLocalDateTime(value)
 }
@@ -835,6 +875,7 @@ function clearAssets() {
   visualBaselines.value = []
   storageStates.value = []
   uploadedFiles.value = []
+  expandedLocatorIds.value = []
   clearTabErrors()
 }
 
@@ -1523,6 +1564,44 @@ watch(() => route.query.tab, applyRequestedTab)
 }
 .mono {
   font-family: var(--font-mono);
+}
+.locator-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 340px;
+}
+.locator-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
+  line-height: 1.45;
+  font-size: 12px;
+}
+.locator-text.is-expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+.locator-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.locator-toggle-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--c-primary);
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.locator-toggle-btn:hover {
+  text-decoration: underline;
 }
 .repair-radio-group,
 .repair-radio-list {

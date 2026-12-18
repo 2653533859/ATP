@@ -242,6 +242,7 @@ describe('SpecialTaskListView regressions', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="empty-template-bar"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="special-task-table-panel"]').exists()).toBe(false)
     await wrapper.find('[data-testid="empty-template-perf_baseline"]').trigger('click')
     await flushPromises()
 

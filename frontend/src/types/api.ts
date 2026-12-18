@@ -1795,6 +1795,27 @@ export interface RunStepItem {
   healing_feedback_at?: string | null
 }
 
+export interface RunListItem {
+  id: number
+  case_id: number
+  triggered_by?: number
+  trace_id?: string | null
+  status: string
+  environment?: string | null
+  duration_ms?: number | null
+  error_message?: string | null
+  result_summary: Record<string, unknown>
+  iteration_index?: number | null
+  parent_run_id?: number | null
+  created_at: string
+  case_name?: string | null
+  case_code?: string | null
+  case_type?: string | null
+  project_id?: number | null
+  project_name?: string | null
+  case?: { name?: string | null; case_code?: string | null }
+}
+
 export interface RunDetailItem {
   id: number
   case_id: number
@@ -1810,9 +1831,11 @@ export interface RunDetailItem {
   created_at: string
   steps: RunStepItem[]
   case_name?: string
+  case_code?: string | null
   case_type?: string | null
   project_id?: number
-  case?: { name?: string }
+  project_name?: string | null
+  case?: { name?: string; case_code?: string | null }
 }
 
 export type RunTriageCategory =

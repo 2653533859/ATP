@@ -90,7 +90,21 @@ function mountView() {
         ASpace: passthrough('ASpace'),
         ASpin: passthrough('ASpin'),
         ATabPane: passthrough('ATabPane'),
-        ATable: passthrough('ATable'),
+        ATable: defineComponent({
+          name: 'ATable',
+          props: ['dataSource', 'columns'],
+          setup: (props, { slots }) => () => h(
+            'div',
+            { 'data-test': 'assets-table-stub' },
+            (props.dataSource || []).map((record: Record<string, unknown>, idx: number) =>
+              h('div', { class: 'asset-row', key: String(record.id ?? record.name ?? idx) },
+                (props.columns || []).map((column: Record<string, unknown>) =>
+                  h('div', { class: `col-${String(column.key)}` }, slots.bodyCell?.({ column, record })),
+                ),
+              ),
+            ),
+          ),
+        }),
         ATabs: passthrough('ATabs'),
         ATag: passthrough('ATag'),
         ATextarea: passthrough('ATextarea'),
@@ -248,6 +262,62 @@ describe('WebAssetsView', () => {
 
     expect(wrapper.find('[data-test="projects-error-state"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="tab-empty-elements"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('clamps long element locators with expand/collapse toggle and deduplicates create buttons on Page Objects & Visual Baselines', async () => {
+    listElements.mockResolvedValueOnce([
+      {
+        id: 7,
+        project_id: 1,
+        name: '提交按钮',
+        page_url: 'https://demo.test/form',
+        locator: {
+          strategy: 'xpath',
+          value: '//div[@id="app"]/main/section[2]/form/div[@class="actions-wrapper"]/button[@data-testid="submit-order-button-very-long"]',
+        },
+        fallback_locators: [{ strategy: 'css', value: '.submit-btn' }],
+        version: 2,
+        last_failed_at: null,
+        updated_at: '2026-12-01T10:00:00Z',
+      },
+      {
+        id: 8,
+        project_id: 1,
+        name: '短定位器',
+        page_url: 'https://demo.test/form',
+        locator: { strategy: 'css', value: '#ok' },
+        fallback_locators: [],
+        version: 1,
+        last_failed_at: null,
+        updated_at: '2026-12-01T10:00:00Z',
+      },
+    ])
+    listPageObjects.mockResolvedValueOnce([])
+    listBaselines.mockResolvedValueOnce([])
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // Long locator shows toggle button and expands/collapses; short locator has no toggle
+    const locators = wrapper.findAll('[data-test="element-locator-text"]')
+    expect(locators).toHaveLength(2)
+    expect(locators[0].classes()).not.toContain('is-expanded')
+    const toggles = wrapper.findAll('[data-test="toggle-locator-btn"]')
+    expect(toggles).toHaveLength(1)
+    expect(toggles[0].attributes('aria-expanded')).toBe('false')
+    expect(toggles[0].text()).toBe('展开')
+
+    await toggles[0].trigger('click')
+    expect(wrapper.findAll('[data-test="element-locator-text"]')[0].classes()).toContain('is-expanded')
+    expect(wrapper.find('[data-test="toggle-locator-btn"]').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('[data-test="toggle-locator-btn"]').text()).toBe('收起')
+
+    // Page Objects & Visual Baselines tabs each have exactly 1 create button even when empty
+    const newPageObjectBtns = wrapper.findAll('button').filter((b) => b.text() === 'web_assets.new_page_object')
+    const newVisualBaselineBtns = wrapper.findAll('button').filter((b) => b.text() === 'web_assets.new_visual_baseline')
+    expect(newPageObjectBtns).toHaveLength(1)
+    expect(newVisualBaselineBtns).toHaveLength(1)
     wrapper.unmount()
   })
 })

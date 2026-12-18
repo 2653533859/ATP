@@ -113,8 +113,7 @@
               :data-test="check.status === 'ok' ? 'check-config-btn' : 'check-fix-btn'"
               @click="openRoute(routeFor(check.key)!.path)"
             >
-              {{ check.status === 'ok' ? viewConfigLabel : t('remote_toolbox.action') }}
-              <span>{{ t(routeFor(check.key)!.label) }}</span>
+              <span>{{ actionLabelFor(check) }}</span>
               <ArrowRightOutlined />
             </button>
             <button
@@ -163,9 +162,20 @@ const loading = ref(false)
 const rawOverview = ref<RemoteToolboxOverview | null>(null)
 const expandedCheckKeys = ref<Record<string, boolean>>({})
 
-const viewConfigLabel = computed(() => (isEn.value ? 'View Config' : '查看配置'))
 const expandDetailsLabel = computed(() => (isEn.value ? 'Details' : '展开详情'))
 const collapseDetailsLabel = computed(() => (isEn.value ? 'Collapse' : '收起详情'))
+
+function actionLabelFor(check: RemoteToolboxCheckItem): string {
+  const target = routeFor(check.key)
+  if (!target) return ''
+  if (check.status !== 'ok') {
+    return `${t('remote_toolbox.action')} · ${t(target.label)}`
+  }
+  if (target.path === '/system/startup-config') {
+    return isEn.value ? 'Config & Startup' : '配置与启动'
+  }
+  return isEn.value ? `Open ${t(target.label)}` : `前往${t(target.label)}`
+}
 
 const overview = computed<RemoteToolboxOverview | null>(() => {
   const base = rawOverview.value
@@ -872,8 +882,8 @@ onMounted(loadOverview)
 }
 
 .check-action span {
-  color: var(--toolbox-ink);
-  font-weight: 600;
+  color: inherit;
+  font-weight: 500;
 }
 
 .check-action:hover,

@@ -386,6 +386,8 @@ import {
   projectContextRenderKey,
   projectIdFromQuery,
   projectSelectionLocation,
+  readLastProjectId,
+  rememberLastProjectId,
   resolveRouteProjectScope,
 } from '@/utils/projectContext'
 import { projectApi, webRecordingApi, workbenchApi, type ProjectItem, type WebRecordingWorkersResponse } from '@/api'
@@ -542,10 +544,19 @@ function openQuickSearch() {
 }
 
 function targetRouteLocation(targetPath: string) {
-  if (resolveRouteProjectScope(targetPath) === 'platform') {
+  const targetScope = resolveRouteProjectScope(targetPath)
+  if (targetScope === 'platform') {
     return targetPath
   }
-  const projectId = projectIdFromQuery(route.query.project_id ?? route.params.projectId)
+  const currentProjectId = projectIdFromQuery(route.query.project_id ?? route.params.projectId)
+  const restoredProjectId =
+    !currentProjectId && targetScope === 'single' ? readLastProjectId() : undefined
+  const validRestoredId =
+    restoredProjectId &&
+    (projectOptions.value.length === 0 || projectOptions.value.some((project) => project.id === restoredProjectId))
+      ? restoredProjectId
+      : undefined
+  const projectId = currentProjectId ?? validRestoredId
   return projectId ? { path: targetPath, query: { project_id: String(projectId) } } : targetPath
 }
 
@@ -782,6 +793,30 @@ watch([activeProjectId, routeProjectScope], () => {
   if (isStandaloneMirror.value) return
   void refreshWorkbenchSummary()
 })
+
+let previousRouteScope = resolveRouteProjectScope(route.path)
+
+watch(
+  () => [route.path, route.query.project_id, route.params.projectId] as const,
+  ([nextPath, queryProjectId, paramProjectId]) => {
+    if (isStandaloneMirror.value) return
+    const nextScope = resolveRouteProjectScope(nextPath)
+    const currentProjectId = projectIdFromQuery(queryProjectId ?? paramProjectId)
+    if (nextScope !== 'platform' && currentProjectId) {
+      rememberLastProjectId(currentProjectId)
+    } else if (previousRouteScope === 'platform' && nextScope === 'single' && !currentProjectId) {
+      const rememberedId = readLastProjectId()
+      if (
+        rememberedId &&
+        (projectOptions.value.length === 0 || projectOptions.value.some((project) => project.id === rememberedId))
+      ) {
+        void router.replace(projectSelectionLocation(route, rememberedId)).catch(() => undefined)
+      }
+    }
+    previousRouteScope = nextScope
+  },
+  { immediate: true },
+)
 
 async function handleGlobalProjectSelect(info: { key: string | number }) {
   if (info.key === '__all__') {

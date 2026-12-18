@@ -144,16 +144,18 @@ const tableStub = defineComponent({
             'data-test': 'select-first-row',
             onClick: () => props.rowSelection?.onChange?.([1]),
           }),
-          ...(props.dataSource || []).map((record: Record<string, unknown>) =>
-            h('div', { class: 'plan-row', key: record.id as number }, [
-              h('span', { class: 'plan-name' }, String(record.name)),
-              slots.bodyCell?.({ column: { key: 'schedule_type' }, record }),
-              slots.bodyCell?.({ column: { key: 'is_enabled' }, record }),
-              slots.bodyCell?.({ column: { key: 'next_run_at' }, record }),
-              slots.bodyCell?.({ column: { key: 'suites' }, record }),
-              slots.bodyCell?.({ column: { key: 'action' }, record }),
-            ]),
-          ),
+          ...(props.dataSource?.length
+            ? props.dataSource.map((record: Record<string, unknown>) =>
+                h('div', { class: 'plan-row', key: record.id as number }, [
+                  h('span', { class: 'plan-name' }, String(record.name)),
+                  slots.bodyCell?.({ column: { key: 'schedule_type' }, record }),
+                  slots.bodyCell?.({ column: { key: 'is_enabled' }, record }),
+                  slots.bodyCell?.({ column: { key: 'next_run_at' }, record }),
+                  slots.bodyCell?.({ column: { key: 'suites' }, record }),
+                  slots.bodyCell?.({ column: { key: 'action' }, record }),
+                ]),
+              )
+            : [slots.emptyText?.()]),
         ],
       )
   },
@@ -528,6 +530,20 @@ describe('PlanList mount', () => {
     execCommandSpy.mockReturnValueOnce(false)
     await vm.copySecret()
     expect(messageError).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('shows concise first-time creation guidance in a single empty table state', async () => {
+    planList.mockResolvedValue([])
+    const wrapper = mountPlanList()
+    await flushPromises()
+    expect(wrapper.findAll('[data-test="plan-empty-guide"]')).toHaveLength(1)
+    expect(wrapper.find('[data-test="plan-empty-guide"]').text()).toContain('测试套件')
+
+    await wrapper.find('[data-test="select"]').setValue('')
+    await flushPromises()
+    expect(wrapper.findAll('[data-test="plan-empty-guide"]')).toHaveLength(1)
+    expect(wrapper.find('[data-test="plan-empty-guide"]').text()).toContain('选择项目')
     wrapper.unmount()
   })
 })

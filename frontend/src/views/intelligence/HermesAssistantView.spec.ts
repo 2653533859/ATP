@@ -400,4 +400,20 @@ describe('HermesAssistantView', () => {
     expect(vm.casesCount).toBe(3)
     wrapper.unmount()
   })
+
+  it('collapses failed-runs block by default when failed count is 0 and expands on toggle', async () => {
+    taskList.mockResolvedValueOnce({ items: [] })
+    const wrapper = mountView()
+    await flushPromises()
+
+    const toggle = wrapper.get('[data-test="failures-toggle"]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[data-test="failures-body"]').exists()).toBe(false)
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('[data-test="failures-body"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="failures-body"]').text()).toContain('暂无失败任务')
+    wrapper.unmount()
+  })
 })

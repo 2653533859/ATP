@@ -67,9 +67,9 @@
           <strong class="tabular-nums">{{ onlineNodeCount }}<small>/{{ nodes.length }}</small></strong>
           <small>{{ t('performance_workbench.signals.nodes_note') }}</small>
         </div>
-        <div>
+        <div data-test="perf-pass-rate-signal">
           <span>{{ t('performance_workbench.signals.pass_rate') }}</span>
-          <strong class="tabular-nums">{{ passRate }}%</strong>
+          <strong class="tabular-nums">{{ passRateDisplay }}</strong>
           <small>{{ t('performance_workbench.signals.pass_note', { count: completedRunCount }) }}</small>
         </div>
       </section>
@@ -270,13 +270,16 @@ const canModify = computed(() => canEditProjectByRole(auth.user?.role, selectedP
 const readyExecutorCount = computed(() => executors.value.filter((item) => item.ready).length)
 const onlineNodeCount = computed(() => nodes.value.filter((item) => item.status === 'online' && item.enabled).length)
 const activeRunCount = computed(() => runs.value.filter((item) => isActivePerformanceStatus(item.status)).length)
-const completedRuns = computed(() => runs.value.filter((item) => ['success', 'failed', 'cancelled'].includes(item.status)))
+const completedRuns = computed(() =>
+  runs.value.filter((item) => ['success', 'failed', 'cancelled', 'error', 'stopped'].includes(item.status)),
+)
 const completedRunCount = computed(() => completedRuns.value.length)
-const passRate = computed(() =>
+const passRate = computed<number | null>(() =>
   completedRunCount.value
     ? Math.round((completedRuns.value.filter((item) => item.status === 'success').length / completedRunCount.value) * 100)
-    : 0,
+    : null,
 )
+const passRateDisplay = computed(() => (passRate.value === null ? '—' : `${passRate.value}%`))
 const environmentOptions = computed(() => environments.value.map((item) => ({ label: item.name, value: item.id })))
 const executorOptions = computed(() => executors.value.map((item) => ({ label: item.label, value: item.name, disabled: !item.ready })))
 const launchNodeOptions = computed(() => {
@@ -788,6 +791,10 @@ onBeforeUnmount(stopPolling)
 .live-dot.muted {
   background: var(--c-warning);
   animation: none;
+}
+
+:deep(.trend-panel .panel-kicker) {
+  display: none;
 }
 
 :deep(.ant-btn:focus-visible) {

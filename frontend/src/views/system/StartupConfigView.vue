@@ -6,12 +6,9 @@
         <h2 class="page-title">{{ t('system_pages.startup_config.title') }}</h2>
       </div>
       <div class="hero-status">
-        <a-tag :color="isReady ? 'success' : 'warning'">
-          <CheckCircleFilled v-if="isReady" />
-          <WarningFilled v-else />
-          {{ isReady ? t('system_pages.startup_config.readiness_ready') : t('system_pages.startup_config.readiness_warn') }}
+        <a-tag :color="isDirty ? 'warning' : 'default'" class="draft-state" :title="t('system_pages.startup_config.storage_note')">
+          {{ isDirty ? t('system_pages.startup_config.draft_unsaved') : t('system_pages.startup_config.draft_saved') }}
         </a-tag>
-        <span class="draft-state">{{ isDirty ? t('system_pages.startup_config.draft_unsaved') : t('system_pages.startup_config.draft_saved') }}</span>
       </div>
     </header>
 
@@ -37,7 +34,6 @@
       type="info"
       show-icon
       :message="t('system_pages.startup_config.warning')"
-      :description="t('system_pages.startup_config.storage_note')"
     />
 
     <section class="config-toolbar" :aria-label="t('system_pages.startup_config.preset_title')">
@@ -51,7 +47,7 @@
             class="profile-select"
             @update:value="applyProfile"
           />
-          <span class="profile-note">{{ t(profileDescriptionKey) }}</span>
+          <span class="profile-note" :title="t(profileDescriptionKey)">{{ t(profileDescriptionKey) }}</span>
         </div>
         <div class="toolbar-group preset-group">
           <div class="toolbar-label">{{ t('system_pages.startup_config.preset_title') }}</div>
@@ -914,7 +910,10 @@ onMounted(loadDraft)
 .profile-note {
   color: var(--c-text-tertiary);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .toolbar-label {

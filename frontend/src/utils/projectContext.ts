@@ -118,6 +118,29 @@ export function clearProjectSelectionLocation(
 }
 
 export const PROJECTS_CHANGED_EVENT = 'atp:projects-changed'
+const LAST_PROJECT_STORAGE_KEY = 'atp:last-project-id'
+
+export function rememberLastProjectId(projectId: number | undefined | null): void {
+  if (typeof window === 'undefined') return
+  if (typeof projectId !== 'number' || !Number.isInteger(projectId) || projectId <= 0) return
+  try {
+    window.sessionStorage?.setItem(LAST_PROJECT_STORAGE_KEY, String(projectId))
+  } catch {
+    // Ignore storage access errors in restricted contexts.
+  }
+}
+
+export function readLastProjectId(): number | undefined {
+  if (typeof window === 'undefined') return undefined
+  try {
+    const raw = window.sessionStorage?.getItem(LAST_PROJECT_STORAGE_KEY)
+    if (!raw) return undefined
+    const parsed = Number(raw)
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
 
 export function notifyProjectsChanged(): void {
   if (typeof window === 'undefined') return

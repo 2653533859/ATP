@@ -77,13 +77,18 @@
             :loading="keysLoading"
             row-key="key_id"
             size="middle"
-            :scroll="{ x: 960 }"
+            :scroll="{ x: 1093 }"
             :pagination="{ pageSize: 15 }"
             :locale="{ emptyText: t('system_pages.security.empty_keys') }"
           >
             <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'key_prefix'">
-                <code>{{ record.key_prefix }}</code>
+              <template v-if="column.key === 'name'">
+                <a-tooltip :title="record.name">
+                  <span class="security-key-name" data-test="security-key-name">{{ record.name }}</span>
+                </a-tooltip>
+              </template>
+              <template v-else-if="column.key === 'key_prefix'">
+                <code class="security-key-prefix" data-test="security-key-prefix">{{ record.key_prefix }}</code>
               </template>
               <template v-else-if="column.key === 'role'">
                 <a-tag color="blue">{{ record.role }}</a-tag>
@@ -92,7 +97,9 @@
                 <a-tag :color="keyStatusColor(asKey(record))">{{ keyStatusLabel(asKey(record)) }}</a-tag>
               </template>
               <template v-else-if="column.key === 'ip_allowlist'">
-                <span>{{ (record.ip_allowlist || []).length ? record.ip_allowlist.join(', ') : t('system_pages.security.no_ip_limit') }}</span>
+                <a-tooltip :title="(record.ip_allowlist || []).length ? record.ip_allowlist.join(', ') : t('system_pages.security.no_ip_limit')">
+                  <span class="security-ip-cell">{{ (record.ip_allowlist || []).length ? record.ip_allowlist.join(', ') : t('system_pages.security.no_ip_limit') }}</span>
+                </a-tooltip>
               </template>
               <template v-else-if="column.key === 'last_used_at'">
                 {{ record.last_used_at ? formatTime(record.last_used_at) : '-' }}
@@ -355,15 +362,15 @@ const roleOptions = [
 ]
 
 const keyColumns = computed(() => [
-  { title: t('common.name'), dataIndex: 'name', key: 'name', ellipsis: true },
-  { title: t('system_pages.security.key_prefix'), key: 'key_prefix', width: 145 },
-  { title: t('system_pages.security.role'), key: 'role', width: 100 },
-  { title: t('common.status'), key: 'status', width: 100 },
-  { title: t('system_pages.security.ip_allowlist'), key: 'ip_allowlist', ellipsis: true },
-  { title: t('system_pages.security.total_calls'), dataIndex: 'total_calls', key: 'total_calls', width: 90 },
-  { title: t('system_pages.security.last_used_at'), key: 'last_used_at', width: 155 },
-  { title: t('system_pages.security.expires_at'), key: 'expires_at', width: 155 },
-  { title: t('common.actions'), key: 'action', width: 95 },
+  { title: t('common.name'), dataIndex: 'name', key: 'name', width: 170, ellipsis: { showTitle: false } },
+  { title: t('system_pages.security.key_prefix'), key: 'key_prefix', width: 155 },
+  { title: t('system_pages.security.role'), key: 'role', width: 96 },
+  { title: t('common.status'), key: 'status', width: 88 },
+  { title: t('system_pages.security.ip_allowlist'), key: 'ip_allowlist', width: 120, ellipsis: { showTitle: false } },
+  { title: t('system_pages.security.total_calls'), dataIndex: 'total_calls', key: 'total_calls', width: 84 },
+  { title: t('system_pages.security.last_used_at'), key: 'last_used_at', width: 150 },
+  { title: t('system_pages.security.expires_at'), key: 'expires_at', width: 150 },
+  { title: t('common.actions'), key: 'action', width: 80 },
 ])
 
 function formatTime(value?: string | null) {
@@ -697,5 +704,22 @@ onMounted(async () => {
 
 .raw-key-box code {
   word-break: break-all;
+}
+
+.security-key-name,
+.security-ip-cell {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.security-key-name {
+  font-weight: 500;
+}
+
+.security-key-prefix {
+  white-space: nowrap;
+  font-family: var(--font-mono);
 }
 </style>

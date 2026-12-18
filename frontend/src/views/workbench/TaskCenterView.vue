@@ -24,18 +24,6 @@
         </p>
       </div>
       <div class="view-actions heading-actions">
-        <a-select
-          v-model:value="projectId"
-          allow-clear
-          class="project-select"
-          :aria-label="t('task_center.all_projects')"
-          :placeholder="t('task_center.all_projects')"
-          @change="handleFilterChange"
-        >
-          <a-select-option v-for="project in projects" :key="project.id" :value="project.id">
-            {{ project.name }}
-          </a-select-option>
-        </a-select>
         <a-button type="primary" data-test="quick-dispatch-btn" @click="openQuickDispatch">
           <PlusOutlined /> {{ t('task_center.quick_dispatch') }}
         </a-button>
@@ -369,7 +357,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { useRoute, useRouter } from 'vue-router'
@@ -502,7 +490,11 @@ const metricValues = computed(() => ({
   failed: isMetricUnavailable.value ? '—' : pageFailedCount.value,
 }))
 const metricSubtitles = computed(() => ({
-  total: hasMore.value ? t('task_center.has_more') : scopeLabel.value,
+  total: hasMore.value
+    ? t('task_center.has_more')
+    : projectId.value
+      ? (isEn.value ? 'Current project total' : '当前项目全量统计')
+      : (isEn.value ? 'Cross-project total' : '跨项目全量统计'),
   pageScope: isEn.value ? `Page ${page.value} breakdown` : `当前第 ${page.value} 页统计`,
 }))
 
@@ -771,6 +763,17 @@ function handleFilterChange() {
   hasLoaded.value = false
   void loadTasks()
 }
+
+watch(
+  () => route.query.project_id,
+  (nextQueryProjectId) => {
+    const parsed = toProjectId(nextQueryProjectId)
+    if (parsed !== projectId.value) {
+      projectId.value = parsed
+      handleFilterChange()
+    }
+  },
+)
 
 function clearFilters() {
   statusFilter.value = undefined

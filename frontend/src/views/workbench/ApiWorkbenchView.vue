@@ -104,8 +104,8 @@
             <UndoOutlined /> {{ isEn ? 'Reset' : '重置' }}
           </a-button>
         </div>
-        <span v-else class="assets-mode-meta tabular-nums">
-          {{ t('api_workbench.interfaces') }} {{ filteredCases.length }} · {{ t('api_workbench.scenarios') }} {{ scenarios.length }}
+        <span v-else class="assets-mode-meta tabular-nums" data-test="assets-mode-meta">
+          {{ assetsModeMetaText }}
         </span>
         <a-button
           v-if="workbenchView !== 'assets'"
@@ -194,7 +194,9 @@
           <div v-if="isAutomationMode" class="saved-scenarios-section">
             <div class="collection-separator scenario-list-header">
               <div class="separator-left-meta">
-                <span>{{ t('api_workbench.scenario_list_title') }}</span>
+                <span :title="isEn ? 'Standalone DAG scenarios saved from the orchestrator' : '编排器独立保存的自动化场景（区别于接口库内的多步骤场景用例）'">
+                  {{ savedScenariosLabel }}
+                </span>
                 <span class="count-tag">{{ scenarios.length }}</span>
               </div>
               <a-button v-if="canModify" type="link" size="small" style="padding: 0; font-size: 12px" @click="startNewBlankScenario">
@@ -272,7 +274,12 @@
                   class="batch-checkbox"
                   @click.stop="toggleBatchSelectCase(item.id)"
                 />
-                <span v-if="item.is_scenario" class="request-list-method method-scenario">场景</span>
+                <span
+                  v-if="item.is_scenario"
+                  class="request-list-method method-scenario"
+                  :title="scenarioCasesLabel"
+                  data-test="collection-scenario-case-badge"
+                >{{ isEn ? 'Flow' : '多步用例' }}</span>
                 <span v-else class="request-list-method" :class="`method-${item.case_type}`">{{ requestMethod(item) }}</span>
                 <span class="request-list-text"><strong>{{ item.name }}</strong><small>{{ item.case_code }}</small></span>
                 <span class="request-list-state" :class="`run-${lastRunStatus(item)}`" />
@@ -342,6 +349,7 @@
                 type="button"
                 class="assets-sub-btn"
                 :class="{ 'is-active': assetTab === 'interfaces' }"
+                data-test="assets-tab-interfaces"
                 @click="assetTab = 'interfaces'"
               >
                 {{ t('api_workbench.interfaces') }} ({{ filteredCases.length }})
@@ -350,9 +358,10 @@
                 type="button"
                 class="assets-sub-btn"
                 :class="{ 'is-active': assetTab === 'scenarios' }"
+                data-test="assets-tab-scenarios"
                 @click="assetTab = 'scenarios'"
               >
-                {{ t('api_workbench.scenarios') }} ({{ scenarios.length }})
+                {{ savedScenariosLabel }} ({{ scenarios.length }})
               </button>
             </div>
             <div class="assets-bar-tools">
@@ -397,10 +406,9 @@
               <thead>
                 <tr>
                   <th>接口名称</th>
-                  <th style="width: 82px">协议/方法</th>
-                  <th style="width: 110px">编号</th>
+                  <th style="width: 96px">协议/方法</th>
                   <th style="width: 96px">最近状态</th>
-                  <th style="width: 200px; text-align: right">操作</th>
+                  <th style="width: 176px; text-align: right">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -410,19 +418,60 @@
                   class="dense-asset-row"
                   @click="handleRequestItemClick(item)"
                 >
-                  <td>
-                    <span class="asset-link-title">{{ item.name }}</span>
+                  <td class="asset-name-cell">
+                    <div class="asset-name-main">
+                      <a-tooltip :title="item.name">
+                        <span class="asset-link-title asset-title-ellipsis">{{ item.name }}</span>
+                      </a-tooltip>
+                      <a-tag
+                        v-if="item.is_scenario"
+                        color="blue"
+                        size="small"
+                        class="scenario-case-tag"
+                        data-test="asset-scenario-case-tag"
+                      >
+                        {{ scenarioCasesLabel }}
+                      </a-tag>
+                    </div>
+                    <div class="asset-subtitle-row">
+                      <a-tooltip :title="item.case_code">
+                        <code class="asset-code asset-code-ellipsis" data-test="asset-case-code">{{ item.case_code }}</code>
+                      </a-tooltip>
+                    </div>
                   </td>
                   <td><span class="request-list-method" :class="`method-${item.case_type}`">{{ requestMethod(item) }}</span></td>
-                  <td><code class="asset-code">{{ item.case_code }}</code></td>
                   <td><span class="record-state" :data-status="lastRunStatus(item)">{{ runStatusLabel(lastRunStatus(item)) }}</span></td>
                   <td style="text-align: right">
                     <div class="dense-row-actions" @click.stop>
-                      <a-button type="link" size="small" @click="handleRequestItemClick(item)">调试</a-button>
-                      <a-button type="link" size="small" :disabled="!canModify || !item.is_ready_for_execution" @click="openRun(item)">运行</a-button>
-                      <a-button v-if="item.case_type === 'api'" type="link" size="small" :disabled="!canModify" @click="openConvertPerfFromCase(item)">转压测</a-button>
-                      <a-button type="link" size="small" @click="openSourceUsagesDrawer(item.id)">引用同步</a-button>
-                      <a-button type="link" size="small" :disabled="!canModify" @click="openEdit(item)">编辑</a-button>
+                      <a-button type="link" size="small" data-test="asset-debug-btn" @click="handleRequestItemClick(item)">调试</a-button>
+                      <a-button
+                        type="link"
+                        size="small"
+                        data-test="asset-run-btn"
+                        :disabled="!canModify || !item.is_ready_for_execution"
+                        @click="openRun(item)"
+                      >运行</a-button>
+                      <a-dropdown :trigger="['click']" placement="bottomRight">
+                        <a-button type="link" size="small" data-test="asset-more-btn" @click.stop>
+                          {{ isEn ? 'More' : '更多' }} <DownOutlined />
+                        </a-button>
+                        <template #overlay>
+                          <a-menu @click="(info: { key: string | number }) => handleAssetMoreMenuClick(String(info.key), item)">
+                            <a-menu-item key="edit" :disabled="!canModify" data-test="asset-more-edit">
+                              {{ t('common.edit') }}
+                            </a-menu-item>
+                            <a-menu-item v-if="item.case_type === 'api'" key="perf" :disabled="!canModify" data-test="asset-more-perf">
+                              {{ isEn ? 'To performance test' : '转压测' }}
+                            </a-menu-item>
+                            <a-menu-item key="usages" data-test="asset-more-usages">
+                              {{ isEn ? 'Scenario references' : '引用同步' }}
+                            </a-menu-item>
+                            <a-menu-item key="detail" data-test="asset-more-detail">
+                              {{ isEn ? 'View detail' : '查看详情' }}
+                            </a-menu-item>
+                          </a-menu>
+                        </template>
+                      </a-dropdown>
                     </div>
                   </td>
                 </tr>
@@ -436,7 +485,6 @@
               <thead>
                 <tr>
                   <th>场景名称</th>
-                  <th style="width: 110px">编号</th>
                   <th style="width: 72px">步骤</th>
                   <th style="width: 96px">最近执行</th>
                   <th style="width: 146px">更新时间</th>
@@ -450,13 +498,21 @@
                   class="dense-asset-row"
                   @click="selectSavedScenario(sc); setWorkbenchView('automation')"
                 >
-                  <td>
-                    <span class="asset-link-title">{{ sc.name }}</span>
-                    <a-tag v-if="(sc.stale_step_count || 0) > 0" color="orange" size="small" style="margin-left: 6px">
-                      源接口有更新 ({{ sc.stale_step_count }})
-                    </a-tag>
+                  <td class="asset-name-cell">
+                    <div class="asset-name-main">
+                      <a-tooltip :title="sc.name">
+                        <span class="asset-link-title asset-title-ellipsis">{{ sc.name }}</span>
+                      </a-tooltip>
+                      <a-tag v-if="(sc.stale_step_count || 0) > 0" color="orange" size="small" style="margin-left: 6px">
+                        源接口有更新 ({{ sc.stale_step_count }})
+                      </a-tag>
+                    </div>
+                    <div class="asset-subtitle-row">
+                      <a-tooltip :title="sc.scenario_code">
+                        <code class="asset-code asset-code-ellipsis">{{ sc.scenario_code }}</code>
+                      </a-tooltip>
+                    </div>
                   </td>
-                  <td><code class="asset-code">{{ sc.scenario_code }}</code></td>
                   <td>{{ sc.step_count }}</td>
                   <td>
                     <span class="record-state" :data-status="sc.last_run_status">{{ runStatusLabel(sc.last_run_status) }}
@@ -482,7 +538,7 @@
                 </tr>
               </tbody>
             </table>
-            <a-empty v-if="!scenarios.length" :description="t('api_workbench.scenario_empty_tip')" />
+            <a-empty v-if="!scenarios.length" :description="savedScenarioEmptyDescription" data-test="saved-scenarios-empty" />
           </div>
         </section>
 
@@ -870,6 +926,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import {
+  DownOutlined,
   FileAddOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
@@ -1185,6 +1242,26 @@ const batchRunning = ref(false)
 const initialScenarioSteps = ref<ApiScenarioStep[] | null>(null)
 const activeScenarioRecord = ref<ApiScenarioRecord | null>(null)
 const scenarios = ref<ApiScenarioRecord[]>([])
+const scenarioCaseCount = computed(() => filteredCases.value.filter((item) => item.is_scenario).length)
+const savedScenariosLabel = computed(() => (isEn.value ? 'Saved scenarios' : '独立自动化场景'))
+const scenarioCasesLabel = computed(() => (isEn.value ? 'Multi-step case' : '多步骤场景用例'))
+const assetsModeMetaText = computed(() => {
+  const base = `${t('api_workbench.interfaces')} ${filteredCases.value.length}`
+  const multiStepPart = scenarioCaseCount.value > 0
+    ? (isEn.value
+        ? ` (incl. ${scenarioCaseCount.value} ${scenarioCasesLabel.value})`
+        : `（含${scenarioCasesLabel.value} ${scenarioCaseCount.value}）`)
+    : ''
+  return `${base}${multiStepPart} · ${savedScenariosLabel.value} ${scenarios.value.length}`
+})
+const savedScenarioEmptyDescription = computed(() => {
+  if (scenarioCaseCount.value > 0) {
+    return isEn.value
+      ? `No standalone saved scenarios yet. ${scenarioCaseCount.value} multi-step scenario case(s) exist in API Cases — click Debug to open orchestration or create a standalone scenario.`
+      : `当前暂无独立自动化场景（编排器保存的 DAG 场景）。接口库中另有 ${scenarioCaseCount.value} 条「多步骤场景用例」，可点击调试进入编排或新建独立自动化场景。`
+  }
+  return t('api_workbench.scenario_empty_tip')
+})
 const scenarioEditingCase = ref<CaseDetailItem | null>(null)
 const batchRunModalOpen = ref(false)
 const batchRunEnvironmentId = ref<number | undefined>(undefined)
@@ -1692,6 +1769,18 @@ function closeCaseForm() {
   editingCase.value = null
   draftRequest.value = null
   initialScenarioSteps.value = null
+}
+
+function handleAssetMoreMenuClick(key: string, item: CaseSummaryItem) {
+  if (key === 'edit') {
+    void openEdit(item)
+  } else if (key === 'perf') {
+    openConvertPerfFromCase(item)
+  } else if (key === 'usages') {
+    void openSourceUsagesDrawer(item.id)
+  } else if (key === 'detail') {
+    void openDetail(item)
+  }
 }
 
 async function openEdit(item: CaseSummaryItem) {
@@ -2305,11 +2394,17 @@ onMounted(() => {
 }
 .dense-asset-row { cursor: pointer; border-bottom: 1px solid var(--c-border-subtle); }
 .dense-asset-row:hover { background: var(--c-bg-subtle); }
-.dense-asset-row td { padding: 11px 10px; vertical-align: middle; }
+.dense-asset-row td { padding: 10px; vertical-align: middle; }
+.asset-name-cell { max-width: 440px; }
+.asset-name-main { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .asset-link-title { font-weight: 500; color: var(--c-text); overflow-wrap: anywhere; }
+.asset-title-ellipsis { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-subtitle-row { margin-top: 2px; min-width: 0; }
+.asset-code-ellipsis { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scenario-case-tag { margin-inline-end: 0; flex-shrink: 0; }
 .dense-asset-row:hover .asset-link-title { color: var(--c-primary); }
 .asset-code, .asset-time { font: 12px var(--font-mono); color: var(--c-text-secondary); }
-.dense-row-actions { display: inline-flex; align-items: center; }
+.dense-row-actions { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
 .dense-row-actions :deep(.ant-btn) { padding-inline: 5px; font-size: 13px; }
 .collections-pane {
   display: flex;
@@ -2376,7 +2471,7 @@ onMounted(() => {
 .request-list-item { display: flex; align-items: center; width: 100%; gap: 9px; padding: 9px 8px; border: 0; border-bottom: 1px solid var(--c-border-subtle); border-radius: var(--radius-xs); background: transparent; text-align: left; cursor: pointer; color: var(--c-text); transition: background-color 0.14s ease; }
 .request-list-item:hover, .request-list-item:focus-visible { background: var(--c-bg-muted); outline: none; }
 .request-list-item.is-selected { background: var(--c-primary-soft); box-shadow: inset 3px 0 var(--c-primary); color: var(--c-primary); }
-.request-list-method { min-width: 40px; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--c-primary-soft); text-align: center; flex-shrink: 0; color: var(--c-primary); font: 600 11px var(--font-mono); }
+.request-list-method { min-width: 40px; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--c-primary-soft); text-align: center; flex-shrink: 0; white-space: nowrap; color: var(--c-primary); font: 600 11px var(--font-mono); }
 .request-list-method.method-graphql { color: var(--c-warning); }.request-list-method.method-websocket { color: var(--c-success); }.request-list-method.method-grpc { color: var(--c-info); }
 .request-list-text { min-width: 0; flex: 1; }
 .request-list-text strong, .request-list-text small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

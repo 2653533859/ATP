@@ -311,6 +311,8 @@ describe('TaskCenterView G01-G04 workbench standards', () => {
 
     expect(scopeIndicator.attributes('data-scope')).toBe('project')
     expect(scopeIndicator.text()).toContain('ATP')
+    expect(wrapper.find('.project-select').exists()).toBe(false)
+    expect(wrapper.get('[data-test="metric-total"] small').text()).not.toContain('ATP')
   })
 
   it('discards stale responses and resets stale errors/selections on rapid project switch', async () => {

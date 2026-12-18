@@ -5,6 +5,7 @@
         <div class="toolbar-identity">
           <RobotOutlined class="toolbar-icon" />
           <span class="toolbar-name">{{ t('ai_workbench.title') }}</span>
+          <span class="scope-chip scope-platform" data-test="header-scope-tag">{{ scopePlatformLabel }}</span>
         </div>
         <div class="toolbar-project">
           <label class="sr-only">{{ t('ai_workbench.project_label') }}</label>
@@ -206,7 +207,6 @@
             <div class="panel-head">
               <div class="panel-title-row">
                 <h2>{{ t('ai_workbench.healing_title') }}</h2>
-                <span class="scope-chip scope-platform">{{ scopePlatformLabel }}</span>
               </div>
             </div>
             <template v-if="healingStats">

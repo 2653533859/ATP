@@ -294,5 +294,8 @@ describe('StartupConfigView', () => {
     await toolbar.findAll('button').find((b) => b.text().includes('action.save'))!.trigger('click')
     expect((wrapper.vm as any).isDirty).toBe(false)
     expect(header.text()).toContain('system_pages.startup_config.draft_saved')
+    expect(header.text()).not.toContain('system_pages.startup_config.readiness_warn')
+    expect(header.text()).not.toContain('system_pages.startup_config.readiness_ready')
+    expect(wrapper.find('.config-alert').text()).not.toContain('system_pages.startup_config.storage_note')
   })
 })

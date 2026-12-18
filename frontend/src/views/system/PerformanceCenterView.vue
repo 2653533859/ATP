@@ -53,7 +53,7 @@
       :loading="runsLoading"
       :pagination="{ pageSize: 10 }"
       :row-selection="runRowSelection"
-      :scroll="{ x: 'max-content' }"
+      :scroll="runs.length ? { x: 'max-content' } : undefined"
       row-key="id"
       :locale="{ emptyText: t('performance.empty_runs') }"
     >
@@ -170,6 +170,10 @@
         </template>
       </template>
     </a-table>
+
+    <div class="section-toolbar">
+      <h2 class="section-title" data-test="perf-tests-title">{{ testsSectionTitle }}</h2>
+    </div>
 
     <PerformanceTestsTable
       :tests="tests"
@@ -372,7 +376,9 @@ import {
 // a-table #bodyCell 的 record 是 Record<string, any>；数据源类型在此断言收窄
 const asPerfRun = (record: unknown) => record as PerformanceRunItem
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isEn = computed(() => locale?.value === 'en-US')
+const testsSectionTitle = computed(() => (isEn.value ? 'Performance definitions' : '压测定义'))
 const router = useRouter()
 
 const projectId = ref<number | null>(null)

@@ -234,6 +234,7 @@ describe('WorkbenchTodosView', () => {
       task_limit: 100,
     })
     expect(wrapper.text()).toContain('workbench.todos_title')
+    expect(wrapper.find('.project-select').exists()).toBe(false)
 
     wrapper.unmount()
   })

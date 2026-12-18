@@ -60,24 +60,33 @@
       :locale="{ emptyText: t('run.empty') }"
       :row-selection="runRowSelection"
       row-key="id"
-      :scroll="{ x: 1040 }"
+      :scroll="{ x: 1120 }"
       @change="handleTableChange"
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'case_id'">
           <div class="case-cell">
-            <span class="case-name" :title="record.case_name || record.case?.name || `#${record.case_id}`">
-              {{ record.case_name || record.case?.name || `#${record.case_id}` }}
+            <span class="case-name" :title="caseDisplayName(record)">
+              {{ caseDisplayName(record) }}
             </span>
-            <span v-if="record.case_name || record.case?.name" class="case-id-sub">#{{ record.case_id }}</span>
+            <div v-if="hasCaseSubMeta(record)" class="case-meta-sub">
+              <span v-if="record.project_name" class="case-project-tag" :title="record.project_name">
+                {{ record.project_name }}
+              </span>
+              <span v-if="caseSecondaryCode(record)" class="case-id-sub">
+                {{ caseSecondaryCode(record) }}
+              </span>
+            </div>
           </div>
         </template>
         <template v-else-if="column.key === 'status'">
-          <span class="record-state" :data-status="record.status">{{ statusLabel(record.status) }}</span>
+          <span class="record-state" :data-status="normalizedStatusKey(record.status)">{{ statusLabel(record.status) }}</span>
         </template>
         <template v-else-if="column.key === 'environment'">
-          <span v-if="record.environment">{{ record.environment }}</span>
-          <span v-else>-</span>
+          <a-tooltip v-if="record.environment" :title="record.environment">
+            <span class="env-cell">{{ record.environment }}</span>
+          </a-tooltip>
+          <span v-else class="muted-text">-</span>
         </template>
         <template v-else-if="column.key === 'duration_ms'">
           {{ formatDuration(record.duration_ms) }}
@@ -111,16 +120,19 @@
 <script setup lang="ts">
 import { computed, ref, reactive, onMounted } from 'vue'
 import { ReloadOutlined } from '@ant-design/icons-vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { message } from 'ant-design-vue'
-import { runApi, type RunDetailItem } from '@/api'
+import { runApi, type RunListItem } from '@/api'
 import { useAuthStore } from '@/stores/auth'
+import { projectIdFromQuery } from '@/utils/projectContext'
+const route = useRoute()
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const auth = useAuthStore()
-const runs = ref<RunDetailItem[]>([])
+const runs = ref<RunListItem[]>([])
+const routeProjectId = computed(() => projectIdFromQuery(route.query.project_id))
 const loading = ref(false)
 const deletingRunId = ref<number | null>(null)
 const selectedRunIds = ref<number[]>([])
@@ -144,7 +156,7 @@ const pagination = reactive({
 })
 
 const statusOptions = computed(() =>
-  ['pending', 'running', 'passed', 'failed', 'error'].map((value) => ({
+  ['pending', 'running', 'passed', 'failed', 'error', 'cancelled', 'stopped'].map((value) => ({
     label: statusLabel(value),
     value,
   })),
@@ -152,9 +164,9 @@ const statusOptions = computed(() =>
 
 const columns = computed(() => [
   { title: t('run.columns.id'), dataIndex: 'id', key: 'id', width: 70 },
-  { title: t('case.columns.case'), key: 'case_id', width: 220 },
-  { title: t('run.columns.status'), key: 'status', width: 94 },
-  { title: t('run.columns.environment'), dataIndex: 'environment', key: 'environment', width: 100 },
+  { title: t('case.columns.case'), key: 'case_id', width: 240 },
+  { title: t('run.columns.status'), key: 'status', width: 98 },
+  { title: t('run.columns.environment'), dataIndex: 'environment', key: 'environment', width: 160, ellipsis: true },
   { title: t('run.labels.duration'), dataIndex: 'duration_ms', key: 'duration_ms', width: 94 },
   { title: t('run.columns.error_message'), dataIndex: 'error_message', key: 'error_message', width: 178 },
   { title: t('run.columns.created_at'), dataIndex: 'created_at', key: 'created_at', width: 170 },
@@ -164,10 +176,18 @@ const columns = computed(() => [
 const filteredRuns = computed(() => {
   const needle = keyword.value.trim().toLowerCase()
   return runs.value.filter((run) => {
-    if (statusFilter.value && run.status !== statusFilter.value) return false
+    if (statusFilter.value && normalizedStatusKey(run.status) !== statusFilter.value) return false
     if (!needle) return true
-    const caseName = (run as { case_name?: string; case?: { name?: string } }).case_name ?? (run as { case?: { name?: string } }).case?.name ?? ''
-    return [String(run.id), String(run.case_id), caseName, run.environment ?? '', run.error_message ?? '']
+    const caseName = run.case_name ?? run.case?.name ?? ''
+    return [
+      String(run.id),
+      String(run.case_id),
+      caseName,
+      run.case_code ?? '',
+      run.project_name ?? '',
+      run.environment ?? '',
+      run.error_message ?? '',
+    ]
       .some((value) => value.toLowerCase().includes(needle))
   })
 })
@@ -175,15 +195,67 @@ const filteredRuns = computed(() => {
 const pageStatusCount = computed(() => {
   const result = { passed: 0, failed: 0, running: 0 }
   runs.value.forEach((run) => {
-    if (run.status === 'passed') result.passed += 1
-    if (run.status === 'failed' || run.status === 'error') result.failed += 1
-    if (run.status === 'running' || run.status === 'pending') result.running += 1
+    const normalized = normalizedStatusKey(run.status)
+    if (normalized === 'passed') result.passed += 1
+    if (normalized === 'failed' || normalized === 'error') result.failed += 1
+    if (normalized === 'running' || normalized === 'pending') result.running += 1
   })
   return result
 })
 
+function caseDisplayName(record: Partial<RunListItem>) {
+  return record.case_name?.trim() || record.case?.name?.trim() || record.case_code?.trim() || `#${record.case_id}`
+}
+
+function caseSecondaryCode(record: Partial<RunListItem>) {
+  const name = record.case_name?.trim() || record.case?.name?.trim()
+  const code = record.case_code?.trim() || record.case?.case_code?.trim()
+  if (name && code) return `${code} · #${record.case_id}`
+  if (name || code) return `#${record.case_id}`
+  return ''
+}
+
+function hasCaseSubMeta(record: Partial<RunListItem>) {
+  return Boolean(record.project_name?.trim() || caseSecondaryCode(record))
+}
+
+const KNOWN_RUN_STATUSES = new Set(['pending', 'running', 'passed', 'failed', 'error', 'cancelled', 'stopped'])
+
+function normalizedStatusKey(status: string) {
+  const raw = String(status ?? '').trim().toLowerCase()
+  if (raw === 'success' || raw === 'completed') return 'passed'
+  return raw
+}
+
 function statusLabel(status: string) {
-  return t('run.statuses.' + status, status)
+  const key = normalizedStatusKey(status)
+  if (KNOWN_RUN_STATUSES.has(key)) {
+    const translated = t(`run.statuses.${key}`)
+    if (translated !== `run.statuses.${key}`) return translated
+  }
+  const fallbackMap: Record<string, string> = locale.value === 'en-US'
+    ? {
+        pending: 'Pending',
+        running: 'Running',
+        passed: 'Passed',
+        failed: 'Failed',
+        error: 'Error',
+        cancelled: 'Cancelled',
+        stopped: 'Stopped',
+        skipped: 'Skipped',
+      }
+    : {
+        pending: '等待中',
+        running: '执行中',
+        passed: '通过',
+        failed: '失败',
+        error: '异常',
+        cancelled: '已取消',
+        stopped: '已停止',
+        skipped: '已跳过',
+      }
+  if (fallbackMap[key]) return fallbackMap[key]
+  return t(`run.statuses.${key}`, status) || status
 }
 
 function formatDuration(duration?: number | null) {
@@ -201,6 +273,7 @@ async function loadRuns() {
   try {
     const res = await runApi.list({
       case_id: caseId.value ?? undefined,
+      project_id: routeProjectId.value,
       page: pagination.current,
       page_size: pagination.pageSize,
     })
@@ -239,7 +312,7 @@ async function loadRuns() {
           duration_ms: 5400,
           created_at: new Date(Date.now() - 7200000).toISOString(),
         },
-      ] as unknown as RunDetailItem[]
+      ] as unknown as RunListItem[]
       pagination.total = 3
       return
     }
@@ -318,10 +391,38 @@ onMounted(loadRuns)
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.case-meta-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.case-project-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 140px;
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-subtle);
+  color: var(--c-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .case-id-sub {
   font-size: 11px;
   color: var(--c-text-tertiary);
   font-family: var(--font-mono);
+}
+.env-cell {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .error-summary {
   display: block;
