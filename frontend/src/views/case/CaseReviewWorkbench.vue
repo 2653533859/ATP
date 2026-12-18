@@ -75,16 +75,46 @@
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'case'">
-              <button type="button" class="case-cell" @click="openDetail(record as CaseReviewQueueItem)">
-                <span class="case-code">{{ record.case_code }}</span>
-                <strong>{{ record.name }}</strong>
-                <small>{{ record.summary || '-' }}</small>
-              </button>
-            </template>
-            <template v-else-if="column.key === 'project'">
-              <div class="project-cell">
-                <strong>{{ record.project_name }}</strong>
-                <span>{{ record.module_name }}</span>
+              <div class="case-cell">
+                <button
+                  type="button"
+                  class="case-title-btn"
+                  data-test="case-open-detail"
+                  :title="record.name"
+                  @click="openDetail(record as CaseReviewQueueItem)"
+                >
+                  <strong class="case-title-text">{{ record.name }}</strong>
+                </button>
+                <div class="case-meta-line" data-test="case-meta-line">
+                  <span
+                    v-if="shortCaseCode(record.case_code)"
+                    class="case-code"
+                    data-test="case-short-code"
+                    :title="record.case_code"
+                  >{{ shortCaseCode(record.case_code) }}</span>
+                  <span
+                    v-if="!projectId && record.project_name && shortCaseCode(record.case_code)"
+                    class="case-meta-sep"
+                    aria-hidden="true"
+                  >·</span>
+                  <span
+                    v-if="!projectId && record.project_name"
+                    class="case-meta-project"
+                    data-test="case-project-name"
+                    :title="record.project_name"
+                  >{{ record.project_name }}</span>
+                  <span
+                    v-if="record.module_name && (shortCaseCode(record.case_code) || (!projectId && record.project_name))"
+                    class="case-meta-sep"
+                    aria-hidden="true"
+                  >·</span>
+                  <span
+                    v-if="record.module_name"
+                    class="case-meta-module"
+                    data-test="case-module-name"
+                    :title="record.module_name"
+                  >{{ record.module_name }}</span>
+                </div>
               </div>
             </template>
             <template v-else-if="column.key === 'type'">
@@ -97,12 +127,34 @@
               <a-tag :color="statusColor(record.review_status)">{{ statusLabel(record.review_status) }}</a-tag>
             </template>
             <template v-else-if="column.key === 'submitted'">
-              {{ formatTime(record.submitted_at || record.updated_at) }}
+              <div
+                v-if="submittedTimeLines(record as CaseReviewQueueItem)"
+                class="datetime-cell"
+                data-test="submitted-cell"
+                :title="submittedTimeLines(record as CaseReviewQueueItem)!.full"
+              >
+                <span class="datetime-date">{{ submittedTimeLines(record as CaseReviewQueueItem)!.date }}</span>
+                <span class="datetime-time">{{ submittedTimeLines(record as CaseReviewQueueItem)!.time }}</span>
+              </div>
+              <span v-else class="muted" data-test="submitted-empty">—</span>
             </template>
             <template v-else-if="column.key === 'reviewer'">
               <div v-if="hasReviewerCellContent(record as ReviewerCellInput)" class="reviewer-cell" data-test="reviewer-cell">
                 <strong>{{ formatReviewerDisplay(record as ReviewerCellInput) }}</strong>
-                <span v-if="record.reviewed_at">{{ formatTime(record.reviewed_at) }}</span>
+                <span
+                  v-if="reviewedTimeLines(record as CaseReviewQueueItem)"
+                  class="datetime-lines"
+                  :title="reviewedTimeLines(record as CaseReviewQueueItem)!.full"
+                >
+                  <span class="datetime-date">{{ reviewedTimeLines(record as CaseReviewQueueItem)!.date }}</span>
+                  <span class="datetime-time">{{ reviewedTimeLines(record as CaseReviewQueueItem)!.time }}</span>
+                </span>
+                <span v-else class="muted">—</span>
+                <span
+                  v-if="hasReviewTimeAnomaly(record as CaseReviewQueueItem)"
+                  class="review-time-anomaly"
+                  data-test="review-time-anomaly"
+                >{{ timeAnomalyLabel }}</span>
               </div>
               <span v-else class="muted" data-test="reviewer-empty">—</span>
             </template>
@@ -139,9 +191,9 @@
         <template v-if="selectedCase">
           <div class="detail-identity">
             <div>
-              <span class="case-code">{{ selectedCase.case_code }}</span>
-              <h2>{{ selectedCase.name }}</h2>
-              <p>{{ selectedCase.module_name }} · {{ caseTypeLabel(selectedCase.case_type) }}</p>
+              <span class="case-code" data-test="detail-case-code">{{ detailCase?.case_code }}</span>
+              <h2 data-test="detail-case-name">{{ detailCase?.name }}</h2>
+              <p>{{ selectedCase.project_name }} · {{ selectedCase.module_name }} · {{ caseTypeLabel(selectedCase.case_type) }}</p>
             </div>
             <a-tag :color="statusColor(selectedCase.review_status)">{{ statusLabel(selectedCase.review_status) }}</a-tag>
           </div>
@@ -162,12 +214,29 @@
               <div><span>{{ t('case_reviews.columns.level') }}</span><strong>{{ caseLevelLabel(selectedCase.case_level) }}</strong></div>
               <div><span>{{ t('case_reviews.columns.type') }}</span><strong>{{ caseTypeLabel(selectedCase.case_type) }}</strong></div>
               <div><span>{{ t('case_reviews.detail.steps') }}</span><strong>{{ selectedCase.step_count }}</strong></div>
+              <div>
+                <span>{{ t('case_reviews.columns.submitted') }}</span>
+                <strong data-test="detail-submitted-at">{{ formatValidDateTime(detailCase?.submitted_at) }}</strong>
+              </div>
+              <div>
+                <span>{{ t('case_reviews.columns.reviewer') }}</span>
+                <strong data-test="detail-reviewed-at">{{ formatDetailHandled(selectedCase, detailCase) }}</strong>
+                <span
+                  v-if="hasReviewTimeAnomaly(detailCase ?? selectedCase)"
+                  class="review-time-anomaly"
+                  data-test="detail-time-anomaly"
+                >{{ timeAnomalyLabel }}</span>
+              </div>
+              <div>
+                <span>{{ lastUpdatedLabel }}</span>
+                <strong data-test="detail-updated-at">{{ formatValidDateTime(detailCase?.updated_at) }}</strong>
+              </div>
             </div>
           </section>
 
           <section class="detail-section">
             <p class="section-kicker">{{ t('case_reviews.detail.summary') }}</p>
-            <p class="detail-summary">{{ caseDetail?.summary || selectedCase.summary || '-' }}</p>
+            <p class="detail-summary" data-test="detail-summary">{{ detailCase?.summary || '-' }}</p>
           </section>
 
           <section class="detail-section">
@@ -181,7 +250,7 @@
               <a-timeline-item v-for="item in history" :key="`${item.source}-${item.id}`">
                 <div class="history-entry">
                   <strong>{{ historyActionLabel(item) }}</strong>
-                  <span>{{ formatTime(item.created_at) }} · {{ item.reviewer_name || '—' }}</span>
+                  <span>{{ formatValidDateTime(item.created_at) }} · {{ item.reviewer_name || '—' }}</span>
                   <p v-if="item.comment">{{ item.comment }}</p>
                 </div>
               </a-timeline-item>
@@ -231,7 +300,7 @@ import { computed, onMounted, reactive, ref, watch, type ComponentPublicInstance
 import { message } from 'ant-design-vue'
 import { AuditOutlined, ExclamationCircleOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { formatLocalDateTime } from '@/utils/dateTime'
+import { formatShortCaseCode, parseTimestampMs, splitDateTimeLines } from '@/utils/caseCodeDisplay'
 import { useRoute, useRouter } from 'vue-router'
 import CaseHistoryDrawer from './CaseHistoryDrawer.vue'
 import {
@@ -247,7 +316,10 @@ import {
 type ReviewStatusFilter = 'all' | ReviewStatus
 type ReviewAction = 'approve' | 'reject'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isEnglish = computed(() => locale?.value?.startsWith('en') ?? false)
+const lastUpdatedLabel = computed(() => (isEnglish.value ? 'Last updated' : '最后更新'))
+const timeAnomalyLabel = computed(() => (isEnglish.value ? 'Check timestamps' : '时间待核对'))
 const route = useRoute()
 const router = useRouter()
 const projectId = ref(positiveInt(route.query.project_id))
@@ -268,6 +340,7 @@ const batchComment = ref('')
 const selectedRowKeys = ref<number[]>([])
 const selectedCase = ref<CaseReviewQueueItem | null>(null)
 const caseDetail = ref<CaseDetailItem | null>(null)
+const detailCase = computed(() => caseDetail.value ?? selectedCase.value)
 const history = ref<CaseReviewHistoryItem[]>([])
 let requestSerial = 0
 let detailLoadSeq = 0
@@ -292,16 +365,15 @@ const activeStatusTabLabel = computed(
   () => statusTabs.value.find((tab) => tab.key === reviewStatus.value)?.label ?? t('case_reviews.queue.title'),
 )
 const columns = computed(() => [
-  { title: t('case_reviews.columns.case'), key: 'case', minWidth: 220 },
-  { title: t('case_reviews.columns.project'), key: 'project', width: 150 },
-  { title: t('case_reviews.columns.type'), key: 'type', width: 80 },
+  { title: t('case_reviews.columns.case'), key: 'case', minWidth: 260 },
+  { title: t('case_reviews.columns.type'), key: 'type', width: 84 },
   { title: t('case_reviews.columns.level'), key: 'level', width: 76 },
   { title: t('case_reviews.columns.status'), key: 'status', width: 88 },
-  { title: t('case_reviews.columns.submitted'), key: 'submitted', width: 140 },
-  { title: t('case_reviews.columns.reviewer'), key: 'reviewer', width: 130 },
+  { title: t('case_reviews.columns.submitted'), key: 'submitted', width: 118 },
+  { title: t('case_reviews.columns.reviewer'), key: 'reviewer', width: 146 },
   { title: t('case_reviews.columns.actions'), key: 'actions', width: 156 },
 ])
-const tableScroll = computed(() => (queue.items.length > 0 ? { x: 1020 } : undefined))
+const tableScroll = computed(() => (queue.items.length > 0 ? { x: 960 } : undefined))
 const rowSelection = computed(() => ({
   selectedRowKeys: selectedRowKeys.value,
   onChange: (keys: (string | number)[]) => { selectedRowKeys.value = keys.map(Number) },
@@ -534,8 +606,48 @@ function historyActionLabel(item: CaseReviewHistoryItem) {
   return t(`case_reviews.history.${actionKey}`)
 }
 
-function formatTime(value?: string | null) {
-  return formatLocalDateTime(value, '—')
+function shortCaseCode(code?: string | null) {
+  return formatShortCaseCode(code)
+}
+
+function submittedTimeLines(record: Pick<CaseReviewQueueItem, 'submitted_at'>) {
+  return splitDateTimeLines(record.submitted_at)
+}
+
+function reviewedTimeLines(record: Pick<CaseReviewQueueItem, 'reviewed_at'>) {
+  return splitDateTimeLines(record.reviewed_at)
+}
+
+function hasReviewTimeAnomaly(record: Pick<CaseReviewQueueItem, 'submitted_at' | 'reviewed_at'>): boolean {
+  const submittedMs = parseTimestampMs(record.submitted_at)
+  const reviewedMs = parseTimestampMs(record.reviewed_at)
+  return submittedMs !== null && reviewedMs !== null && reviewedMs < submittedMs
+}
+
+function formatValidDateTime(value?: string | null): string {
+  return splitDateTimeLines(value)?.full ?? '—'
+}
+
+function formatDetailHandled(
+  queueItem: CaseReviewQueueItem,
+  detail: (CaseDetailItem & { reviewer_name?: string | null }) | CaseReviewQueueItem | null,
+): string {
+  const handledTime = formatValidDateTime(detail ? detail.reviewed_at : queueItem.reviewed_at)
+  const detailName = typeof detail?.reviewer_name === 'string' ? detail.reviewer_name.trim() : ''
+  const detailId = detail ? resolveReviewerId(detail) : null
+  const queueId = resolveReviewerId(queueItem)
+  let reviewer: string
+  if (detailName) {
+    reviewer = detailName
+  } else if (detailId) {
+    reviewer = detailId === queueId ? formatReviewerDisplay(queueItem) : `#${detailId}`
+  } else {
+    reviewer = formatReviewerDisplay(queueItem)
+  }
+  if (handledTime === '—') {
+    return reviewer === '—' ? '—' : reviewer
+  }
+  return reviewer === '—' ? handledTime : `${reviewer} · ${handledTime}`
 }
 
 type ReviewerCellInput = {
@@ -571,7 +683,7 @@ function hasReviewerCellContent(record: ReviewerCellInput): boolean {
   return Boolean(
     (typeof record.reviewer_name === 'string' && record.reviewer_name.trim()) ||
     resolveReviewerId(record) ||
-    record.reviewed_at,
+    splitDateTimeLines(record.reviewed_at),
   )
 }
 
@@ -745,16 +857,91 @@ onMounted(async () => {
   margin-bottom: var(--space-1);
 }
 .batch-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; padding: 10px 12px; border-left: 3px solid var(--c-primary); border-radius: var(--radius-sm); background: var(--c-primary-soft); color: var(--c-primary); font-size: 12px; font-weight: 600; }
-.case-cell, .project-cell, .reviewer-cell { display: flex; flex-direction: column; align-items: flex-start; }
-.case-cell { padding: 0; border: 0; color: var(--review-ink); background: transparent; text-align: left; cursor: pointer; }
-.case-cell:hover strong { color: var(--review-indigo); }
-.case-code { color: var(--review-indigo); font-family: var(--font-mono); font-size: 11px; }
-.case-cell strong { margin-top: 3px; font-size: 13px; }
-.case-cell small, .project-cell span, .reviewer-cell span { margin-top: 3px; overflow: hidden; color: var(--review-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; max-width: 230px; }
-.project-cell strong { font-size: 12px; }
+.review-table :deep(.ant-table-thead > tr > th) {
+  padding: 9px 12px;
+}
+.review-table :deep(.ant-table-tbody > tr > td) {
+  padding: 8px 12px;
+  vertical-align: middle;
+}
+.case-cell, .reviewer-cell { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.case-cell { gap: 4px; min-height: 44px; justify-content: center; }
+.case-title-btn {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  color: var(--review-ink);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.case-title-btn:hover .case-title-text { color: var(--review-indigo); }
+.case-title-text {
+  display: block;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.case-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  line-height: 18px;
+  font-size: 12px;
+  color: var(--review-muted);
+}
+.case-code {
+  flex-shrink: 0;
+  color: var(--review-indigo);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.case-meta-sep { flex-shrink: 0; color: var(--c-text-tertiary); }
+.case-meta-project,
+.case-meta-module {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.datetime-cell,
+.datetime-lines {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+.datetime-date { font-size: 12px; color: var(--review-ink); }
+.datetime-time { font-size: 11.5px; color: var(--review-muted); }
+.reviewer-cell { gap: 2px; }
+.reviewer-cell > strong { font-size: 12.5px; line-height: 18px; }
+.reviewer-cell .datetime-date { font-size: 11.5px; color: var(--review-muted); }
+.reviewer-cell .datetime-time { font-size: 11px; color: var(--review-muted); }
+.review-time-anomaly {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--c-warning-soft);
+  color: var(--c-warning);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
 .level-chip { color: var(--c-text-secondary); font-size: 12px; }
 .muted { color: var(--review-muted); }
-.case-cell:focus-visible, .status-pill-tab:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
+.case-title-btn:focus-visible, .status-pill-tab:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; border-radius: var(--radius-sm); }
 
 .detail-identity { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .detail-identity h2 { margin: 4px 0 0; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
@@ -766,6 +953,7 @@ onMounted(async () => {
 .metadata-grid div { padding: 11px 12px; border: 1px solid var(--review-line); border-radius: var(--radius-md); background: var(--c-bg-elevated); }
 .metadata-grid span, .metadata-grid strong { display: block; }
 .metadata-grid span { color: var(--review-muted); font-size: 11px; }
+.metadata-grid span.review-time-anomaly { display: inline-flex; margin-top: 4px; color: var(--c-warning); }
 .metadata-grid strong { margin-top: 4px; font-size: 13px; }
 .detail-summary, .comment-note { margin: 0; padding: 12px; border-radius: var(--radius-md); color: var(--c-text-secondary); background: var(--c-bg-subtle); font-size: 13px; line-height: 1.7; }
 .comment-note { border-left: 3px solid var(--c-border-strong); }

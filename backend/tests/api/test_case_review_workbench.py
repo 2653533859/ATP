@@ -36,8 +36,10 @@ class _DB:
         self.results = results
         self.calls = 0
         self.commits = 0
+        self.statements = []
 
     async def execute(self, _statement):
+        self.statements.append(_statement)
         result = self.results[self.calls]
         self.calls += 1
         return result
@@ -109,6 +111,34 @@ def test_review_queue_returns_counts_and_context(monkeypatch):
     assert result.items[0].module_name == "Auth"
     assert result.items[0].step_count == 3
     assert result.items[0].latest_snapshot_version == 2
+
+
+def test_review_queue_orders_by_submitted_desc_nullslast_updated_desc_id_desc(monkeypatch):
+    async def no_access(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(case_reviews, "assert_project_access", no_access)
+    monkeypatch.setattr(case_reviews, "scope_to_visible_projects", lambda statement, *_args: statement)
+    db = _DB([_Result(rows=[]), _Result(rows=[])])
+
+    asyncio.run(
+        case_reviews.list_case_reviews(
+            project_id=4,
+            module_id=None,
+            review_status="all",
+            keyword=None,
+            page=2,
+            page_size=20,
+            db=db,
+            user=_user(),
+        )
+    )
+
+    assert len(db.statements) == 2
+    order_sql = str(db.statements[1]).split("ORDER BY ", 1)[1]
+    assert order_sql.startswith(
+        "test_cases.submitted_at DESC NULLS LAST, test_cases.updated_at DESC, test_cases.id DESC"
+    )
 
 
 def test_batch_review_only_processes_pending_cases(monkeypatch):

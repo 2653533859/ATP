@@ -868,9 +868,9 @@ describe('AndroidAgentPanel loop', () => {
     expect(toggleBtn.attributes('aria-expanded')).toBe('false')
     expect(editorBody.attributes('style')).toContain('display: none')
     expect(summaryStrip.exists()).toBe(true)
-    expect(limitsEl.text()).toContain('30/100')
-    expect(limitsEl.text()).toContain('40/120')
-    expect(warningEl.text()).toContain('超限即停')
+    expect(limitsEl.text()).toContain('30 / 100')
+    expect(limitsEl.text()).toContain('40 / 120')
+    expect(warningEl.text()).toContain('达到任一预算即停止')
     expect(warningEl.classes()).not.toContain('is-warning')
     expect(modelEl.text()).toContain('GPT-4o Vision (gpt-4o)')
 
@@ -886,7 +886,7 @@ describe('AndroidAgentPanel loop', () => {
     // 修改预算超过硬上限时高亮超限警告
     vm.formMaxSteps = 120
     await flushPromises()
-    expect(limitsEl.text()).toContain('120/100')
+    expect(limitsEl.text()).toContain('120 / 100')
     expect(warningEl.classes()).toContain('is-warning')
     expect(warningEl.text()).toContain('超限提示')
 
@@ -898,6 +898,273 @@ describe('AndroidAgentPanel loop', () => {
     expect(toggleBtn.attributes('aria-expanded')).toBe('false')
     expect(editorBody.attributes('style')).toContain('display: none')
     expect(modelEl.text()).toContain('未选择模型')
-    expect(limitsEl.text()).toContain('30/100')
+    expect(limitsEl.text()).toContain('30 / 100')
+  })
+
+  it('[P3-02 A01] merges intro and empty-session guidance into one banner, keeps goal/outcome visible, and renders compact empty vars with sticky footer', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    // Single merged onboarding banner; separate header description hidden when 0 sessions
+    expect(wrapper.find('[data-testid="agent-onboarding-banner"]').exists()).toBe(true)
+    expect(wrapper.find('.agent-description').exists()).toBe(false)
+
+    // Goal & Success criteria remain visible together
+    expect(wrapper.find('#agent-goal-input').exists()).toBe(true)
+    expect(wrapper.find('#agent-outcome-input').exists()).toBe(true)
+
+    // 0 variables renders ONLY compact add button (no variables card/list)
+    const varsSection = wrapper.find('[data-testid="agent-vars-section"]')
+    expect(varsSection.classes()).toContain('is-empty')
+    expect(varsSection.find('[data-testid="add-var-btn"]').exists()).toBe(true)
+    expect(varsSection.find('[data-testid="agent-vars-list"]').exists()).toBe(false)
+    expect(varsSection.find('[data-testid="toggle-vars-editor"]').exists()).toBe(false)
+
+    // Sticky footer inside setup scroll container exposes create CTA, disabled reason, and privacy notice
+    const footer = wrapper.find('[data-testid="agent-setup"] [data-testid="agent-setup-footer"]')
+    expect(footer.exists()).toBe(true)
+    expect(footer.text()).toContain('android_agent.sensitive_hint')
+    expect(footer.find('[data-testid="setup-disabled-reason"]').text()).toContain('android_agent.setup_required')
+    expect(footer.find('[data-testid="create-session-btn"]').attributes('disabled')).toBeDefined()
+
+    // When active session exists, zero-session banner clears and status/controls remain visible
+    wrapper.vm.session = { ...sessionFixture, status: 'paused', controller: 'manual' }
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-onboarding-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-manual-console"]').exists()).toBe(true)
+  })
+
+  it('[P3-02 A02] preserves entered variables across collapse/expand and keeps budget summary and over-limit warning visible when collapsed', async () => {
+    listModels.mockResolvedValueOnce([
+      { id: 8, name: 'GPT-4o Vision', provider: 'openai', model_name: 'gpt-4o', enabled: true, supports_vision: true },
+    ])
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    // Add variable via compact button -> shows count + expanded list
+    await wrapper.find('[data-testid="add-var-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-vars-count"]').text()).toContain('1')
+    expect(wrapper.find('[data-testid="agent-vars-list"]').attributes('style') || '').not.toContain('display: none')
+
+    const vm = wrapper.vm as unknown as {
+      formVars: Array<{ key: string; value: string }>
+      formMaxSteps: number
+      formMaxCalls: number
+    }
+    vm.formVars[0] = { key: 'username', value: 'alice' }
+
+    // Collapse variables and re-expand -> entered values preserved
+    const toggleVarsBtn = wrapper.find('[data-testid="toggle-vars-editor"]')
+    await toggleVarsBtn.trigger('click')
+    await flushPromises()
+    expect(toggleVarsBtn.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[data-testid="agent-vars-list"]').attributes('style')).toContain('display: none')
+    expect(vm.formVars[0]).toEqual({ key: 'username', value: 'alice' })
+
+    await toggleVarsBtn.trigger('click')
+    await flushPromises()
+    expect(toggleVarsBtn.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('[data-testid="agent-vars-list"]').attributes('style') || '').not.toContain('display: none')
+    expect(vm.formVars[0]).toEqual({ key: 'username', value: 'alice' })
+
+    // Budget over-limit warning stays visible even when budget editor is collapsed
+    await wrapper.find('[data-testid="toggle-budget-editor"]').trigger('click')
+    vm.formMaxCalls = 150
+    await flushPromises()
+    await wrapper.find('[data-testid="toggle-budget-editor"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="toggle-budget-editor"]').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[data-testid="agent-budget-limits"]').text()).toContain('30 / 100 · 调用 150 / 120')
+    expect(wrapper.find('[data-testid="agent-budget-warning"]').classes()).toContain('is-warning')
+    expect(wrapper.find('[data-testid="agent-budget-warning"]').text()).toContain('超限提示')
+    expect(wrapper.find('[data-testid="agent-budget-model"]').text()).toContain('GPT-4o Vision (gpt-4o)')
+  })
+
+  it('[P3-02 A03] validates missing fields, out-of-bounds budgets, and valid boundary limits without creating invalid sessions', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      formDeviceId: number | undefined
+      formPackage: string
+      formGoal: string
+      formOutcome: string
+      formMaxSteps: number
+      formMaxCalls: number
+      canCreate: boolean
+      createDisabledReason: string
+      createSession: () => Promise<void>
+    }
+
+    // Missing required fields
+    vm.formDeviceId = 5
+    vm.formPackage = 'com.example.shop'
+    vm.formGoal = '搜索商品'
+    vm.formOutcome = ''
+    await flushPromises()
+    expect(vm.canCreate).toBe(false)
+    expect(vm.createDisabledReason).toContain('成功条件')
+    await vm.createSession()
+    expect(createSession).not.toHaveBeenCalled()
+
+    // Out-of-bounds budget (over max and below min)
+    vm.formOutcome = '打开详情页'
+    vm.formMaxSteps = 101
+    await flushPromises()
+    expect(vm.canCreate).toBe(false)
+    expect(vm.createDisabledReason).toContain('步数需在 1–100')
+    await vm.createSession()
+    expect(createSession).not.toHaveBeenCalled()
+
+    vm.formMaxSteps = 0
+    vm.formMaxCalls = 121
+    await flushPromises()
+    expect(vm.canCreate).toBe(false)
+    expect(vm.createDisabledReason).toContain('调用需在 1–120')
+    await vm.createSession()
+    expect(createSession).not.toHaveBeenCalled()
+
+    // Valid lower boundary (1, 1) and upper boundary (100, 120)
+    vm.formMaxSteps = 1
+    vm.formMaxCalls = 1
+    await flushPromises()
+    expect(vm.canCreate).toBe(true)
+    expect(vm.createDisabledReason).toBe('')
+
+    vm.formMaxSteps = 100
+    vm.formMaxCalls = 120
+    await flushPromises()
+    expect(vm.canCreate).toBe(true)
+    await vm.createSession()
+    expect(createSession).toHaveBeenCalledTimes(1)
+    expect(createSession).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ budget: { max_steps: 100, max_calls: 120 } }),
+      expect.any(String),
+    )
+  })
+
+  it('[P3-02 A04] preserves single-submit guard during in-flight creation with sticky footer inside scroll container', async () => {
+    let resolveCreate!: (value: typeof sessionFixture) => void
+    createSession.mockImplementationOnce(
+      () => new Promise<typeof sessionFixture>((resolve) => { resolveCreate = resolve }),
+    )
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      formDeviceId: number | undefined
+      formPackage: string
+      formGoal: string
+      formOutcome: string
+      createSession: () => Promise<void>
+    }
+    vm.formDeviceId = 5
+    vm.formPackage = 'com.example.shop'
+    vm.formGoal = '搜索商品'
+    vm.formOutcome = '打开详情页'
+    await flushPromises()
+
+    const createBtn = wrapper.find('[data-testid="create-session-btn"]')
+    const firstCall = vm.createSession()
+    await flushPromises()
+    expect(createBtn.attributes('disabled')).toBeDefined()
+
+    // Second concurrent attempt must be ignored
+    await createBtn.trigger('click')
+    await vm.createSession()
+    expect(createSession).toHaveBeenCalledTimes(1)
+
+    resolveCreate(sessionFixture)
+    await firstCall
+    await flushPromises()
+    expect(wrapper.vm.session?.id).toBe(11)
+  })
+
+  it('discards stale in-flight createSession response and resets budget state when switching projects', async () => {
+    let resolveCreate!: (value: typeof sessionFixture) => void
+    createSession.mockImplementationOnce(
+      () => new Promise<typeof sessionFixture>((resolve) => { resolveCreate = resolve }),
+    )
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      formDeviceId: number | undefined
+      formPackage: string
+      formGoal: string
+      formOutcome: string
+      formMaxSteps: number
+      formMaxCalls: number
+      budgetExpanded: boolean
+      session: typeof sessionFixture | null
+      createSession: () => Promise<void>
+    }
+    vm.formDeviceId = 5
+    vm.formPackage = 'com.example.shop'
+    vm.formGoal = '搜索商品'
+    vm.formOutcome = '打开详情页'
+    vm.budgetExpanded = true
+    vm.formMaxSteps = 80
+    vm.formMaxCalls = 90
+    await flushPromises()
+
+    const pendingCreate = vm.createSession()
+    await flushPromises()
+
+    // Switch to project 2 while createSession for project 1 is still in flight
+    await wrapper.setProps({ projectId: 2 })
+    await flushPromises()
+
+    expect(vm.formMaxSteps).toBe(30)
+    expect(vm.formMaxCalls).toBe(40)
+    expect(vm.budgetExpanded).toBe(false)
+
+    // Late response from project 1 must be ignored
+    events.mockClear()
+    resolveCreate(sessionFixture)
+    await pendingCreate
+    await flushPromises()
+
+    expect(vm.session).toBeNull()
+    expect(events).not.toHaveBeenCalledWith(1, 11, expect.anything(), expect.anything())
+  })
+
+  it('renders em-dash instead of null in collapsed budget summary and rejects non-integer budgets', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      formDeviceId: number | undefined
+      formPackage: string
+      formGoal: string
+      formOutcome: string
+      formMaxSteps: number | null
+      formMaxCalls: number | null
+      canCreate: boolean
+      isFormBudgetOverLimit: boolean
+      createSession: () => Promise<void>
+    }
+    vm.formDeviceId = 5
+    vm.formPackage = 'com.example.shop'
+    vm.formGoal = '搜索商品'
+    vm.formOutcome = '打开详情页'
+    vm.formMaxSteps = null
+    await flushPromises()
+
+    const limitsText = wrapper.find('[data-testid="agent-budget-limits"]').text()
+    expect(limitsText).toContain('步数 — / 100')
+    expect(limitsText).not.toContain('null')
+    expect(vm.isFormBudgetOverLimit).toBe(true)
+    expect(vm.canCreate).toBe(false)
+
+    vm.formMaxSteps = 10.5
+    await flushPromises()
+    expect(vm.isFormBudgetOverLimit).toBe(true)
+    expect(vm.canCreate).toBe(false)
+    await vm.createSession()
+    expect(createSession).not.toHaveBeenCalled()
   })
 })

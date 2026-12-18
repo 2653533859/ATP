@@ -1,5 +1,5 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, h, reactive, ref } from 'vue'
+import { defineComponent, h, nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { formatLocalDateTime } from '@/utils/dateTime'
@@ -116,6 +116,21 @@ const menuItemStub = defineComponent({
     h('button', { ...attrs, onClick: (e: MouseEvent) => emit('click', e) }, slots.default?.()),
 })
 
+const inputStub = defineComponent({
+  name: 'AInput',
+  props: ['value', 'placeholder', 'allowClear'],
+  emits: ['update:value', 'pressEnter'],
+  setup: (props, { emit, attrs }) => () =>
+    h('input', {
+      ...attrs,
+      value: props.value ?? '',
+      onInput: (e: Event) => emit('update:value', (e.target as HTMLInputElement).value),
+      onKeydown: (e: KeyboardEvent) => {
+        if (e.key === 'Enter') emit('pressEnter')
+      },
+    }),
+})
+
 const tableStub = defineComponent({
   name: 'ATable',
   props: ['dataSource', 'columns', 'scroll', 'pagination'],
@@ -163,7 +178,7 @@ function mountRunList() {
       stubs: {
         AButton: buttonStub,
         ADropdown: dropdownStub,
-        AInput: passthrough('AInput'),
+        AInput: inputStub,
         AInputNumber: passthrough('AInputNumber'),
         AMenu: passthrough('AMenu'),
         AMenuItem: menuItemStub,
@@ -285,7 +300,7 @@ describe('RunList P1-02 layout & behavior', () => {
     // Shape 1: passed run
     const row1 = wrapper.find('[data-run-id="9001"]')
     expect(row1.find('[data-test="run-case-name"]').text()).toBe('手机验证码登录流程鉴权校验')
-    expect(row1.find('[data-test="run-case-sub"]').text()).toBe('新数字人管理后台 · API-101 · #101')
+    expect(row1.find('[data-test="run-case-sub"]').text()).toBe('新数字人管理后台 · API-101 · 用例 #101')
 
     // Shape 2: long error summary is single-line trigger + expandable popover body
     const row2 = wrapper.find('[data-run-id="9002"]')
@@ -324,7 +339,7 @@ describe('RunList P1-02 layout & behavior', () => {
     expect(runList).toHaveBeenCalledWith(expect.objectContaining({ project_id: 1 }))
 
     const row1 = wrapper.find('[data-run-id="9001"]')
-    expect(row1.find('[data-test="run-case-sub"]').text()).toBe('API-101 · #101')
+    expect(row1.find('[data-test="run-case-sub"]').text()).toBe('API-101 · 用例 #101')
     expect(row1.find('[data-test="run-case-sub"]').text()).not.toContain('新数字人管理后台')
 
     // Missing name + missing code in single-project mode hides redundant sub-line
@@ -374,10 +389,12 @@ describe('RunList P1-02 layout & behavior', () => {
     expect(runDelete).toHaveBeenCalledWith(9001)
     expect(runList).toHaveBeenCalledTimes(2)
 
-    // Viewer role hides More delete dropdown on all rows
+    // Viewer role hides More delete menu item on all rows while keeping copy action when case_code exists
     authUser.role = 'viewer'
     await flushPromises()
-    expect(wrapper.find('[data-test="run-more-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="run-delete-menu-item"]').exists()).toBe(false)
+    expect(rowRunning.find('[data-test="run-more-btn"]').exists()).toBe(false)
+    expect(row1.find('[data-test="run-copy-case-code-menu-item"]').exists()).toBe(true)
   })
 
   it('toggles fixed right action column dynamically only on narrow desktop containers', async () => {
@@ -402,5 +419,309 @@ describe('RunList P1-02 layout & behavior', () => {
     resizeCallback?.([{ contentRect: { width: 500 } }])
     await flushPromises()
     expect(table().attributes('data-action-fixed')).toBe('')
+  })
+})
+
+describe('RunList P3-01 case code distinction (C01-C04)', () => {
+  const p3Runs = [
+    {
+      id: 9101,
+      case_id: 141,
+      case_name: '数字人对话接口鉴权校验',
+      case_code: 'PROJECT-CF89B78E6401-MODULE-API-0004',
+      project_id: 1,
+      project_name: '新数字人管理后台',
+      status: 'passed',
+      environment: '测试环境',
+      duration_ms: 420,
+      error_message: null,
+      created_at: '2026-12-02T06:05:30Z',
+      result_summary: {},
+    },
+    {
+      id: 9102,
+      case_id: 142,
+      case_name: '数字人会话创建接口校验',
+      case_code: 'PROJECT-CF89B78E6401-MODULE-API-0005',
+      project_id: 1,
+      project_name: '新数字人管理后台',
+      status: 'failed',
+      environment: '测试环境',
+      duration_ms: 510,
+      error_message: 'timeout',
+      created_at: '2026-12-02T07:15:45Z',
+      result_summary: {},
+    },
+    {
+      id: 9103,
+      case_id: 143,
+      case_name: '自定义短编号用例',
+      case_code: 'CUSTOM_AUTH_V2',
+      project_id: 2,
+      project_name: '数字武装',
+      status: 'passed',
+      environment: '灰度环境',
+      duration_ms: 210,
+      error_message: null,
+      created_at: '2026-12-02T08:00:00Z',
+      result_summary: {},
+    },
+    {
+      id: 9104,
+      case_id: 144,
+      case_name: '自定义超长编号用例',
+      case_code: 'LEGACY_CUSTOM_AUTH_ENDPOINT_CHECK_V2',
+      project_id: 2,
+      project_name: '数字武装',
+      status: 'passed',
+      environment: '灰度环境',
+      duration_ms: 310,
+      error_message: null,
+      created_at: '2026-12-02T08:10:00Z',
+      result_summary: {},
+    },
+    {
+      id: 9105,
+      case_id: 145,
+      case_name: '缺编号用例',
+      case_code: null,
+      project_id: 2,
+      project_name: '数字武装',
+      status: 'passed',
+      environment: '灰度环境',
+      duration_ms: 190,
+      error_message: null,
+      created_at: '2026-12-02T08:20:00Z',
+      result_summary: {},
+    },
+    {
+      id: 9106,
+      case_id: 146,
+      case_name: null,
+      case_code: 'PROJECT-CF89B78E6401-MODULE-API-0006',
+      project_id: 3,
+      project_name: null,
+      status: 'passed',
+      environment: '灰度环境',
+      duration_ms: 230,
+      error_message: null,
+      created_at: '2026-12-02T08:30:00Z',
+      result_summary: {},
+    },
+    {
+      id: 9107,
+      case_id: 147,
+      case_name: null,
+      case_code: null,
+      project_id: 3,
+      project_name: null,
+      status: 'passed',
+      environment: '灰度环境',
+      duration_ms: 180,
+      error_message: null,
+      created_at: '2026-12-02T08:40:00Z',
+      result_summary: {},
+    },
+  ]
+
+  it('C01: splits project, short code preserving leading zeros, and case ID in all-projects mode', async () => {
+    runList.mockResolvedValueOnce({ items: p3Runs.slice(0, 2), total: 2 })
+    const wrapper = mountRunList()
+    await flushPromises()
+
+    const row1 = wrapper.find('[data-run-id="9101"]')
+    const row2 = wrapper.find('[data-run-id="9102"]')
+
+    expect(row1.find('[data-test="run-case-project"]').text()).toBe('新数字人管理后台')
+    expect(row1.find('[data-test="run-case-code"]').text()).toBe('API-0004')
+    expect(row1.find('[data-test="run-case-id"]').text()).toBe('用例 #141')
+    expect(row1.find('[data-test="run-case-sub"]').text()).toBe('新数字人管理后台 · API-0004 · 用例 #141')
+
+    expect(row2.find('[data-test="run-case-code"]').text()).toBe('API-0005')
+    expect(row2.find('[data-test="run-case-id"]').text()).toBe('用例 #142')
+  })
+
+  it('C02: omits repeated project_name in single-project mode while keeping short code, 2-line time, and actions', async () => {
+    reactiveRoute.query = { project_id: '1' }
+    runList.mockResolvedValueOnce({ items: p3Runs.slice(0, 2), total: 2 })
+    const wrapper = mountRunList()
+    await flushPromises()
+
+    const row1 = wrapper.find('[data-run-id="9101"]')
+    expect(row1.find('[data-test="run-case-project"]').exists()).toBe(false)
+    expect(row1.find('[data-test="run-case-sub"]').text()).toBe('API-0004 · 用例 #141')
+    expect(row1.find('[data-test="run-created-at"] .time-date').text()).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(row1.find('[data-test="run-created-at"] .time-clock').text()).toMatch(/^\d{2}:\d{2}:\d{2}$/)
+    expect(row1.find('[data-test="run-view-detail"]').exists()).toBe(true)
+    expect(row1.find('[data-test="run-more-btn"]').exists()).toBe(true)
+  })
+
+  it('C03: handles custom codes, missing code, missing case name, and missing project name without empty separators', async () => {
+    runList.mockResolvedValueOnce({ items: p3Runs.slice(2), total: 5 })
+    const wrapper = mountRunList()
+    await flushPromises()
+
+    // Short custom code kept verbatim
+    const rowShortCustom = wrapper.find('[data-run-id="9103"]')
+    expect(rowShortCustom.find('[data-test="run-case-code"]').text()).toBe('CUSTOM_AUTH_V2')
+    expect(rowShortCustom.find('[data-test="run-case-sub"]').text()).toBe('数字武装 · CUSTOM_AUTH_V2 · 用例 #143')
+
+    // Long custom code middle-truncated cleanly
+    const rowLongCustom = wrapper.find('[data-run-id="9104"]')
+    expect(rowLongCustom.find('[data-test="run-case-code"]').text()).toBe('LEGA…ECK_V2')
+    expect(rowLongCustom.find('[data-test="run-case-sub"]').text()).toBe('数字武装 · LEGA…ECK_V2 · 用例 #144')
+
+    // Missing code: no empty separator
+    const rowNoCode = wrapper.find('[data-run-id="9105"]')
+    expect(rowNoCode.find('[data-test="run-case-code"]').exists()).toBe(false)
+    expect(rowNoCode.find('[data-test="run-case-sub"]').text()).toBe('数字武装 · 用例 #145')
+    expect(rowNoCode.find('[data-test="run-copy-case-code-menu-item"]').exists()).toBe(false)
+
+    // Missing case_name & missing project_name, with code: falls back to code on line 1, clean #146 in sub-line
+    const rowNoNameNoProj = wrapper.find('[data-run-id="9106"]')
+    expect(rowNoNameNoProj.find('[data-test="run-case-name"]').text()).toContain('0006')
+    expect(rowNoNameNoProj.find('[data-test="run-case-sub"]').text()).toBe('用例 #146')
+
+    // Missing case_name, code, and project_name: falls back to #case_id on line 1 and hides sub-line
+    const rowAllMissing = wrapper.find('[data-run-id="9107"]')
+    expect(rowAllMissing.find('[data-test="run-case-name"]').text()).toBe('#147')
+    expect(rowAllMissing.find('[data-test="run-case-sub"]').exists()).toBe(false)
+  })
+
+  it('C04: exposes keyboard-focus tooltip with full code, copies exact original code (with execCommand fallback), and searches by full code', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+
+    runList.mockResolvedValueOnce({ items: p3Runs.slice(0, 2), total: 2 })
+    const wrapper = mountRunList()
+    await flushPromises()
+
+    const row1 = wrapper.find('[data-run-id="9101"]')
+    const sub1 = row1.find('[data-test="run-case-sub"]')
+    const expectedFullSub = '新数字人管理后台 · PROJECT-CF89B78E6401-MODULE-API-0004 · 用例 #141'
+    expect(sub1.attributes('tabindex')).toBe('0')
+    expect(sub1.attributes('aria-label')).toBe(expectedFullSub)
+
+    const subTooltip = row1.findAll('.tooltip-stub').find((el) => el.attributes('data-tooltip-title') === expectedFullSub)
+    expect(subTooltip).toBeDefined()
+    expect(subTooltip?.attributes('data-tooltip-trigger')).toBe('hover,focus')
+
+    // Copy full case code via navigator.clipboard
+    await row1.find('[data-test="run-copy-case-code-menu-item"]').trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith('PROJECT-CF89B78E6401-MODULE-API-0004')
+    expect(messageSuccess).toHaveBeenCalledWith('已复制完整编号：PROJECT-CF89B78E6401-MODULE-API-0004')
+
+    // HTTP-safe execCommand fallback when clipboard API rejects
+    writeText.mockRejectedValueOnce(new Error('not-https'))
+    const execCommand = vi.fn().mockReturnValue(true)
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: execCommand,
+    })
+    await row1.find('[data-test="run-copy-case-code-menu-item"]').trigger('click')
+    await flushPromises()
+    expect(execCommand).toHaveBeenCalledWith('copy')
+    expect(messageSuccess).toHaveBeenCalledTimes(2)
+
+    // Both clipboard API and execCommand unavailable -> error toast
+    writeText.mockRejectedValueOnce(new Error('not-https'))
+    execCommand.mockReturnValueOnce(false)
+    await row1.find('[data-test="run-copy-case-code-menu-item"]').trigger('click')
+    await flushPromises()
+    expect(messageError).toHaveBeenCalledWith('common.action_failed')
+
+    // Keyword search matches full original case_code even though UI displays short code
+    const searchInput = wrapper.find('.run-search')
+    await searchInput.setValue('CF89B78E6401-MODULE-API-0005')
+    await flushPromises()
+    expect(wrapper.find('[data-run-id="9101"]').exists()).toBe(false)
+    expect(wrapper.find('[data-run-id="9102"]').exists()).toBe(true)
+  })
+
+  it('reacts to route.query.project_id switches after mount, resets page/selection, and discards stale responses', async () => {
+    const wrapper = mountRunList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    vm.pagination.current = 2
+    vm.selectedRunIds = [9001]
+
+    let resolveProj1!: (value: unknown) => void
+    let resolveProj2!: (value: unknown) => void
+    runList.mockReset()
+    runList
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveProj1 = resolve }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveProj2 = resolve }))
+
+    reactiveRoute.query = { project_id: '1' }
+    await nextTick()
+    expect(vm.pagination.current).toBe(1)
+    expect(vm.selectedRunIds).toEqual([])
+    expect(runList).toHaveBeenLastCalledWith(expect.objectContaining({ project_id: 1, page: 1 }))
+
+    reactiveRoute.query = { project_id: '2' }
+    await nextTick()
+    expect(vm.pagination.current).toBe(1)
+    expect(vm.selectedRunIds).toEqual([])
+    expect(runList).toHaveBeenLastCalledWith(expect.objectContaining({ project_id: 2, page: 1 }))
+
+    const latestRun = { ...fourShapeRuns[0]!, id: 9202, case_id: 202, case_name: '项目2最新记录' }
+    resolveProj2({ items: [latestRun], total: 1 })
+    await flushPromises()
+
+    // Stale response from project 1 arrives late and must be discarded
+    resolveProj1({ items: [{ ...fourShapeRuns[0]!, id: 9201, case_name: '项目1过期记录' }], total: 9 })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('项目2最新记录')
+    expect(wrapper.text()).not.toContain('项目1过期记录')
+    expect(vm.pagination.total).toBe(1)
+    expect(vm.loading).toBe(false)
+  })
+
+  it('falls back to run id or em-dash in caseDisplayName when case_id is missing, never #null or #undefined', async () => {
+    runList.mockResolvedValueOnce({
+      items: [
+        {
+          id: 9301,
+          case_id: null,
+          case_name: null,
+          case_code: null,
+          project_name: '数字武装',
+          status: 'passed',
+          environment: '测试环境',
+          duration_ms: 120,
+          error_message: null,
+          created_at: '2026-12-02T08:00:00Z',
+        },
+        {
+          id: null,
+          case_id: '',
+          case_name: '',
+          case_code: '',
+          project_name: '数字武装',
+          status: 'passed',
+          environment: '测试环境',
+          duration_ms: 120,
+          error_message: null,
+          created_at: '2026-12-02T08:05:00Z',
+        },
+      ],
+      total: 2,
+    })
+
+    const wrapper = mountRunList()
+    await flushPromises()
+
+    const names = wrapper.findAll('[data-test="run-case-name"]')
+    expect(names).toHaveLength(2)
+    expect(names[0]!.text()).toBe('#9301')
+    expect(names[1]!.text()).toBe('—')
+    expect(wrapper.text()).not.toContain('#null')
+    expect(wrapper.text()).not.toContain('#undefined')
   })
 })

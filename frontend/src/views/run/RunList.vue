@@ -77,9 +77,21 @@
                   {{ formattedCaseName(record) }}
                 </span>
               </a-tooltip>
-              <a-tooltip v-if="caseSubMetaText(record)" :title="caseSubMetaText(record)">
-                <div class="case-meta-sub" data-test="run-case-sub">
-                  {{ caseSubMetaText(record) }}
+              <a-tooltip
+                v-if="caseSubMeta(record).parts.length > 0"
+                :title="caseSubMeta(record).fullText"
+                :trigger="['hover', 'focus']"
+              >
+                <div
+                  class="case-meta-sub"
+                  tabindex="0"
+                  :aria-label="caseSubMeta(record).fullText"
+                  data-test="run-case-sub"
+                >
+                  <template v-for="(part, idx) in caseSubMeta(record).parts" :key="part.key">
+                    <span v-if="idx > 0" class="case-meta-sep" aria-hidden="true">{{ ' · ' }}</span>
+                    <span :class="part.className" :data-test="part.dataTest">{{ part.text }}</span>
+                  </template>
                 </div>
               </a-tooltip>
             </div>
@@ -120,18 +132,18 @@
           </template>
           <template v-else-if="column.key === 'created_at'">
             <a-tooltip
-              v-if="formatTime(record.created_at) !== '-'"
-              :title="formatTime(record.created_at)"
+              v-if="timeLines(record.created_at)"
+              :title="timeLines(record.created_at)!.full"
               :trigger="['hover', 'focus']"
             >
               <div
                 class="time-cell"
                 tabindex="0"
-                :aria-label="formatTime(record.created_at)"
+                :aria-label="timeLines(record.created_at)!.full"
                 data-test="run-created-at"
               >
-                <span class="time-date">{{ formatTimeDate(record.created_at) }}</span>
-                <span v-if="formatTimeClock(record.created_at)" class="time-clock">{{ formatTimeClock(record.created_at) }}</span>
+                <span class="time-date">{{ timeLines(record.created_at)!.date }}</span>
+                <span class="time-clock">{{ timeLines(record.created_at)!.time }}</span>
               </div>
             </a-tooltip>
             <span v-else class="muted-text">-</span>
@@ -148,7 +160,7 @@
                 {{ t('common.view_detail') }}
               </a-button>
               <a-dropdown
-                v-if="canDeleteRecord(record)"
+                v-if="canDeleteRecord(record) || Boolean(rawCaseCode(record))"
                 :trigger="['click']"
                 placement="bottomRight"
                 overlay-class-name="atp-compact-dropdown"
@@ -167,6 +179,15 @@
                 <template #overlay>
                   <a-menu>
                     <a-menu-item
+                      v-if="rawCaseCode(record)"
+                      key="copy-case-code"
+                      data-test="run-copy-case-code-menu-item"
+                      @click="copyFullCaseCode(record)"
+                    >
+                      {{ isEnglish ? 'Copy full code' : '复制完整编号' }}
+                    </a-menu-item>
+                    <a-menu-item
+                      v-if="canDeleteRecord(record)"
                       key="delete"
                       danger
                       data-test="run-delete-menu-item"
@@ -186,11 +207,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, reactive, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, reactive, watch, onMounted, onBeforeUnmount } from 'vue'
 import { MoreOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { formatLocalDateTime } from '@/utils/dateTime'
+import { formatShortCaseCode, splitDateTimeLines } from '@/utils/caseCodeDisplay'
 import { message, Modal } from 'ant-design-vue'
 import { runApi, type RunListItem } from '@/api'
 import { useAuthStore } from '@/stores/auth'
@@ -198,6 +219,7 @@ import { projectIdFromQuery } from '@/utils/projectContext'
 const route = useRoute()
 const router = useRouter()
 const { t, locale } = useI18n()
+const isEnglish = computed(() => locale.value?.startsWith('en') ?? false)
 const auth = useAuthStore()
 const runs = ref<RunListItem[]>([])
 const routeProjectId = computed(() => projectIdFromQuery(route.query.project_id))
@@ -208,9 +230,10 @@ const exportingZip = ref(false)
 const tableWrapRef = ref<HTMLElement | null>(null)
 const containerWidth = ref<number | null>(null)
 let resizeObserver: ResizeObserver | null = null
+let requestSerial = 0
 
 const TABLE_SCROLL_X = 940
-const FIXED_COLUMNS_WIDTH = 784 // selection(~48) + id(64) + status(92) + env(128) + duration(82) + error(150) + time(108) + action(112)
+const FIXED_COLUMNS_WIDTH = 752 // selection(~48) + id(64) + status(92) + env(112) + duration(82) + error(134) + time(108) + action(112)
 
 const shouldFixActionColumn = computed(
   () => containerWidth.value !== null && containerWidth.value > 680 && containerWidth.value < TABLE_SCROLL_X,
@@ -256,9 +279,9 @@ const columns = computed(() => [
   { title: t('run.columns.id'), dataIndex: 'id', key: 'id', width: 64 },
   { title: t('case.columns.case'), key: 'case_id' },
   { title: t('run.columns.status'), key: 'status', width: 92 },
-  { title: t('run.columns.environment'), dataIndex: 'environment', key: 'environment', width: 128, ellipsis: true },
+  { title: t('run.columns.environment'), dataIndex: 'environment', key: 'environment', width: 112, ellipsis: true },
   { title: t('run.labels.duration'), dataIndex: 'duration_ms', key: 'duration_ms', width: 82 },
-  { title: t('run.columns.error_message'), dataIndex: 'error_message', key: 'error_message', width: 150 },
+  { title: t('run.columns.error_message'), dataIndex: 'error_message', key: 'error_message', width: 134 },
   { title: t('run.columns.created_at'), dataIndex: 'created_at', key: 'created_at', width: 108 },
   {
     title: t('run.columns.action'),
@@ -274,11 +297,12 @@ const filteredRuns = computed(() => {
     if (statusFilter.value && normalizedStatusKey(run.status) !== statusFilter.value) return false
     if (!needle) return true
     const caseName = run.case_name ?? run.case?.name ?? ''
+    const caseCode = run.case_code ?? run.case?.case_code ?? ''
     return [
       String(run.id),
       String(run.case_id),
       caseName,
-      run.case_code ?? '',
+      caseCode,
       run.project_name ?? '',
       run.environment ?? '',
       run.error_message ?? '',
@@ -339,38 +363,124 @@ function truncateMiddle(text: string, maxUnits: number): string {
   return `${head.trimEnd()}…${tail.trimStart()}`
 }
 
+interface CaseSubMetaPart {
+  key: 'project' | 'code' | 'caseId'
+  text: string
+  className: string
+  dataTest: string
+}
+
+function rawCaseName(record: Partial<RunListItem>): string {
+  return record.case_name?.trim() || record.case?.name?.trim() || ''
+}
+
+function rawCaseCode(record: Partial<RunListItem>): string {
+  return record.case_code?.trim() || record.case?.case_code?.trim() || ''
+}
+
 function caseDisplayName(record: Partial<RunListItem>) {
-  return (
-    record.case_name?.trim() ||
-    record.case?.name?.trim() ||
-    record.case_code?.trim() ||
-    record.case?.case_code?.trim() ||
-    `#${record.case_id}`
-  )
+  const name = rawCaseName(record)
+  if (name) return name
+  const code = rawCaseCode(record)
+  if (code) return code
+  if (record.case_id != null && String(record.case_id).trim() !== '') {
+    return `#${String(record.case_id).trim()}`
+  }
+  return record.id != null ? `#${record.id}` : '—'
 }
 
 function formattedCaseName(record: Partial<RunListItem>) {
   return truncateMiddle(caseDisplayName(record), caseNameMaxUnits.value)
 }
 
-function caseSecondaryCode(record: Partial<RunListItem>) {
-  const name = record.case_name?.trim() || record.case?.name?.trim()
-  const code = record.case_code?.trim() || record.case?.case_code?.trim()
-  if (name && code) return `${code} · #${record.case_id}`
-  if (name || code) return `#${record.case_id}`
-  return ''
+function caseSubMeta(record: Partial<RunListItem>): { parts: CaseSubMetaPart[]; fullText: string } {
+  const name = rawCaseName(record)
+  const code = rawCaseCode(record)
+  const shortCode = formatShortCaseCode(code)
+  const projectName = routeProjectId.value == null ? (record.project_name?.trim() || '') : ''
+  const hasCaseId = record.case_id != null && String(record.case_id).trim() !== ''
+  const caseIdLabel = hasCaseId ? `${isEnglish.value ? 'Case' : '用例'} #${record.case_id}` : ''
+
+  const parts: CaseSubMetaPart[] = []
+  const fullParts: string[] = []
+
+  if (projectName) {
+    parts.push({
+      key: 'project',
+      text: projectName,
+      className: 'case-meta-project',
+      dataTest: 'run-case-project',
+    })
+    fullParts.push(projectName)
+  }
+
+  if (name && shortCode) {
+    parts.push({
+      key: 'code',
+      text: shortCode,
+      className: 'case-meta-code',
+      dataTest: 'run-case-code',
+    })
+    fullParts.push(code)
+  } else if (!name && code) {
+    fullParts.push(code)
+  }
+
+  if ((name || code) && caseIdLabel) {
+    parts.push({
+      key: 'caseId',
+      text: caseIdLabel,
+      className: 'case-meta-id',
+      dataTest: 'run-case-id',
+    })
+    fullParts.push(caseIdLabel)
+  }
+
+  return {
+    parts,
+    fullText: fullParts.join(' · '),
+  }
 }
 
-function caseSubMetaText(record: Partial<RunListItem>) {
-  const parts: string[] = []
-  if (routeProjectId.value == null && record.project_name?.trim()) {
-    parts.push(record.project_name.trim())
+function fallbackCopyToClipboard(text: string): boolean {
+  if (typeof document === 'undefined' || !document.body) return false
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.top = '-9999px'
+  textarea.style.left = '-9999px'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  try {
+    textarea.focus()
+    textarea.select()
+    return typeof document.execCommand === 'function' && document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    document.body.removeChild(textarea)
   }
-  const secondary = caseSecondaryCode(record)
-  if (secondary) {
-    parts.push(secondary)
+}
+
+async function copyFullCaseCode(record: Partial<RunListItem>) {
+  const fullCode = rawCaseCode(record)
+  if (!fullCode) return
+  const successText = isEnglish.value ? `Copied full code: ${fullCode}` : `已复制完整编号：${fullCode}`
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(fullCode)
+      message.success(successText)
+      return
+    } catch {
+      // Fall back to execCommand on non-HTTPS or restricted clipboard contexts
+    }
   }
-  return parts.join(' · ')
+  if (fallbackCopyToClipboard(fullCode)) {
+    message.success(successText)
+    return
+  }
+  message.error(t('common.action_failed'))
 }
 
 function canDeleteRecord(record: Partial<RunListItem>) {
@@ -391,7 +501,7 @@ function statusLabel(status: string) {
     const translated = t(`run.statuses.${key}`)
     if (translated !== `run.statuses.${key}`) return translated
   }
-  const fallbackMap: Record<string, string> = locale.value === 'en-US'
+  const fallbackMap: Record<string, string> = isEnglish.value
     ? {
         pending: 'Pending',
         running: 'Running',
@@ -422,30 +532,12 @@ function formatDuration(duration?: number | null) {
   return `${(duration / 1000).toFixed(2)} s`
 }
 
-function formatTime(value?: string | null) {
-  return formatLocalDateTime(value)
-}
-
-function formatTimeParts(value?: string | null): { date: string; time: string } {
-  const full = formatLocalDateTime(value)
-  if (!full || full === '-') return { date: '-', time: '' }
-  const sepIndex = full.indexOf(' ')
-  if (sepIndex === -1) return { date: full, time: '' }
-  return {
-    date: full.slice(0, sepIndex),
-    time: full.slice(sepIndex + 1),
-  }
-}
-
-function formatTimeDate(value?: string | null) {
-  return formatTimeParts(value).date
-}
-
-function formatTimeClock(value?: string | null) {
-  return formatTimeParts(value).time
+function timeLines(value?: string | null) {
+  return splitDateTimeLines(value)
 }
 
 async function loadRuns() {
+  const serial = ++requestSerial
   loading.value = true
   try {
     const res = await runApi.list({
@@ -454,9 +546,11 @@ async function loadRuns() {
       page: pagination.current,
       page_size: pagination.pageSize,
     })
+    if (serial !== requestSerial) return
     runs.value = res.items
     pagination.total = res.total
   } catch (error) {
+    if (serial !== requestSerial) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       runs.value = [
         {
@@ -495,7 +589,9 @@ async function loadRuns() {
     }
     throw error
   } finally {
-    loading.value = false
+    if (serial === requestSerial) {
+      loading.value = false
+    }
   }
 }
 
@@ -562,6 +658,12 @@ async function handleDeleteRun(id: number) {
   }
 }
 
+watch(routeProjectId, () => {
+  pagination.current = 1
+  selectedRunIds.value = []
+  void loadRuns()
+})
+
 onMounted(() => {
   const el = tableWrapRef.value
   if (el) {
@@ -608,14 +710,41 @@ onBeforeUnmount(() => {
   word-break: break-word;
   border-radius: var(--radius-xs);
 }
+.case-name:focus-visible,
+.case-meta-sub:focus-visible,
+.time-cell:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
 .case-meta-sub {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
   margin-top: 2px;
   font-size: 11px;
   line-height: 1.4;
   color: var(--c-text-tertiary);
   overflow: hidden;
+  white-space: nowrap;
+  border-radius: var(--radius-xs);
+}
+.case-meta-project {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.case-meta-sep {
+  flex: 0 0 auto;
+  white-space: pre;
+}
+.case-meta-code,
+.case-meta-id {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .env-cell {
   display: block;

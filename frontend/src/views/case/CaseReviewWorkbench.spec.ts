@@ -3,6 +3,8 @@ import { defineComponent, h, nextTick, reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import CaseReviewWorkbench from './CaseReviewWorkbench.vue'
+import { splitDateTimeLines } from '@/utils/caseCodeDisplay'
+import { formatLocalDateTime } from '@/utils/dateTime'
 
 const { caseGet, caseReviewBatch, caseReviewHistory, caseReviewList, messageError, messageSuccess, messageWarning, routeQuery, routerPush, routerReplace } = vi.hoisted(() => ({
   caseGet: vi.fn(),
@@ -500,6 +502,349 @@ describe('CaseReviewWorkbench', () => {
       keyword: 'login',
       page: 1,
     }))
+    wrapper.unmount()
+  })
+
+  it('T01: separates submitted_at, reviewed_at, and updated_at across table and detail drawer', async () => {
+    const t01Item = {
+      ...ITEM,
+      id: 101,
+      review_status: 'approved',
+      submitted_at: '2026-12-02T01:00:00Z',
+      reviewed_at: '2026-12-02T02:00:00Z',
+      updated_at: '2026-12-02T03:00:00Z',
+      reviewed_by: 9,
+      reviewer_name: 'Alice',
+    }
+    caseReviewList.mockResolvedValueOnce({
+      items: [t01Item],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      counts: { all: 1, pending: 0, approved: 1, rejected: 0 },
+    })
+    caseGet.mockResolvedValueOnce({ ...t01Item })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const submittedLines = splitDateTimeLines(t01Item.submitted_at)!
+    const reviewedLines = splitDateTimeLines(t01Item.reviewed_at)!
+    const updatedFull = formatLocalDateTime(t01Item.updated_at, '—')
+
+    const submittedCell = wrapper.get('[data-test="submitted-cell"]')
+    expect(submittedCell.find('.datetime-date').text()).toBe(submittedLines.date)
+    expect(submittedCell.find('.datetime-time').text()).toBe(submittedLines.time)
+    expect(wrapper.get('[data-test="review-table"]').text()).not.toContain(updatedFull.slice(11, 19))
+
+    const reviewerCell = wrapper.get('[data-test="reviewer-cell"]')
+    expect(reviewerCell.text()).toContain(reviewedLines.date)
+    expect(reviewerCell.text()).toContain(reviewedLines.time)
+    expect(wrapper.find('[data-test="review-time-anomaly"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="case-open-detail"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="detail-submitted-at"]').text()).toBe(submittedLines.full)
+    expect(wrapper.get('[data-test="detail-reviewed-at"]').text()).toContain(reviewedLines.full)
+    expect(wrapper.get('[data-test="detail-updated-at"]').text()).toBe(updatedFull)
+    wrapper.unmount()
+  })
+
+  it('T02: renders em-dash for missing or invalid submitted_at and null reviewer without #null or Invalid Date', async () => {
+    const t02Items = [
+      {
+        ...ITEM,
+        id: 102,
+        review_status: 'approved',
+        submitted_at: null,
+        reviewed_at: '2026-12-02T04:30:00Z',
+        updated_at: '2026-12-02T05:30:00Z',
+        reviewed_by: null,
+        reviewer_name: null,
+      },
+      {
+        ...ITEM,
+        id: 103,
+        review_status: 'approved',
+        submitted_at: 'not-a-valid-date',
+        reviewed_at: '2026-12-02T04:45:00Z',
+        updated_at: '2026-12-02T05:45:00Z',
+        reviewed_by: null,
+        reviewer_name: null,
+      },
+    ]
+    caseReviewList.mockResolvedValueOnce({
+      items: t02Items,
+      total: 2,
+      page: 1,
+      page_size: 20,
+      counts: { all: 2, pending: 0, approved: 2, rejected: 0 },
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const submittedEmpties = wrapper.findAll('[data-test="submitted-empty"]')
+    expect(submittedEmpties).toHaveLength(2)
+    expect(submittedEmpties.every((el) => el.text() === '—')).toBe(true)
+    expect(wrapper.findAll('[data-test="submitted-cell"]')).toHaveLength(0)
+
+    const reviewerCells = wrapper.findAll('[data-test="reviewer-cell"]')
+    expect(reviewerCells).toHaveLength(2)
+    expect(reviewerCells[0].find('strong').text()).toBe('—')
+    expect(reviewerCells[0].text()).toContain(splitDateTimeLines(t02Items[0].reviewed_at)!.time)
+    expect(wrapper.text()).not.toContain('#null')
+    expect(wrapper.text()).not.toContain('Invalid Date')
+    expect(wrapper.find('[data-test="review-time-anomaly"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('T03: clears last-handled timestamp on pending round and shows new round plus history after approval', async () => {
+    const pendingRound = {
+      ...ITEM,
+      id: 104,
+      review_status: 'pending',
+      submitted_at: '2026-12-02T09:00:00Z',
+      reviewed_at: null,
+      reviewed_by: null,
+      reviewer_name: null,
+    }
+    const approvedRound = {
+      ...pendingRound,
+      review_status: 'approved',
+      reviewed_at: '2026-12-02T10:15:00Z',
+      reviewed_by: 8,
+      reviewer_name: 'Bob',
+    }
+    caseReviewList
+      .mockResolvedValueOnce({
+        items: [pendingRound],
+        total: 1,
+        page: 1,
+        page_size: 20,
+        counts: { all: 1, pending: 1, approved: 0, rejected: 0 },
+      })
+      .mockResolvedValueOnce({
+        items: [approvedRound],
+        total: 1,
+        page: 1,
+        page_size: 20,
+        counts: { all: 1, pending: 0, approved: 1, rejected: 0 },
+      })
+    caseReviewHistory.mockResolvedValueOnce([
+      { id: 2, case_id: 104, action: 'approve', status: 'approved', reviewer_name: 'Bob', created_at: '2026-12-02T10:15:00Z', comment: 'pass', source: 'workbench' },
+      { id: 1, case_id: 104, action: 'reject', status: 'rejected', reviewer_name: 'Alice', created_at: '2026-12-01T10:00:00Z', comment: 'old round', source: 'workbench' },
+    ])
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="reviewer-empty"]').text()).toBe('—')
+    expect(wrapper.find('[data-test="reviewer-cell"]').exists()).toBe(false)
+
+    await wrapper.get('[data-status-tab="approved"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="reviewer-cell"] strong').text()).toBe('Bob')
+    expect(wrapper.get('[data-test="reviewer-cell"]').text()).toContain(splitDateTimeLines(approvedRound.reviewed_at)!.time)
+
+    await wrapper.get('[data-test="case-open-detail"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('old round')
+    wrapper.unmount()
+  })
+
+  it('T04: avoids false anomalies across equivalent timezones and flags real reviewed < submitted while preserving values', async () => {
+    const equivalentRow = {
+      ...ITEM,
+      id: 105,
+      review_status: 'approved',
+      submitted_at: '2026-12-02T08:00:00Z',
+      reviewed_at: '2026-12-02T16:00:00+08:00',
+      reviewer_name: 'Alice',
+    }
+    const anomalyRow = {
+      ...ITEM,
+      id: 106,
+      review_status: 'approved',
+      submitted_at: '2026-12-02T18:02:12+08:00',
+      reviewed_at: '2026-12-02T16:59:46+08:00',
+      reviewer_name: 'Bob',
+    }
+    caseReviewList.mockResolvedValueOnce({
+      items: [equivalentRow, anomalyRow],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      counts: { all: 2, pending: 0, approved: 2, rejected: 0 },
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const rows = wrapper.findAll('.review-row')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].find('[data-test="review-time-anomaly"]').exists()).toBe(false)
+
+    const anomalyBadge = rows[1].get('[data-test="review-time-anomaly"]')
+    expect(anomalyBadge.text()).toBe('时间待核对')
+    expect(rows[1].get('[data-test="submitted-cell"]').text()).toContain(splitDateTimeLines(anomalyRow.submitted_at)!.time)
+    expect(rows[1].get('[data-test="reviewer-cell"]').text()).toContain(splitDateTimeLines(anomalyRow.reviewed_at)!.time)
+    wrapper.unmount()
+  })
+
+  it('Q01-Q02: renders compact short case code and shows project_name only in cross-project mode', async () => {
+    const compactItem = {
+      ...ITEM,
+      id: 201,
+      project_id: 7,
+      project_name: '数字人管理平台',
+      module_name: '会话鉴权',
+      case_code: 'PROJECT-CF89B78E6401-MODULE-API-0005',
+      name: '超长用例名称用于验证紧凑行渲染与详情入口可达性',
+    }
+    caseReviewList.mockResolvedValue({
+      items: [compactItem],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      counts: { all: 1, pending: 1, approved: 0, rejected: 0 },
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const openBtn = wrapper.get('[data-test="case-open-detail"]')
+    expect(openBtn.attributes('title')).toBe(compactItem.name)
+    expect(wrapper.get('[data-test="case-short-code"]').text()).toBe('API-0005')
+    expect(wrapper.get('[data-test="case-project-name"]').text()).toBe('数字人管理平台')
+    expect(wrapper.get('[data-test="case-module-name"]').text()).toBe('会话鉴权')
+
+    reactiveRouteQuery.project_id = '7'
+    await nextTick()
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="case-short-code"]').text()).toBe('API-0005')
+    expect(wrapper.find('[data-test="case-project-name"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="review-table"]').text()).not.toContain('数字人管理平台')
+    expect(wrapper.get('[data-test="case-module-name"]').text()).toBe('会话鉴权')
+    wrapper.unmount()
+  })
+
+  it('Q03-Q04: hides summary from table while keeping detail drawer completeness and preserving filters and page', async () => {
+    const qItem = {
+      ...ITEM,
+      id: 301,
+      case_code: 'PROJECT-CF89B78E6401-MODULE-API-0009',
+      name: '摘要检索与分页状态保持用例',
+      summary: '用于验证表格隐藏摘要正文但详情抽屉完整展示并支持关键词命中',
+    }
+    caseReviewList.mockResolvedValue({
+      items: [qItem],
+      total: 45,
+      page: 2,
+      page_size: 20,
+      counts: { all: 45, pending: 15, approved: 30, rejected: 0 },
+    })
+    caseGet.mockResolvedValueOnce({ ...qItem })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    await wrapper.get('[data-status-tab="approved"]').trigger('click')
+    await flushPromises()
+    vm.searchInput = '隐藏摘要正文'
+    vm.applySearch()
+    await flushPromises()
+    vm.handleTableChange({ current: 2, pageSize: 20 })
+    await flushPromises()
+
+    expect(caseReviewList).toHaveBeenLastCalledWith(expect.objectContaining({
+      review_status: 'approved',
+      keyword: '隐藏摘要正文',
+      page: 2,
+      page_size: 20,
+    }))
+    expect(wrapper.get('[data-test="review-table"]').text()).not.toContain(qItem.summary)
+
+    await wrapper.get('[data-test="case-open-detail"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="detail-case-code"]').text()).toBe(qItem.case_code)
+    expect(wrapper.get('[data-test="detail-case-name"]').text()).toBe(qItem.name)
+    expect(wrapper.get('[data-test="detail-summary"]').text()).toBe(qItem.summary)
+
+    vm.detailOpen = false
+    await nextTick()
+
+    expect(vm.reviewStatus).toBe('approved')
+    expect(vm.keyword).toBe('隐藏摘要正文')
+    expect(vm.page).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('shows detail-time-anomaly in drawer when reviewed_at < submitted_at and prefers detail reviewer over queueItem', async () => {
+    const anomalyQueueItem = {
+      ...ITEM,
+      id: 401,
+      review_status: 'approved',
+      submitted_at: '2026-12-02T18:02:12+08:00',
+      reviewed_at: '2026-12-02T16:59:46+08:00',
+      reviewed_by: 7,
+      reviewer_name: 'QueueReviewer',
+    }
+    const detailWithNewReviewer = {
+      ...anomalyQueueItem,
+      reviewed_by: 99,
+      reviewer_name: 'DetailReviewer',
+    }
+    const detailWithoutReviewer = {
+      ...ITEM,
+      id: 402,
+      review_status: 'approved',
+      submitted_at: '2026-12-02T08:00:00Z',
+      reviewed_at: '2026-12-02T09:00:00Z',
+      reviewed_by: null,
+      reviewer_name: null,
+    }
+    const queueWithFallbackReviewer = {
+      ...detailWithoutReviewer,
+      reviewed_by: 15,
+      reviewer_name: 'FallbackReviewer',
+    }
+
+    caseReviewList.mockResolvedValueOnce({
+      items: [anomalyQueueItem, queueWithFallbackReviewer],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      counts: { all: 2, pending: 0, approved: 2, rejected: 0 },
+    })
+    caseGet
+      .mockResolvedValueOnce(detailWithNewReviewer)
+      .mockResolvedValueOnce(detailWithoutReviewer)
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    const openButtons = wrapper.findAll('[data-test="case-open-detail"]')
+    await openButtons[0]!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="detail-time-anomaly"]').text()).toBe('时间待核对')
+    expect(wrapper.get('[data-test="detail-reviewed-at"]').text()).toContain('DetailReviewer')
+    expect(wrapper.get('[data-test="detail-reviewed-at"]').text()).not.toContain('QueueReviewer')
+
+    // Detail without reviewer_name but with a different reviewed_by prefers detail.reviewed_by
+    expect(vm.formatDetailHandled(anomalyQueueItem, { ...anomalyQueueItem, reviewer_name: null, reviewed_by: 88 })).toContain('#88')
+    // Detail without reviewer_name or reviewed_by falls back to queueItem
+    await openButtons[1]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="detail-time-anomaly"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="detail-reviewed-at"]').text()).toContain('FallbackReviewer')
     wrapper.unmount()
   })
 })

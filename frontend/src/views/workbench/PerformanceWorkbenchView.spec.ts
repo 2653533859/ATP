@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import PerformanceWorkbenchView from './PerformanceWorkbenchView.vue'
+import PerformanceTrendPanel from './components/PerformanceTrendPanel.vue'
 
 const {
   authUserRole,
@@ -441,5 +442,238 @@ describe('PerformanceWorkbenchView', () => {
     await flushPromises()
     expect(partialWrapper.find('[data-test="perf-pass-rate-signal"] strong').text()).toBe('50%')
     partialWrapper.unmount()
+  })
+
+  it('F01: shows single quick-create in header, script-vs-visual guide, and compact empty trend with period switch when 0 scenarios and 0 runs exist', async () => {
+    testList.mockResolvedValueOnce([])
+    runList.mockResolvedValueOnce([])
+    trend.mockResolvedValueOnce({
+      project_id: 1,
+      days: 30,
+      from_at: '2026-07-26T00:00:00Z',
+      to_at: '2026-08-24T10:00:00Z',
+      run_count: 0,
+      success_count: 0,
+      failed_count: 0,
+      cancelled_count: 0,
+      active_count: 0,
+      other_count: 0,
+      avg_rps: null,
+      avg_p95_ms: null,
+      avg_p99_ms: null,
+      avg_error_rate: null,
+      max_p95_ms: null,
+      points: [],
+    })
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const quickCreateButtons = wrapper.findAll('[data-test="header-quick-create-btn"]')
+    expect(quickCreateButtons).toHaveLength(1)
+    expect(wrapper.findAll('[data-test="header-full-console-btn"]')).toHaveLength(1)
+    expect(wrapper.text().split('performance_workbench.quick_create').length - 1).toBe(1)
+    expect(wrapper.text()).not.toContain('performance_workbench.open_full_library')
+
+    const guide = wrapper.find('[data-test="empty-scenarios-guide"]')
+    expect(guide.exists()).toBe(true)
+    expect(guide.text()).toContain('快速创建脚本场景')
+    expect(guide.text()).toContain('可视化压测场景')
+    expect(guide.find('[data-test="guide-template-preview"]').exists()).toBe(true)
+
+    const trendPanel = wrapper.find('[data-test="trend-panel"]')
+    expect(trendPanel.classes()).toContain('is-compact')
+    expect(trendPanel.find('[data-test="trend-period-select"]').exists()).toBe(true)
+    expect(trendPanel.find('[data-test="trend-empty"]').exists()).toBe(true)
+    expect(trendPanel.find('[data-test="trend-chart"]').exists()).toBe(false)
+    expect(triggerRun).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('F02: renders historical trend chart even when 0 scenarios exist, and keeps trend compact when scenarios exist with 0 runs', async () => {
+    testList.mockResolvedValueOnce([])
+    runList.mockResolvedValueOnce([])
+    // Default trend mock has run_count: 1 and 1 point (historical runs from deleted scenarios)
+
+    const noScenarioWithHistory = mountWorkbench()
+    await flushPromises()
+
+    expect(noScenarioWithHistory.find('[data-test="empty-scenarios-guide"]').exists()).toBe(true)
+    expect(noScenarioWithHistory.find('[data-test="trend-chart"]').exists()).toBe(true)
+    expect(noScenarioWithHistory.find('[data-test="trend-empty"]').exists()).toBe(false)
+    noScenarioWithHistory.unmount()
+
+    testList.mockResolvedValueOnce([testItem])
+    runList.mockResolvedValueOnce([])
+    trend.mockResolvedValueOnce({
+      project_id: 1,
+      days: 30,
+      from_at: '2026-07-26T00:00:00Z',
+      to_at: '2026-08-24T10:00:00Z',
+      run_count: 0,
+      success_count: 0,
+      failed_count: 0,
+      cancelled_count: 0,
+      active_count: 0,
+      other_count: 0,
+      avg_rps: null,
+      avg_p95_ms: null,
+      avg_p99_ms: null,
+      avg_error_rate: null,
+      max_p95_ms: null,
+      points: [],
+    })
+
+    const scenarioWithNoRuns = mountWorkbench()
+    await flushPromises()
+
+    expect(scenarioWithNoRuns.find('.perf-studio-grid').exists()).toBe(true)
+    expect(scenarioWithNoRuns.find('[data-test="trend-panel"]').classes()).toContain('is-compact')
+    expect(scenarioWithNoRuns.find('[data-test="trend-empty"]').exists()).toBe(true)
+    expect(scenarioWithNoRuns.find('[data-test="trend-chart"]').exists()).toBe(false)
+    scenarioWithNoRuns.unmount()
+  })
+
+  it('F03: restores chart from empty 7d to populated 30d and discards stale async responses on rapid project or period switches', async () => {
+    const empty7d = {
+      project_id: 1,
+      days: 7,
+      from_at: '',
+      to_at: '',
+      run_count: 0,
+      success_count: 0,
+      failed_count: 0,
+      cancelled_count: 0,
+      active_count: 0,
+      other_count: 0,
+      avg_rps: null,
+      avg_p95_ms: null,
+      avg_p99_ms: null,
+      avg_error_rate: null,
+      max_p95_ms: null,
+      points: [],
+    }
+    const data30d = {
+      project_id: 1,
+      days: 30,
+      from_at: '',
+      to_at: '',
+      run_count: 2,
+      success_count: 2,
+      failed_count: 0,
+      cancelled_count: 0,
+      active_count: 0,
+      other_count: 0,
+      avg_rps: 88,
+      avg_p95_ms: 120,
+      avg_p99_ms: 190,
+      avg_error_rate: 0,
+      max_p95_ms: 130,
+      points: [{
+        date: '2026-08-24', run_count: 2, success_count: 2, failed_count: 0, cancelled_count: 0,
+        active_count: 0, other_count: 0, avg_rps: 88, avg_p95_ms: 120, avg_p99_ms: 190,
+        avg_error_rate: 0, max_p95_ms: 130,
+      }],
+    }
+    let resolveSlow7d: ((val: unknown) => void) | undefined
+    let resolveProject1Slow: ((val: unknown) => void) | undefined
+
+    projectList.mockResolvedValue([
+      { id: 1, name: '核心项目', owner_id: 1, current_user_role: 'owner' },
+      { id: 2, name: '扩展项目', owner_id: 1, current_user_role: 'owner' },
+    ])
+    trend
+      .mockResolvedValueOnce(empty7d) // initial 30d empty
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSlow7d = resolve })) // 7d slow
+      .mockResolvedValueOnce(data30d) // 30d fast
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    expect(wrapper.find('[data-test="trend-empty"]').exists()).toBe(true)
+
+    const trendComp = wrapper.findComponent(PerformanceTrendPanel)
+    trendComp.vm.$emit('update:trendDays', 7)
+    trendComp.vm.$emit('change', 7)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-test="trend-loading"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="trend-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="trend-panel"]').classes()).toContain('is-compact')
+
+    // Rapidly switch to 30d before 7d resolves
+    trendComp.vm.$emit('update:trendDays', 30)
+    trendComp.vm.$emit('change', 30)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="trend-chart"]').exists()).toBe(true)
+    expect((wrapper.vm as any).trend.days).toBe(30)
+
+    // Stale 7d response arrives late and must be ignored
+    resolveSlow7d?.(empty7d)
+    await flushPromises()
+    expect((wrapper.vm as any).trend.days).toBe(30)
+    expect(wrapper.find('[data-test="trend-chart"]').exists()).toBe(true)
+
+    // Rapid project switch: Project 1 slow trend must not overwrite Project 2
+    trend.mockImplementationOnce(() => new Promise((resolve) => { resolveProject1Slow = resolve }))
+    trend.mockResolvedValueOnce({ ...data30d, project_id: 2 })
+    void (wrapper.vm as any).loadTrend()
+    reactiveRouteQuery.project_id = '2'
+    await flushPromises()
+
+    expect((wrapper.vm as any).trend.project_id).toBe(2)
+    resolveProject1Slow?.({ ...data30d, project_id: 1 })
+    await flushPromises()
+    expect((wrapper.vm as any).trend.project_id).toBe(2)
+    expect(triggerRun).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('F04: supports trend error retry, shows 0% for all-failed runs, and hides write CTAs for read-only viewer without dead buttons', async () => {
+    authUserRole.value = 'viewer'
+    projectList.mockResolvedValue([{ id: 1, name: '核心项目', owner_id: 1, current_user_role: 'viewer' }])
+    testList.mockResolvedValue([])
+    runList.mockResolvedValue([{ ...runItem, id: 301, status: 'failed' }])
+    trend.mockRejectedValueOnce(new Error('趋势接口超时'))
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="header-quick-create-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="empty-scenarios-readonly-guide"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-test="empty-scenarios-guide"] button')).toHaveLength(0)
+    expect(wrapper.find('[data-test="perf-pass-rate-signal"] strong').text()).toBe('0%')
+
+    const errorBox = wrapper.find('[data-test="trend-error"]')
+    expect(errorBox.exists()).toBe(true)
+    expect(errorBox.text()).toContain('趋势接口超时')
+    const retryBtn = wrapper.find('[data-test="trend-retry-btn"]')
+    expect(retryBtn.exists()).toBe(true)
+    expect(retryBtn.text()).toBe('重试')
+
+    await retryBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="trend-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="trend-chart"]').exists()).toBe(true)
+    expect(triggerRun).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('shows loading indicator instead of flashing empty-scenarios-guide while initial scenarios are loading', async () => {
+    let resolveTests!: (val: unknown[]) => void
+    testList.mockImplementationOnce(() => new Promise((resolve) => { resolveTests = resolve }))
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="empty-scenarios-loading"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="empty-scenarios-guide"]').exists()).toBe(false)
+
+    resolveTests([])
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="empty-scenarios-loading"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="empty-scenarios-guide"]').exists()).toBe(true)
+    wrapper.unmount()
   })
 })

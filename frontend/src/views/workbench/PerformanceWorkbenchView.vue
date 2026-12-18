@@ -13,10 +13,15 @@
         <a-button :loading="loading" @click="refreshWorkbench">
           <ReloadOutlined /> {{ t('common.refresh') }}
         </a-button>
-        <a-button @click="openFullConsole">
+        <a-button data-test="header-full-console-btn" @click="openFullConsole">
           <SettingOutlined /> {{ t('performance_workbench.full_console') }}
         </a-button>
-        <a-button v-if="selectedProjectId" type="primary" :disabled="!canModify" @click="openQuickCreate">
+        <a-button
+          v-if="selectedProjectId && canModify"
+          type="primary"
+          data-test="header-quick-create-btn"
+          @click="openQuickCreate"
+        >
           <PlusOutlined /> {{ t('performance_workbench.quick_create') }}
         </a-button>
       </div>
@@ -64,19 +69,39 @@
         </div>
       </section>
 
-      <section v-if="!tests.length" class="empty-scenarios-guide">
+      <section v-if="loading && !tests.length" class="empty-scenarios-loading" data-test="empty-scenarios-loading">
+        <a-spin size="small" />
+        <span>{{ isEn ? 'Loading load scenarios...' : '正在加载压测场景...' }}</span>
+      </section>
+
+      <section v-else-if="!tests.length" class="empty-scenarios-guide" data-test="empty-scenarios-guide">
         <div class="empty-guide-body">
           <div class="panel-kicker">{{ t('performance_workbench.library_kicker') }}</div>
           <h2>{{ t('performance.empty_tests') }}</h2>
-          <p>{{ t('performance_workbench.quick_create_hint') }}</p>
-          <div class="empty-guide-actions">
-            <a-button type="primary" :disabled="!canModify" @click="openQuickCreate">
-              <PlusOutlined /> {{ t('performance_workbench.quick_create') }}
-            </a-button>
-            <a-button @click="openFullConsole">
-              <SettingOutlined /> {{ t('performance_workbench.open_full_library') }}
-            </a-button>
-          </div>
+          <template v-if="canModify">
+            <p class="guide-summary">{{ guideCopy.summary }}</p>
+            <div class="guide-compare-grid">
+              <div class="guide-mode-card">
+                <strong>{{ guideCopy.scriptTitle }}</strong>
+                <p>{{ guideCopy.scriptDesc }}</p>
+              </div>
+              <div class="guide-mode-card">
+                <strong>{{ guideCopy.visualTitle }}</strong>
+                <p>{{ guideCopy.visualDesc }}</p>
+              </div>
+            </div>
+            <div class="guide-template-preview" data-test="guide-template-preview">
+              <span class="guide-template-label">{{ guideCopy.templateLabel }}</span>
+              <div class="guide-template-chips">
+                <span v-for="tpl in loadTemplateHints" :key="tpl.key" class="guide-template-chip">
+                  {{ tpl.label }}
+                </span>
+              </div>
+            </div>
+          </template>
+          <p v-else class="guide-readonly-note" data-test="empty-scenarios-readonly-guide">
+            {{ guideCopy.readonlyHint }}
+          </p>
         </div>
       </section>
 
@@ -148,8 +173,10 @@
         v-model:trend-days="trendDays"
         :trend="trend"
         :trend-loading="trendLoading"
+        :error="trendError"
         :chart-theme="chartTheme"
-        @change="loadTrend"
+        @change="handleTrendDaysChange"
+        @retry="loadTrend"
       />
     </template>
 
@@ -201,7 +228,8 @@ import PerformanceRunHistoryRail from './components/PerformanceRunHistoryRail.vu
 import PerformanceTrendPanel from './components/PerformanceTrendPanel.vue'
 import PerformanceQuickCreateModal, { type QuickCreateFormState } from './components/PerformanceQuickCreateModal.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isEn = computed(() => locale?.value === 'en-US')
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
@@ -233,6 +261,7 @@ const metricSamples = ref<PerformanceMetricSampleItem[]>([])
 const trend = ref<PerformanceTrendItem | null>(null)
 const trendDays = ref(30)
 const trendLoading = ref(false)
+const trendError = ref('')
 const gate = ref<{ status: string; passed: number; total: number } | null>(null)
 const baselineComparison = ref<PerformanceBaselineComparisonItem | null>(null)
 const quickForm = ref<QuickCreateFormState>({
@@ -245,9 +274,47 @@ const quickForm = ref<QuickCreateFormState>({
 let projectSequence = 0
 let loadSequence = 0
 let evidenceSequence = 0
-let trendSequence = 0
+let trendLoadSeq = 0
 // 仅在存在进行中的运行时轮询；标签页隐藏时暂停，上一轮未结束时不叠加请求
 const runPolling = useVisiblePolling(() => loadRuns(), 2500)
+
+const guideCopy = computed(() =>
+  isEn.value
+    ? {
+        summary:
+          'No load scenarios are configured yet. Use "Open full console" or "Quick create" in the header; historical trends remain visible below if runs exist.',
+        scriptTitle: 'Quick script scenario (header "Quick create")',
+        scriptDesc:
+          'Bind an existing k6 / Locust / gRPC / JMeter script object and JSON options to launch script-based load tests quickly.',
+        visualTitle: 'Visual load scenario (header "Open full console")',
+        visualDesc:
+          'Configure HTTP requests, multi-stage load profiles, PromQL monitoring, and schedules without writing scripts manually.',
+        templateLabel: 'Built-in load templates in full console:',
+        readonlyHint:
+          'This project has no load scenarios yet and your role is read-only. You can inspect historical trends below or use "Open full console" in the header to browse past runs, node status, and reports.',
+      }
+    : {
+        summary:
+          '当前项目尚未配置压测场景。可通过顶部「快速新建」或「打开完整控制台」创建场景；若存在历史执行记录，下方趋势图仍会正常展示。',
+        scriptTitle: '快速创建脚本场景（顶部「快速新建」）',
+        scriptDesc:
+          '直接填写已有 k6 / Locust / gRPC / JMeter 脚本对象名与 JSON 参数，适合快速发起脚本压测。',
+        visualTitle: '可视化压测场景（顶部「打开完整控制台」）',
+        visualDesc:
+          '无需手写脚本，可在完整控制台中编排 HTTP 请求、多阶段加压策略、PromQL 指标与定时执行。',
+        templateLabel: '完整控制台内置负载模板：',
+        readonlyHint:
+          '当前项目暂无压测场景，您当前为只读权限。可在下方查看所选周期的历史趋势，或点击顶部「打开完整控制台」浏览历史运行记录、节点状态与报告。',
+      },
+)
+
+const loadTemplateHints = computed(() => [
+  { key: 'smoke', label: 'Smoke · 1 VU / 30s' },
+  { key: 'load', label: 'Load · 10 VUs / 2m' },
+  { key: 'stress', label: isEn.value ? 'Stress · Ramp 10→50 VUs' : 'Stress · 阶梯 10→50 VUs' },
+  { key: 'spike', label: isEn.value ? 'Spike · Burst 5→50 VUs' : 'Spike · 突发 5→50 VUs' },
+  { key: 'soak', label: isEn.value ? 'Soak · 10 VUs / 10m' : 'Soak · 10m 长稳' },
+])
 
 const selectedTest = computed(() => tests.value.find((item) => item.id === selectedTestId.value) || null)
 const selectedRun = computed(() => runs.value.find((item) => item.id === selectedRunId.value) || null)
@@ -318,8 +385,9 @@ function clearProjectData() {
   launchNodeIds.value = []
   launchOptionsText.value = '{}'
   metricSamples.value = []
-  trendSequence += 1
+  trendLoadSeq += 1
   trend.value = null
+  trendError.value = ''
   trendLoading.value = false
   gate.value = null
   baselineComparison.value = null
@@ -358,6 +426,7 @@ async function loadProjectData() {
   const sequence = ++loadSequence
   loading.value = true
   loadError.value = ''
+  void loadTrend()
   try {
     const [testResult, runResult, environmentResult, nodeResult, executorResult] = await Promise.allSettled([
       performanceApi.listTests(projectId),
@@ -389,7 +458,6 @@ async function loadProjectData() {
     }
     syncLaunchFromTest()
     syncPolling()
-    void loadTrend()
     if (selectedRunId.value) await loadEvidence(selectedRunId.value)
     else clearEvidence()
   } catch (error: unknown) {
@@ -401,24 +469,36 @@ async function loadProjectData() {
 
 async function loadTrend() {
   const projectId = selectedProjectId.value
-  const sequence = ++trendSequence
+  const requestedDays = trendDays.value
+  const sequence = ++trendLoadSeq
+  trend.value = null
+  trendError.value = ''
   if (!projectId) {
-    trend.value = null
     trendLoading.value = false
     return
   }
   trendLoading.value = true
   try {
-    const result = await performanceApi.getTrend(projectId, trendDays.value)
-    if (sequence !== trendSequence || selectedProjectId.value !== projectId) return
+    const result = await performanceApi.getTrend(projectId, requestedDays)
+    if (sequence !== trendLoadSeq || selectedProjectId.value !== projectId || trendDays.value !== requestedDays) return
     trend.value = result
   } catch (error: unknown) {
-    if (sequence !== trendSequence || selectedProjectId.value !== projectId) return
+    if (sequence !== trendLoadSeq || selectedProjectId.value !== projectId || trendDays.value !== requestedDays) return
     trend.value = null
-    loadError.value = extractPerformanceErrorMessage(error, t('performance_workbench.load_warning'))
+    trendError.value = extractPerformanceErrorMessage(
+      error,
+      isEn.value ? 'Failed to load performance trend' : '加载压测趋势失败',
+    )
   } finally {
-    if (sequence === trendSequence) trendLoading.value = false
+    if (sequence === trendLoadSeq) trendLoading.value = false
   }
+}
+
+function handleTrendDaysChange(days?: number) {
+  if (typeof days === 'number' && Number.isFinite(days)) {
+    trendDays.value = days
+  }
+  void loadTrend()
 }
 
 async function refreshWorkbench() {
@@ -712,15 +792,27 @@ onBeforeUnmount(stopPolling)
   align-items: start;
 }
 
+.empty-scenarios-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  background: var(--c-bg-elevated);
+  color: var(--c-text-secondary);
+  font-size: 13px;
+}
+
 .empty-scenarios-guide {
-  padding: var(--space-6) var(--space-5);
+  padding: var(--space-5);
   border: 1px dashed var(--c-border-strong);
   border-radius: var(--radius-lg);
   background: var(--c-bg-elevated);
 }
 
 .empty-guide-body {
-  max-width: 560px;
+  max-width: 720px;
 }
 
 .empty-guide-body .panel-kicker {
@@ -737,17 +829,72 @@ onBeforeUnmount(stopPolling)
   color: var(--c-text);
 }
 
-.empty-guide-body p {
-  margin: 0 0 var(--space-4);
+.guide-summary,
+.guide-readonly-note {
+  margin: 0;
   font-size: 13px;
   line-height: 1.6;
   color: var(--c-text-secondary);
 }
 
-.empty-guide-actions {
+.guide-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+.guide-mode-card {
+  padding: var(--space-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
+}
+
+.guide-mode-card strong {
+  display: block;
+  margin-bottom: var(--space-1);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.guide-mode-card p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--c-text-secondary);
+}
+
+.guide-template-preview {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.guide-template-label {
+  font-size: 12px;
+  color: var(--c-text-tertiary);
+}
+
+.guide-template-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.guide-template-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-full);
+  background: var(--c-bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--c-text-secondary);
 }
 
 .perf-studio-grid > * {
@@ -789,7 +936,8 @@ onBeforeUnmount(stopPolling)
 }
 
 @container business (max-width: 800px) {
-  .perf-studio-grid {
+  .perf-studio-grid,
+  .guide-compare-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -47,18 +47,31 @@
     </header>
 
     <div class="device-context view-actions">
-      <a-tooltip :title="isDesktopClient ? `当前桌面客户端已连接本机内置 ADB（在线 ${localDeviceCount} 台设备），点击查看或连接 WiFi 设备` : '点击管理执行节点或连接 WiFi 真机'">
-        <button
-          type="button"
+      <a-tooltip
+        :title="
+          !adbAvailable
+            ? `ADB 不可用：${adbUnavailableReason}`
+            : isDesktopClient
+              ? `当前桌面客户端内置 ADB 已就绪（已连接 ${localDeviceCount} 台设备）`
+              : workers.length
+                ? `当前已有 ${workers.length} 个远程执行节点在线`
+                : '暂未检测到在线执行节点'
+        "
+      >
+        <div
           class="worker-status-pill"
-          :class="{ active: hasLocalEngine || workers.length, offline: !hasLocalEngine && !workers.length }"
-          @click="openNodeModal"
+          data-testid="adb-status-pill"
+          :class="{
+            active: adbAvailable && (hasLocalEngine || workers.length > 0),
+            offline: !adbAvailable || (!hasLocalEngine && workers.length === 0),
+          }"
         >
-          <span class="live-dot" :class="{ muted: !hasLocalEngine && !workers.length }" />
-          <span v-if="isDesktopClient">内置 ADB 就绪 · {{ localDeviceCount }} 台</span>
-          <span v-else>{{ workers.length ? t('app_workbench.worker_online', { count: workers.length }) : t('app_workbench.worker_offline') }}</span>
-          <span class="pill-action-hint">接入 ↗</span>
-        </button>
+          <span class="live-dot" :class="{ muted: !adbAvailable || (!hasLocalEngine && workers.length === 0) }" />
+          <span v-if="!adbAvailable">ADB 不可用 · {{ adbUnavailableReason }}</span>
+          <span v-else-if="isDesktopClient">内置 ADB 就绪 · {{ localDeviceCount }} 台已连接</span>
+          <span v-else-if="workers.length">{{ t('app_workbench.worker_online', { count: workers.length }) }} · {{ onlineDeviceCount }} 台已连接</span>
+          <span v-else>{{ t('app_workbench.worker_offline') }}</span>
+        </div>
       </a-tooltip>
       <div class="inline-telemetry-strip" aria-label="Android workspace summary">
         <span class="telemetry-pill">{{ t('app_workbench.device_label_short') }} <b>{{ onlineDeviceCount }}/{{ devices.length }}</b></span>
@@ -66,9 +79,36 @@
         <span class="telemetry-pill">APK <b>{{ apks.length }}</b></span>
         <span class="telemetry-pill" :class="{ 'is-active': activeRunCount > 0 }">{{ t('app_workbench.running') }} <b>{{ activeRunCount }}</b></span>
       </div>
-      <a-button :aria-expanded="devicePoolVisible" data-test="toggle-device-pool" @click="toggleDevicePool">
-        <MobileOutlined /> {{ devicePoolVisible ? t('app_workbench.collapse_device_pool') : t('app_workbench.expand_device_pool') }}
-      </a-button>
+      <button
+        type="button"
+        class="device-pool-toggle-btn"
+        :class="{ 'is-primary': devices.length === 0 && !devicePoolVisible }"
+        :aria-expanded="devicePoolVisible"
+        data-test="toggle-device-pool"
+        @click="toggleDevicePool"
+      >
+        <MobileOutlined /> {{ devicePoolToggleLabel }}
+      </button>
+    </div>
+
+    <div
+      v-if="selectedProjectId && !adbAvailable"
+      class="adb-unavailable-alert"
+      data-testid="adb-unavailable-alert"
+      role="alert"
+    >
+      <div class="adb-unavailable-text">
+        <strong>ADB 不可用</strong>
+        <span>原因：{{ adbUnavailableReason }}。请检查本机 ADB 安装与环境变量，或改用 WiFi / 远程节点接入设备。</span>
+      </div>
+      <div class="adb-unavailable-actions">
+        <a-button size="small" :loading="recheckingAdb" data-testid="adb-recheck-btn" @click="recheckAdb">
+          <ReloadOutlined /> 重新检测 ADB
+        </a-button>
+        <a-button size="small" type="link" data-testid="adb-fallback-node-btn" @click="() => openNodeModal('direct')">
+          <WifiOutlined /> 配置 WiFi / 远程节点
+        </a-button>
+      </div>
     </div>
 
     <a-alert
@@ -101,16 +141,34 @@
                     清理离线 ({{ offlineDeviceCount }})
                   </a-button>
                 </a-popconfirm>
-                <a-button
-                  v-if="displayDevices.length > 0 || (deviceFilter === 'online' && devices.length > 0)"
-                  size="small"
-                  :loading="scanning"
-                  :disabled="!canManageDevices"
-                  @click="scanDevices"
-                >
-                  <ReloadOutlined />
-                </a-button>
               </div>
+            </div>
+            <div class="device-pool-connect-bar" data-testid="device-pool-connect-bar">
+              <a-button
+                size="small"
+                :loading="scanning"
+                :disabled="!canUsbScan"
+                data-testid="pool-usb-scan-btn"
+                :title="!canManageDevices ? '只读权限无法扫描设备' : (!adbAvailable ? `ADB 不可用：${adbUnavailableReason}` : '扫描本机或在线节点的 USB 设备')"
+                @click="scanDevices"
+              >
+                <ReloadOutlined /> {{ isDesktopClient ? 'USB 扫描' : '扫描设备' }}
+              </a-button>
+              <a-button
+                size="small"
+                :disabled="!canManageDevices || !hasWifiConnectTarget"
+                data-testid="pool-wifi-connect-btn"
+                @click="() => openNodeModal('direct')"
+              >
+                <WifiOutlined /> WiFi 连接
+              </a-button>
+              <a-button
+                size="small"
+                data-testid="pool-remote-node-btn"
+                @click="() => openNodeModal('desktop')"
+              >
+                <DesktopOutlined /> {{ workers.length ? `远程节点 (${workers.length})` : '远程节点' }}
+              </a-button>
             </div>
             <div class="device-filter-bar">
               <a-radio-group v-model:value="deviceFilter" size="small" button-style="solid">
@@ -171,12 +229,9 @@
           <div v-else class="device-onboarding-empty" data-testid="device-pool-onboarding">
             <MobileOutlined class="onboarding-empty-icon" />
             <p class="onboarding-empty-desc">{{ emptyDeviceDescription }}</p>
-            <div class="onboarding-empty-actions">
-              <a-button type="primary" size="small" @click="openNodeModal">
-                <WifiOutlined /> 接入真机 / 节点
-              </a-button>
-              <a-button size="small" :loading="scanning" :disabled="!canManageDevices" @click="scanDevices">
-                <ReloadOutlined /> 重新扫描
+            <div v-if="!adbAvailable" class="onboarding-empty-actions">
+              <a-button size="small" :loading="recheckingAdb" @click="recheckAdb">
+                <ReloadOutlined /> 重新检测 ADB
               </a-button>
             </div>
           </div>
@@ -198,7 +253,7 @@
             <div v-if="effectiveDeviceStatus(selectedDevice) === 'offline'" class="offline-guidance">
               <span class="offline-hint"><ExclamationCircleOutlined /> 设备已离线。请检查 USB 连线、开启调试授权，或点击重新扫描。</span>
               <div class="offline-actions-row">
-                <a-button size="small" :loading="scanning" :disabled="!canManageDevices" class="offline-scan-btn" @click="scanDevices">
+                <a-button size="small" :loading="scanning" :disabled="!canUsbScan" class="offline-scan-btn" @click="scanDevices">
                   <ReloadOutlined /> 重新扫描
                 </a-button>
                 <a-popconfirm
@@ -297,20 +352,26 @@
                 <div
                   v-if="onlineDeviceCount === 0 && !loading && positiveInt(route.query.project_id) === selectedProjectId"
                   class="device-onboarding-banner"
+                  :class="{ 'is-disconnected': disconnectedRecoveryNotice || devices.length > 0 }"
                   data-testid="device-onboarding-banner"
                 >
                   <div class="onboarding-banner-text">
-                    <strong>未连接在线真机 · 可直接手动编排用例</strong>
-                    <span>{{ isDesktopClient ? '可在左侧设备池通过 USB 或局域网 WiFi 接入真机；未接入设备时仍可新建与编辑用例步骤。' : '可在左侧设备池连接 ATP-Desktop 本机 USB 真机或云端 WiFi 真机；未接入设备时仍可新建与编辑用例步骤。' }}</span>
+                    <strong>
+                      {{
+                        disconnectedRecoveryNotice || devices.length > 0
+                          ? '设备已离线 · 未保存步骤已保留'
+                          : '暂无在线设备 · 可直接手动编排用例'
+                      }}
+                    </strong>
+                    <span>{{ caseBannerDeviceHint }}</span>
                   </div>
-                  <div v-if="!devicePoolVisible" class="onboarding-banner-actions" data-testid="banner-device-actions">
-                    <a-button type="primary" size="small" @click="openNodeModal">
-                      <WifiOutlined /> 接入 WiFi / 远程节点
-                    </a-button>
-                    <a-button size="small" :loading="scanning" :disabled="!canManageDevices" @click="scanDevices">
-                      <ReloadOutlined /> 扫描本机 ADB
-                    </a-button>
-                  </div>
+                </div>
+                <div
+                  v-if="disconnectedRecoveryNotice && ((recordedDraftSteps.length > 0 && recordedDraftProjectId === selectedProjectId) || caseDrawerOpen)"
+                  class="disconnect-recovery-banner"
+                  data-testid="device-disconnect-recovery"
+                >
+                  <span>设备在编辑期间已断开，未保存的编排步骤与草稿已保留；依赖真机的录制与执行已禁用，重新连接并扫描设备后即可恢复操作。</span>
                 </div>
                 <div v-if="recordedDraftSteps.length && recordedDraftProjectId === selectedProjectId" class="draft-row">
                   <a-button type="link" :disabled="!canModify" @click="openRecordedDraft">
@@ -322,7 +383,7 @@
                     <MobileOutlined class="empty-card-icon" />
                     <div class="empty-card-text">
                       <strong>{{ t('app_workbench.no_cases_title') }}</strong>
-                      <p>当前项目暂无 Android 测试用例，你可以直接新建用例或在左侧连接设备投屏录制。</p>
+                      <p>{{ emptyCaseGuidance }}</p>
                     </div>
                   </div>
                   <a-button
@@ -459,7 +520,7 @@
                         <a-button size="small" :disabled="!canModify" @click="openEditCaseById(selectedAndroidCase.id)">
                           编排步骤
                         </a-button>
-                        <a-button size="small" :disabled="!selectedDevice" @click="openPreview">
+                        <a-button size="small" data-testid="inspector-mirror-btn" :disabled="!canMirrorSelectedDevice" @click="openPreview">
                           <EyeOutlined /> 投屏录制
                         </a-button>
                       </div>
@@ -573,14 +634,9 @@
                 <div v-else class="observe-device-card observe-device-onboarding" data-testid="observe-device-onboarding">
                   <div class="observe-device-top">
                     <span class="observe-device-dot status-offline" />
-                    <strong>尚未接入真机</strong>
+                    <strong>{{ devices.length > 0 ? '设备当前离线' : '暂无在线设备' }}</strong>
                   </div>
-                  <p class="observe-onboarding-hint">在左侧设备池接入 USB 或 WiFi 真机后可进行投屏录制与真机运行；当前仍可手动编排步骤。</p>
-                  <div v-if="!devicePoolVisible" class="observe-onboarding-actions" data-testid="observe-device-actions">
-                    <a-button block size="small" type="primary" @click="openNodeModal">
-                      <WifiOutlined /> 接入 WiFi / 远程节点
-                    </a-button>
-                  </div>
+                  <p class="observe-onboarding-hint">{{ observeDeviceHint }}</p>
                 </div>
               </aside>
             </div>
@@ -727,22 +783,10 @@
             >
               <MobileOutlined class="empty-card-icon" />
               <strong class="mirror-onboarding-title">
-                {{ selectedDevice ? `${selectedDevice.name || selectedDevice.model || selectedDevice.serial} 当前离线` : '尚未连接可用真机' }}
+                {{ selectedDevice ? `${selectedDevice.name || selectedDevice.model || selectedDevice.serial} 当前离线` : '暂无在线设备' }}
               </strong>
-              <p class="mirror-onboarding-desc">
-                {{ selectedDevice
-                  ? '真机投屏与实时录制需要在线设备。请检查 USB 连线并确认手机已开启调试授权后重新扫描，或切换其他在线设备。'
-                  : '请先连接 USB 真机（开启调试授权）或接入局域网 WiFi 设备；未接入设备时，也可先返回「Android 用例」手动编排步骤。' }}
-              </p>
+              <p class="mirror-onboarding-desc">{{ mirrorOnboardingDescription }}</p>
               <div class="mirror-onboarding-actions">
-                <template v-if="!devicePoolVisible">
-                  <a-button type="primary" size="small" @click="openNodeModal">
-                    <WifiOutlined /> 接入 WiFi / 远程节点
-                  </a-button>
-                  <a-button size="small" :loading="scanning" :disabled="!canManageDevices" @click="scanDevices">
-                    <ReloadOutlined /> 扫描本机 ADB
-                  </a-button>
-                </template>
                 <a-button size="small" @click="switchMainTab('case')">
                   返回编排用例
                 </a-button>
@@ -773,7 +817,7 @@
       :initial-steps="usingRecordedDraft ? recordedDraftSteps : null"
       :initial-device-serial="usingRecordedDraft ? recordedDeviceSerial : null"
       :initial-name="usingRecordedDraft ? recordedDraftName : undefined"
-      :allow-run="canModify && !lease && !runLoading"
+      :allow-run="canModify && !lease && !runLoading && devices.some((d) => effectiveDeviceStatus(d) === 'online')"
       :suggested-device="!editingCase && !usingRecordedDraft && selectedDevice && effectiveDeviceStatus(selectedDevice) === 'online' ? selectedDevice : null"
       :recording-record-id="usingRecordedDraft ? activeRecordingRecordId : null"
       :external-lease-token="lease?.lease_token ?? null"
@@ -813,8 +857,11 @@
                 <strong>桌面客户端本地直连模式</strong>
                 <p>当前客户端已内置 ADB 与本地执行网关，插入本机 USB 真机即可直接投屏、录制并执行用例，无需额外启动命令行 Worker。</p>
               </div>
-              <a-tag :color="localDeviceCount > 0 ? 'green' : 'blue'">
+              <a-tag v-if="adbAvailable" :color="localDeviceCount > 0 ? 'green' : 'blue'">
                 {{ localDeviceCount > 0 ? `${localDeviceCount} 台本机设备在线` : '内置 ADB 就绪' }}
+              </a-tag>
+              <a-tag v-else color="orange">
+                ADB 不可用
               </a-tag>
             </div>
             <div v-else class="mode-summary-banner">
@@ -851,9 +898,13 @@
             <div class="wifi-connect-box">
               <div class="quick-step-title">快速接入 WiFi 局域网真机</div>
               <p v-if="!hasWifiConnectTarget" class="quick-step-desc" style="color: var(--c-warning)">
-                当前未检测到在线的远端 Worker 且未在 ATP-Desktop 客户端内运行，请先启动远端 Worker 或使用 ATP-Desktop 客户端连接。
+                {{
+                  isDesktopClient && !adbAvailable
+                    ? `本机 ADB 不可用（${adbUnavailableReason}），且当前未检测到在线的远端 Worker，请先修复本机 ADB 或启动远端 Worker。`
+                    : '当前未检测到在线的远端 Worker 且未在 ATP-Desktop 客户端内运行，请先启动远端 Worker 或使用 ATP-Desktop 客户端连接。'
+                }}
               </p>
-              <p v-else-if="isDesktopClient && (!wifiWorkerId || wifiWorkerId === localClientWorkerId)" class="quick-step-desc">
+              <p v-else-if="isDesktopClient && adbAvailable && (!wifiWorkerId || wifiWorkerId === localClientWorkerId)" class="quick-step-desc">
                 将通过当前电脑的 ATP-Desktop 内置 ADB 直连该局域网手机（无需远端 Worker）：
               </p>
               <p v-else class="quick-step-desc">确保手机与目标执行节点网络互通并开启了网络调试，在此输入手机 IP 地址即可建立直连：</p>
@@ -862,11 +913,11 @@
                   v-if="hasWifiConnectTarget"
                   v-model:value="wifiWorkerId"
                   placeholder="选择连接载体"
-                  :allow-clear="!isDesktopClient"
+                  :allow-clear="!(isDesktopClient && adbAvailable)"
                   style="width: 190px;"
                 >
                   <a-select-option
-                    v-if="isDesktopClient"
+                    v-if="isDesktopClient && adbAvailable"
                     :key="localClientWorkerId || '__local_desktop__'"
                     :value="localClientWorkerId || '__local_desktop__'"
                   >
@@ -973,13 +1024,22 @@ const {
 const localClientWorkerId = computed(() =>
   isDesktopClient.value && clientInfo.value?.client_id ? `client:${clientInfo.value.client_id}` : undefined,
 )
-const hasWifiConnectTarget = computed(() => isDesktopClient.value || workers.value.length > 0)
 const hasLocalEngine = computed(() => isDesktopClient.value)
+const adbAvailable = computed(() => clientInfo.value?.adb_available !== false)
+const hasWifiConnectTarget = computed(() => (isDesktopClient.value && adbAvailable.value) || workers.value.length > 0)
+const adbUnavailableReason = computed(() => {
+  if (adbAvailable.value) return ''
+  return clientInfo.value?.last_error?.trim() || '未检测到可用 ADB 工具或本地驱动未就绪'
+})
+const recheckingAdb = ref(false)
 const emptyDeviceDescription = computed(() => {
-  if (isDesktopClient.value) {
-    return '暂无本机 ADB 设备，请通过 USB 连接手机并开启调试授权，或点击右上角扫描 / 接入 WiFi 设备'
+  if (!adbAvailable.value) {
+    return `本机 ADB 不可用（${adbUnavailableReason.value}）。可使用上方「WiFi 连接」或「远程节点」，或在排查后重新检测 ADB。`
   }
-  return t('app_workbench.no_devices')
+  if (isDesktopClient.value) {
+    return '暂无本机 ADB 设备。请通过上方「USB 扫描」、「WiFi 连接」或「远程节点」接入真机，当前仍可直接编排用例。'
+  }
+  return '暂无在线设备。请通过上方「USB 扫描」、「WiFi 连接」或「远程节点」接入设备，当前仍可直接编排用例。'
 })
 
 const recordingRecords = ref<RecordingRecordItem[]>([])
@@ -1258,6 +1318,69 @@ const selectedApk = computed(() => apks.value.find((apk) => apk.id === selectedA
 const onlineDevices = computed(() => devices.value.filter((device) => effectiveDeviceStatus(device) !== 'offline'))
 const onlineDeviceCount = computed(() => onlineDevices.value.length)
 const offlineDeviceCount = computed(() => devices.value.filter((device) => effectiveDeviceStatus(device) === 'offline').length)
+const disconnectedRecoveryNotice = ref(false)
+let switchingProject = false
+watch(
+  onlineDeviceCount,
+  (nextCount, prevCount) => {
+    if (switchingProject || !selectedProjectId.value) {
+      disconnectedRecoveryNotice.value = false
+      return
+    }
+    if (prevCount > 0 && nextCount === 0) {
+      disconnectedRecoveryNotice.value = true
+    } else if (nextCount > 0) {
+      disconnectedRecoveryNotice.value = false
+    }
+  },
+  { flush: 'sync' },
+)
+const devicePoolToggleLabel = computed(() => {
+  if (devicePoolVisible.value) return t('app_workbench.collapse_device_pool')
+  if (devices.value.length === 0) return '接入设备'
+  return t('app_workbench.expand_device_pool')
+})
+const canUsbScan = computed(() => Boolean(canManageDevices.value && (isDesktopClient.value ? adbAvailable.value : workers.value.length > 0)))
+const caseBannerDeviceHint = computed(() => {
+  if (devices.value.length > 0 || disconnectedRecoveryNotice.value) {
+    return devicePoolVisible.value
+      ? '依赖真机的录制与执行已禁用，未保存步骤已保留。请在左侧已展开的设备池面板重连或重新扫描设备以恢复操作，也可继续编排用例。'
+      : '依赖真机的录制与执行已禁用，未保存步骤已保留。可从上方展开设备池重连或重新扫描恢复，也可直接编排用例。'
+  }
+  return devicePoolVisible.value
+    ? '暂无在线设备。请在左侧已展开的设备池面板选择 USB 扫描、WiFi 连接或远程节点，也可直接编排用例。'
+    : '暂无在线设备。可从上方接入设备，也可直接编排用例。'
+})
+const emptyCaseGuidance = computed(() => {
+  if (onlineDeviceCount.value > 0) {
+    return devicePoolVisible.value
+      ? '当前项目暂无 Android 测试用例，你可以直接新建用例或在左侧设备池选择设备投屏录制。'
+      : '当前项目暂无 Android 测试用例，你可以直接新建用例，或打开「真机操控台」投屏录制。'
+  }
+  return devicePoolVisible.value
+    ? '当前项目暂无 Android 测试用例。请在左侧已展开的设备池面板接入设备后投屏录制，也可直接新建并编排用例。'
+    : '当前项目暂无 Android 测试用例。暂无在线设备。可从上方接入设备，也可直接编排用例。'
+})
+const observeDeviceHint = computed(() => {
+  if (devices.value.length > 0 || disconnectedRecoveryNotice.value) {
+    return devicePoolVisible.value
+      ? '当前设备已离线，未保存步骤已保留；请在左侧已展开的设备池面板重连或扫描恢复，当前仍可手动编排步骤。'
+      : '当前设备已离线，未保存步骤已保留；可从上方展开设备池重连恢复，当前仍可手动编排步骤。'
+  }
+  return devicePoolVisible.value
+    ? '请在左侧已展开的设备池面板通过 USB 扫描、WiFi 连接或远程节点接入真机；当前仍可手动编排步骤。'
+    : '暂无在线设备。可从上方接入设备，也可直接编排用例。'
+})
+const mirrorOnboardingDescription = computed(() => {
+  if (selectedDevice.value) {
+    return devicePoolVisible.value
+      ? '当前设备已离线，真机投屏与实时录制已暂停（未保存步骤已保留）。请在左侧已展开的设备池面板重新扫描或切换其他在线设备，也可返回「Android 用例」继续编排。'
+      : '当前设备已离线，真机投屏与实时录制已暂停（未保存步骤已保留）。可从上方展开设备池检查连接并重新扫描恢复，也可返回「Android 用例」手动编排。'
+  }
+  return devicePoolVisible.value
+    ? '暂无在线设备。请在左侧已展开的设备池面板选择 USB 扫描、WiFi 连接或远程节点接入真机，也可返回「Android 用例」直接编排用例。'
+    : '暂无在线设备。可从上方接入设备，也可直接编排用例。'
+})
 const deletingDeviceId = ref<number | null>(null)
 const purgingOffline = ref(false)
 
@@ -1303,8 +1426,9 @@ async function quickConnectWifiDevice() {
   }
   connectingWifi.value = true
   try {
+    const localDesktopReady = isDesktopClient.value && adbAvailable.value
     const rawWid = wifiWorkerId.value
-      || (isDesktopClient.value ? (localClientWorkerId.value || '__local_desktop__') : workers.value[0]?.worker_id)
+      || (localDesktopReady ? (localClientWorkerId.value || '__local_desktop__') : workers.value[0]?.worker_id)
     const wid = rawWid === '__local_desktop__' ? localClientWorkerId.value : rawWid
     const res = await deviceApi.connect({
       host: wifiHostInput.value.trim(),
@@ -1346,6 +1470,7 @@ const apkOptions = computed<SelectOption<number>[]>(() => [
   { label: t('app_workbench.no_apk_override'), value: 0 },
   ...apks.value.map((apk) => ({ label: `${apk.package_name || apk.filename}${apk.version_name ? ` · v${apk.version_name}` : ''}`, value: apk.id })),
 ])
+const canMirrorSelectedDevice = computed(() => Boolean(selectedDevice.value && effectiveDeviceStatus(selectedDevice.value) !== 'offline'))
 const canRunAndroidCase = computed(() => Boolean(canModify.value && selectedDevice.value && effectiveDeviceStatus(selectedDevice.value) === 'online' && selectedAndroidCase.value?.is_ready_for_execution && !lease.value && !runLoading.value))
 const canRunSpecialTask = computed(() => Boolean(canModify.value && selectedSpecialTask.value && !lease.value && !runLoading.value))
 const runAndroidCaseDisabledReason = computed(() => {
@@ -1354,7 +1479,7 @@ const runAndroidCaseDisabledReason = computed(() => {
   if (lease.value) return '当前已占用设备，请先释放占用再执行'
   if (!selectedDevice.value) return t('case.studio.offline')
   const devStatus = effectiveDeviceStatus(selectedDevice.value)
-  if (devStatus === 'offline') return '当前选中设备处于离线状态，仍可手动编排步骤；执行请连接在线设备。'
+  if (devStatus === 'offline') return '当前选中设备已离线（未保存步骤已保留），依赖真机的录制与执行已禁用；请在设备池重新连接或扫描后恢复操作。'
   if (devStatus === 'busy') return '当前选中设备正被占用（执行中/投屏控制），请先释放后再运行'
   if (!selectedAndroidCase.value) return ''
   if (!selectedAndroidCase.value.is_ready_for_execution) return t('case.studio.missing')
@@ -1480,6 +1605,7 @@ async function loadProjectData(options: { autoSelectDevice?: boolean } = {}) {
   const projectId = selectedProjectId.value
   const sequence = ++projectDataSequence
   if (!projectId) {
+    disconnectedRecoveryNotice.value = false
     devices.value = []
     workers.value = []
     apks.value = []
@@ -1638,13 +1764,19 @@ async function loadAndroidRuns(projectId: number, sequence: number) {
 
 async function applyProjectSelection(nextProjectId: number | null) {
   const sequence = ++projectSequence
+  switchingProject = true
+  disconnectedRecoveryNotice.value = false
   selectedProjectId.value = nextProjectId
   selectedModuleId.value = null
   selectedCaseId.value = undefined
   selectedSpecialTaskId.value = undefined
   selectedApkId.value = undefined
   launchDeviceId.value = null
-  if (sequence === projectSequence && !workbenchUnmounted) await loadProjectData()
+  try {
+    if (sequence === projectSequence && !workbenchUnmounted) await loadProjectData()
+  } finally {
+    if (sequence === projectSequence) switchingProject = false
+  }
 }
 
 watch(
@@ -1905,10 +2037,30 @@ function openApks() {
 function openIosAssets() {
   void router.push({ path: '/ios-assets', query: selectedProjectId.value ? { project_id: String(selectedProjectId.value) } : {} })
 }
-function openNodeModal() {
-  if (!wifiWorkerId.value) {
-    wifiWorkerId.value = isDesktopClient.value
-      ? (localClientWorkerId.value || '__local_desktop__')
+async function recheckAdb() {
+  recheckingAdb.value = true
+  try {
+    await refreshClientInfo()
+    if (adbAvailable.value) {
+      message.success('本机 ADB 已就绪')
+      if (isDesktopClient.value && canManageDevices.value) {
+        await scanDevices()
+      }
+    } else {
+      message.warning(`ADB 仍不可用：${adbUnavailableReason.value}`)
+    }
+  } finally {
+    recheckingAdb.value = false
+  }
+}
+
+function openNodeModal(tab: 'desktop' | 'direct' = 'desktop') {
+  nodeModalTab.value = tab
+  const localDesktopReady = isDesktopClient.value && adbAvailable.value
+  const localId = localClientWorkerId.value || '__local_desktop__'
+  if (!wifiWorkerId.value || (!localDesktopReady && wifiWorkerId.value === localId)) {
+    wifiWorkerId.value = localDesktopReady
+      ? localId
       : workers.value[0]?.worker_id
   }
   nodeModalOpen.value = true
@@ -3625,21 +3777,85 @@ onUnmounted(() => {
   background: transparent;
   border: 0;
   padding: 4px 0;
-  cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
   flex-shrink: 0;
   color: var(--c-text-secondary);
-  transition: all 0.2s ease;
 }
-.worker-status-pill:hover {
-  border-color: var(--c-primary);
-  color: var(--c-primary);
-  background: var(--c-primary-soft);
+.worker-status-pill.offline {
+  color: var(--c-warning);
 }
-.worker-status-pill .pill-action-hint {
+.device-pool-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-elevated);
+  color: var(--c-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard);
+}
+.device-pool-toggle-btn:hover {
+  border-color: var(--c-primary-border-hover);
   color: var(--c-primary);
+}
+.device-pool-toggle-btn.is-primary {
+  background: var(--c-primary-solid);
+  border-color: var(--c-primary-solid);
+  color: #fff;
+}
+.device-pool-toggle-btn.is-primary:hover {
+  background: var(--c-primary-hover);
+  border-color: var(--c-primary-hover);
+  color: #fff;
+}
+.adb-unavailable-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin-bottom: 12px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--c-warning);
+  border-radius: var(--radius-md);
+  background: var(--c-warning-soft);
+}
+.adb-unavailable-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
   font-size: 12px;
+  color: var(--c-text);
+}
+.adb-unavailable-text strong {
+  color: var(--c-warning);
+}
+.adb-unavailable-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.device-pool-connect-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.disconnect-recovery-banner {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--c-warning);
+  border-radius: var(--radius-sm);
+  background: var(--c-warning-soft);
+  color: var(--c-text);
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .node-modal-content {

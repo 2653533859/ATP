@@ -99,7 +99,7 @@ vi.mock('@/views/device/components/DeviceMirrorStage.vue', () => ({
 vi.mock('@/views/case/AndroidCaseDrawer.vue', () => ({
   default: defineComponent({
     name: 'AndroidCaseDrawer',
-    props: ['open', 'moduleId', 'projectId', 'editCase', 'initialSteps', 'initialDeviceSerial', 'recordingRecordId'],
+    props: ['open', 'moduleId', 'projectId', 'editCase', 'initialSteps', 'initialDeviceSerial', 'recordingRecordId', 'allowRun'],
     emits: ['close', 'saved'],
     setup: () => () => h('div', { class: 'android-case-drawer-stub' }),
   }),
@@ -943,24 +943,19 @@ describe('AppWorkbenchView device status polling', () => {
     expect(emptyWrapper.find('[data-testid="device-onboarding-banner"]').exists()).toBe(true)
     expect(emptyWrapper.find('[data-testid="observe-device-onboarding"]').exists()).toBe(true)
     expect(emptyWrapper.find('[data-testid="device-pool-onboarding"]').exists()).toBe(true)
-    // Initially devicePoolVisible is false, so main onboarding area exposes distinct device actions and strictly ONE expand-pool entry
-    expect(emptyWrapper.find('[data-testid="banner-device-actions"]').exists()).toBe(true)
-    expect(emptyWrapper.find('[data-testid="observe-device-actions"]').exists()).toBe(true)
-    expect(emptyWrapper.findAll('[data-test="toggle-device-pool"]')).toHaveLength(1)
-    expect(emptyWrapper.text().match(/app_workbench\.expand_device_pool/g)).toHaveLength(1)
-    expect(emptyWrapper.find('[data-testid="banner-device-actions"]').text()).toContain('接入 WiFi / 远程节点')
-    expect(emptyWrapper.find('[data-testid="banner-device-actions"]').text()).toContain('扫描本机 ADB')
-    expect(emptyWrapper.find('[data-testid="banner-device-actions"]').text()).not.toContain('app_workbench.expand_device_pool')
-    expect(emptyWrapper.find('[data-testid="observe-device-actions"]').text()).toContain('接入 WiFi / 远程节点')
-    expect(emptyWrapper.find('[data-testid="observe-device-actions"]').text()).not.toContain('app_workbench.expand_device_pool')
-
-    // Expanding device pool deduplicates connect/scan actions from main onboarding area
-    await emptyWrapper.find('[data-test="toggle-device-pool"]').trigger('click')
-    await flushPromises()
+    // Initially devicePoolVisible is false, main body must NOT duplicate WiFi/ADB connect buttons
     expect(emptyWrapper.find('[data-testid="banner-device-actions"]').exists()).toBe(false)
     expect(emptyWrapper.find('[data-testid="observe-device-actions"]').exists()).toBe(false)
-    expect(emptyWrapper.find('[data-testid="device-pool-onboarding"]').text()).toContain('接入真机')
-    expect(emptyWrapper.find('[data-testid="device-pool-onboarding"]').text()).toContain('重新扫描')
+    expect(emptyWrapper.findAll('[data-test="toggle-device-pool"]')).toHaveLength(1)
+    expect(emptyWrapper.find('[data-test="toggle-device-pool"]').text()).toContain('接入设备')
+    expect(emptyWrapper.find('[data-testid="adb-status-pill"]').text()).not.toContain('接入 ↗')
+
+    // Expanding device pool reveals centralized connection bar without triggering scan
+    await emptyWrapper.find('[data-test="toggle-device-pool"]').trigger('click')
+    await flushPromises()
+    expect(emptyWrapper.find('[data-test="toggle-device-pool"]').text()).toContain('app_workbench.collapse_device_pool')
+    expect(emptyWrapper.find('[data-testid="device-pool-connect-bar"]').text()).toContain('WiFi 连接')
+    expect(emptyWrapper.find('[data-testid="device-pool-connect-bar"]').text()).toContain('远程节点')
     await emptyWrapper.find('[data-test="toggle-device-pool"]').trigger('click')
     await flushPromises()
 
@@ -968,7 +963,7 @@ describe('AppWorkbenchView device status polling', () => {
     emptyVm.switchMainTab('mirror')
     await flushPromises()
     expect(emptyWrapper.find('[data-testid="mirror-device-onboarding"]').exists()).toBe(true)
-    expect(emptyWrapper.find('[data-testid="mirror-device-onboarding"]').text()).not.toContain('app_workbench.expand_device_pool')
+    expect(emptyWrapper.find('[data-testid="mirror-device-onboarding"]').text()).not.toContain('接入 WiFi / 远程节点')
     expect(emptyWrapper.findComponent({ name: 'DeviceMirrorStage' }).exists()).toBe(false)
     expect(emptyWrapper.text()).not.toContain('连接中')
     emptyWrapper.unmount()
@@ -1003,12 +998,11 @@ describe('AppWorkbenchView device status polling', () => {
       runAndroidCaseDisabledReason: string
     }
 
-    // 1. No-device state: single expand-pool entry, onboarding banner & observe onboarding visible
+    // 1. No-device state: single "接入设备" CTA, onboarding banner & observe onboarding visible
     expect(vm.devicePoolVisible).toBe(false)
     expect(wrapper.find('[data-testid="device-onboarding-banner"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="observe-device-onboarding"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="toggle-device-pool"]').text()).toContain('app_workbench.expand_device_pool')
-    expect(wrapper.text().match(/app_workbench\.expand_device_pool/g)).toHaveLength(1)
+    expect(wrapper.find('[data-test="toggle-device-pool"]').text()).toContain('接入设备')
 
     // 2. Device connected (online): banner clears, observe card displays online device, execution enabled
     vm.devices = [
@@ -1021,6 +1015,7 @@ describe('AppWorkbenchView device status polling', () => {
     expect(wrapper.find('.observe-device-card').text()).toContain('Pixel 7')
     expect(vm.canRunAndroidCase).toBe(true)
     expect(vm.devicePoolVisible).toBe(false)
+    expect(wrapper.find('[data-test="toggle-device-pool"]').text()).toContain('app_workbench.expand_device_pool')
 
     // 3. Device disconnected (offline): banner & offline guidance appear, collapse preference preserved
     vm.devices = [
@@ -1031,7 +1026,7 @@ describe('AppWorkbenchView device status polling', () => {
     expect(vm.canRunAndroidCase).toBe(false)
     expect(vm.runAndroidCaseDisabledReason).toContain('离线')
     expect(vm.devicePoolVisible).toBe(false)
-    expect(wrapper.text().match(/app_workbench\.expand_device_pool/g)).toHaveLength(1)
+    expect(wrapper.find('[data-test="toggle-device-pool"]').text()).toContain('app_workbench.expand_device_pool')
 
     // Expanding pool reveals offline guidance and persists preference
     await wrapper.find('[data-test="toggle-device-pool"]').trigger('click')
@@ -1173,6 +1168,232 @@ describe('AppWorkbenchView device status polling', () => {
     await vm.refreshWorkers()
 
     expect(vm.workers.map((w) => w.worker_id)).toEqual(['win-android-01', 'mac-ios-02'])
+    wrapper.unmount()
+  })
+
+  it('[P2-02 D01] renders single header device CTA and aligned offline onboarding copy without pointing to hidden left rail', async () => {
+    localStorage.setItem('atp.appWorkbench.devicePoolVisible', '0')
+    deviceList.mockResolvedValueOnce([])
+    caseList.mockResolvedValueOnce([])
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const toggleBtn = wrapper.find('[data-test="toggle-device-pool"]')
+    expect(toggleBtn.exists()).toBe(true)
+    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
+    expect(toggleBtn.text()).toContain('接入设备')
+    expect(wrapper.find('.device-context').text()).not.toContain('app_workbench.expand_device_pool')
+    expect(wrapper.find('.device-context').text()).not.toContain('接入 ↗')
+
+    const bannerText = wrapper.find('[data-testid="device-onboarding-banner"]').text()
+    const observeText = wrapper.find('[data-testid="observe-device-onboarding"]').text()
+    const emptyCaseText = wrapper.find('.case-empty-card').text()
+    for (const copy of [bannerText, observeText, emptyCaseText]) {
+      expect(copy).toContain('暂无在线设备。可从上方接入设备，也可直接编排用例。')
+      expect(copy).not.toContain('左侧设备池')
+      expect(copy).not.toContain('在左侧连接')
+    }
+    expect(wrapper.find('[data-testid="banner-device-actions"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="observe-device-actions"]').exists()).toBe(false)
+
+    // Manual case creation still works offline
+    const vm = wrapper.vm as unknown as { caseDrawerOpen: boolean; openCreateCase: () => void }
+    vm.openCreateCase()
+    expect(vm.caseDrawerOpen).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('[P2-02 D02] supports keyboard expand/collapse without auto-connecting, centralizes pool methods, and persists across tab switches', async () => {
+    localStorage.setItem('atp.appWorkbench.devicePoolVisible', '0')
+    deviceList.mockResolvedValueOnce([])
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    deviceScan.mockClear()
+    const toggleBtn = wrapper.find('[data-test="toggle-device-pool"]')
+    expect(toggleBtn.element.tagName).toBe('BUTTON')
+    expect(toggleBtn.attributes('type')).toBe('button')
+    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.device-panel').attributes('style')).toContain('display: none')
+
+    // Activate toggle button and verify pool opens without auto-scanning
+    await toggleBtn.trigger('click')
+    await flushPromises()
+    expect(toggleBtn.attributes('aria-expanded')).toBe('true')
+    expect(toggleBtn.text()).toContain('app_workbench.collapse_device_pool')
+    expect(wrapper.find('.device-panel').attributes('style') || '').not.toContain('display: none')
+    expect(deviceScan).not.toHaveBeenCalled()
+
+    // Centralized connection methods are distinguishable inside expanded pool
+    const poolConnectBar = wrapper.find('[data-testid="device-pool-connect-bar"]')
+    expect(poolConnectBar.find('[data-testid="pool-usb-scan-btn"]').exists()).toBe(true)
+    expect(poolConnectBar.find('[data-testid="pool-wifi-connect-btn"]').exists()).toBe(true)
+    expect(poolConnectBar.find('[data-testid="pool-remote-node-btn"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="device-onboarding-banner"]').text()).toContain('左侧已展开的设备池面板')
+
+    // Switch tabs while keeping expanded state consistent
+    const vm = wrapper.vm as unknown as {
+      devicePoolVisible: boolean
+      switchMainTab: (tab: 'case' | 'mirror' | 'special' | 'agent' | 'activity' | 'assets') => void
+    }
+    vm.switchMainTab('mirror')
+    await flushPromises()
+    expect(vm.devicePoolVisible).toBe(true)
+    expect(wrapper.find('.device-panel').attributes('style') || '').not.toContain('display: none')
+    expect(wrapper.find('[data-testid="mirror-device-onboarding"] .mirror-onboarding-actions').text()).toBe('返回编排用例')
+    expect(wrapper.find('[data-testid="mirror-device-onboarding"]').text()).not.toContain('接入 WiFi')
+    expect(wrapper.find('[data-testid="mirror-device-onboarding"]').text()).not.toContain('扫描本机 ADB')
+
+    vm.switchMainTab('case')
+    await flushPromises()
+    await toggleBtn.trigger('click')
+    await flushPromises()
+    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.device-panel').attributes('style')).toContain('display: none')
+    wrapper.unmount()
+  })
+
+  it('[P2-02 D03] distinguishes ADB ready with 0 devices from ADB unavailable with reason and recovery entry', async () => {
+    const { resetClientInfoState, setClientInfoState } = await import('@/composables/useClientApp')
+    try {
+      setClientInfoState({
+        is_client: true,
+        mode: 'client',
+        client_id: 'desktop-win-1',
+        local_serials: [],
+        adb_available: true,
+      })
+      deviceList.mockResolvedValueOnce([])
+      deviceWorkers.mockResolvedValueOnce([])
+      const wrapper = mountWorkbench()
+      await flushPromises()
+
+      const pill = wrapper.find('[data-testid="adb-status-pill"]')
+      expect(pill.text()).toContain('ADB 就绪 · 0 台已连接')
+      expect(pill.classes()).toContain('active')
+      expect(wrapper.find('[data-testid="adb-unavailable-alert"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="pool-usb-scan-btn"]').attributes('disabled')).toBe('false')
+      expect(wrapper.find('[data-testid="pool-wifi-connect-btn"]').attributes('disabled')).toBe('false')
+
+      // Switch to ADB unavailable with no remote workers
+      setClientInfoState({
+        is_client: true,
+        mode: 'client',
+        client_id: 'desktop-win-1',
+        local_serials: [],
+        adb_available: false,
+        last_error: '未找到 adb 可执行文件',
+      })
+      await flushPromises()
+
+      expect(pill.text()).toContain('ADB 不可用')
+      expect(pill.text()).toContain('未找到 adb 可执行文件')
+      expect(pill.classes()).toContain('offline')
+      expect(pill.text()).not.toContain('已连接')
+      expect(wrapper.find('[data-testid="pool-usb-scan-btn"]').attributes('disabled')).toBe('true')
+      expect(wrapper.find('[data-testid="pool-wifi-connect-btn"]').attributes('disabled')).toBe('true')
+
+      const alert = wrapper.find('[data-testid="adb-unavailable-alert"]')
+      expect(alert.exists()).toBe(true)
+      expect(alert.text()).toContain('未找到 adb 可执行文件')
+      expect(alert.find('[data-testid="adb-recheck-btn"]').exists()).toBe(true)
+      expect(alert.find('[data-testid="adb-fallback-node-btn"]').exists()).toBe(true)
+      wrapper.unmount()
+    } finally {
+      resetClientInfoState()
+    }
+  })
+
+  it('[P2-02 D04] preserves unsaved steps, disables record/run actions, and restores when device disconnects and reconnects', async () => {
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      devices: Array<Record<string, unknown>>
+      selectedDeviceId: number | null
+      recordedDraftSteps: Array<{ action: string; name: string; params: Record<string, unknown> }>
+      canRunAndroidCase: boolean
+      canMirrorSelectedDevice: boolean
+      runAndroidCaseDisabledReason: string
+    }
+
+    // Device starts online with unsaved draft steps
+    expect(vm.canRunAndroidCase).toBe(true)
+    expect(vm.canMirrorSelectedDevice).toBe(true)
+    const mirrorStage = wrapper.findComponent({ name: 'DeviceMirrorStage' })
+    mirrorStage.vm.$emit('draft-captured', [{ action: 'tap', name: '未保存点击', params: { x: 10, y: 20 } }], { id: 10, serial: 'emulator-5554', model: 'Pixel 7' })
+    await flushPromises()
+    expect(vm.recordedDraftSteps).toHaveLength(1)
+
+    // Device disconnects mid-edit
+    vm.devices = [
+      { id: 10, serial: 'emulator-5554', name: 'Pixel 7', model: 'Pixel 7', status: 'offline', os_version: '14', resolution: '1080x2400' },
+    ]
+    await flushPromises()
+
+    expect(wrapper.find('.inline-telemetry-strip').text()).toContain('0/1')
+    expect(vm.canRunAndroidCase).toBe(false)
+    expect(vm.canMirrorSelectedDevice).toBe(false)
+    expect(vm.recordedDraftSteps).toHaveLength(1)
+    expect(vm.recordedDraftSteps[0]?.name).toBe('未保存点击')
+    expect(vm.runAndroidCaseDisabledReason).toContain('未保存步骤已保留')
+    expect(wrapper.find('[data-testid="device-disconnect-recovery"]').exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'AndroidCaseDrawer' }).props('allowRun')).toBe(false)
+
+    // Device reconnects: operations recover and draft steps remain intact
+    vm.devices = [
+      { id: 10, serial: 'emulator-5554', name: 'Pixel 7', model: 'Pixel 7', status: 'online', os_version: '14', resolution: '1080x2400' },
+    ]
+    await flushPromises()
+
+    expect(wrapper.find('.inline-telemetry-strip').text()).toContain('1/1')
+    expect(vm.canRunAndroidCase).toBe(true)
+    expect(vm.canMirrorSelectedDevice).toBe(true)
+    expect(vm.recordedDraftSteps).toHaveLength(1)
+    expect(wrapper.find('[data-testid="device-disconnect-recovery"]').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'AndroidCaseDrawer' }).props('allowRun')).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('does not leak disconnectedRecoveryNotice when switching from a project with an online device and draft to another project', async () => {
+    projectList.mockResolvedValue([
+      { id: 1, name: '项目 A', current_user_role: 'owner' },
+      { id: 2, name: '项目 B', current_user_role: 'owner' },
+    ])
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      selectedProjectId: number | null
+      disconnectedRecoveryNotice: boolean
+      recordedDraftSteps: Array<{ action: string; name: string; params: Record<string, unknown> }>
+      devices: Array<Record<string, unknown>>
+    }
+    const mirrorStage = wrapper.findComponent({ name: 'DeviceMirrorStage' })
+    mirrorStage.vm.$emit(
+      'draft-captured',
+      [{ action: 'tap', name: '项目 A 草稿步骤', params: { x: 10, y: 20 } }],
+      { id: 10, serial: 'emulator-5554', model: 'Pixel 7' },
+    )
+    await flushPromises()
+    expect(vm.recordedDraftSteps).toHaveLength(1)
+
+    // Switch to Project B which has 0 devices; clearing Project A devices must not trigger disconnect recovery
+    deviceList.mockResolvedValueOnce([])
+    routeQuery.project_id = '2'
+    await flushPromises()
+
+    expect(vm.selectedProjectId).toBe(2)
+    expect(vm.disconnectedRecoveryNotice).toBe(false)
+    expect(wrapper.find('[data-testid="device-disconnect-recovery"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="device-onboarding-banner"]').classes()).not.toContain('is-disconnected')
+
+    // Busy-only device must not enable AndroidCaseDrawer allow-run
+    vm.devices = [
+      { id: 12, serial: 'busy-01', name: 'Busy Phone', model: 'Pixel 8', status: 'busy', os_version: '14', resolution: '1080x2400' },
+    ]
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'AndroidCaseDrawer' }).props('allowRun')).toBe(false)
     wrapper.unmount()
   })
 })

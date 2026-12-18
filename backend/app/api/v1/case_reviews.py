@@ -165,7 +165,7 @@ async def list_case_reviews(
         base = base.where(TestCase.review_status == review_status)
     rows = (
         await db.execute(
-            base.order_by(TestCase.submitted_at.desc().nullslast(), TestCase.updated_at.desc())
+            base.order_by(TestCase.submitted_at.desc().nullslast(), TestCase.updated_at.desc(), TestCase.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )

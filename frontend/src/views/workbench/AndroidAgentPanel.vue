@@ -4,7 +4,7 @@
       <div class="panel-title-block">
         <div class="panel-kicker">{{ t('android_agent.kicker') }}</div>
         <h2>{{ t('android_agent.title') }}</h2>
-        <p class="agent-description">{{ t('android_agent.description') }}</p>
+        <p v-if="sessions.length || session" class="agent-description">{{ t('android_agent.description') }}</p>
       </div>
       <div class="agent-head-actions">
         <a-select
@@ -54,11 +54,11 @@
       @close="errorMessage = ''"
     />
 
-    <div v-if="!sessions.length && !session && !loading" class="agent-empty">
-      <span>{{ t('android_agent.empty_session') }}</span>
+    <div v-if="!sessions.length && !session && !loading" class="agent-empty agent-onboarding-banner" data-testid="agent-onboarding-banner">
+      <span>{{ zeroSessionBannerText }}</span>
     </div>
 
-    <section class="agent-setup" :aria-label="t('android_agent.setup_title')">
+    <section class="agent-setup" data-testid="agent-setup" :aria-label="t('android_agent.setup_title')">
       <div class="section-head">
         <strong class="section-title">{{ t('android_agent.setup_title') }}</strong>
       </div>
@@ -183,7 +183,7 @@
             id="agent-goal-input"
             v-model:value="formGoal"
             :placeholder="t('android_agent.goal_placeholder')"
-            :rows="3"
+            :rows="2"
             :maxlength="500"
             show-count
           />
@@ -195,29 +195,56 @@
             id="agent-outcome-input"
             v-model:value="formOutcome"
             :placeholder="t('android_agent.outcome_placeholder')"
-            :rows="3"
+            :rows="2"
             :maxlength="500"
             show-count
           />
         </div>
 
-        <div class="field field-vars">
-          <div class="vars-head">
-            <span class="field-label">{{ t('android_agent.vars_label') }}</span>
-            <a-button size="small" @click="addVarRow">{{ t('android_agent.vars_add') }}</a-button>
+        <div class="field field-vars" :class="{ 'is-empty': formVars.length === 0 }" data-testid="agent-vars-section">
+          <div v-if="formVars.length === 0" class="vars-empty-compact">
+            <a-button size="small" data-testid="add-var-btn" @click="addVarRow">
+              + {{ t('android_agent.vars_add') }}
+            </a-button>
           </div>
-          <div v-for="(pair, idx) in formVars" :key="idx" class="vars-row">
-            <a-input
-              v-model:value="pair.key"
-              :placeholder="t('android_agent.vars_key_placeholder')"
-              size="small"
-            />
-            <a-input
-              v-model:value="pair.value"
-              :placeholder="t('android_agent.vars_val_placeholder')"
-              size="small"
-            />
-            <a-button size="small" danger @click="removeVarRow(idx)">×</a-button>
+          <div v-else class="vars-card">
+            <div class="vars-head">
+              <div class="vars-title-group">
+                <span class="field-label">{{ t('android_agent.vars_label') }}</span>
+                <span class="vars-count tabular-nums" data-testid="agent-vars-count">
+                  {{ isEn ? `${formVars.length} item(s)` : `已添加 ${formVars.length} 个` }}
+                </span>
+              </div>
+              <div class="vars-head-actions">
+                <button
+                  type="button"
+                  class="vars-toggle-btn"
+                  data-testid="toggle-vars-editor"
+                  :aria-expanded="varsExpanded"
+                  @click="varsExpanded = !varsExpanded"
+                >
+                  {{ varsExpanded ? (isEn ? 'Collapse' : '收起变量') : (isEn ? 'Expand' : '展开变量') }}
+                </button>
+                <a-button size="small" data-testid="add-var-btn" @click="addVarRow">
+                  {{ t('android_agent.vars_add') }}
+                </a-button>
+              </div>
+            </div>
+            <div v-show="varsExpanded" class="vars-list" data-testid="agent-vars-list">
+              <div v-for="(pair, idx) in formVars" :key="idx" class="vars-row">
+                <a-input
+                  v-model:value="pair.key"
+                  :placeholder="t('android_agent.vars_key_placeholder')"
+                  size="small"
+                />
+                <a-input
+                  v-model:value="pair.value"
+                  :placeholder="t('android_agent.vars_val_placeholder')"
+                  size="small"
+                />
+                <a-button size="small" danger :aria-label="isEn ? 'Remove variable' : '删除变量'" @click="removeVarRow(idx)">×</a-button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -232,8 +259,8 @@
                 <span class="budget-limits-text tabular-nums" data-testid="agent-budget-limits">
                   {{
                     isEn
-                      ? `Steps ${formMaxSteps}/${MAX_STEPS_LIMIT} · Calls ${formMaxCalls}/${MAX_CALLS_LIMIT}`
-                      : `步数 ${formMaxSteps}/${MAX_STEPS_LIMIT} · 调用 ${formMaxCalls}/${MAX_CALLS_LIMIT}`
+                      ? `Steps ${Number.isFinite(formMaxSteps) ? formMaxSteps : '—'} / ${MAX_STEPS_LIMIT} · Calls ${Number.isFinite(formMaxCalls) ? formMaxCalls : '—'} / ${MAX_CALLS_LIMIT}`
+                      : `步数 ${Number.isFinite(formMaxSteps) ? formMaxSteps : '—'} / ${MAX_STEPS_LIMIT} · 调用 ${Number.isFinite(formMaxCalls) ? formMaxCalls : '—'} / ${MAX_CALLS_LIMIT}`
                   }}
                 </span>
               </div>
@@ -278,20 +305,21 @@
             </div>
           </div>
         </div>
+      </div>
 
-        <div class="setup-footer">
-          <p class="agent-sensitive-hint">{{ t('android_agent.sensitive_hint') }}</p>
-          <div class="setup-actions">
-            <span v-if="!canCreate" class="setup-required">{{ t('android_agent.setup_required') }}</span>
-            <a-button
-              type="primary"
-              :disabled="!canCreate"
-              :loading="creating"
-              @click="createSession"
-            >
-              {{ t('android_agent.create') }}
-            </a-button>
-          </div>
+      <div class="setup-footer" data-testid="agent-setup-footer">
+        <p class="agent-sensitive-hint">{{ t('android_agent.sensitive_hint') }}</p>
+        <div class="setup-actions">
+          <span v-if="createDisabledReason" class="setup-required" data-testid="setup-disabled-reason">{{ createDisabledReason }}</span>
+          <a-button
+            type="primary"
+            data-testid="create-session-btn"
+            :disabled="!canCreate || creating"
+            :loading="creating"
+            @click="createSession"
+          >
+            {{ t('android_agent.create') }}
+          </a-button>
         </div>
       </div>
     </section>
@@ -680,9 +708,15 @@ const historyOpen = ref(false)
 const formGoal = ref('')
 const formOutcome = ref('')
 const formVars = ref<Array<{ key: string; value: string }>>([])
+const varsExpanded = ref(false)
 const formMaxSteps = ref(30)
 const formMaxCalls = ref(40)
 const budgetExpanded = ref(false)
+const zeroSessionBannerText = computed(() =>
+  isEn.value
+    ? 'No sessions yet — pick a device and target app, describe the goal and success condition to create one; pause, take over, or cancel anytime.'
+    : '暂无历史会话：选择设备与目标 App，填写目标与成功条件即可创建；执行中可随时暂停、接管或取消。',
+)
 
 const showCompleteForm = ref(false)
 const completeAssertions = ref<AgentAssertionItem[]>([{ type: 'element_visible', resource_id: '' }])
@@ -736,14 +770,19 @@ const activeModelLabel = computed(() => {
   }
   return isEn.value ? 'Not selected' : '未选择模型'
 })
-const isFormBudgetOverLimit = computed(() =>
+const isFormStepsOverLimit = computed(() =>
   !Number.isFinite(formMaxSteps.value) ||
+  !Number.isInteger(formMaxSteps.value) ||
   formMaxSteps.value < 1 ||
-  formMaxSteps.value > MAX_STEPS_LIMIT ||
+  formMaxSteps.value > MAX_STEPS_LIMIT,
+)
+const isFormCallsOverLimit = computed(() =>
   !Number.isFinite(formMaxCalls.value) ||
+  !Number.isInteger(formMaxCalls.value) ||
   formMaxCalls.value < 1 ||
   formMaxCalls.value > MAX_CALLS_LIMIT,
 )
+const isFormBudgetOverLimit = computed(() => isFormStepsOverLimit.value || isFormCallsOverLimit.value)
 const isSessionBudgetReached = computed(() =>
   Boolean(
     session.value &&
@@ -754,18 +793,21 @@ const isSessionBudgetReached = computed(() =>
 const isBudgetOverLimit = computed(() => isFormBudgetOverLimit.value || isSessionBudgetReached.value)
 const budgetOverLimitNote = computed(() => {
   if (isFormBudgetOverLimit.value) {
+    const parts: string[] = []
+    if (isFormStepsOverLimit.value) parts.push(isEn.value ? `steps 1–${MAX_STEPS_LIMIT}` : `步数需在 1–${MAX_STEPS_LIMIT}`)
+    if (isFormCallsOverLimit.value) parts.push(isEn.value ? `calls 1–${MAX_CALLS_LIMIT}` : `调用需在 1–${MAX_CALLS_LIMIT}`)
     return isEn.value
-      ? `Over limit: max ${MAX_STEPS_LIMIT} steps / ${MAX_CALLS_LIMIT} calls`
-      : `超限提示：最大 ${MAX_STEPS_LIMIT} 步 / ${MAX_CALLS_LIMIT} 次调用`
+      ? `Over limit: ${parts.join(', ')}`
+      : `超限提示：${parts.join('，')}`
   }
   if (isSessionBudgetReached.value) {
     return isEn.value
       ? 'Budget limit reached: session pauses automatically'
-      : '超限提示：当前会话已达预算上限并自动收敛'
+      : '超限提示：当前会话已达预算上限并自动停止'
   }
   return isEn.value
-    ? `Auto-stops when reaching limit (max ${MAX_STEPS_LIMIT} steps / ${MAX_CALLS_LIMIT} calls)`
-    : `超限即停：达到预算上限后自动收敛（上限 ${MAX_STEPS_LIMIT} 步 / ${MAX_CALLS_LIMIT} 次调用）`
+    ? 'Stops when either budget is reached'
+    : '达到任一预算即停止'
 })
 const deviceOptions = computed(() =>
   props.devices.map((device) => ({
@@ -832,11 +874,28 @@ const canCreate = computed(
     interactiveAllowed.value &&
     props.canModify &&
     Boolean(props.projectId) &&
+    !isFormBudgetOverLimit.value &&
     formDeviceId.value !== undefined &&
     formPackage.value.trim() !== '' &&
     formGoal.value.trim() !== '' &&
     formOutcome.value.trim() !== '',
 )
+const createDisabledReason = computed(() => {
+  if (agentDisabled.value) return t('android_agent.disabled_notice')
+  if (!props.canModify) return isEn.value ? 'Read-only permission: cannot create session' : '当前项目为只读权限，无法创建会话'
+  if (unclaimedDevice.value) return t('android_agent.unclaimed_device')
+  if (isFormBudgetOverLimit.value) return budgetOverLimitNote.value
+  const missing: string[] = []
+  if (formDeviceId.value === undefined) missing.push(isEn.value ? 'device' : '设备')
+  if (!formPackage.value.trim()) missing.push(isEn.value ? 'package' : '包名')
+  if (!formGoal.value.trim()) missing.push(isEn.value ? 'goal' : '目标')
+  if (!formOutcome.value.trim()) missing.push(isEn.value ? 'success condition' : '成功条件')
+  if (missing.length === 4) return t('android_agent.setup_required')
+  if (missing.length > 0) {
+    return isEn.value ? `Missing required: ${missing.join(', ')}` : `缺少必填项：${missing.join('、')}`
+  }
+  return ''
+})
 const canStart = computed(() => interactiveAllowed.value && props.canModify && statusValue.value === 'created')
 const canPause = computed(() => props.canModify && ['running', 'prechecking'].includes(statusValue.value))
 const canTakeover = computed(
@@ -1140,10 +1199,14 @@ watch(
 
 function addVarRow() {
   formVars.value = [...formVars.value, { key: '', value: '' }]
+  varsExpanded.value = true
 }
 
 function removeVarRow(index: number) {
   formVars.value = formVars.value.filter((_, idx) => idx !== index)
+  if (formVars.value.length === 0) {
+    varsExpanded.value = false
+  }
 }
 
 function buildContextValues(): Record<string, string> {
@@ -1329,8 +1392,16 @@ async function refreshAll() {
 }
 
 async function createSession() {
+  if (creating.value) return
+  if (!canCreate.value) {
+    if (createDisabledReason.value) {
+      errorMessage.value = createDisabledReason.value
+    }
+    return
+  }
   const deviceId = formDeviceId.value
   if (!props.projectId || deviceId === undefined) return
+  const targetProjectId = props.projectId
   creating.value = true
   errorMessage.value = ''
   try {
@@ -1352,10 +1423,11 @@ async function createSession() {
     }
 
     const created = await androidAgentApi.createSession(
-      props.projectId,
+      targetProjectId,
       payload,
       'agent-session-' + Date.now(),
     )
+    if (props.projectId !== targetProjectId) return
     session.value = created
     sessions.value = [created, ...sessions.value]
     drafts.value = []
@@ -1366,8 +1438,10 @@ async function createSession() {
     previewItems.value = []
     publishedCaseId.value = null
     await refreshEvents()
+    if (props.projectId !== targetProjectId) return
     startPolling()
   } catch (error) {
+    if (props.projectId !== targetProjectId) return
     errorMessage.value = describeError(error)
   } finally {
     creating.value = false
@@ -1670,6 +1744,10 @@ watch(
     formGoal.value = ''
     formOutcome.value = ''
     formVars.value = []
+    varsExpanded.value = false
+    formMaxSteps.value = 30
+    formMaxCalls.value = 40
+    budgetExpanded.value = false
     manualActionType.value = 'tap'
     manualResourceId.value = ''
     manualValue.value = ''
@@ -1723,6 +1801,13 @@ defineExpose({
   formGoal,
   formOutcome,
   formVars,
+  varsExpanded,
+  formMaxSteps,
+  formMaxCalls,
+  budgetExpanded,
+  isFormBudgetOverLimit,
+  canCreate,
+  createDisabledReason,
   session,
   drafts,
   draft,
@@ -1749,12 +1834,12 @@ defineExpose({
 
 <style scoped>
 .agent-panel {
-  margin-top: 16px;
+  margin-top: 8px;
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xs);
-  padding: 20px;
+  padding: 16px 20px;
 }
 
 .panel-head {
@@ -1762,8 +1847,8 @@ defineExpose({
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding-bottom: var(--space-3);
-  margin-bottom: var(--space-4);
+  padding-bottom: var(--space-2);
+  margin-bottom: var(--space-3);
   border-bottom: 1px solid var(--c-border-subtle);
 }
 
@@ -1811,20 +1896,23 @@ defineExpose({
 }
 
 .agent-empty {
-  padding: 10px 14px;
+  padding: 8px 12px;
   text-align: left;
   color: var(--c-text-secondary);
   font-size: 12px;
   background: var(--c-bg-subtle);
   border: 1px solid var(--c-border-subtle);
   border-radius: var(--radius-md);
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 
 .agent-setup {
   display: flex;
   flex-direction: column;
   gap: 0;
+  max-height: max(360px, calc(100dvh - 240px));
+  overflow-y: auto;
+  scroll-padding-bottom: 96px;
 }
 
 .section-head {
@@ -1833,7 +1921,7 @@ defineExpose({
   gap: var(--space-3);
   padding-bottom: var(--space-2);
   border-bottom: 1px solid var(--c-border-subtle);
-  margin-bottom: var(--space-4);
+  margin-bottom: var(--space-3);
 }
 
 .section-title {
@@ -1846,8 +1934,9 @@ defineExpose({
 .setup-fields {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: 14px var(--space-4);
+  gap: 10px var(--space-4);
   align-items: start;
+  padding-bottom: var(--space-3);
 }
 
 .field {
@@ -1888,19 +1977,65 @@ defineExpose({
 }
 
 .field-vars {
-  grid-column: span 7;
-  align-self: stretch;
-  padding: 12px 14px;
+  grid-column: span 12;
+  min-width: 0;
+}
+
+.vars-empty-compact {
+  display: flex;
+  align-items: center;
+}
+
+.vars-card {
+  padding: 10px 14px;
   border: 1px solid var(--c-border-subtle);
   border-radius: var(--radius-md);
   background: var(--c-bg-subtle);
 }
 
+.vars-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vars-count {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  color: var(--c-text-secondary);
+  white-space: nowrap;
+}
+
+.vars-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.vars-toggle-btn {
+  padding: 2px 8px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-elevated);
+  color: var(--c-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.vars-list {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--c-border-subtle);
+}
+
 .field-budget {
-  grid-column: span 5;
-  align-self: stretch;
-  justify-content: center;
-  padding: 12px 14px;
+  grid-column: span 12;
+  padding: 10px 14px;
   border: 1px solid var(--c-border-subtle);
   border-radius: var(--radius-md);
   background: var(--c-bg-subtle);
@@ -1942,8 +2077,9 @@ defineExpose({
 
 .budget-summary-meta {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
   min-width: 0;
 }
 
@@ -1955,14 +2091,18 @@ defineExpose({
 }
 
 .budget-limit-note {
+  display: inline-block;
   font-size: 11.5px;
   color: var(--c-text-tertiary);
   line-height: 1.4;
+  white-space: nowrap;
 }
 
 .budget-limit-note.is-warning {
   color: var(--c-warning);
   font-weight: 600;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .budget-toggle-btn {
@@ -2089,15 +2229,19 @@ defineExpose({
 }
 
 .setup-footer {
-  grid-column: span 12;
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--c-bg-elevated);
+  border-top: 1px solid var(--c-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: 8px var(--space-4);
   flex-wrap: wrap;
-  padding-top: 14px;
-  margin-top: 2px;
-  border-top: 1px solid var(--c-border-subtle);
+  padding: 10px 0 2px;
+  margin-top: 6px;
+  flex-shrink: 0;
 }
 
 .setup-actions {
