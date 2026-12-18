@@ -46,18 +46,21 @@ vi.mock('ant-design-vue', () => ({
   message: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }))
 vi.mock('@ant-design/icons-vue', () => ({
-  ApiOutlined: true,
-  FileAddOutlined: true,
-  FilterOutlined: true,
-  MinusCircleOutlined: true,
-  PlayCircleOutlined: true,
-  PlusOutlined: true,
-  ReloadOutlined: true,
-  SendOutlined: true,
-  ThunderboltOutlined: true,
-  ClusterOutlined: true,
-  DownOutlined: true,
-  FormatPainterOutlined: true,
+  ApiOutlined: { render: () => null },
+  ClusterOutlined: { render: () => null },
+  DownOutlined: { render: () => null },
+  FileAddOutlined: { render: () => null },
+  FilterOutlined: { render: () => null },
+  FormatPainterOutlined: { render: () => null },
+  MenuFoldOutlined: { render: () => null },
+  MenuUnfoldOutlined: { render: () => null },
+  MinusCircleOutlined: { render: () => null },
+  PlayCircleOutlined: { render: () => null },
+  PlusOutlined: { render: () => null },
+  ReloadOutlined: { render: () => null },
+  SendOutlined: { render: () => null },
+  ThunderboltOutlined: { render: () => null },
+  UndoOutlined: { render: () => null },
 }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ user: { role: 'admin' } }),
@@ -99,7 +102,7 @@ const buttonStub = defineComponent({
   name: 'AButton',
   props: ['disabled', 'loading'],
   emits: ['click'],
-  setup: (_props, { slots, emit }) => () => h('button', { onClick: () => emit('click') }, slots.default?.()),
+  setup: (props, { slots, emit }) => () => h('button', { disabled: props.disabled, onClick: () => emit('click') }, slots.default?.()),
 })
 
 const tableStub = defineComponent({
@@ -134,16 +137,19 @@ const globalStubs = {
   ASpin: passthrough('ASpin'),
   ATable: tableStub,
   ATag: passthrough('ATag'),
-  ApiOutlined: true,
-  ClusterOutlined: true,
-  DownOutlined: true,
-  FilterOutlined: true,
-  MinusCircleOutlined: true,
-  PlayCircleOutlined: true,
-  PlusOutlined: true,
-  ReloadOutlined: true,
-  SendOutlined: true,
-  ThunderboltOutlined: true,
+  ApiOutlined: defineComponent({ render: () => h('span') }),
+  ClusterOutlined: defineComponent({ render: () => h('span') }),
+  DownOutlined: defineComponent({ render: () => h('span') }),
+  FilterOutlined: defineComponent({ render: () => h('span') }),
+  MenuFoldOutlined: defineComponent({ render: () => h('span') }),
+  MenuUnfoldOutlined: defineComponent({ render: () => h('span') }),
+  MinusCircleOutlined: defineComponent({ render: () => h('span') }),
+  PlayCircleOutlined: defineComponent({ render: () => h('span') }),
+  PlusOutlined: defineComponent({ render: () => h('span') }),
+  ReloadOutlined: defineComponent({ render: () => h('span') }),
+  SendOutlined: defineComponent({ render: () => h('span') }),
+  ThunderboltOutlined: defineComponent({ render: () => h('span') }),
+  UndoOutlined: defineComponent({ render: () => h('span') }),
 }
 
 const apiCase = {
@@ -795,6 +801,141 @@ describe('ApiWorkbenchView', () => {
     expect(scenarioMock.stopDebug).toHaveBeenCalledWith('dbg_1')
     await vm.handleStopDebug()
     expect(scenarioMock.stopDebug).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('supports adjusting request/response split ratio presets, slider, and reset control', async () => {
+    window.localStorage.removeItem('atp.apiWorkbench.splitRatio.v1')
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const frame = wrapper.find('.workspace-frame')
+    expect(frame.classes()).not.toContain('has-custom-split')
+    expect(wrapper.find('[data-test="reset-split-ratio"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.find('[data-test="split-preset-65"]').trigger('click')
+    expect(frame.classes()).toContain('has-custom-split')
+    expect(frame.attributes('style')).toContain('--api-split-req: 65fr')
+    expect(frame.attributes('style')).toContain('--api-split-res: 35fr')
+    expect(wrapper.find('[data-test="split-ratio-value"]').text()).toBe('65:35')
+    expect(window.localStorage.getItem('atp.apiWorkbench.splitRatio.v1')).toBe('65')
+
+    const slider = wrapper.find('[data-test="split-ratio-slider"]')
+    await slider.setValue('40')
+    await slider.trigger('input')
+    expect(wrapper.find('[data-test="split-ratio-value"]').text()).toBe('40:60')
+    expect(frame.attributes('style')).toContain('--api-split-req: 40fr')
+
+    await wrapper.find('[data-test="reset-split-ratio"]').trigger('click')
+    expect(frame.classes()).not.toContain('has-custom-split')
+    expect(window.localStorage.getItem('atp.apiWorkbench.splitRatio.v1')).toBeNull()
+    expect(wrapper.find('[data-test="reset-split-ratio"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('preserves unsaved debug and scenario drafts across mode switches', async () => {
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const consoleComp = wrapper.findComponent({ name: 'ApiRequestConsole' })
+    const consoleVm = consoleComp.vm as unknown as {
+      draft: { url: string; method: string }
+    }
+    consoleVm.draft.method = 'POST'
+    consoleVm.draft.url = 'https://example.test/unsaved-debug'
+
+    await wrapper.find('[data-test="mode-automation"]').trigger('click')
+    await flushPromises()
+    const orchestratorVm = wrapper.findComponent(ApiScenarioOrchestrator).vm as unknown as {
+      scenarioName: string
+      steps: Array<{ url: string }>
+    }
+    orchestratorVm.scenarioName = '未保存编排草稿'
+    orchestratorVm.steps[0].url = '/unsaved-scenario-step'
+
+    await wrapper.find('[data-test="mode-assets"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.assets-overview-pane').isVisible()).toBe(true)
+
+    await wrapper.find('[data-test="mode-debug"]').trigger('click')
+    await flushPromises()
+    expect(consoleVm.draft.method).toBe('POST')
+    expect(consoleVm.draft.url).toBe('https://example.test/unsaved-debug')
+
+    await wrapper.find('[data-test="mode-automation"]').trigger('click')
+    await flushPromises()
+    expect(orchestratorVm.scenarioName).toBe('未保存编排草稿')
+    expect(orchestratorVm.steps[0].url).toBe('/unsaved-scenario-step')
+    wrapper.unmount()
+  })
+
+  it('cleanly collapses and restores the collections pane across debug and automation modes', async () => {
+    const wrapper = mount(ApiWorkbenchView, {
+      attachTo: document.body,
+      global: { stubs: globalStubs },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.collections-pane').isVisible()).toBe(true)
+    expect(wrapper.find('[data-test="collections-collapsed-rail"]').exists()).toBe(false)
+
+    await wrapper.find('[data-test="collapse-collections-inline"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="collections-collapsed-rail"]').exists()).toBe(true)
+    expect(wrapper.find('.collections-pane').attributes('style')).toContain('display: none')
+    expect(wrapper.find('.collections-pane').isVisible()).toBe(false)
+
+    await wrapper.find('[data-test="restore-collections-pane"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.collections-pane').isVisible()).toBe(true)
+    expect(wrapper.find('[data-test="collections-collapsed-rail"]').exists()).toBe(false)
+
+    await wrapper.find('[data-test="mode-automation"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="collections-collapsed-rail"]').exists()).toBe(true)
+    await wrapper.find('[data-test="restore-collections-pane"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.collections-pane').isVisible()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('loads scenarios in assets view on project change and refresh, and keeps scenario rows in automation mode', async () => {
+    const scenarioCase = { ...apiCase, id: 202, name: '场景资产用例', case_code: 'SCN-202', is_scenario: true }
+    projectList.mockResolvedValue([
+      { id: 1, name: '核心项目', current_user_role: 'owner' },
+      { id: 2, name: '扩展项目', current_user_role: 'owner' },
+    ])
+    caseList.mockResolvedValue([apiCase, scenarioCase])
+    caseGet.mockResolvedValue({ ...scenarioCase, config: { steps: [] } })
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      workbenchView: 'assets' | 'debug' | 'automation'
+      isAutomationMode: boolean
+      handleProjectChange: (val: number) => Promise<void>
+      refreshWorkbench: () => Promise<void>
+      handleRequestItemClick: (item: typeof scenarioCase) => Promise<void>
+    }
+
+    await wrapper.find('[data-test="mode-assets"]').trigger('click')
+    await flushPromises()
+    expect(vm.workbenchView).toBe('assets')
+
+    apiScenarioList.mockClear()
+    await vm.handleProjectChange(2)
+    expect(apiScenarioList).toHaveBeenCalledWith({ project_id: 2 })
+
+    apiScenarioList.mockClear()
+    await vm.refreshWorkbench()
+    expect(apiScenarioList).toHaveBeenCalledWith({ project_id: 2 })
+
+    const scenarioRow = wrapper.findAll('.assets-overview-pane .dense-asset-row').find((row) => row.text().includes('场景资产用例'))
+    expect(scenarioRow).toBeDefined()
+    await scenarioRow!.trigger('click')
+    await flushPromises()
+    expect(vm.workbenchView).toBe('automation')
+    expect(vm.isAutomationMode).toBe(true)
     wrapper.unmount()
   })
 })

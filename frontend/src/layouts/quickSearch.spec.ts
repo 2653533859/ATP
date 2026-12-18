@@ -48,6 +48,9 @@ describe('quick search index', () => {
     const bugTrackers = QUICK_SEARCH_ITEMS.find((i) => i.path === '/system/bug-trackers')
     expect(bugTrackers?.groupKey).toBe('menu.groups.test_assets_new')
     expect(bugTrackers?.parentKey).toBeUndefined()
+    expect(filterQuickSearchItems('缺陷跟踪', zhT, adminCtx).map((i) => i.path)).toContain('/system/bug-trackers')
+    expect(filterQuickSearchItems('缺陷平台集成', zhT, adminCtx).map((i) => i.path)).toContain('/system/bug-trackers')
+    expect(filterQuickSearchItems('Defect Platform Integration', enT, adminCtx).map((i) => i.path)).toContain('/system/bug-trackers')
 
     const llmConfig = QUICK_SEARCH_ITEMS.find((i) => i.path === '/system/ai-llm-configs')
     expect(llmConfig?.groupKey).toBe('menu.groups.system_center')

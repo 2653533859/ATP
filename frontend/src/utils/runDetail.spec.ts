@@ -11,7 +11,10 @@ import {
   normalizeRunHealing,
   primaryErrorText,
   readIterationStats,
+  redactSensitiveData,
+  redactSensitiveText,
   runStatusColor,
+  safeExternalHttpUrl,
   summarizeStepStatuses,
   truncateText,
 } from './runDetail'
@@ -118,5 +121,76 @@ describe('run detail helpers', () => {
     expect(truncateText('short')).toBe('short')
     expect(truncateText('y'.repeat(600), 500)).toHaveLength(503)
     expect(truncateText(null)).toBe('')
+  })
+
+  it('handles extended URL schemes, suffix keys, allowlist, mixed quotes, Basic phrases, and safeExternalHttpUrl', () => {
+    expect(redactSensitiveText('postgresql+asyncpg://u:pg_pass@db:5432/atp')).not.toContain('pg_pass')
+    expect(redactSensitiveText('redis://:red_pass@cache:6379/0')).not.toContain('red_pass')
+    expect(redactSensitiveText('amqp://u:mq_pass@mq:5672/')).not.toContain('mq_pass')
+    expect(redactSensitiveText('wss://u:ws_pass@ws.example.com/live')).not.toContain('ws_pass')
+
+    const structured = redactSensitiveData({
+      client_secret: 'sec1',
+      webhook_secret: 'wh1',
+      bot_token: 'bot1',
+      db_password: 'pw1',
+      signing_key: 'sk1',
+      key: 'Content-Type',
+      token_type: 'Bearer',
+      max_tokens: 1000,
+      prompt_tokens: 50,
+      completion_tokens: 20,
+      total_tokens: 70,
+      secret_version: 'v1',
+      is_key_step: true,
+      sort_key: 'created_at',
+      cache_key: 'run:1',
+      primary_key: 'id',
+      foreign_key: 'case_id',
+      key_step: 2,
+      row_key: 'r1',
+      active_key: 'steps',
+    })
+    expect(structured.client_secret).toBe('******')
+    expect(structured.webhook_secret).toBe('******')
+    expect(structured.bot_token).toBe('******')
+    expect(structured.db_password).toBe('******')
+    expect(structured.signing_key).toBe('******')
+    expect(structured.key).toBe('Content-Type')
+    expect(structured.token_type).toBe('Bearer')
+    expect(structured.max_tokens).toBe(1000)
+    expect(structured.sort_key).toBe('created_at')
+    expect(structured.cache_key).toBe('run:1')
+
+    const inline = redactSensitiveText('X-Gitlab-Token: glpat-abc123 client_secret=sec_val token_type=Bearer cache_key=keep_me')
+    expect(inline).not.toContain('glpat-abc123')
+    expect(inline).not.toContain('sec_val')
+    expect(inline).toContain('token_type=Bearer')
+    expect(inline).toContain('cache_key=keep_me')
+
+    const mixed = redactSensitiveText(`{'cookie': 'a=1; b="2"', "token": "val\\"q\\""}`)
+    expect(mixed).not.toContain('a=1')
+    expect(mixed).toContain("'cookie': '******'")
+    expect(mixed).toContain('"token": "******"')
+
+    const basic = redactSensitiveText('Basic HTTP check and Basic JSON vs Basic dXNlcjpwYXNz and Basic ajpq')
+    expect(basic).toContain('Basic HTTP check')
+    expect(basic).toContain('Basic JSON')
+    expect(basic).not.toContain('dXNlcjpwYXNz')
+    expect(basic).not.toContain('ajpq')
+
+    expect(safeExternalHttpUrl('https://jira.example.com/browse/ATP-1')).toBe('https://jira.example.com/browse/ATP-1')
+    expect(safeExternalHttpUrl('http://localhost:8080/bug')).toBe('http://localhost:8080/bug')
+    expect(safeExternalHttpUrl('javascript:alert(1)')).toBe('')
+    expect(safeExternalHttpUrl('data:text/html,<script>alert(1)</script>')).toBe('')
+    expect(safeExternalHttpUrl('/relative/path')).toBe('')
+
+    expect(redactSensitiveText('[token=abc123]next')).toBe('[token=[REDACTED]]next')
+    expect(redactSensitiveText('Authorization: Bearer secret-token')).toBe('Authorization=[REDACTED]')
+    expect(redactSensitiveText('https://example.com/cb?token=secret')).toBe('https://example.com/cb?token=[REDACTED]')
+    expect(redactSensitiveText('https://example.com/cb?token=[REDACTED]')).toBe('https://example.com/cb?token=[REDACTED]')
+    const farBearer = redactSensitiveText(`token_type=${'x'.repeat(40)} Bearer secret_bearer_999`)
+    expect(farBearer).not.toContain('secret_bearer_999')
+    expect(farBearer).toContain('Bearer [REDACTED]')
   })
 })

@@ -21,6 +21,7 @@ const {
   executeDebugSession,
   recheckDebugAssertions,
   previewSourceCaseSync,
+  startDebug,
 } = vi.hoisted(() => ({
   getVariables: vi.fn(),
   previewRequest: vi.fn(),
@@ -34,6 +35,7 @@ const {
   executeDebugSession: vi.fn(),
   recheckDebugAssertions: vi.fn(),
   previewSourceCaseSync: vi.fn(),
+  startDebug: vi.fn(),
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -69,7 +71,8 @@ vi.mock('vuedraggable', () => ({
   default: defineComponent({
     name: 'draggable',
     props: ['modelValue'],
-    setup: () => () => h('div'),
+    setup: (props, { slots }) => () =>
+      h('div', (props.modelValue || []).map((element: unknown, index: number) => slots.item?.({ element, index }))),
   }),
 }))
 vi.mock('@/api', () => ({
@@ -84,6 +87,7 @@ vi.mock('@/api', () => ({
     recheckDebugAssertions,
     deleteDebugSession: vi.fn().mockResolvedValue(undefined),
     previewSourceCaseSync,
+    startDebug,
   },
   caseApi: {
     previewRequest,
@@ -268,11 +272,12 @@ describe('ApiScenarioOrchestrator regressions', () => {
     expect(vm.currentDebugResult?.passed).toBe(false)
     expect(vm.currentDebugResult?.assertionDetails[0].passed).toBe(false)
 
-    // Switching project resets orchestrator scenario steps and runtime state
+    // Switching project resets runtime state and falls back to blank step when no draft/scenarios exist
     await wrapper.setProps({ projectId: 2, environments: [] })
     await flushPromises()
-    expect(vm.steps).toEqual([])
+    expect(vm.steps).toHaveLength(1)
     expect(vm.currentDebugResult).toBeNull()
+    expect(vm.runtimeVariables).toEqual({})
     wrapper.unmount()
   })
 
@@ -481,6 +486,330 @@ describe('ApiScenarioOrchestrator regressions', () => {
     expect(vm.lastBatchAppliedSnapshot).toHaveLength(1)
     vm.undoLastBatchAiSuggestions()
     expect(vm.lastBatchAppliedSnapshot).toBeNull()
+
+    wrapper.unmount()
+  })
+
+  it('places method and url on a full-width primary row and secondary controls on a separate toolbar row', async () => {
+    const wrapper = mount(ApiScenarioOrchestrator, {
+      props: {
+        ...baseProps,
+        initialSteps: [{ name: '查询', method: 'GET', url: 'https://api.example.com/v1/items', timeout: 25 }],
+      },
+      global: { stubs: { ...globalStubs, ADropdownButton: passthrough('ADropdownButton') } },
+    })
+    await flushPromises()
+
+    const primaryRow = wrapper.find('[data-test="request-primary-row"]')
+    const secondaryToolbar = wrapper.find('[data-test="request-secondary-toolbar"]')
+    expect(primaryRow.exists()).toBe(true)
+    expect(secondaryToolbar.exists()).toBe(true)
+
+    expect(primaryRow.find('[data-test="step-method-select"]').exists()).toBe(true)
+    expect(primaryRow.find('[data-test="step-url-input"]').exists()).toBe(true)
+    expect(primaryRow.find('[data-test="url-ref-picker-btn"]').exists()).toBe(false)
+    expect(primaryRow.find('[data-test="debug-step-btn"]').exists()).toBe(false)
+    expect(primaryRow.find('[data-test="step-timeout-input"]').exists()).toBe(false)
+
+    expect(secondaryToolbar.find('[data-test="url-ref-picker-btn"]').exists()).toBe(true)
+    expect(secondaryToolbar.find('[data-test="quick-param-preset-btn"]').exists()).toBe(true)
+    expect(secondaryToolbar.find('[data-test="quick-header-preset-btn"]').exists()).toBe(true)
+    expect(secondaryToolbar.find('[data-test="step-timeout-input"]').exists()).toBe(true)
+    expect(secondaryToolbar.find('[data-test="toggle-response-pane-btn"]').exists()).toBe(true)
+    expect(secondaryToolbar.find('[data-test="debug-step-btn"]').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('preserves steps, assertions, extractions, variables, and drafts across tab and pane switches without sending requests', async () => {
+    const wrapper = mount(ApiScenarioOrchestrator, {
+      props: {
+        ...baseProps,
+        initialSteps: [
+          {
+            name: '登录',
+            method: 'POST',
+            url: '/api/login',
+            headers: { 'X-Trace': '1' },
+            params: { lang: 'zh' },
+            body_type: 'json',
+            body: { username: 'alice' },
+            assertions: [{ target: 'status_code', operator: 'eq', expected: '200' }],
+            extractions: [{ variable: 'token', type: 'jsonpath', expression: '$.token' }],
+          },
+          {
+            name: '个人资料',
+            method: 'GET',
+            url: '/api/profile',
+            headers: {},
+            params: {},
+            body_type: 'none',
+            body: '',
+            assertions: [],
+            extractions: [],
+          },
+        ],
+      },
+      global: { stubs: { ...globalStubs, ADropdownButton: passthrough('ADropdownButton') } },
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      steps: Array<{
+        uid: string
+        url: string
+        headers: Record<string, string>
+        params: Record<string, string>
+        body: unknown
+        assertions: Array<Record<string, unknown>>
+        extractions: Array<Record<string, unknown>>
+      }>
+      currentStep: { uid: string }
+      inspectorMainTab: 'request' | 'assertions' | 'extractions'
+      requestSubTab: 'params' | 'body' | 'headers' | 'auth' | 'advanced'
+      responseTab: 'fields' | 'raw' | 'assertions'
+      responsePaneCollapsed: boolean
+      runtimeVariables: Record<string, string>
+      isDirty: boolean
+      stepDebugResults: Record<string, unknown>
+      jsonBodyText: string
+      syncJsonTextToStep: () => void
+      markDirty: () => void
+      debugCurrentStep: (mode: 'single') => Promise<void>
+    }
+
+    vm.runtimeVariables = { token: 'secret-token' }
+    vm.steps[0].url = 'https://example.com/api/v2/login?very_long_query=1'
+    vm.jsonBodyText = JSON.stringify({ username: 'bob', remember: true }, null, 2)
+    vm.syncJsonTextToStep()
+    vm.steps[0].assertions.push({ target: 'jsonpath', expression: '$.ok', operator: 'eq', expected: 'true' })
+    vm.steps[0].extractions.push({ variable: 'uid', type: 'jsonpath', expression: '$.uid' })
+    vm.markDirty()
+
+    await wrapper.find('[data-test="toggle-response-pane-btn"]').trigger('click')
+    expect(vm.responsePaneCollapsed).toBe(true)
+    expect(wrapper.find('[data-test="step-response-pane"]').classes()).toContain('is-collapsed')
+
+    vm.inspectorMainTab = 'assertions'
+    vm.requestSubTab = 'headers'
+    vm.inspectorMainTab = 'extractions'
+    vm.inspectorMainTab = 'request'
+    vm.requestSubTab = 'params'
+    vm.requestSubTab = 'body'
+    vm.responseTab = 'raw'
+    await flushPromises()
+
+    await wrapper.find('[data-test="response-pane-collapse-btn"]').trigger('click')
+    expect(vm.responsePaneCollapsed).toBe(false)
+
+    expect(previewRequest).not.toHaveBeenCalled()
+    expect(vm.steps).toHaveLength(2)
+    expect(vm.steps[0].url).toBe('https://example.com/api/v2/login?very_long_query=1')
+    expect(vm.steps[0].params).toEqual({ lang: 'zh' })
+    expect(vm.steps[0].headers).toEqual({ 'X-Trace': '1' })
+    expect(vm.steps[0].body).toEqual({ username: 'bob', remember: true })
+    expect(vm.steps[0].assertions).toHaveLength(2)
+    expect(vm.steps[0].extractions).toHaveLength(2)
+    expect(vm.runtimeVariables).toEqual({ token: 'secret-token' })
+    expect(vm.isDirty).toBe(true)
+
+    // Explicit debug expands a collapsed response pane and runs the request
+    await wrapper.find('[data-test="toggle-response-pane-btn"]').trigger('click')
+    expect(vm.responsePaneCollapsed).toBe(true)
+    await vm.debugCurrentStep('single')
+    expect(previewRequest).toHaveBeenCalledTimes(1)
+    expect(vm.responsePaneCollapsed).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('excludes masked is_secret env variables from extra_vars, initial_context, and previewRequest while allowing explicit runtimeVariables override', async () => {
+    getVariables.mockResolvedValue([
+      { key: 'base_url', value: 'https://stg.example.com', is_secret: false },
+      { key: 'api_secret', value: '******', is_secret: true },
+    ])
+    precheck.mockResolvedValue({ valid: true, issues: [] })
+    createDebugSession.mockResolvedValue({ session_id: 'dbg-sec', project_id: 1, editor_id: 'scenario-draft', env_id: 5 })
+    executeDebugSession.mockResolvedValue({ session_id: 'dbg-sec', mode: 'collect', executed: [], results: {}, context: {} })
+    suggestScenarioAssertions.mockResolvedValue({ debug_session_id: 'dbg-sec', source: 'heuristic', items: [] })
+    startDebug.mockResolvedValue({
+      session_id: 'wf-sec',
+      state: 'paused',
+      current_node_index: 0,
+      total_nodes: 1,
+      watchers: {},
+      context_diff: {},
+      context: {},
+      history: [],
+    })
+
+    const wrapper = mount(ApiScenarioOrchestrator, {
+      props: {
+        ...baseProps,
+        environments: [{ id: 5, project_id: 1, name: 'Staging', created_at: '', updated_at: '' }],
+        initialSteps: [
+          {
+            name: 'Auth Step',
+            method: 'GET',
+            url: '{{base_url}}/auth',
+            headers: { 'X-Api-Key': '{{api_secret}}' },
+            params: {},
+            cookies: {},
+            body_type: 'none',
+            body: '',
+            assertions: [],
+            extractions: [],
+          },
+        ],
+      },
+      global: { stubs: globalStubs },
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      runtimeVariables: Record<string, string>
+      handlePrecheckScenario: () => Promise<void>
+      runBatchAiSuggest: () => Promise<void>
+      handleStartDebug: () => Promise<void>
+      debugCurrentStep: (mode: 'single') => Promise<void>
+    }
+
+    await vm.handlePrecheckScenario()
+    expect(precheck).toHaveBeenCalledWith(expect.objectContaining({
+      env_id: 5,
+      extra_vars: { base_url: 'https://stg.example.com' },
+    }))
+    expect(precheck.mock.calls[0][0].extra_vars).not.toHaveProperty('api_secret')
+
+    await vm.runBatchAiSuggest()
+    expect(executeDebugSession).toHaveBeenCalledWith('dbg-sec', expect.objectContaining({
+      extra_vars: { base_url: 'https://stg.example.com' },
+    }))
+    expect(executeDebugSession.mock.calls[0][1].extra_vars).not.toHaveProperty('api_secret')
+
+    await vm.handleStartDebug()
+    expect(startDebug).toHaveBeenCalledWith(expect.objectContaining({
+      initial_context: { base_url: 'https://stg.example.com' },
+    }))
+    expect(startDebug.mock.calls[0][0].initial_context).not.toHaveProperty('api_secret')
+
+    // previewRequest keeps placeholder {{api_secret}} instead of masked '******' so backend decrypts via env_id
+    await vm.debugCurrentStep('single')
+    expect(previewRequest).toHaveBeenCalledWith(1, expect.objectContaining({
+      url: 'https://stg.example.com/auth',
+      headers: { 'X-Api-Key': '{{api_secret}}' },
+      env_id: 5,
+    }))
+
+    // Explicit local runtimeVariables override still takes effect
+    vm.runtimeVariables = { api_secret: 'custom-override-token' }
+    await vm.debugCurrentStep('single')
+    expect(previewRequest).toHaveBeenLastCalledWith(1, expect.objectContaining({
+      headers: { 'X-Api-Key': 'custom-override-token' },
+    }))
+
+    wrapper.unmount()
+  })
+
+  it('falls back to props.scenarios[0] on project switch when no draft exists and preserves selectedEnvId across transient empty environments', async () => {
+    window.localStorage.setItem('atp_api_scenario_draft_1_2', JSON.stringify({
+      scenarioName: '项目2草稿',
+      editingCaseId: null,
+      selectedEnvId: 88,
+      selectedStepUid: 'draft-step-1',
+      isDirty: true,
+      steps: [{ uid: 'draft-step-1', name: '草稿步骤', method: 'GET', url: '/p2', headers: {}, params: {}, cookies: {}, body_type: 'none', body: '', assertions: [], extractions: [] }],
+    }))
+
+    const wrapper = mount(ApiScenarioOrchestrator, {
+      props: {
+        ...baseProps,
+        projectId: 1,
+        environments: [{ id: 5, project_id: 1, name: 'Env1', created_at: '', updated_at: '' }],
+        scenarios: [],
+      },
+      global: { stubs: globalStubs },
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      selectedEnvId: number | undefined
+      scenarioName: string
+      steps: Array<{ name: string }>
+    }
+
+    // Switching to project 2 with transient empty environments preserves draft's selectedEnvId (88) and localStorage draft
+    await wrapper.setProps({ projectId: 2, environments: [] })
+    await flushPromises()
+    expect(vm.selectedEnvId).toBe(88)
+    expect(vm.scenarioName).toBe('项目2草稿')
+    expect(JSON.parse(window.localStorage.getItem('atp_api_scenario_draft_1_2') || '{}').selectedEnvId).toBe(88)
+
+    // Subsequent matching environment list keeps 88
+    await wrapper.setProps({
+      environments: [{ id: 88, project_id: 2, name: 'Prod', created_at: '', updated_at: '' }],
+    })
+    await flushPromises()
+    expect(vm.selectedEnvId).toBe(88)
+
+    // Switching to project 3 with no draft falls back to scenarios[0]
+    await wrapper.setProps({
+      projectId: 3,
+      environments: [],
+      scenarios: [
+        {
+          id: 301,
+          name: '项目3默认场景',
+          version: 2,
+          project_id: 3,
+          scenario_code: 'SC-301',
+          steps: [{ name: '步骤A', method: 'POST', url: '/p3/a' }],
+          step_count: 1,
+          description: '',
+          created_at: '',
+          updated_at: '',
+        },
+      ],
+    })
+    await flushPromises()
+    expect(vm.scenarioName).toBe('项目3默认场景')
+    expect(vm.steps).toHaveLength(1)
+    expect(vm.steps[0].name).toBe('步骤A')
+
+    wrapper.unmount()
+  })
+
+  it('supports keyboard Enter and Space selection on step cards without intercepting inner buttons', async () => {
+    const wrapper = mount(ApiScenarioOrchestrator, {
+      props: {
+        ...baseProps,
+        initialSteps: [
+          { name: '步骤一', method: 'GET', url: '/one' },
+          { name: '步骤二', method: 'POST', url: '/two' },
+        ],
+      },
+      global: { stubs: globalStubs },
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      steps: Array<{ uid: string }>
+      selectedStepUid: string | null
+    }
+    const cards = wrapper.findAll('.step-card[role="button"]')
+    expect(cards).toHaveLength(2)
+    expect(vm.selectedStepUid).toBe(vm.steps[0].uid)
+
+    await cards[1].trigger('keydown', { key: 'Enter' })
+    expect(vm.selectedStepUid).toBe(vm.steps[1].uid)
+
+    await cards[0].trigger('keydown', { key: ' ' })
+    expect(vm.selectedStepUid).toBe(vm.steps[0].uid)
+
+    // Inner more button should not trigger .self keydown handler on the card
+    const innerBtn = cards[1].find('.step-more-btn')
+    await innerBtn.trigger('keydown', { key: 'Enter' })
+    expect(vm.selectedStepUid).toBe(vm.steps[0].uid)
 
     wrapper.unmount()
   })

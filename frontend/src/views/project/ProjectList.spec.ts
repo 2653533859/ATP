@@ -1,11 +1,13 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ProjectList from './ProjectList.vue'
+import ProjectOverviewView from './ProjectOverviewView.vue'
 
 const {
   projectList,
+  projectGet,
   projectCreate,
   projectUpdate,
   projectDelete,
@@ -16,12 +18,16 @@ const {
   previewImport,
   importProject,
   llmList,
+  routeQuery,
   routerPush,
+  routerReplace,
+  modalConfirm,
   messageError,
   messageSuccess,
   messageWarning,
 } = vi.hoisted(() => ({
   projectList: vi.fn(),
+  projectGet: vi.fn(),
   projectCreate: vi.fn(),
   projectUpdate: vi.fn(),
   projectDelete: vi.fn(),
@@ -32,11 +38,16 @@ const {
   previewImport: vi.fn(),
   importProject: vi.fn(),
   llmList: vi.fn(),
+  routeQuery: { value: {} as Record<string, string> },
   routerPush: vi.fn(),
+  routerReplace: vi.fn(),
+  modalConfirm: vi.fn(),
   messageError: vi.fn(),
   messageSuccess: vi.fn(),
   messageWarning: vi.fn(),
 }))
+
+const routeParams = reactive({ projectId: '1' } as Record<string, string>)
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -47,17 +58,32 @@ vi.mock('vue-i18n', () => ({
 vi.mock('vue-router', () => ({
   createRouter: () => ({ push: routerPush, beforeEach: vi.fn() }),
   createWebHistory: () => ({}),
-  useRouter: () => ({ push: routerPush }),
+  useRoute: () => ({ query: routeQuery.value, params: routeParams }),
+  useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ user: { id: 9, role: 'engineer' } }),
 }))
 vi.mock('ant-design-vue', () => ({
   message: { error: messageError, success: messageSuccess, warning: messageWarning },
+  Modal: { confirm: modalConfirm },
 }))
 vi.mock('@/api', () => ({
+  apiContractAssetApi: { list: vi.fn().mockResolvedValue([]) },
+  apiSchemaAssetApi: { list: vi.fn().mockResolvedValue([]) },
+  caseApi: { list: vi.fn().mockResolvedValue([]) },
+  datasetApi: { list: vi.fn().mockResolvedValue([]) },
+  environmentApi: { list: vi.fn().mockResolvedValue([]) },
+  globalVariableApi: { list: vi.fn().mockResolvedValue([]) },
+  mockRuleApi: { list: vi.fn().mockResolvedValue([]) },
+  planApi: { list: vi.fn().mockResolvedValue([]) },
+  statisticsApi: { overview: vi.fn().mockResolvedValue({ total_cases: 0, total_runs: 0, pass_rate: 0, recent_runs_7d: 0 }) },
+  suiteApi: { list: vi.fn().mockResolvedValue([]) },
+  webAssetsApi: { listElements: vi.fn().mockResolvedValue([]), listPageObjects: vi.fn().mockResolvedValue([]) },
+  webVisualApi: { listBaselines: vi.fn().mockResolvedValue([]) },
   projectApi: {
     list: projectList,
+    get: projectGet,
     create: projectCreate,
     update: projectUpdate,
     delete: projectDelete,
@@ -72,12 +98,23 @@ vi.mock('@/api', () => ({
 }))
 
 const passthrough = defineComponent({
-  setup: (_props, { slots }) => () => h('div', [slots.default?.(), slots.title?.(), slots.extra?.()]),
+  setup: (_props, { slots }) => () => h('div', [slots.default?.(), slots.title?.(), slots.extra?.(), slots.overlay?.()]),
 })
 
 const buttonStub = defineComponent({
   props: { disabled: { type: Boolean, default: false } },
-  setup: (props, { slots }) => () => h('button', { disabled: props.disabled }, slots.default?.()),
+  emits: ['click'],
+  setup: (props, { slots, emit }) => () => h('button', { disabled: props.disabled, onClick: (e: MouseEvent) => emit('click', e) }, slots.default?.()),
+})
+
+const menuItemStub = defineComponent({
+  props: { disabled: { type: Boolean, default: false } },
+  emits: ['click'],
+  setup: (props, { slots, emit }) => () => h(
+    'button',
+    { disabled: props.disabled, onClick: (e: MouseEvent) => { if (!props.disabled) emit('click', e) } },
+    slots.default?.(),
+  ),
 })
 
 const modalStub = defineComponent({
@@ -98,8 +135,8 @@ const modalStub = defineComponent({
 
 function mountPage() {
   const names = [
-    'AAlert', 'AButton', 'ACard', 'ACol', 'AEmpty', 'AForm', 'AFormItem', 'AInput', 'AInputSearch',
-    'AModal', 'APopconfirm', 'ARow', 'ASelect', 'ASelectOption', 'ASpace', 'ASpin', 'AStatistic', 'ATag',
+    'AAlert', 'AButton', 'ACard', 'ACol', 'ADescriptions', 'ADescriptionsItem', 'ADropdown', 'AEmpty', 'AForm', 'AFormItem', 'AInput', 'AInputSearch',
+    'AMenu', 'AMenuDivider', 'AModal', 'APopconfirm', 'ARow', 'ASelect', 'ASelectOption', 'ASpace', 'ASpin', 'AStatistic', 'ATag',
     'ATextarea', 'AUpload', 'MemberManageDrawer',
   ]
   return mount(ProjectList, {
@@ -108,8 +145,12 @@ function mountPage() {
         ...Object.fromEntries(names.map((name) => [name, passthrough])),
         AButton: buttonStub,
         'a-button': buttonStub,
+        AMenuItem: menuItemStub,
+        'a-menu-item': menuItemStub,
         AModal: modalStub,
         'a-modal': modalStub,
+        ArrowRightOutlined: true,
+        DownOutlined: true,
       },
     },
   })
@@ -122,7 +163,10 @@ const PROJECTS = [
 
 beforeEach(() => {
   vi.clearAllMocks()
+  routeQuery.value = {}
+  routeParams.projectId = '1'
   projectList.mockResolvedValue(PROJECTS)
+  projectGet.mockResolvedValue(PROJECTS[0])
   llmList.mockResolvedValue([
     { id: 7, name: 'GPT', provider: 'openai', model_name: 'model-a', enabled: true },
     { id: 8, name: 'Disabled', provider: 'local', model_name: 'model-b', enabled: false },
@@ -371,5 +415,122 @@ describe('ProjectList', () => {
     expect(messageSuccess).toHaveBeenCalledWith('project.msg.delete_success')
     expect(vm.deleteModalOpen).toBe(false)
     expect(vm.deleteTarget).toBe(null)
+  })
+
+  it('groups copy/export/archive/delete in More dropdown without navigating into the project and preserves search', async () => {
+    routeQuery.value = { keyword: 'Core' }
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect((wrapper.vm as any).keyword).toBe('Core')
+    expect((wrapper.vm as any).filteredProjects).toHaveLength(1)
+
+    // Primary Enter CTA and Members button exist
+    expect(wrapper.find('[data-test="project-enter-btn"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="project-members-btn"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="project-more-btn"]').exists()).toBe(true)
+
+    // Clicking More dropdown items never triggers navigation into the project
+    await wrapper.find('[data-test="project-copy-btn"]').trigger('click')
+    expect(routerPush).not.toHaveBeenCalled()
+    expect((wrapper.vm as any).copyModalOpen).toBe(true)
+
+    await wrapper.find('[data-test="project-archive-btn"]').trigger('click')
+    expect(routerPush).not.toHaveBeenCalled()
+    expect(modalConfirm).toHaveBeenCalledOnce()
+
+    // Entering project preserves search keyword in query
+    await wrapper.find('[data-test="project-enter-btn"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({
+      name: 'project-overview',
+      params: { projectId: 1 },
+      query: { keyword: 'Core' },
+    })
+  })
+
+  it('disables import confirmation during previewLoading and discards stale import preview results', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    let resolveFirst!: (val: unknown) => void
+    let resolveSecond!: (val: unknown) => void
+    previewImport
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r }))
+
+    vm.importModalOpen = true
+    vm.importPayload = { project: { name: 'Core' } }
+    vm.importPolicy = 'fail'
+    const first = vm.refreshImportPreview()
+    await wrapper.vm.$nextTick()
+
+    expect(vm.previewLoading).toBe(true)
+    const modals = wrapper.findAll('[data-open="true"]')
+    expect(modals.some((m) => m.attributes('data-ok-disabled') === 'true')).toBe(true)
+
+    vm.importPolicy = 'rename'
+    const second = vm.refreshImportPreview()
+    resolveSecond({ valid: true, conflicts: [], warnings: ['renamed'] })
+    await second
+    expect(vm.previewLoading).toBe(false)
+    expect(vm.importPreview).toEqual({ valid: true, conflicts: [], warnings: ['renamed'] })
+
+    resolveFirst({ valid: false, conflicts: ['stale'], warnings: [] })
+    await first
+    expect(vm.importPreview).toEqual({ valid: true, conflicts: [], warnings: ['renamed'] })
+    wrapper.unmount()
+  })
+})
+
+describe('ProjectOverviewView', () => {
+  it('reloads overview when projectId changes and reports error on critical failure', async () => {
+    const names = [
+      'AAlert', 'ACard', 'ACol', 'ADescriptions', 'ADescriptionsItem', 'ARow', 'ASpace', 'ASpin', 'AStatistic', 'ATag',
+    ]
+    const wrapper = mount(ProjectOverviewView, {
+      global: {
+        stubs: {
+          ...Object.fromEntries(names.map((name) => [name, passthrough])),
+          AButton: buttonStub,
+          'a-button': buttonStub,
+        },
+      },
+    })
+    await flushPromises()
+    expect(projectGet).toHaveBeenCalledWith(1)
+
+    projectGet.mockRejectedValueOnce(new Error('not found'))
+    routeParams.projectId = '2'
+    await flushPromises()
+    expect(projectGet).toHaveBeenCalledWith(2)
+    expect(messageError).toHaveBeenCalledWith('project.overview.load_failed')
+    wrapper.unmount()
+  })
+  it('renders only one back button, links directly to project cases, and preserves search on return', async () => {
+    routeQuery.value = { keyword: 'Core' }
+    const names = [
+      'AAlert', 'ACard', 'ACol', 'ADescriptions', 'ADescriptionsItem', 'ARow', 'ASpace', 'ASpin', 'AStatistic', 'ATag',
+    ]
+    const wrapper = mount(ProjectOverviewView, {
+      global: {
+        stubs: {
+          ...Object.fromEntries(names.map((name) => [name, passthrough])),
+          AButton: buttonStub,
+          'a-button': buttonStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    const backButtons = wrapper.findAll('button').filter((b) => b.text().includes('project.overview.back') || b.text().includes('project.overview.project_list'))
+    expect(backButtons).toHaveLength(1)
+
+    await wrapper.find('[data-test="overview-open-cases-btn"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({ name: 'cases', query: { project_id: '1' } })
+
+    routerPush.mockClear()
+    await wrapper.find('[data-test="overview-back-btn"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({ name: 'projects', query: { keyword: 'Core' } })
   })
 })

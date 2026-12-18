@@ -1,4 +1,4 @@
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h, reactive, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -14,6 +14,7 @@ const {
   requirementGet,
   requirementList,
   routerReplace,
+  routeQuery,
 } = vi.hoisted(() => ({
   caseList: vi.fn(),
   impact: vi.fn(),
@@ -24,10 +25,12 @@ const {
   requirementGet: vi.fn(),
   requirementList: vi.fn(),
   routerReplace: vi.fn(),
+  routeQuery: { project_id: '1' } as Record<string, string | undefined>,
 }))
+const reactiveRouteQuery = reactive(routeQuery)
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: { project_id: '1' } }),
+  useRoute: () => ({ query: reactiveRouteQuery }),
   useRouter: () => ({ replace: routerReplace, push: vi.fn() }),
 }))
 vi.mock('vue-i18n', () => ({
@@ -136,6 +139,7 @@ function mountView() {
 beforeEach(() => {
   vi.unstubAllEnvs()
   vi.clearAllMocks()
+  reactiveRouteQuery.project_id = '1'
   projectList.mockResolvedValue([{ id: 1, name: '核心项目', owner_id: 1, current_user_role: 'owner' }])
   requirementList.mockResolvedValue({ items: [requirement], total: 1, page: 1, page_size: 50 })
   requirementGet.mockResolvedValue(detail)
@@ -228,6 +232,84 @@ describe('RequirementTraceabilityView', () => {
     await popconfirms[popconfirms.length - 1].trigger('click')
     await flushPromises()
     expect(apiMod.requirementsApi.unlinkCase).toHaveBeenCalledWith(1, 5)
+    wrapper.unmount()
+  })
+
+  it('shows creation/import guidance only when zero requirements exist until first requirement is created', async () => {
+    requirementList.mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 50 })
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="requirements-onboarding"]').exists()).toBe(true)
+    expect(wrapper.find('.signal-grid').exists()).toBe(false)
+    expect(wrapper.find('[data-test="requirement-detail-panel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="requirement-impact-panel"]').exists()).toBe(false)
+
+    const gapRequirement = {
+      ...requirement,
+      linked_case_count: 0,
+      covered_criterion_count: 0,
+      coverage_rate: 0,
+    }
+    const gapDetail = { ...gapRequirement, links: [] }
+    requirementCreate.mockResolvedValue(gapDetail)
+    requirementList.mockResolvedValueOnce({ items: [gapRequirement], total: 1, page: 1, page_size: 50 })
+    requirementGet.mockResolvedValueOnce(gapDetail)
+    impact.mockResolvedValueOnce({
+      requirement_id: 1,
+      requirement_version: 1,
+      criteria_total: 1,
+      criteria_covered: 0,
+      coverage_rate: 0,
+      linked_case_count: 0,
+      impact_level: 'high',
+      uncovered_criteria: [{ id: 'AC-1', text: '登录成功进入首页' }],
+      candidate_cases: [],
+    })
+
+    const vm = wrapper.vm as any
+    vm.openCreate()
+    vm.draft.title = '登录需求'
+    vm.draft.acceptance_criteria = [{ id: 'AC-1', text: '登录成功进入首页', priority: 'P2', status: 'draft' }]
+    await vm.saveRequirement()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="requirements-onboarding"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="requirement-detail-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="requirement-impact-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="requirement-impact-panel"]').text()).toContain('AC-1')
+    wrapper.unmount()
+  })
+
+  it('hides onboarding on loadError, avoids duplicate selectRequirement in linkCase/unlinkCase, clears filterTimer on project change, and watches route.query.project_id', async () => {
+    requirementList.mockRejectedValueOnce(new Error('req failed'))
+    const errWrapper = mountView()
+    await flushPromises()
+    expect(errWrapper.find('[data-test="requirements-onboarding"]').exists()).toBe(false)
+    errWrapper.unmount()
+
+    projectList.mockResolvedValue([
+      { id: 1, name: '核心项目', owner_id: 1, current_user_role: 'owner' },
+      { id: 2, name: '二号项目', owner_id: 1, current_user_role: 'owner' },
+    ])
+    const wrapper = mountView()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    requirementGet.mockClear()
+    linkCase.mockResolvedValueOnce({})
+    vm.linkDraft.case_id = 9
+    await vm.linkCase()
+    expect(requirementGet).toHaveBeenCalledTimes(1)
+
+    requirementList.mockClear()
+    vm.keyword = 'pending-filter'
+    vm.scheduleFilter()
+    reactiveRouteQuery.project_id = '2'
+    await flushPromises()
+    expect(vm.selectedProjectId).toBe(2)
+    expect(requirementList).toHaveBeenCalledTimes(1)
+    expect(requirementList).toHaveBeenCalledWith({ project_id: 2, status: undefined, keyword: 'pending-filter' })
     wrapper.unmount()
   })
 })

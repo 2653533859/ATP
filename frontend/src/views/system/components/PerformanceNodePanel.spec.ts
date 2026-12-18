@@ -62,9 +62,11 @@ function mountPanel(nodes = [node()]) {
         ABadge: passthrough,
         ATag: passthrough,
         DeleteOutlined: true,
+        DownOutlined: true,
         EditOutlined: true,
         PlusOutlined: true,
         ReloadOutlined: true,
+        UpOutlined: true,
       },
     },
   })
@@ -104,5 +106,20 @@ describe('PerformanceNodePanel', () => {
     expect(wrapper.emitted('create')).toHaveLength(1)
     expect(wrapper.emitted('edit')).toEqual([[item]])
     expect(wrapper.emitted('delete')).toEqual([[item]])
+  })
+
+  it('collapses detailed capacity and heartbeat cards by default and expands on toggle', async () => {
+    const wrapper = mountPanel([
+      node({ id: 1, name: 'Online node', status: 'online' }),
+      node({ id: 2, name: 'Offline node', status: 'offline' }),
+    ])
+
+    expect(wrapper.find('.node-compact-strip').exists()).toBe(true)
+    expect(wrapper.find('.node-chip-offline').exists()).toBe(true)
+    const grid = wrapper.find('.node-grid')
+    expect((grid.element as HTMLElement).style.display).toBe('none')
+
+    await wrapper.find('.node-expand-toggle').trigger('click')
+    expect((grid.element as HTMLElement).style.display).not.toBe('none')
   })
 })

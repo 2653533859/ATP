@@ -92,6 +92,36 @@ const tableStub = defineComponent({
   ),
 })
 
+const dropdownStub = defineComponent({
+  name: 'ADropdown',
+  props: { disabled: Boolean },
+  setup: (_props, { slots }) => () => h('div', { class: 'dropdown-stub' }, [slots.default?.(), slots.overlay?.()]),
+})
+
+const menuStub = defineComponent({
+  name: 'AMenu',
+  emits: ['click'],
+  setup: (_props, { slots, emit }) => () => h('div', {
+    class: 'menu-stub',
+    onClick: (event: Event) => {
+      const target = (event.target as HTMLElement | null)?.closest('[data-menu-key]')
+      const key = target?.getAttribute('data-menu-key')
+      if (key) emit('click', { key })
+    },
+  }, slots.default?.()),
+})
+
+const menuItemStub = defineComponent({
+  name: 'AMenuItem',
+  props: { disabled: Boolean },
+  setup: (props, { slots, attrs }) => () => h('button', {
+    type: 'button',
+    disabled: props.disabled,
+    'data-menu-key': attrs['data-test'] === 'mock-import-menu-item' ? 'import' : attrs['data-test'] === 'mock-export-menu-item' ? 'export' : undefined,
+    'data-test': attrs['data-test'],
+  }, slots.default?.()),
+})
+
 function mountPage() {
   return mount(MockRuleList, {
     global: {
@@ -102,10 +132,13 @@ function mountPage() {
         ACol: passthrough('ACol'),
         ADivider: passthrough('ADivider'),
         ADrawer: passthrough('ADrawer'),
+        ADropdown: dropdownStub,
         AForm: passthrough('AForm'),
         AFormItem: passthrough('AFormItem'),
         AInput: passthrough('AInput'),
         AInputNumber: passthrough('AInputNumber'),
+        AMenu: menuStub,
+        AMenuItem: menuItemStub,
         AModal: passthrough('AModal'),
         APopconfirm: passthrough('APopconfirm'),
         ARow: passthrough('ARow'),
@@ -117,6 +150,9 @@ function mountPage() {
         ATag: passthrough('ATag'),
         ATextarea: passthrough('ATextarea'),
         AUpload: passthrough('AUpload'),
+        CheckOutlined: true,
+        CopyOutlined: true,
+        DownOutlined: true,
         PlusOutlined: true,
         UnorderedListOutlined: true,
         ThunderboltOutlined: true,
@@ -248,7 +284,7 @@ describe('MockRuleList mount', () => {
 
     await vm.openLogs()
     expect(ruleLogs).toHaveBeenCalledWith(7)
-    await wrapper.findAll('button').find((button) => button.text() === 'mock.export_rules')!.trigger('click')
+    await wrapper.find('[data-test="mock-export-menu-item"]').trigger('click')
     expect(ruleExport).toHaveBeenCalledWith(7)
     expect(messageSuccess).toHaveBeenCalledWith('mock.msg.export_success')
     await vm.handleDelete(8)
@@ -327,5 +363,102 @@ describe('MockRuleList mount', () => {
     vm.openSamples({ id: 8, name: 'Mock A', recorded_samples: [{ request: { query: {} }, response: { status_code: 200 } }] })
     await vm.handlePromoteSample(0)
     expect(rulePromoteSample).toHaveBeenCalledWith(8, { sample_index: 0, enable: true })
+  })
+
+  it('copies the Mock endpoint URL with one click and shows visual feedback', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="mock-base-url"]').text()).toBe('http://backend/mock/7')
+    const copyBtn = wrapper.find('[data-test="copy-mock-url-btn"]')
+    await copyBtn.trigger('click')
+    await flushPromises()
+
+    expect(writeText).toHaveBeenCalledWith('http://backend/mock/7')
+    expect(copyBtn.classes()).toContain('is-copied')
+    expect(copyBtn.text()).toContain('已复制')
+    expect(messageSuccess).toHaveBeenCalledWith('已复制 Mock 服务地址')
+    wrapper.unmount()
+  })
+
+  it('merges import and export in one dropdown menu and enforces viewer permissions', async () => {
+    authState.user = { role: 'tester' }
+    projectList.mockResolvedValueOnce([{ id: 7, name: 'Core', current_user_role: 'viewer' }])
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="mock-io-menu-btn"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="mock-import-menu-item"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-test="mock-export-menu-item"]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('guards openSnapshots and loadRules against stale async responses and prevents AI batch retry duplicates', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    // 1. openSnapshots clears stale snapshots and discards out-of-order response
+    let resolveFirstSnap!: (val: unknown) => void
+    let resolveSecondSnap!: (val: unknown) => void
+    ruleSnapshots
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirstSnap = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecondSnap = r }))
+
+    vm.snapshots = [{ id: 1, rule_id: 99, version: 1, snapshot_data: {}, created_at: '' }]
+    const p1 = vm.openSnapshots({ id: 8, name: 'Rule 8' })
+    expect(vm.snapshots).toEqual([])
+    const p2 = vm.openSnapshots({ id: 9, name: 'Rule 9' })
+    resolveSecondSnap({ items: [{ id: 20, rule_id: 9, version: 2, snapshot_data: {}, created_at: '' }] })
+    await p2
+    resolveFirstSnap({ items: [{ id: 10, rule_id: 8, version: 1, snapshot_data: {}, created_at: '' }] })
+    await p1
+    expect(vm.snapshotsRule.id).toBe(9)
+    expect(vm.snapshots.map((s: { id: number }) => s.id)).toEqual([20])
+
+    // 2. loadRules discards stale responses
+    let resolveFirstRules!: (val: unknown) => void
+    let resolveSecondRules!: (val: unknown) => void
+    ruleList
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirstRules = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecondRules = r }))
+
+    const r1 = vm.loadRules()
+    const r2 = vm.loadRules()
+    resolveSecondRules([{ ...RULE, id: 22, name: 'Newer' }])
+    await r2
+    resolveFirstRules([{ ...RULE, id: 11, name: 'Stale' }])
+    await r1
+    expect(vm.rules.map((r: { id: number }) => r.id)).toEqual([22])
+
+    // 3. saveAIMockRules removes already-created rules from preview on partial failure
+    vm.aiMockPreviewOpen = true
+    vm.aiMockPreviewText = JSON.stringify([
+      { name: 'Rule A', method: 'GET', path: '/a' },
+      { name: 'Rule B', method: 'POST', path: '/b' },
+    ])
+    ruleCreate
+      .mockResolvedValueOnce({ id: 101 })
+      .mockRejectedValueOnce(new Error('duplicate path'))
+    ruleList.mockResolvedValueOnce([{ ...RULE, id: 101, name: 'Rule A' }])
+    await vm.saveAIMockRules()
+    await flushPromises()
+
+    expect(messageError).toHaveBeenCalled()
+    expect(vm.aiMockPreviewOpen).toBe(true)
+    const remaining = JSON.parse(vm.aiMockPreviewText)
+    expect(remaining).toHaveLength(1)
+    expect(remaining[0].name).toBe('Rule B')
+
+    ruleCreate.mockResolvedValueOnce({ id: 102 })
+    await vm.saveAIMockRules()
+    expect(ruleCreate).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'Rule B', path: '/b' }))
+    wrapper.unmount()
   })
 })

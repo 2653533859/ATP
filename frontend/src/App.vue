@@ -1,5 +1,5 @@
 <template>
-  <a-config-provider :theme="themeConfig">
+  <a-config-provider :theme="themeConfig" :locale="antLocale">
     <RouteProgressBar />
     <RouterView />
   </a-config-provider>
@@ -8,10 +8,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { theme as antdTheme } from 'ant-design-vue'
+import enUS from 'ant-design-vue/es/locale/en_US'
+import zhCN from 'ant-design-vue/es/locale/zh_CN'
+import { useI18n } from 'vue-i18n'
 import RouteProgressBar from '@/components/common/RouteProgressBar.vue'
 import { useThemeStore } from '@/stores/theme'
 
 const themeStore = useThemeStore()
+const { locale } = useI18n()
+const antLocale = computed(() => (locale.value === 'en-US' ? enUS : zhCN))
 
 const themeConfig = computed(() => {
   const dark = themeStore.mode === 'dark'

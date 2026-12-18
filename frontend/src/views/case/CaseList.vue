@@ -13,6 +13,7 @@
       <div class="view-actions">
         <a-select
           v-model:value="(selectedProjectId as number | undefined)"
+          :aria-label="t('case.select_project')"
           :placeholder="t('case.select_project')"
           class="case-project-select"
           :options="projectOptions"
@@ -112,32 +113,34 @@
               </div>
 
               <div class="view-actions">
-                <a-tag v-if="selectedModuleId" color="blue" style="margin: 0">
+                <a-tag v-if="selectedModuleId" color="blue" class="selected-module-tag">
                   {{ activeModuleName }}
                 </a-tag>
-                <a-dropdown>
-                  <a-button>{{ t('case.list.tools') }} <DownOutlined /></a-button>
+                <a-dropdown overlay-class-name="atp-compact-dropdown">
+                  <a-button data-test="case-tools-menu-btn">{{ t('case.list.tools') }} <DownOutlined /></a-button>
                   <template #overlay>
                     <a-menu>
-                      <a-menu-item key="api-wb" @click="router.push('/api-workbench')">
-                        <ArrowRightOutlined /> 接口资产库 / 工作台
+                      <a-menu-item key="import-zip" :disabled="!canModifyCases || importPreviewLoading" @click="triggerBatchImportZip">
+                        <UploadOutlined /> {{ t('case.import_zip') }}
                       </a-menu-item>
                       <a-menu-item key="tpl" :disabled="!canModifyCases" @click="handleDownloadImportTemplate">
                         <DownloadOutlined /> {{ t('case.import_template') }}
                       </a-menu-item>
+                      <a-menu-divider />
+                      <a-menu-item key="api-wb" @click="router.push('/api-workbench')">
+                        <ArrowRightOutlined /> 接口资产库 / 工作台
+                      </a-menu-item>
                     </a-menu>
                   </template>
                 </a-dropdown>
-                <a-upload
-                  :show-upload-list="false"
-                  :before-upload="handleBatchImportBeforeUpload"
+                <input
+                  ref="importZipInputRef"
+                  type="file"
                   accept=".zip"
-                  :disabled="!canModifyCases"
-                >
-                  <a-button :loading="importPreviewLoading" :disabled="!canModifyCases">
-                    <UploadOutlined /> {{ t('case.import_zip') }}
-                  </a-button>
-                </a-upload>
+                  class="sr-only-file-input"
+                  data-test="import-zip-input"
+                  @change="handleBatchImportInputChange"
+                />
                 <a-tooltip :title="caseCreateDisabledTip">
                   <a-button :disabled="!canModifyCases" @click="openAiGenerate">
                     <ThunderboltOutlined /> {{ t('case.ai_generate') }}
@@ -172,6 +175,7 @@
               />
               <a-select
                 v-model:value="filterPriority"
+                :aria-label="t('case.filters.priority')"
                 :placeholder="t('case.filters.priority')"
                 allow-clear
                 style="width: 96px"
@@ -180,6 +184,7 @@
               />
               <a-select
                 v-model:value="filterLevel"
+                :aria-label="t('case.filters.level')"
                 :placeholder="t('case.filters.level')"
                 allow-clear
                 style="width: 102px"
@@ -237,6 +242,7 @@
                   mode="tags"
                   allow-clear
                   class="case-tag-filter"
+                  :aria-label="t('case.tag_input')"
                   :placeholder="t('case.tag_input')"
                   :options="tagOptions"
                   :token-separators="[',', '，']"
@@ -249,6 +255,7 @@
                 <a-select
                   v-model:value="filterStatus"
                   size="small"
+                  :aria-label="t('case.filters.status')"
                   :placeholder="t('case.filters.status')"
                   allow-clear
                   style="width: 112px"
@@ -258,6 +265,7 @@
                 <a-select
                   v-model:value="filterReviewStatus"
                   size="small"
+                  :aria-label="t('case.filters.review_status')"
                   :placeholder="t('case.filters.review_status')"
                   allow-clear
                   style="width: 120px"
@@ -267,6 +275,7 @@
                 <a-select
                   v-model:value="filterAutomationStatus"
                   size="small"
+                  :aria-label="t('case.filters.automation_status')"
                   :placeholder="t('case.filters.automation_status')"
                   allow-clear
                   style="width: 120px"
@@ -311,7 +320,7 @@
               row-key="id"
               size="small"
               :pagination="{ pageSize: 20, showSizeChanger: true }"
-              :scroll="{ x: 888 }"
+              :scroll="tableScroll"
               :row-selection="{ selectedRowKeys, columnWidth: 36, onChange: (keys: (string | number)[]) => (selectedRowKeys = keys as number[]) }"
             >
             <template #bodyCell="{ column, record }">
@@ -342,10 +351,14 @@
                     场景 · {{ record.step_count || 2 }}步
                   </span>
                   <span v-if="record.ai_generated" class="ai-chip">AI</span>
+                  <span
+                    v-if="moduleNameMap[record.module_id] || record.module_id"
+                    class="case-module-chip"
+                    :title="moduleNameMap[record.module_id] ?? t('case.module_fallback', { id: record.module_id })"
+                  >
+                    {{ moduleNameMap[record.module_id] ?? t('case.module_fallback', { id: record.module_id }) }}
+                  </span>
                 </div>
-              </template>
-              <template v-else-if="column.key === 'module'">
-                <span class="module-text">{{ moduleNameMap[record.module_id] ?? t('case.module_fallback', { id: record.module_id }) }}</span>
               </template>
               <template v-else-if="column.key === 'level_priority'">
                 <div class="level-priority-inline">
@@ -389,8 +402,8 @@
               </template>
               <template v-else-if="column.key === 'stability'">
                 <a-tooltip :title="flakyTooltip(asCase(record))">
-                  <span v-if="!record.flaky_stats?.total_runs" class="tag-none">{{ t('case.flaky.no_runs') }}</span>
-                  <span v-else :class="record.flaky_stats?.is_flaky ? 'is-danger' : 'is-stable'">
+                  <span v-if="!record.flaky_stats?.total_runs" class="tag-none stability-status-text">{{ t('case.flaky.no_runs') }}</span>
+                  <span v-else class="stability-status-text" :class="record.flaky_stats?.is_flaky ? 'is-danger' : 'is-stable'">
                     {{ record.flaky_stats?.is_flaky ? t('case.flaky.flaky') : t('case.flaky.stable') }}
                   </span>
                 </a-tooltip>
@@ -450,31 +463,37 @@
               </template>
             </template>
             <template #emptyText>
-              <div v-if="activeCategoryTab === 'web'" class="category-empty-guide">
-                <GlobalOutlined class="empty-guide-icon" style="color: var(--c-info)" />
-                <h4>当前暂无 Web UI 自动化用例</h4>
-                <p>使用 Playwright 浏览器录制或低代码编排 Web 自动化端到端测试用例。</p>
-                <a-button type="primary" size="small" :disabled="!canModifyCases" @click="openCreate('web')">
-                  + 新建第一个 Web UI 用例
+              <div v-if="loading" class="table-loading-placeholder" aria-hidden="true" />
+              <div v-else-if="loadError" class="case-empty-state case-empty-error" data-test="case-load-error" role="alert">
+                <ExclamationCircleOutlined class="empty-guide-icon" />
+                <h4>用例加载失败</h4>
+                <p>{{ loadError }}</p>
+                <a-button type="primary" size="small" data-test="case-retry-btn" @click="loadCases">
+                  重试
                 </a-button>
               </div>
-              <div v-else-if="activeCategoryTab === 'mobile'" class="category-empty-guide">
-                <MobileOutlined class="empty-guide-icon" style="color: var(--c-success)" />
-                <h4>当前暂无 APP 移动端自动化用例</h4>
-                <p>连接真机设备或使用低代码录制器创建 Android / iOS 移动端测试。</p>
-                <a-button type="primary" size="small" :disabled="!canModifyCases" @click="openCreate('android')">
-                  + 新建第一个移动端用例
+              <div v-else-if="hasActiveFilters" class="case-empty-state case-empty-filtered" data-test="case-empty-filtered">
+                <FilterOutlined class="empty-guide-icon" />
+                <h4>无匹配用例</h4>
+                <p>当前筛选条件下没有找到匹配的用例，可清空条件后重新查看。</p>
+                <a-button size="small" data-test="case-clear-filters-btn" @click="handleClearAllFilters">
+                  {{ t('case.clear_filters') }}
                 </a-button>
               </div>
-              <div v-else-if="activeCategoryTab === 'api'" class="category-empty-guide">
-                <ApiOutlined class="empty-guide-icon" style="color: var(--c-primary)" />
-                <h4>当前暂无接口自动化用例</h4>
-                <p>支持 HTTP、GraphQL、WebSocket 与 gRPC 多接口流转与自动化测试。</p>
-                <a-button type="primary" size="small" :disabled="!canModifyCases" @click="openCreate('api')">
-                  + 新建第一个接口用例
+              <div v-else class="case-empty-state case-empty-first-use" data-test="case-empty-first-use">
+                <ApiOutlined class="empty-guide-icon" />
+                <h4>当前项目暂无用例</h4>
+                <p>新建接口、Web 或移动端用例，或通过右上角「导入与工具」批量导入。</p>
+                <a-button
+                  v-if="canModifyCases"
+                  type="primary"
+                  size="small"
+                  data-test="case-empty-create-btn"
+                  @click="openCreate('api')"
+                >
+                  <PlusOutlined /> {{ t('case.new_case') }}
                 </a-button>
               </div>
-              <a-empty v-else :description="t('common.no_data')" />
             </template>
           </a-table>
           </div>
@@ -485,6 +504,7 @@
     <a-result
       v-else
       status="info"
+      data-test="unselected-project-result"
       :title="t('case.select_project_result')"
       :sub-title="t('case.select_project_subtitle')"
     >
@@ -546,6 +566,7 @@
       <p class="run-tip">{{ t('case.run_modal_tip') }}</p>
       <a-select
         v-model:value="(runEnvId as number | undefined)"
+        :aria-label="t('case.no_environment')"
         :placeholder="t('case.no_environment')"
         allow-clear
         style="width: 100%"
@@ -563,11 +584,12 @@
       @ok="submitBatchMove"
     >
       <p class="run-tip">{{ t('case.batch_move_tip', { count: selectedRowKeys.length }) }}</p>
-      <p v-if="batchMoveMixedDomains" class="run-tip" style="color: var(--c-warning)">
+      <p v-if="batchMoveMixedDomains" class="run-tip is-warn">
         所选用例包含多种类型，仅可移动至「通用」模块
       </p>
       <a-select
         v-model:value="(batchMoveTargetId as number | undefined)"
+        :aria-label="t('case.select_target_module')"
         :placeholder="t('case.select_target_module')"
         style="width: 100%"
         :options="batchMoveModuleOptions"
@@ -652,9 +674,9 @@ import {
   ThunderboltOutlined,
   ApiOutlined,
   GlobalOutlined,
-  MobileOutlined,
   AndroidOutlined,
   AppleOutlined,
+  ExclamationCircleOutlined,
   FilterOutlined,
   FolderOpenOutlined,
   DownloadOutlined,
@@ -790,7 +812,10 @@ const cases = ref<CaseSummaryItem[]>([])
 // a-table #bodyCell 的 record 类型是 Record<string, any>；本表数据源恒为 CaseSummaryItem
 const asCase = (record: unknown) => record as CaseSummaryItem
 const loading = ref(false)
+const loadError = ref<string | null>(null)
 let casesLoadSeq = 0
+let routeApplySeq = 0
+let skipNextRouteApplyKey: string | null = null
 const selectedModuleId = ref<number | null>(null)
 const keyword = ref('')
 type CaseCategory = 'all' | 'api' | 'web' | 'mobile'
@@ -833,6 +858,7 @@ const aiDrawerOpen = ref<boolean>()
 type AIGenerationContext = { datasetId: number | null; datasetVersion: number | null; mockRuleIds: number[] }
 const pendingAiGeneration = ref<AIGenerationContext | null>(null)
 const aiGenerationContext = ref<AIGenerationContext>({ datasetId: null, datasetVersion: null, mockRuleIds: [] })
+const importZipInputRef = ref<HTMLInputElement | null>(null)
 const importPreviewOpen = ref(false)
 const importPreviewLoading = ref(false)
 const importConfirming = ref(false)
@@ -847,14 +873,19 @@ const runConfirming = ref(false)
 const pendingRunCase = ref<CaseSummaryItem | null>(null)
 
 const columns = computed(() => [
-  { title: t('case.columns.case'), key: 'name', minWidth: 204 },
-  { title: t('case.columns.module'), key: 'module', width: 104 },
-  { title: t('case.list.level'), key: 'level_priority', width: 88, align: 'center' as const },
-  { title: t('case.list.latest'), key: 'latest_run', width: 132 },
-  { title: t('case.columns.review_status'), key: 'review_status', width: 84, align: 'center' as const },
-  { title: t('case.columns.stability'), key: 'stability', width: 84, align: 'center' as const },
-  { title: t('case.columns.action'), key: 'action', width: 146, fixed: 'right' as const },
+  { title: t('case.columns.case'), key: 'name', minWidth: 210 },
+  { title: t('case.list.level'), key: 'level_priority', width: 80, align: 'center' as const },
+  { title: t('case.list.latest'), key: 'latest_run', width: 124 },
+  { title: t('case.columns.review_status'), key: 'review_status', width: 80, align: 'center' as const },
+  { title: t('case.columns.stability'), key: 'stability', width: 100, align: 'center' as const },
+  {
+    title: t('case.columns.action'),
+    key: 'action',
+    width: 148,
+    fixed: filteredCases.value.length ? ('right' as const) : undefined,
+  },
 ])
+const tableScroll = computed(() => (filteredCases.value.length > 0 ? { x: 778 } : undefined))
 
 const moduleTreeVisible = ref<boolean>(
   typeof window === 'undefined' ? true : window.localStorage?.getItem('atp.caseList.moduleTreeVisible') !== '0',
@@ -875,6 +906,15 @@ function formatShortTime(value?: string | null): string {
 
 const showAdvancedFilters = ref(false)
 const recentRuns = ref<RunDetailItem[]>([])
+const latestRunMap = computed<Record<number, RunDetailItem>>(() => {
+  const map: Record<number, RunDetailItem> = {}
+  for (const item of recentRuns.value) {
+    if (item.case_id && !(item.case_id in map)) {
+      map[item.case_id] = item
+    }
+  }
+  return map
+})
 
 const categoryCounts = computed(() => {
   const all = cases.value.length
@@ -938,7 +978,7 @@ function cleanSummary(record: unknown): string {
 }
 
 function getLatestRun(caseId: number): RunDetailItem | undefined {
-  return recentRuns.value.find((r) => r.case_id === caseId)
+  return latestRunMap.value[caseId]
 }
 
 function formatDuration(value?: number | null) {
@@ -960,7 +1000,7 @@ async function loadRecentRuns() {
     if (seq !== recentRunsLoadSeq || selectedProjectId.value !== projectId) return
     recentRuns.value = res.items || []
   } catch {
-    if (seq !== recentRunsLoadSeq) return
+    if (seq !== recentRunsLoadSeq || selectedProjectId.value !== projectId) return
     recentRuns.value = []
   }
 }
@@ -1050,6 +1090,14 @@ const activeFilterTags = computed<FilterTag[]>(() =>
     review_status: filterReviewStatus.value,
     automation_status: filterAutomationStatus.value,
   }).map(({ key, value }) => ({ key, label: filterTagLabelers[key](value) })),
+)
+
+const hasActiveFilters = computed(() =>
+  activeFilterTags.value.length > 0
+  || Boolean(keyword.value.trim())
+  || Boolean(selectedModuleId.value)
+  || activeCategoryTab.value !== 'all'
+  || apiSubFilter.value !== 'all',
 )
 
 function filterModuleOption(input: string, option?: { label?: unknown }) {
@@ -1255,17 +1303,24 @@ async function loadModules(reloadIfCleared = false) {
 }
 
 async function loadCases() {
-  if (!selectedProjectId.value) {
+  const projectId = selectedProjectId.value
+  if (!projectId) {
+    casesLoadSeq += 1
     cases.value = []
+    recentRuns.value = []
+    selectedRowKeys.value = []
+    loadError.value = null
+    loading.value = false
     return
   }
 
   const sequence = ++casesLoadSeq
   loading.value = true
+  loadError.value = null
   try {
     const params: CaseQueryParams = {
       ...(filterTags.value.length ? { tags: filterTags.value, tag_match: tagMatch.value } : {}),
-      project_id: selectedProjectId.value,
+      project_id: projectId,
       module_id: selectedModuleId.value ?? undefined,
       case_type: filterType.value,
       priority: filterPriority.value,
@@ -1275,15 +1330,16 @@ async function loadCases() {
       keyword: keyword.value.trim() || undefined,
     }
     const result = await caseApi.list(params)
-    if (sequence !== casesLoadSeq) return
+    if (sequence !== casesLoadSeq || selectedProjectId.value !== projectId) return
     cases.value = result
+    loadError.value = null
     if (!filterTags.value.length) {
       tagOptions.value = [...new Set(result.flatMap(item => item.tags ?? []))].map(value => ({ value }))
     }
     selectedRowKeys.value = []
     void loadRecentRuns()
   } catch (error: unknown) {
-    if (sequence !== casesLoadSeq) return
+    if (sequence !== casesLoadSeq || selectedProjectId.value !== projectId) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       cases.value = [
         {
@@ -1323,13 +1379,29 @@ async function loadCases() {
           updated_at: new Date(Date.now() - 7200000).toISOString(),
         },
       ] as unknown as CaseSummaryItem[]
+      loadError.value = null
       return
     }
-    message.error(errorMessage(error, t('case.msg.load_cases_failed')))
+    const msg = errorMessage(error, t('case.msg.load_cases_failed'))
+    loadError.value = msg
+    message.error(msg)
     cases.value = []
   } finally {
-    if (sequence === casesLoadSeq) loading.value = false
+    if (sequence === casesLoadSeq && selectedProjectId.value === projectId) {
+      loading.value = false
+    }
   }
+}
+
+function routeKeyFromQuery(query: Record<string, string>) {
+  return [
+    '',
+    query.project_id ?? '',
+    query.module_id ?? '',
+    query.keyword ?? '',
+    query.review_status ?? '',
+    query.case_type ?? '',
+  ].join('|')
 }
 
 function syncRoute() {
@@ -1356,10 +1428,11 @@ function syncRoute() {
     && currentKeyword === (keyword.value.trim() || undefined)
     && currentReviewStatus === filterReviewStatus.value
   ) {
-    return
+    return null
   }
 
   void router.replace({ name: 'cases', query })
+  return routeKeyFromQuery(query)
 }
 
 function replaceRouteWithoutAIGeneration() {
@@ -1395,7 +1468,27 @@ function handleAIDrawerClose() {
   aiGenerationContext.value = { datasetId: null, datasetVersion: null, mockRuleIds: [] }
 }
 
+function resetProjectScopedState() {
+  casesLoadSeq += 1
+  modulesLoadSeq += 1
+  recentRunsLoadSeq += 1
+  filterTags.value = []
+  tagOptions.value = []
+  selectedRowKeys.value = []
+  moduleNameMap.value = {}
+  allModuleNameMap.value = {}
+  moduleMetaMap.value = {}
+  allModuleMetaMap.value = {}
+  cases.value = []
+  recentRuns.value = []
+  loadError.value = null
+  selectedModuleId.value = null
+  pendingAiGeneration.value = null
+  aiGenerationContext.value = { datasetId: null, datasetVersion: null, mockRuleIds: [] }
+}
+
 async function applyRouteSelection(useDefaultProject = false) {
+  const applySeq = ++routeApplySeq
   const {
     projectId: routeProjectId,
     moduleId: routeModuleId,
@@ -1410,6 +1503,9 @@ async function applyRouteSelection(useDefaultProject = false) {
   const nextProjectId = routeProjectId ?? fallbackProjectId
   const projectChanged = nextProjectId !== selectedProjectId.value
 
+  if (projectChanged) {
+    resetProjectScopedState()
+  }
   selectedProjectId.value = nextProjectId
   keyword.value = routeKeyword ?? ''
   filterReviewStatus.value = routeReviewStatus
@@ -1418,29 +1514,27 @@ async function applyRouteSelection(useDefaultProject = false) {
     ? { datasetId: routeAIDatasetId, datasetVersion: routeAIDatasetVersion, mockRuleIds: routeAIMockRuleIds }
     : null
 
-  if (projectChanged) {
-    selectedModuleId.value = null
-    await loadModules()
-  }
-
   if (!selectedProjectId.value) {
-    cases.value = []
+    resetProjectScopedState()
+    loading.value = false
     return
   }
 
-  if (!projectChanged && Object.keys(moduleNameMap.value).length === 0) {
+  if (projectChanged || Object.keys(moduleNameMap.value).length === 0) {
     await loadModules()
+    if (applySeq !== routeApplySeq || selectedProjectId.value !== nextProjectId) return
   }
 
   selectedModuleId.value = routeModuleId && moduleNameMap.value[routeModuleId] ? routeModuleId : null
   await loadCases()
+  if (applySeq !== routeApplySeq || selectedProjectId.value !== nextProjectId) return
 
   if (pendingAiGeneration.value && selectedProjectId.value) {
     openPendingAIGeneration()
   }
 
   if (!routeProjectId && selectedProjectId.value) {
-    syncRoute()
+    skipNextRouteApplyKey = syncRoute()
   }
 }
 
@@ -1454,17 +1548,16 @@ watch(
 )
 
 // a-select @change 的参数类型是 SelectValue；本列选项 value 恒为 number（allow-clear 时为 undefined）
-function handleProjectChange(projectId: unknown) {
-  filterTags.value = []
-  tagOptions.value = []
-  selectedRowKeys.value = []
-  moduleNameMap.value = {}
-  allModuleNameMap.value = {}
-  selectedProjectId.value = typeof projectId === 'number' ? projectId : null
-  selectedModuleId.value = null
-  pendingAiGeneration.value = null
-  aiGenerationContext.value = { datasetId: null, datasetVersion: null, mockRuleIds: [] }
-  syncRoute()
+async function handleProjectChange(projectId: unknown) {
+  const nextProjectId = typeof projectId === 'number' ? projectId : null
+  resetProjectScopedState()
+  selectedProjectId.value = nextProjectId
+  skipNextRouteApplyKey = syncRoute()
+  if (!nextProjectId) {
+    loading.value = false
+    return
+  }
+  await Promise.all([loadModules(), loadCases()])
 }
 
 function handleSelectFirstProject() {
@@ -1490,27 +1583,33 @@ function clearModuleFilter() {
 }
 
 async function refreshCurrentProject() {
+  const projectId = selectedProjectId.value
   await loadProjects()
+  if (selectedProjectId.value !== projectId) return
   await loadModules()
+  if (selectedProjectId.value !== projectId) return
   await loadCases()
 }
 
 function handleSearch() {
   void loadCases()
-  syncRoute()
+  skipNextRouteApplyKey = syncRoute()
 }
 
 function clearFilter(key: FilterKey) {
+  if (key === 'level') {
+    filterLevel.value = undefined
+    return
+  }
   if (key === 'tags') filterTags.value = []
   if (key === 'keyword') keyword.value = ''
   if (key === 'type') filterType.value = undefined
   if (key === 'priority') filterPriority.value = undefined
-  if (key === 'level') filterLevel.value = undefined
   if (key === 'status') filterStatus.value = undefined
   if (key === 'review_status') filterReviewStatus.value = undefined
   if (key === 'automation_status') filterAutomationStatus.value = undefined
   void loadCases()
-  syncRoute()
+  skipNextRouteApplyKey = syncRoute()
 }
 
 function handleResetFilters() {
@@ -1524,7 +1623,14 @@ function handleResetFilters() {
   filterReviewStatus.value = undefined
   filterAutomationStatus.value = undefined
   void loadCases()
-  syncRoute()
+  skipNextRouteApplyKey = syncRoute()
+}
+
+function handleClearAllFilters() {
+  selectedModuleId.value = null
+  activeCategoryTab.value = 'all'
+  apiSubFilter.value = 'all'
+  handleResetFilters()
 }
 
 function resolveActiveModuleId(): number | null {
@@ -1575,7 +1681,6 @@ function quickFilterPriority(p: CasePriority) {
 
 function quickFilterLevel(lvl: CaseLevel) {
   filterLevel.value = lvl
-  void loadCases()
 }
 
 
@@ -1815,6 +1920,26 @@ async function handleDownloadImportTemplate() {
   }
 }
 
+function triggerBatchImportZip() {
+  if (!canModifyCases.value) {
+    message.warning(t('case.msg.read_only_role'))
+    return
+  }
+  resolveActiveModuleId()
+  if (!selectedModuleId.value) {
+    message.warning(t('case.msg.select_target_module_first'))
+    return
+  }
+  importZipInputRef.value?.click()
+}
+
+function handleBatchImportInputChange(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (input) input.value = ''
+  if (file) handleBatchImportBeforeUpload(file)
+}
+
 function handleBatchImportBeforeUpload(file: File) {
   if (!canModifyCases.value) {
     message.warning(t('case.msg.read_only_role'))
@@ -1903,7 +2028,10 @@ function handleHistoryRolled() {
 
 watch(
   () => [route.params.projectId, route.query.project_id, route.query.module_id, route.query.keyword, route.query.review_status, route.query.case_type].join('|'),
-  () => {
+  (routeKey) => {
+    const skipKey = skipNextRouteApplyKey
+    skipNextRouteApplyKey = null
+    if (skipKey && routeKey === skipKey) return
     void applyRouteSelection(false)
   },
 )
@@ -1924,8 +2052,8 @@ onMounted(async () => {
   gap: 8px;
 }
 .case-inline-metrics {
-  margin-left: 12px;
-  gap: 16px;
+  margin-left: var(--space-3);
+  gap: var(--space-4);
   color: var(--c-text-secondary);
   font-size: 12px;
   flex-wrap: wrap;
@@ -1934,17 +2062,18 @@ onMounted(async () => {
 .is-stable { color: var(--c-success); }
 .is-warn { color: var(--c-warning); }
 .case-page .is-danger { color: var(--c-error); }
+.selected-module-tag { margin: 0; }
 .workspace {
   display: grid;
   grid-template-columns: 244px minmax(0, 1fr);
   border-top: 1px solid var(--c-border);
-  gap: 20px;
+  gap: var(--space-5);
 }
 .workspace.tree-collapsed { grid-template-columns: minmax(0, 1fr); }
 .side-panel {
   display: flex;
   flex-direction: column;
-  padding: 12px 12px 0 0;
+  padding: var(--space-3) var(--space-3) 0 0;
   border-right: 1px solid var(--c-border);
   overflow: hidden;
   max-height: 76dvh;
@@ -1992,7 +2121,20 @@ onMounted(async () => {
 .category-pill-btn {
   padding: 0 10px;
   border-radius: var(--radius-xs);
-  transition: all 0.15s ease;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+.category-pill-btn:focus-visible,
+.sub-pill-btn:focus-visible,
+.case-link-title:focus-visible,
+.priority-tag:focus-visible,
+.level-sub-text:focus-visible,
+.run-meta-trigger:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
 }
 .category-pill-btn.is-active {
   background: var(--c-bg-elevated);
@@ -2010,13 +2152,50 @@ onMounted(async () => {
 .sub-pill-btn.is-active { color: var(--c-primary); background: var(--c-primary-soft); }
 .case-single-line { flex-wrap: wrap; gap: 3px 8px; }
 .case-type-badge, .method-tag, .scenario-pipeline-tag, .ai-chip, .level-sub-text, .run-duration,
-.run-date-line, .tag-none, .module-text, .active-filter-label, .run-tip, .import-error-title {
+.run-date-line, .tag-none, .active-filter-label, .run-tip, .import-error-title {
   color: var(--c-text-secondary);
   font-size: 12px;
 }
+.sr-only-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.case-module-chip {
+  color: var(--c-text-tertiary);
+  font-size: 12px;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stability-status-text {
+  display: inline-block;
+  white-space: nowrap;
+}
+.table-loading-placeholder {
+  min-height: 120px;
+}
+.records-table :deep(.ant-table-thead > tr > th.ant-table-cell-fix-right) {
+  background: var(--c-table-head-bg);
+  z-index: 3;
+}
+.records-table :deep(.ant-table-tbody > tr > td.ant-table-cell-fix-right) {
+  background: var(--c-bg-elevated);
+  z-index: 2;
+}
+.records-table :deep(.ant-table-tbody > tr:hover > td.ant-table-cell-fix-right) {
+  background: var(--c-bg-subtle);
+}
 .case-type-badge { gap: 4px; }
 .case-link-title { order: -1; flex-basis: 100%; font-weight: 500; text-align: left; }
-.case-link-title, .module-text {
+.case-link-title {
   display: block;
   min-width: 0;
   overflow: hidden;
@@ -2035,10 +2214,44 @@ onMounted(async () => {
 .atp-meta-dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; max-width: min(420px, 75vw); }
 .atp-meta-dl dd { margin: 0; overflow-wrap: anywhere; }
 .atp-meta-dl dt { color: var(--c-text-secondary); }
-.ai-route-notice, .import-preview-alert { margin-bottom: 12px; }
-.import-error-list { display: grid; gap: 8px; margin-top: 12px; }
-.category-empty-guide { padding: 24px; }
-.empty-guide-icon { font-size: 22px; margin-bottom: 12px; }
+.ai-route-notice, .import-preview-alert { margin-bottom: var(--space-3); }
+.import-error-list { display: grid; gap: var(--space-2); margin-top: var(--space-3); }
+.case-empty-state {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+}
+.case-empty-state h4 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+.case-empty-state p {
+  margin: 0;
+  max-width: 420px;
+  font-size: 13px;
+  color: var(--c-text-secondary);
+}
+.empty-guide-icon {
+  font-size: 22px;
+  color: var(--c-primary);
+  margin-bottom: var(--space-1);
+}
+.case-empty-error .empty-guide-icon {
+  color: var(--c-error);
+}
+@container business (max-width: 680px) {
+  .case-inline-metrics {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2) var(--space-3);
+    margin-left: 0;
+    width: 100%;
+  }
+}
 @container business (max-width: 940px) {
   .workspace { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .side-panel { border-right: none; border-bottom: 1px solid var(--c-border); max-height: 320px; }
@@ -2053,7 +2266,6 @@ onMounted(async () => {
   .toolbar-main .adv-filter-btn :deep(.anticon-down) { display: none; }
   .integrated-table-header .view-actions :deep(.ant-btn) { padding-inline: 6px; font-size: 13px; }
   .integrated-table-header .view-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); width: 100%; }
-  .integrated-table-header .view-actions :deep(.ant-upload),
   .integrated-table-header .view-actions :deep(.ant-btn) { width: 100%; }
   .integrated-table-header .view-actions :deep(.ant-tag) { grid-column: 1 / -1; }
   .case-inline-metrics { margin-left: 0; gap: 6px 10px; }

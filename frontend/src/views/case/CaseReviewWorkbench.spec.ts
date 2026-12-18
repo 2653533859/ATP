@@ -37,17 +37,32 @@ const buttonStub = defineComponent({
   emits: ['click'],
   setup: (props, { emit, slots }) => () => h('button', { disabled: props.disabled, onClick: () => emit('click') }, slots.default?.()),
 })
+const drawerStub = defineComponent({
+  name: 'ADrawer',
+  props: ['open'],
+  setup: (props, { slots }) => () => (props.open ? h('div', slots.default?.()) : null),
+})
+const emptyStub = defineComponent({
+  name: 'AEmpty',
+  props: ['description'],
+  setup: (props) => () => h('div', { 'data-test': 'empty-state' }, props.description),
+})
 const tableStub = defineComponent({
   name: 'ATable',
-  props: ['dataSource'],
+  props: ['dataSource', 'columns', 'scroll', 'loading'],
   setup: (props, { slots }) => () => h(
     'div',
-    { 'data-test': 'review-table' },
-    (props.dataSource || []).map((record: Record<string, unknown>) => h(
-      'div',
-      { class: 'review-row', key: String(record.id) },
-      slots.bodyCell?.({ column: { key: 'case' }, record }),
-    )),
+    {
+      'data-test': 'review-table',
+      'data-scroll-x': props.scroll?.x ? String(props.scroll.x) : '',
+    },
+    (props.dataSource || []).length
+      ? (props.dataSource || []).map((record: Record<string, unknown>) => h(
+          'div',
+          { class: 'review-row', key: String(record.id) },
+          slots.bodyCell?.({ column: { key: 'case' }, record }),
+        ))
+      : [slots.emptyText?.()],
   ),
 })
 
@@ -80,13 +95,14 @@ const ITEM = {
   updated_at: '2026-08-24T10:00:00Z',
 }
 
-function mountPage() {
+function mountPage(attachToBody = false) {
   return mount(CaseReviewWorkbench, {
+    ...(attachToBody ? { attachTo: document.body } : {}),
     global: {
       stubs: {
         AButton: buttonStub,
-        ADrawer: passthrough('ADrawer'),
-        AEmpty: passthrough('AEmpty'),
+        ADrawer: drawerStub,
+        AEmpty: emptyStub,
         AForm: passthrough('AForm'),
         AFormItem: passthrough('AFormItem'),
         AInputSearch: passthrough('AInputSearch'),
@@ -150,6 +166,172 @@ describe('CaseReviewWorkbench', () => {
       params: { caseId: 11 },
       query: { project_id: '7' },
     })
+    wrapper.unmount()
+  })
+
+  it('removes duplicate queue titles and filters the review queue via status count pills', async () => {
+    caseReviewList.mockResolvedValue({
+      items: [ITEM],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      counts: { all: 5, pending: 2, approved: 2, rejected: 1 },
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.findAll('.queue-heading h2')).toHaveLength(1)
+    expect(wrapper.find('.section-kicker').exists()).toBe(false)
+    expect(wrapper.findAll('.status-filter')).toHaveLength(0)
+
+    const pendingTab = wrapper.get('[data-status-tab="pending"]')
+    const approvedTab = wrapper.get('[data-status-tab="approved"]')
+    expect(pendingTab.classes()).toContain('is-active')
+    expect(pendingTab.attributes('aria-selected')).toBe('true')
+    expect(pendingTab.text()).toContain('2')
+
+    await approvedTab.trigger('click')
+    await flushPromises()
+
+    expect(caseReviewList).toHaveBeenLastCalledWith(expect.objectContaining({ review_status: 'approved', page: 1 }))
+    expect(approvedTab.classes()).toContain('is-active')
+    expect(approvedTab.attributes('aria-selected')).toBe('true')
+    expect(pendingTab.classes()).not.toContain('is-active')
+    wrapper.unmount()
+  })
+
+  it('renders at most one empty state when idle and hides empty state while loading', async () => {
+    let resolveQueue!: (value: unknown) => void
+    caseReviewList.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveQueue = resolve
+        }),
+    )
+
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.findAll('.queue-panel [data-test="empty-state"]')).toHaveLength(0)
+
+    resolveQueue({ items: [], total: 0, page: 1, page_size: 20, counts: { all: 0, pending: 0, approved: 0, rejected: 0 } })
+    await flushPromises()
+
+    expect(wrapper.findAll('.queue-panel [data-test="empty-state"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-test="review-table"] [data-test="empty-state"]')).toHaveLength(1)
+    expect(wrapper.findComponent({ name: 'ATable' }).props('scroll')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('shows inline loadError with Retry button when loadQueue fails and recovers on Retry', async () => {
+    caseReviewList.mockRejectedValueOnce(new Error('queue timeout'))
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="review-load-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="review-load-error"]').text()).toContain('queue timeout')
+    expect(wrapper.find('[data-test="empty-state"]').exists()).toBe(false)
+
+    await wrapper.find('[data-test="review-retry-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(caseReviewList).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-test="review-load-error"]').exists()).toBe(false)
+    expect(wrapper.findAll('.review-row')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('discards stale case detail and history responses when rapidly switching rows', async () => {
+    const secondItem = { ...ITEM, id: 22, name: '退出登录', case_code: 'API-0022' }
+    caseReviewList.mockResolvedValue({
+      items: [ITEM, secondItem],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      counts: { all: 2, pending: 2, approved: 0, rejected: 0 },
+    })
+
+    let resolveGet11!: (val: unknown) => void
+    let resolveHistory11!: (val: unknown) => void
+    let resolveGet22!: (val: unknown) => void
+    let resolveHistory22!: (val: unknown) => void
+
+    caseGet
+      .mockImplementationOnce(() => new Promise((r) => { resolveGet11 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveGet22 = r }))
+    caseReviewHistory
+      .mockImplementationOnce(() => new Promise((r) => { resolveHistory11 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveHistory22 = r }))
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    const openFirst = vm.openDetail(ITEM)
+    const openSecond = vm.openDetail(secondItem)
+
+    resolveGet22({ ...secondItem, summary: '最新详情 22' })
+    resolveHistory22([{ id: 202, source: 'workbench', action: 'submit', created_at: '2026-08-24T11:00:00Z', reviewer_name: 'Alice', comment: 'new' }])
+    await openSecond
+    await flushPromises()
+
+    expect(vm.caseDetail?.id).toBe(22)
+    expect(vm.caseDetail?.summary).toBe('最新详情 22')
+    expect(vm.history).toHaveLength(1)
+    expect(vm.history[0].id).toBe(202)
+    expect(vm.detailLoading).toBe(false)
+
+    // Stale responses for row 11 arrive late and must be ignored
+    resolveGet11({ ...ITEM, summary: '过期详情 11' })
+    resolveHistory11([{ id: 101, source: 'workbench', action: 'submit', created_at: '2026-08-24T10:00:00Z', reviewer_name: 'Bob', comment: 'stale' }])
+    await openFirst
+    await flushPromises()
+
+    expect(vm.caseDetail?.id).toBe(22)
+    expect(vm.caseDetail?.summary).toBe('最新详情 22')
+    expect(vm.history).toHaveLength(1)
+    expect(vm.history[0].id).toBe(202)
+    wrapper.unmount()
+  })
+
+  it('supports roving tabindex, aria-controls, and ArrowRight keyboard navigation on status pill tabs', async () => {
+    const wrapper = mountPage(true)
+    await flushPromises()
+
+    const pendingTab = wrapper.get('[data-status-tab="pending"]')
+    const approvedTab = wrapper.get('[data-status-tab="approved"]')
+    const rejectedTab = wrapper.get('[data-status-tab="rejected"]')
+    const allTab = wrapper.get('[data-status-tab="all"]')
+
+    expect(wrapper.find('#review-queue-panel[role="tabpanel"]').exists()).toBe(true)
+    expect(pendingTab.attributes('tabindex')).toBe('0')
+    expect(pendingTab.attributes('aria-controls')).toBe('review-queue-panel')
+    expect(approvedTab.attributes('tabindex')).toBe('-1')
+    expect(approvedTab.attributes('aria-controls')).toBe('review-queue-panel')
+
+    await pendingTab.trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
+
+    expect(document.activeElement).toBe(approvedTab.element)
+    expect(approvedTab.attributes('aria-selected')).toBe('true')
+    expect(approvedTab.attributes('tabindex')).toBe('0')
+    expect(pendingTab.attributes('tabindex')).toBe('-1')
+    expect(caseReviewList).toHaveBeenLastCalledWith(expect.objectContaining({ review_status: 'approved', page: 1 }))
+
+    await approvedTab.trigger('keydown', { key: 'End' })
+    await flushPromises()
+    expect(document.activeElement).toBe(allTab.element)
+    expect(allTab.attributes('aria-selected')).toBe('true')
+
+    await allTab.trigger('keydown', { key: 'ArrowLeft' })
+    await flushPromises()
+    expect(document.activeElement).toBe(rejectedTab.element)
+    expect(rejectedTab.attributes('aria-selected')).toBe('true')
+
+    await rejectedTab.trigger('keydown', { key: 'Home' })
+    await flushPromises()
+    expect(document.activeElement).toBe(pendingTab.element)
+    expect(pendingTab.attributes('aria-selected')).toBe('true')
+
     wrapper.unmount()
   })
 })

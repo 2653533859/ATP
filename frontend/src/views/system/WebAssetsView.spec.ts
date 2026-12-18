@@ -23,7 +23,7 @@ const {
 }))
 
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: { project_id: '1' } }) }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: { value: 'zh-CN' }, t: (key: string) => key }) }))
 vi.mock('ant-design-vue', () => ({
   message: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }))
@@ -75,23 +75,28 @@ function mountView() {
           emits: ['click'],
           setup: (props, { slots, emit }) => () => h('button', { disabled: props.disabled, onClick: () => emit('click') }, slots.default?.()),
         }),
+        AEmpty: passthrough('AEmpty'),
         AForm: passthrough('AForm'),
         AFormItem: passthrough('AFormItem'),
         AImage: passthrough('AImage'),
         AInput: passthrough('AInput'),
         AInputNumber: passthrough('AInputNumber'),
+        AInputSearch: passthrough('AInputSearch'),
         AModal: passthrough('AModal'),
         APopconfirm: passthrough('APopconfirm'),
         ARadio: passthrough('ARadio'),
         ARadioGroup: passthrough('ARadioGroup'),
         ASelect: passthrough('ASelect'),
         ASpace: passthrough('ASpace'),
+        ASpin: passthrough('ASpin'),
         ATabPane: passthrough('ATabPane'),
         ATable: passthrough('ATable'),
         ATabs: passthrough('ATabs'),
         ATag: passthrough('ATag'),
         ATextarea: passthrough('ATextarea'),
+        ATooltip: passthrough('ATooltip'),
         AUpload: passthrough('AUpload'),
+        ReloadOutlined: passthrough('ReloadOutlined'),
         WebRecorderModal: defineComponent({
           name: 'WebRecorderModal',
           props: ['open', 'projectId', 'showCapture', 'autoApply', 'source'],
@@ -202,6 +207,47 @@ describe('WebAssetsView', () => {
 
     await vm.deleteUploadedFile('web-files/projects/1/sample.png')
     expect(apiMod.webFilesApi.delete).toHaveBeenCalledWith(1, 'web-files/projects/1/sample.png')
+    wrapper.unmount()
+  })
+
+  it('renders unified .view-heading and single empty/error states per sub-tab without masking load failures', async () => {
+    const apiMod = await import('@/api')
+    vi.mocked(apiMod.webAssetsApi.listStorageStates).mockRejectedValueOnce(new Error('storage states down'))
+    vi.mocked(apiMod.webFilesApi.list).mockRejectedValueOnce(new Error('files service down'))
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('.graphite-page.web-assets-page').exists()).toBe(true)
+    expect(wrapper.get('header.view-heading h1').text()).toBe('web_assets.title')
+
+    // Elements succeeded with []: single empty state, no error state
+    expect(wrapper.find('[data-test="tab-empty-elements"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tab-error-elements"]').exists()).toBe(false)
+
+    // Storage states & uploaded files rejected: single error state, never empty state
+    expect(wrapper.find('[data-test="tab-error-storage_states"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tab-empty-storage_states"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tab-error-uploaded_files"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tab-empty-uploaded_files"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('shows single project error state when project loading fails and retries cleanly', async () => {
+    projectList.mockRejectedValueOnce(new Error('network error'))
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="projects-error-state"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="unselected-project-state"]').exists()).toBe(false)
+
+    projectList.mockResolvedValueOnce([{ id: 1, name: 'Demo', current_user_role: 'editor' }])
+    await wrapper.get('[data-test="projects-retry-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="projects-error-state"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tab-empty-elements"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

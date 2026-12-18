@@ -2,7 +2,14 @@
   <div class="page-shell project-overview-page">
     <div class="page-hero">
       <div>
-        <a-button type="link" class="back-link" @click="router.push('/projects')">← {{ t('project.overview.back') }}</a-button>
+        <a-button
+          type="link"
+          class="back-link"
+          data-test="overview-back-btn"
+          @click="goBackToProjects"
+        >
+          ← {{ t('project.overview.back') }}
+        </a-button>
         <div class="overview-title-row">
           <h2 class="page-title">{{ project?.name || t('project.overview.title') }}</h2>
           <a-tag v-if="project" :color="project.status === 'active' ? 'green' : 'default'">
@@ -12,10 +19,13 @@
         <div class="page-subtitle">{{ project?.description || t('project.overview.subtitle') }}</div>
       </div>
       <a-space>
-        <a-button @click="router.push({ name: 'cases', query: { project_id: String(projectId) } })">
+        <a-button
+          type="primary"
+          data-test="overview-open-cases-btn"
+          @click="openProjectCases"
+        >
           {{ t('project.overview.open_cases') }}
         </a-button>
-        <a-button type="primary" @click="router.push('/projects')">{{ t('project.overview.project_list') }}</a-button>
       </a-space>
     </div>
 
@@ -29,19 +39,19 @@
 
     <a-spin :spinning="loading">
       <a-row :gutter="[16, 16]" class="page-summary">
-        <a-col v-for="item in summaryItems" :key="item.key" :span="6">
+        <a-col v-for="item in summaryItems" :key="item.key" :xs="12" :sm="12" :md="6">
           <a-card size="small">
             <a-statistic :title="t(item.label)" :value="item.value" />
           </a-card>
         </a-col>
       </a-row>
 
-      <a-row :gutter="16" style="margin-top: 16px">
-        <a-col :span="16">
+      <a-row :gutter="[16, 16]" style="margin-top: 16px">
+        <a-col :xs="24" :lg="16">
           <a-card :title="t('project.overview.config_title')" class="config-card">
             <template #extra>{{ t('project.overview.config_hint') }}</template>
             <a-row :gutter="[12, 12]">
-              <a-col v-for="resource in resources" :key="resource.key" :span="8">
+              <a-col v-for="resource in resources" :key="resource.key" :xs="24" :sm="12" :md="8">
                 <a-card size="small" hoverable @click="openResource(resource)">
                   <div class="resource-card">
                     <div>
@@ -55,7 +65,7 @@
             </a-row>
           </a-card>
         </a-col>
-        <a-col :span="8">
+        <a-col :xs="24" :lg="8">
           <a-card :title="t('project.overview.info_title')" class="info-card">
             <a-descriptions :column="1" size="small">
               <a-descriptions-item :label="t('project.overview.project_code')">
@@ -79,7 +89,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
@@ -111,6 +121,7 @@ const project = ref<ProjectItem | null>(null)
 const llmConfigs = ref<AILLMConfigItem[]>([])
 const loading = ref(false)
 const overview = ref({ total_cases: 0, total_runs: 0, pass_rate: 0, recent_runs_7d: 0 })
+let loadSeq = 0
 
 type ResourceKey = 'cases' | 'environments' | 'datasets' | 'mock_rules' | 'suites' | 'plans' | 'web_assets' | 'api_assets' | 'variables'
 const counts = reactive<Record<ResourceKey, number>>({
@@ -154,57 +165,91 @@ function formatDate(value?: string) {
   return formatLocalDateTime(value)
 }
 
+function goBackToProjects() {
+  const rawKeyword = Array.isArray(route?.query?.keyword) ? route.query.keyword[0] : route?.query?.keyword
+  const trimmed = typeof rawKeyword === 'string' ? rawKeyword.trim() : ''
+  void router.push({
+    name: 'projects',
+    ...(trimmed ? { query: { keyword: trimmed } } : {}),
+  })
+}
+
+function openProjectCases() {
+  void router.push({ name: 'cases', query: { project_id: String(projectId.value) } })
+}
+
 function openResource(resource: (typeof resources)[number]) {
   router.push({ path: resource.path, query: { project_id: String(projectId.value) } })
 }
 
 async function loadOverview() {
-  if (!projectId.value) return
+  const currentProjectId = projectId.value
+  if (!Number.isFinite(currentProjectId) || currentProjectId <= 0) return
+  const seq = ++loadSeq
   loading.value = true
   try {
     const [projectResult, overviewResult, llmResult] = await Promise.allSettled([
-      projectApi.get(projectId.value),
-      statisticsApi.overview({ project_id: projectId.value }),
+      projectApi.get(currentProjectId),
+      statisticsApi.overview({ project_id: currentProjectId }),
       aiLLMConfigApi.list(),
     ])
-    if (projectResult.status === 'fulfilled') project.value = projectResult.value
-    if (overviewResult.status === 'fulfilled') overview.value = overviewResult.value
-    if (llmResult.status === 'fulfilled') llmConfigs.value = llmResult.value
+    if (seq !== loadSeq || projectId.value !== currentProjectId) return
+    if (projectResult.status === 'fulfilled') {
+      project.value = projectResult.value
+    } else {
+      project.value = null
+    }
+    if (overviewResult.status === 'fulfilled') {
+      overview.value = overviewResult.value
+    }
+    if (llmResult.status === 'fulfilled') {
+      llmConfigs.value = llmResult.value
+    }
+    if (projectResult.status === 'rejected' || overviewResult.status === 'rejected') {
+      message.error(t('project.overview.load_failed'))
+    }
 
     const resourceTasks: Array<[ResourceKey, () => Promise<unknown[]>]> = [
-      ['cases', async () => caseApi.list({ project_id: projectId.value })],
-      ['environments', async () => environmentApi.list(projectId.value)],
-      ['datasets', async () => datasetApi.list(projectId.value)],
-      ['mock_rules', async () => mockRuleApi.list({ project_id: projectId.value })],
-      ['suites', async () => suiteApi.list({ project_id: projectId.value })],
-      ['plans', async () => planApi.list({ project_id: projectId.value })],
+      ['cases', async () => caseApi.list({ project_id: currentProjectId })],
+      ['environments', async () => environmentApi.list(currentProjectId)],
+      ['datasets', async () => datasetApi.list(currentProjectId)],
+      ['mock_rules', async () => mockRuleApi.list({ project_id: currentProjectId })],
+      ['suites', async () => suiteApi.list({ project_id: currentProjectId })],
+      ['plans', async () => planApi.list({ project_id: currentProjectId })],
       ['web_assets', async () => {
         const [elements, pageObjects, baselines] = await Promise.all([
-          webAssetsApi.listElements(projectId.value),
-          webAssetsApi.listPageObjects(projectId.value),
-          webVisualApi.listBaselines(projectId.value),
+          webAssetsApi.listElements(currentProjectId),
+          webAssetsApi.listPageObjects(currentProjectId),
+          webVisualApi.listBaselines(currentProjectId),
         ])
         return [...elements, ...pageObjects, ...baselines]
       }],
       ['api_assets', async () => {
         const [contracts, schemas] = await Promise.all([
-          apiContractAssetApi.list(projectId.value),
-          apiSchemaAssetApi.list(projectId.value),
+          apiContractAssetApi.list(currentProjectId),
+          apiSchemaAssetApi.list(currentProjectId),
         ])
         return [...contracts, ...schemas]
       }],
-      ['variables', async () => globalVariableApi.list({ project_id: projectId.value })],
+      ['variables', async () => globalVariableApi.list({ project_id: currentProjectId })],
     ]
     const resourceResults = await Promise.allSettled(resourceTasks.map(([, task]) => task()))
+    if (seq !== loadSeq || projectId.value !== currentProjectId) return
     resourceResults.forEach((result, index) => {
       counts[resourceTasks[index][0]] = result.status === 'fulfilled' ? result.value.length : 0
     })
   } catch {
-    message.error(t('project.overview.load_failed'))
+    if (seq === loadSeq) message.error(t('project.overview.load_failed'))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
+
+watch(projectId, (id) => {
+  if (Number.isFinite(id) && id > 0) {
+    void loadOverview()
+  }
+})
 
 onMounted(loadOverview)
 </script>

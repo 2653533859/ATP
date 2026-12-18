@@ -5,10 +5,13 @@
         <div class="page-header-main">
           <div class="page-header-eyebrow">{{ t('case.detail.title') }}</div>
           <div class="page-header-title-row">
-            <h2>{{ detailTitle }}</h2>
+            <h2 class="case-detail-title" :title="detailTitle">{{ detailTitle }}</h2>
             <a-space v-if="caseDetail" wrap size="small">
               <a-tag :color="statusColor(caseDetail.status)">{{ statusLabel(caseDetail.status) }}</a-tag>
               <a-tag :color="reviewStatusColor(caseDetail.review_status)">{{ reviewStatusLabel(caseDetail.review_status) }}</a-tag>
+              <a-tooltip :title="stabilityHint">
+                <a-tag :color="stabilityTagColor" data-test="case-stability-tag">{{ stabilityTagLabel }}</a-tag>
+              </a-tooltip>
               <a-tag :color="caseTypeColor(caseDetail.case_type)">{{ caseTypeLabel(caseDetail.case_type) }}</a-tag>
               <a-tag v-if="caseDetail.ai_generated" color="purple">{{ t('case.detail.ai_generated') }}</a-tag>
               <a-tag v-if="caseDetail.script_status" :color="scriptStatusColor(caseDetail.script_status)">{{ scriptStatusLabel(caseDetail.script_status) }}</a-tag>
@@ -23,6 +26,7 @@
           <a-space wrap>
             <a-button @click="goBack">{{ t('case.detail.back') }}</a-button>
             <a-button @click="loadCase">{{ t('common.refresh') }}</a-button>
+            <a-button v-if="canModify && caseDetail" data-test="case-detail-edit-btn" @click="openEditDrawer">{{ t('case.actions.edit') }}</a-button>
             <a-button :loading="copying" :disabled="!canModify" @click="handleCopy">{{ t('case.actions.copy') }}</a-button>
             <a-button :disabled="!caseDetail" @click="openHistory">{{ t('case.actions.history') }}</a-button>
             <a-button v-if="canSubmitReview" @click="handleWorkflow('submitReview')">{{ t('case.actions.submit_review') }}</a-button>
@@ -79,9 +83,15 @@
           <a-card class="summary-card" :bordered="false">
             <div class="summary-label">{{ t('case.detail.execution_status') }}</div>
             <div class="summary-value">
-              <a-tag :color="executionStatusColor">{{ executionStatusLabel }}</a-tag>
+              <a-space wrap size="small">
+                <a-tooltip :title="stabilityHint">
+                  <a-tag :color="stabilityTagColor" data-test="stability-summary-tag">{{ stabilityTagLabel }}</a-tag>
+                </a-tooltip>
+                <a-tag :color="executionStatusColor">{{ executionStatusLabel }}</a-tag>
+              </a-space>
             </div>
-            <div class="summary-hint">{{ executionStatusHint }}</div>
+            <div class="summary-hint">{{ stabilityHint }}</div>
+            <div v-if="!caseDetail.is_ready_for_execution" class="summary-hint">{{ executionStatusHint }}</div>
           </a-card>
         </div>
 
@@ -115,6 +125,12 @@
                   <a-tag :color="caseDetail.is_ready_for_execution ? 'success' : 'default'">
                     {{ caseDetail.is_ready_for_execution ? t('common.yes') : t('common.no') }}
                   </a-tag>
+                </a-descriptions-item>
+                <a-descriptions-item :label="t('case.detail.stability')" :span="2">
+                  <a-space wrap size="small">
+                    <a-tag :color="stabilityTagColor" data-test="basic-stability-tag">{{ stabilityTagLabel }}</a-tag>
+                    <span class="stability-detail-hint">{{ stabilityHint }}</span>
+                  </a-space>
                 </a-descriptions-item>
                 <a-descriptions-item :label="t('case.detail.summary')" :span="2">{{ caseDetail.summary || '-' }}</a-descriptions-item>
                 <a-descriptions-item :label="t('common.description')" :span="2">{{ caseDetail.description || '-' }}</a-descriptions-item>
@@ -180,8 +196,10 @@
                     </span>
                   </div>
                   <div class="step-info-col">
-                    <div class="step-name"><strong>{{ String(step.name || `步骤 ${idx + 1}`) }}</strong></div>
-                    <code class="step-url">{{ String(step.url || step.endpoint || '—') }}</code>
+                    <div class="step-name" :title="String(step.name || `步骤 ${idx + 1}`)">
+                      <strong>{{ String(step.name || `步骤 ${idx + 1}`) }}</strong>
+                    </div>
+                    <code class="step-url" :title="String(step.url || step.endpoint || '—')">{{ String(step.url || step.endpoint || '—') }}</code>
                   </div>
                   <div class="step-meta-col">
                     <a-tag v-if="Array.isArray(step.depends_on) && step.depends_on.length" color="orange">
@@ -266,13 +284,43 @@
       @close="historyOpen = false"
       @rolled="handleRolled"
     />
+
+    <CaseFormDrawer
+      v-if="editFormOpen !== undefined"
+      :open="editFormOpen"
+      :module-id="caseDetail?.module_id ?? null"
+      :project-id="resolvedProjectId ?? null"
+      :edit-case="caseDetail"
+      @close="editFormOpen = false"
+      @saved="handleEdited"
+    />
+
+    <WebCaseDrawer
+      v-if="webEditOpen !== undefined"
+      :open="webEditOpen"
+      :module-id="caseDetail?.module_id ?? null"
+      :project-id="resolvedProjectId ?? null"
+      :edit-case="caseDetail"
+      @close="webEditOpen = false"
+      @saved="handleEdited"
+    />
+
+    <AndroidCaseDrawer
+      v-if="androidEditOpen !== undefined"
+      :open="androidEditOpen"
+      :module-id="caseDetail?.module_id ?? null"
+      :project-id="resolvedProjectId ?? null"
+      :edit-case="caseDetail"
+      @close="androidEditOpen = false"
+      @saved="handleEdited"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Empty, message } from 'ant-design-vue'
+import { Empty, message, Modal } from 'ant-design-vue'
 import { DownOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
@@ -291,7 +339,37 @@ import type {
 import CaseHistoryDrawer from '@/views/case/CaseHistoryDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
 import { buildEnvironmentOptions, buildRunDetailLocation, buildRunPayload } from '@/utils/caseExecution'
+import { flakyTooltipParams } from '@/utils/caseList'
 import { canEditProjectByRole } from '@/utils/permissions'
+
+function asyncDrawerComponent<T extends ReturnType<typeof defineAsyncComponent>>(
+  loader: () => Promise<unknown>,
+  openRef: () => Ref<boolean | undefined>,
+) {
+  let loaded = false
+  return defineAsyncComponent({
+    loader: async () => {
+      const mod = await loader()
+      loaded = true
+      return mod as never
+    },
+    suspensible: false,
+    onError(error, retry, fail) {
+      if (!loaded && openRef().value) {
+        openRef().value = false
+      }
+      if (error) {
+        fail()
+      } else {
+        retry()
+      }
+    },
+  }) as unknown as T
+}
+
+const CaseFormDrawer = asyncDrawerComponent(() => import('@/components/common/CaseFormDrawer.vue'), () => editFormOpen)
+const WebCaseDrawer = asyncDrawerComponent(() => import('@/views/case/WebCaseDrawer.vue'), () => webEditOpen)
+const AndroidCaseDrawer = asyncDrawerComponent(() => import('@/views/case/AndroidCaseDrawer.vue'), () => androidEditOpen)
 
 type WorkflowAction = 'submitReview' | 'approve' | 'reject' | 'deprecate' | 'reactivate'
 type ErrorLike = {
@@ -314,6 +392,10 @@ const caseDetail = ref<CaseDetailItem | null>(null)
 const projects = ref<ProjectItem[]>([])
 const moduleNameMap = ref<Record<number, string>>({})
 const historyOpen = ref(false)
+const editFormOpen = ref<boolean>()
+const webEditOpen = ref<boolean>()
+const androidEditOpen = ref<boolean>()
+const isAnyEditDrawerOpen = computed(() => Boolean(editFormOpen.value || webEditOpen.value || androidEditOpen.value))
 const runModalOpen = ref(false)
 const runEnvId = ref<number | null>(null)
 const runEnvOptions = ref<Array<{ label: string; value: number }>>([])
@@ -381,6 +463,26 @@ const executionStatusHint = computed(() => caseDetail.value?.is_ready_for_execut
   ? t('case.detail.execution_ready_hint')
   : t('case.detail.run_disabled_tooltip')
 )
+const flakyStats = computed(() => caseDetail.value?.flaky_stats)
+const hasRunHistory = computed(() => Boolean(flakyStats.value && flakyStats.value.total_runs > 0))
+const stabilityState = computed<'unexecuted' | 'flaky' | 'stable'>(() => {
+  if (!hasRunHistory.value) return 'unexecuted'
+  return flakyStats.value?.is_flaky ? 'flaky' : 'stable'
+})
+const stabilityTagColor = computed(() => ({
+  unexecuted: 'default',
+  flaky: 'error',
+  stable: 'success',
+}[stabilityState.value]))
+const stabilityTagLabel = computed(() => ({
+  unexecuted: t('case.flaky.no_runs'),
+  flaky: t('case.flaky.flaky'),
+  stable: t('case.flaky.stable'),
+}[stabilityState.value]))
+const stabilityHint = computed(() => {
+  const params = flakyTooltipParams(flakyStats.value)
+  return params ? t('case.flaky.tooltip', params) : t('case.detail.unexecuted_hint')
+})
 const apiScenarioSteps = computed<Array<Record<string, unknown>>>(() => {
   if (caseDetail.value?.case_type !== 'api') return []
   const steps = caseDetail.value?.config?.steps
@@ -536,44 +638,125 @@ function scriptStatusColor(status: CaseDetailItem['script_status']) {
   }[status ?? 'not_applicable']
 }
 
+let projectsLoadPromise: Promise<ProjectItem[]> | null = null
+let loadCaseSeq = 0
+let metaSeq = 0
+let runEnvSeq = 0
+let loadedModuleProjectId: number | null = null
+let skipRouteCaseReloadId: number | null = null
+
+async function fetchProjectsOnce(): Promise<ProjectItem[]> {
+  if (projects.value.length) return projects.value
+  if (!projectsLoadPromise) {
+    projectsLoadPromise = projectApi.list()
+      .then((list) => {
+        projects.value = list
+        return list
+      })
+      .finally(() => {
+        projectsLoadPromise = null
+      })
+  }
+  return projectsLoadPromise
+}
+
 async function loadMeta() {
-  const targetProjectId = projectQueryId.value ?? (caseDetail.value as { project_id?: number | null } | null)?.project_id ?? null
+  const seq = ++metaSeq
+  const targetProjectId = (caseDetail.value as { project_id?: number | null } | null)?.project_id ?? projectQueryId.value ?? null
   try {
     const [projectList, modules] = await Promise.all([
-      projectApi.list(),
+      fetchProjectsOnce(),
       targetProjectId ? projectApi.getModules(targetProjectId) : Promise.resolve([]),
     ])
+    if (seq !== metaSeq) return
     projects.value = projectList
     moduleNameMap.value = flattenModules(modules)
+    loadedModuleProjectId = targetProjectId
   } catch {
-    projects.value = []
+    if (seq !== metaSeq) return
+    if (!projects.value.length) {
+      projects.value = []
+    }
     moduleNameMap.value = {}
+    loadedModuleProjectId = null
   }
 }
 
 async function loadCase() {
-  if (!caseId.value) {
+  const seq = ++loadCaseSeq
+  const targetCaseId = caseId.value
+  if (!targetCaseId) {
     caseDetail.value = null
+    loading.value = false
     return
   }
 
   loading.value = true
   try {
-    caseDetail.value = await caseApi.get(caseId.value)
-    const cidProjectId = (caseDetail.value as { project_id?: number | null } | null)?.project_id ?? null
-    if (cidProjectId && (!projects.value.length || !Object.keys(moduleNameMap.value).length)) {
+    const detail = await caseApi.get(targetCaseId)
+    if (seq !== loadCaseSeq || caseId.value !== targetCaseId) return
+    caseDetail.value = detail
+    const cidProjectId = (detail as { project_id?: number | null } | null)?.project_id ?? null
+    if (cidProjectId && (!projects.value.length || loadedModuleProjectId !== cidProjectId)) {
       await loadMeta()
     }
   } catch (error: unknown) {
+    if (seq !== loadCaseSeq || caseId.value !== targetCaseId) return
     caseDetail.value = null
     message.error(errorMessage(error, t('case.detail.msg.load_failed')))
   } finally {
-    loading.value = false
+    if (seq === loadCaseSeq) {
+      loading.value = false
+    }
   }
 }
 
 function goBack() {
-  void router.push({ name: 'cases', query: backQuery.value })
+  const navigateBack = () => {
+    void router.push({ name: 'cases', query: backQuery.value })
+  }
+  if (!isAnyEditDrawerOpen.value) {
+    navigateBack()
+    return
+  }
+  Modal.confirm({
+    title: t('case.detail.unsaved_leave_title'),
+    content: t('case.detail.unsaved_leave_confirm'),
+    okText: t('common.ok'),
+    cancelText: t('common.cancel'),
+    onOk: () => {
+      editFormOpen.value = false
+      webEditOpen.value = false
+      androidEditOpen.value = false
+      navigateBack()
+    },
+  })
+}
+
+function openEditDrawer() {
+  if (!canModify.value || !caseDetail.value) return
+  if (caseDetail.value.case_type === 'web') {
+    webEditOpen.value = true
+    return
+  }
+  if (caseDetail.value.case_type === 'android') {
+    androidEditOpen.value = true
+    return
+  }
+  editFormOpen.value = true
+}
+
+async function handleEdited() {
+  editFormOpen.value = false
+  webEditOpen.value = false
+  androidEditOpen.value = false
+  await loadCase()
+}
+
+function handleBeforeUnload(event: BeforeUnloadEvent) {
+  if (!isAnyEditDrawerOpen.value) return
+  event.preventDefault()
+  event.returnValue = ''
 }
 
 async function handleCopy() {
@@ -584,9 +767,12 @@ async function handleCopy() {
   copying.value = true
   try {
     const copied = await caseApi.copy(caseId.value)
+    loadCaseSeq += 1
+    loading.value = false
+    caseDetail.value = copied
+    skipRouteCaseReloadId = copied.id
     message.success(t('case.msg.copied', { code: copied.case_code }))
     void router.replace({ name: 'case-detail', params: { caseId: String(copied.id) }, query: backQuery.value })
-    caseDetail.value = copied
   } catch (error: unknown) {
     message.error(errorMessage(error, t('case.msg.copy_failed')))
   } finally {
@@ -635,24 +821,30 @@ async function openRunModal() {
   if (!canModify.value) {
     return
   }
+  const seq = ++runEnvSeq
   runEnvId.value = null
   runEnvOptions.value = []
   runModalOpen.value = true
 
   const envProjectId = resolvedProjectId.value
   if (!envProjectId) {
+    runEnvLoading.value = false
     return
   }
 
   runEnvLoading.value = true
   try {
     const environments = await environmentApi.list(envProjectId)
+    if (seq !== runEnvSeq || resolvedProjectId.value !== envProjectId) return
     runEnvOptions.value = buildEnvironmentOptions(environments)
   } catch {
+    if (seq !== runEnvSeq || resolvedProjectId.value !== envProjectId) return
     runEnvOptions.value = []
     message.warning(t('case.msg.load_env_failed'))
   } finally {
-    runEnvLoading.value = false
+    if (seq === runEnvSeq) {
+      runEnvLoading.value = false
+    }
   }
 }
 
@@ -678,8 +870,34 @@ async function handleRolled() {
   await loadCase()
 }
 
+watch(
+  () => route.params.caseId,
+  (nextRaw) => {
+    const nextId = parsePositiveInt(nextRaw)
+    if (nextId && skipRouteCaseReloadId === nextId) {
+      skipRouteCaseReloadId = null
+      return
+    }
+    skipRouteCaseReloadId = null
+    runEnvSeq += 1
+    runEnvLoading.value = false
+    runModalOpen.value = false
+    historyOpen.value = false
+    void loadCase()
+  },
+)
+
 onMounted(async () => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', handleBeforeUnload)
+  }
   await Promise.all([loadMeta(), loadCase()])
+})
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('beforeunload', handleBeforeUnload)
+  }
 })
 </script>
 
@@ -687,14 +905,15 @@ onMounted(async () => {
 .case-detail-page {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-4);
 }
 
 .header-card,
 .summary-card,
 .detail-card {
-  border-radius: 12px;
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.04);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-xs);
 }
 
 .header-card :deep(.ant-card-body) {
@@ -722,14 +941,23 @@ onMounted(async () => {
 
 .page-header-title-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-3);
   flex-wrap: wrap;
+  min-width: 0;
 }
 
-.page-header-title-row h2 {
+.page-header-title-row h2,
+.case-detail-title {
   margin: 0;
   color: var(--c-text);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.35;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .page-header-code {
@@ -738,6 +966,7 @@ onMounted(async () => {
   font-family: var(--font-mono);
   font-size: 14px;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .page-header-description {
@@ -745,6 +974,13 @@ onMounted(async () => {
   color: var(--c-text-secondary);
   line-height: 1.55;
   max-width: 65ch;
+  overflow-wrap: anywhere;
+}
+
+.stability-detail-hint {
+  color: var(--c-text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .page-header-actions {
@@ -873,18 +1109,18 @@ onMounted(async () => {
 .step-name {
   font-size: 13px;
   color: var(--c-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.45;
 }
 
 .step-url {
   font-size: 11px;
-  font-family: monospace;
+  font-family: var(--font-mono);
   color: var(--c-text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.45;
 }
 
 .step-meta-col {
@@ -905,10 +1141,10 @@ onMounted(async () => {
   min-width: 44px;
 }
 
-.method-GET { background: #e6f4ff; color: #0958d9; border: 1px solid #91caff; }
-.method-POST { background: #f6ffed; color: #389e0d; border: 1px solid #b7eb8f; }
-.method-PUT { background: #fff7e6; color: #d46b08; border: 1px solid #ffd591; }
-.method-DELETE { background: #fff1f0; color: #cf1322; border: 1px solid #ffa39e; }
+.method-GET { background: var(--c-info-soft); color: var(--c-info); border: 1px solid var(--c-border); }
+.method-POST { background: var(--c-success-soft); color: var(--c-success); border: 1px solid var(--c-border); }
+.method-PUT { background: var(--c-warning-soft); color: var(--c-warning); border: 1px solid var(--c-border); }
+.method-DELETE { background: var(--c-error-soft); color: var(--c-error); border: 1px solid var(--c-border); }
 
 .empty-card :deep(.ant-card-body) {
   padding: 40px 24px;

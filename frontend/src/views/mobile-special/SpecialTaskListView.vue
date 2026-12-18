@@ -31,6 +31,26 @@
     </header>
 
     <a-spin :spinning="loading">
+      <div v-if="!loading && selectedProjectId && !tasks.length && canModify" class="empty-template-bar" data-testid="empty-template-bar">
+        <div class="empty-template-head">
+          <strong>快速从模板创建专项任务</strong>
+          <span>选择常用压测或性能模板，直接进入创建抽屉并保留设备与应用包配置。</span>
+        </div>
+        <div class="quick-template-grid">
+          <button
+            v-for="tpl in taskTemplates"
+            :key="tpl.key"
+            type="button"
+            class="template-card"
+            :data-testid="`empty-template-${tpl.key}`"
+            @click="openCreateWithTemplate(tpl)"
+          >
+            <span class="template-card-title">{{ tpl.label }}</span>
+            <span class="template-card-desc">{{ tpl.description }}</span>
+          </button>
+        </div>
+      </div>
+
       <div class="table-panel">
         <a-table
           :data-source="tasks"
@@ -56,7 +76,15 @@
             {{ record.last_run_at ? formatDate(record.last_run_at) : '-' }}
           </template>
           <template v-else-if="column.key === 'action'">
-            <a-button type="primary" size="small" :disabled="!canModify" @click="triggerRun(asTask(record))">{{ t('mobile_special.execute') }}</a-button>
+            <a-button
+              type="primary"
+              size="small"
+              :disabled="!canModify || triggeringTaskId === record.id"
+              :loading="triggeringTaskId === record.id"
+              @click="triggerRun(asTask(record))"
+            >
+              {{ t('mobile_special.execute') }}
+            </a-button>
             <a-button type="link" size="small" :disabled="!canModify" @click="openEdit(asTask(record))">{{ t('common.edit') }}</a-button>
             <a-popconfirm :disabled="!canModify" :title="t('mobile_special.confirm_delete_task')" @confirm="handleDelete(record.id)">
               <a-button type="link" size="small" danger :disabled="!canModify">{{ t('common.delete') }}</a-button>
@@ -74,6 +102,27 @@
       @close="resetForm"
     >
       <a-form layout="vertical">
+        <div v-if="!editingTask" class="quick-templates-section" data-testid="special-task-templates">
+          <div class="quick-templates-head">
+            <strong>快速模板</strong>
+            <span>一键填充任务类型与采样配置，可继续微调</span>
+          </div>
+          <div class="quick-template-grid">
+            <button
+              v-for="tpl in taskTemplates"
+              :key="tpl.key"
+              type="button"
+              class="template-card"
+              :class="{ active: activeTemplateKey === tpl.key }"
+              :data-testid="`template-card-${tpl.key}`"
+              @click="applyTemplate(tpl)"
+            >
+              <span class="template-card-title">{{ tpl.label }}</span>
+              <span class="template-card-desc">{{ tpl.description }}</span>
+            </button>
+          </div>
+        </div>
+
         <a-form-item :label="t('mobile_special.form.name')" required>
           <a-input v-model:value="form.name" :placeholder="t('mobile_special.form.name_placeholder')" />
         </a-form-item>
@@ -128,107 +177,125 @@
           <span v-if="packageHint" class="form-hint">{{ packageHint }}</span>
         </a-form-item>
 
-        <a-divider>{{ t('mobile_special.form.standard_setup') }}</a-divider>
+        <div class="advanced-options-section">
+          <button
+            type="button"
+            class="advanced-options-toggle"
+            data-testid="toggle-advanced-options"
+            :aria-expanded="advancedOptionsExpanded"
+            @click="advancedOptionsExpanded = !advancedOptionsExpanded"
+          >
+            <span class="advanced-toggle-main">
+              <strong>AI 探索预算与高级选项</strong>
+              <span class="advanced-summary">{{ advancedOptionsSummary }}</span>
+            </span>
+            <span class="advanced-toggle-action">{{ advancedOptionsExpanded ? '收起' : '展开' }}</span>
+          </button>
 
-        <a-form-item :label="t('mobile_special.form.install_apk')">
-          <a-switch v-model:checked="form.config_install_apk" />
-        </a-form-item>
+          <div v-show="advancedOptionsExpanded" class="advanced-options-body" data-testid="advanced-options-body">
+            <a-divider>{{ t('mobile_special.form.standard_setup') }}</a-divider>
 
-        <a-form-item :label="t('mobile_special.form.uninstall_before')">
-          <a-switch v-model:checked="form.config_uninstall_before" />
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.install_apk')">
+              <a-switch v-model:checked="form.config_install_apk" />
+            </a-form-item>
 
-        <a-form-item :label="t('mobile_special.form.clear_data_before')">
-          <a-switch v-model:checked="form.config_clear_data_before" />
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.uninstall_before')">
+              <a-switch v-model:checked="form.config_uninstall_before" />
+            </a-form-item>
 
-        <a-form-item :label="t('mobile_special.form.uninstall_after')">
-          <a-switch v-model:checked="form.config_uninstall_after" />
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.clear_data_before')">
+              <a-switch v-model:checked="form.config_clear_data_before" />
+            </a-form-item>
 
-        <a-form-item :label="t('mobile_special.form.launch_before')">
-          <a-switch v-model:checked="form.config_launch_before" />
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.uninstall_after')">
+              <a-switch v-model:checked="form.config_uninstall_after" />
+            </a-form-item>
 
-        <a-form-item v-if="form.config_launch_before" :label="t('mobile_special.form.launch_activity')">
-          <a-input v-model:value="form.config_launch_activity" :placeholder="t('mobile_special.form.launch_activity_placeholder')" />
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.launch_before')">
+              <a-switch v-model:checked="form.config_launch_before" />
+            </a-form-item>
 
-        <a-divider>{{ t('mobile_special.form.execution_config') }}</a-divider>
+            <a-form-item v-if="form.config_launch_before" :label="t('mobile_special.form.launch_activity')">
+              <a-input v-model:value="form.config_launch_activity" :placeholder="t('mobile_special.form.launch_activity_placeholder')" />
+            </a-form-item>
 
-        <a-form-item :label="t('mobile_special.form.sample_interval')">
-          <a-input-number v-model:value="form.config_interval" :min="1" :max="300" style="width: 100%" />
-        </a-form-item>
+            <a-divider>{{ t('mobile_special.form.execution_config') }}</a-divider>
 
-        <a-form-item :label="t('mobile_special.form.duration')">
-          <a-input-number v-model:value="form.config_duration" :min="10" :max="86400" style="width: 100%" />
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.sample_interval')">
+              <a-input-number v-model:value="form.config_interval" :min="1" :max="300" style="width: 100%" />
+            </a-form-item>
 
-        <a-form-item :label="t('mobile_special.form.auto_start')">
-          <a-switch v-model:checked="form.config_auto_start" />
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.duration')">
+              <a-input-number v-model:value="form.config_duration" :min="10" :max="86400" style="width: 100%" />
+            </a-form-item>
 
-        <a-divider>{{ t('mobile_special.form.monitoring_config') }}</a-divider>
+            <a-form-item :label="t('mobile_special.form.auto_start')">
+              <a-switch v-model:checked="form.config_auto_start" />
+            </a-form-item>
 
-        <a-form-item :label="t('mobile_special.form.performance_monitoring')">
-          <a-switch v-model:checked="form.config_collect_performance" />
-          <span class="form-hint">{{ t('mobile_special.form.performance_monitoring_hint') }}</span>
-        </a-form-item>
+            <a-divider>{{ t('mobile_special.form.monitoring_config') }}</a-divider>
 
-        <a-form-item :label="t('mobile_special.form.jank_monitoring')">
-          <a-switch v-model:checked="form.config_collect_jank" />
-          <span class="form-hint">{{ t('mobile_special.form.jank_monitoring_hint') }}</span>
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.performance_monitoring')">
+              <a-switch v-model:checked="form.config_collect_performance" />
+              <span class="form-hint">{{ t('mobile_special.form.performance_monitoring_hint') }}</span>
+            </a-form-item>
 
-        <a-form-item :label="t('mobile_special.form.incident_monitoring')">
-          <a-switch v-model:checked="form.config_collect_incidents" />
-          <span class="form-hint">{{ t('mobile_special.form.incident_monitoring_hint') }}</span>
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.jank_monitoring')">
+              <a-switch v-model:checked="form.config_collect_jank" />
+              <span class="form-hint">{{ t('mobile_special.form.jank_monitoring_hint') }}</span>
+            </a-form-item>
 
-        <a-form-item :label="t('mobile_special.form.incident_replay')">
-          <a-switch v-model:checked="form.config_capture_replay" />
-          <span class="form-hint">{{ t('mobile_special.form.incident_replay_hint') }}</span>
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.incident_monitoring')">
+              <a-switch v-model:checked="form.config_collect_incidents" />
+              <span class="form-hint">{{ t('mobile_special.form.incident_monitoring_hint') }}</span>
+            </a-form-item>
 
-        <a-form-item :label="t('mobile_special.form.device_log_artifact')">
-          <a-switch v-model:checked="form.config_capture_device_logs" />
-          <span class="form-hint">{{ t('mobile_special.form.device_log_artifact_hint') }}</span>
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.incident_replay')">
+              <a-switch v-model:checked="form.config_capture_replay" />
+              <span class="form-hint">{{ t('mobile_special.form.incident_replay_hint') }}</span>
+            </a-form-item>
 
-        <a-form-item :label="t('mobile_special.form.screenshot_artifact')">
-          <a-switch v-model:checked="form.config_capture_screenshot" />
-          <span class="form-hint">{{ t('mobile_special.form.screenshot_artifact_hint') }}</span>
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.device_log_artifact')">
+              <a-switch v-model:checked="form.config_capture_device_logs" />
+              <span class="form-hint">{{ t('mobile_special.form.device_log_artifact_hint') }}</span>
+            </a-form-item>
 
-        <a-form-item v-if="form.config_capture_replay" :label="t('mobile_special.form.replay_seconds')">
-          <a-input-number v-model:value="form.config_replay_seconds" :min="5" :max="1800" style="width: 100%" />
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.screenshot_artifact')">
+              <a-switch v-model:checked="form.config_capture_screenshot" />
+              <span class="form-hint">{{ t('mobile_special.form.screenshot_artifact_hint') }}</span>
+            </a-form-item>
 
-        <template v-if="form.task_type === 'stability'">
-          <a-form-item :label="t('mobile_special.form.operation_interval')">
-            <a-input-number v-model:value="form.config_operation_interval" :min="100" :max="5000" style="width: 100%" />
-          </a-form-item>
-        </template>
+            <a-form-item v-if="form.config_capture_replay" :label="t('mobile_special.form.replay_seconds')">
+              <a-input-number v-model:value="form.config_replay_seconds" :min="5" :max="1800" style="width: 100%" />
+            </a-form-item>
 
-        <template v-if="form.task_type === 'fluency'">
-          <a-form-item :label="t('mobile_special.form.stages')">
-            <FluencyStagesEditor
-              v-model:value="form.config_stages"
-              :rows="4"
-              :placeholder="t('mobile_special.form.stages_placeholder')"
-            />
-          </a-form-item>
-        </template>
+            <template v-if="form.task_type === 'stability'">
+              <a-form-item :label="t('mobile_special.form.operation_interval')">
+                <a-input-number v-model:value="form.config_operation_interval" :min="100" :max="5000" style="width: 100%" />
+              </a-form-item>
+            </template>
 
-        <a-divider>{{ t('mobile_special.form.schedule_config') }}</a-divider>
+            <template v-if="form.task_type === 'fluency'">
+              <a-form-item :label="t('mobile_special.form.stages')">
+                <FluencyStagesEditor
+                  v-model:value="form.config_stages"
+                  :rows="4"
+                  :placeholder="t('mobile_special.form.stages_placeholder')"
+                />
+              </a-form-item>
+            </template>
 
-        <a-form-item :label="t('mobile_special.form.schedule_enabled')">
-          <a-switch v-model:checked="form.schedule_enabled" />
-        </a-form-item>
+            <a-divider>{{ t('mobile_special.form.schedule_config') }}</a-divider>
 
-        <a-form-item v-if="form.schedule_enabled" :label="t('mobile_special.form.cron')">
-          <a-input v-model:value="form.cron_expression" :placeholder="t('mobile_special.form.cron_placeholder')" />
-        </a-form-item>
+            <a-form-item :label="t('mobile_special.form.schedule_enabled')">
+              <a-switch v-model:checked="form.schedule_enabled" />
+            </a-form-item>
+
+            <a-form-item v-if="form.schedule_enabled" :label="t('mobile_special.form.cron')">
+              <a-input v-model:value="form.cron_expression" :placeholder="t('mobile_special.form.cron_placeholder')" />
+            </a-form-item>
+          </div>
+        </div>
       </a-form>
 
       <template #footer>
@@ -345,6 +412,7 @@ function errorMessage(error: unknown, fallback: string) {
 
 const loading = ref(false)
 const saving = ref(false)
+const triggeringTaskId = ref<number | null>(null)
 const tasks = ref<MobileSpecialTaskItem[]>([])
 const projects = ref<ProjectItem[]>([])
 const projectOptions = ref<SelectOption<number>[]>([])
@@ -383,6 +451,104 @@ const columns = computed(() => [
 // Drawer state
 const drawerVisible = ref(false)
 const editingTask = ref<MobileSpecialTaskItem | null>(null)
+const advancedOptionsExpanded = ref(false)
+const activeTemplateKey = ref<string | null>(null)
+
+type SpecialTaskTemplate = {
+  key: string
+  label: string
+  description: string
+  defaultName: string
+  task_type: TaskType
+  source_type: SourceType
+  config_interval: number
+  config_duration: number
+  config_operation_interval: number
+  config_replay_seconds: number
+  config_collect_performance: boolean
+  config_collect_jank: boolean
+  config_collect_incidents: boolean
+  config_capture_replay: boolean
+  config_capture_device_logs: boolean
+  config_capture_screenshot: boolean
+}
+
+const taskTemplates: SpecialTaskTemplate[] = [
+  {
+    key: 'perf_baseline',
+    label: '性能摸底基线',
+    description: '3s 采样 CPU / 内存 / FPS 与异常',
+    defaultName: '性能摸底基线测试',
+    task_type: 'performance',
+    source_type: 'apk_only',
+    config_interval: 3,
+    config_duration: 180,
+    config_operation_interval: 500,
+    config_replay_seconds: 30,
+    config_collect_performance: true,
+    config_collect_jank: true,
+    config_collect_incidents: true,
+    config_capture_replay: true,
+    config_capture_device_logs: true,
+    config_capture_screenshot: true,
+  },
+  {
+    key: 'monkey_stability',
+    label: 'Monkey 稳定性压测',
+    description: '10 分钟随机探索与 Crash/ANR 捕获',
+    defaultName: 'Monkey 稳定性压测',
+    task_type: 'stability',
+    source_type: 'monkey',
+    config_interval: 5,
+    config_duration: 600,
+    config_operation_interval: 300,
+    config_replay_seconds: 30,
+    config_collect_performance: true,
+    config_collect_jank: true,
+    config_collect_incidents: true,
+    config_capture_replay: true,
+    config_capture_device_logs: true,
+    config_capture_screenshot: true,
+  },
+  {
+    key: 'fluency_launch',
+    label: '流畅度与卡顿分析',
+    description: '2s 高频采集 FPS 与慢帧定位',
+    defaultName: '流畅度与卡顿分析',
+    task_type: 'fluency',
+    source_type: 'apk_only',
+    config_interval: 2,
+    config_duration: 120,
+    config_operation_interval: 500,
+    config_replay_seconds: 30,
+    config_collect_performance: true,
+    config_collect_jank: true,
+    config_collect_incidents: true,
+    config_capture_replay: true,
+    config_capture_device_logs: false,
+    config_capture_screenshot: true,
+  },
+  {
+    key: 'long_monkey_explore',
+    label: '长稳 Monkey 探索',
+    description: '30 分钟受控时长与日志产物留存',
+    defaultName: '长稳 Monkey 探索',
+    task_type: 'stability',
+    source_type: 'monkey',
+    config_interval: 5,
+    config_duration: 1800,
+    config_operation_interval: 500,
+    config_replay_seconds: 45,
+    config_collect_performance: true,
+    config_collect_jank: true,
+    config_collect_incidents: true,
+    config_capture_replay: true,
+    config_capture_device_logs: true,
+    config_capture_screenshot: true,
+  },
+]
+
+const templateDefaultNames = new Set(taskTemplates.map((item) => item.defaultName))
 const form = ref<TaskForm>({
   name: '',
   task_type: 'performance' as TaskType,
@@ -496,14 +662,19 @@ async function loadDevices() {
   } catch {}
 }
 
+let apkLoadSeq = 0
+
 async function loadApks() {
-  if (!selectedProjectId.value) {
+  const projectId = selectedProjectId.value
+  const seq = ++apkLoadSeq
+  if (!projectId) {
     apkOptions.value = []
     return
   }
   try {
     apkOptions.value = []
-    const apks = await apkApi.list({ project_id: selectedProjectId.value })
+    const apks = await apkApi.list({ project_id: projectId })
+    if (seq !== apkLoadSeq || selectedProjectId.value !== projectId) return
     apkOptions.value = buildMobileApkOptions(apks)
   } catch {}
 }
@@ -547,6 +718,9 @@ async function loadTasks() {
 
 function onProjectChange() {
   loadTasksSeq += 1
+  apkLoadSeq += 1
+  form.value.apk_id = null
+  form.value.app_package = ''
   if (!selectedProjectId.value) {
     tasks.value = []
     apkOptions.value = []
@@ -571,9 +745,46 @@ function taskTypeLabel(type: TaskType) {
   }[type] || type
 }
 
+const advancedOptionsSummary = computed(() => {
+  const parts = [`采样 ${form.value.config_interval}s`, `时长 ${form.value.config_duration}s`]
+  if (form.value.task_type === 'stability') {
+    parts.push(`操作间隔 ${form.value.config_operation_interval}ms`)
+  }
+  parts.push(form.value.schedule_enabled ? '已启用调度' : '手动触发')
+  return parts.join(' · ')
+})
+
+function applyTemplate(tpl: SpecialTaskTemplate) {
+  activeTemplateKey.value = tpl.key
+  legacySourceType.value = null
+  const currentName = form.value.name.trim()
+  if (!currentName || templateDefaultNames.has(currentName)) {
+    form.value.name = tpl.defaultName
+  }
+  form.value.task_type = tpl.task_type
+  form.value.source_type = tpl.source_type
+  form.value.config_interval = tpl.config_interval
+  form.value.config_duration = tpl.config_duration
+  form.value.config_operation_interval = tpl.config_operation_interval
+  form.value.config_replay_seconds = tpl.config_replay_seconds
+  form.value.config_collect_performance = tpl.config_collect_performance
+  form.value.config_collect_jank = tpl.config_collect_jank
+  form.value.config_collect_incidents = tpl.config_collect_incidents
+  form.value.config_capture_replay = tpl.config_capture_replay
+  form.value.config_capture_device_logs = tpl.config_capture_device_logs
+  form.value.config_capture_screenshot = tpl.config_capture_screenshot
+}
+
+function openCreateWithTemplate(tpl: SpecialTaskTemplate) {
+  openCreate()
+  applyTemplate(tpl)
+}
+
 function openCreate() {
   if (!canModify.value) return
   editingTask.value = null
+  activeTemplateKey.value = null
+  advancedOptionsExpanded.value = false
   legacySourceType.value = null
   legacyDeviceScopeType.value = null
   form.value = {
@@ -612,6 +823,8 @@ function openCreate() {
 function openEdit(task: MobileSpecialTaskItem) {
   if (!canModify.value) return
   editingTask.value = task
+  activeTemplateKey.value = null
+  advancedOptionsExpanded.value = false
   const config = task.config_json || {}
   const isKnownSource = task.source_type === 'monkey' || task.source_type === 'apk_only'
   legacySourceType.value = isKnownSource ? null : task.source_type
@@ -658,6 +871,8 @@ function openEdit(task: MobileSpecialTaskItem) {
 
 function resetForm() {
   editingTask.value = null
+  activeTemplateKey.value = null
+  advancedOptionsExpanded.value = false
   legacySourceType.value = null
   legacyDeviceScopeType.value = null
   drawerVisible.value = false
@@ -739,12 +954,18 @@ async function handleSave() {
 }
 
 async function triggerRun(task: MobileSpecialTaskItem) {
+  if (triggeringTaskId.value !== null) return
+  triggeringTaskId.value = task.id
   try {
     const run = await mobileSpecialApi.triggerTask(task.id, {})
     message.success(`${t('mobile_special.msg.run_started')} (Run #${run.id})`)
     await router.push(`/mobile-special/reports/${run.id}`)
   } catch (e: unknown) {
     message.error(errorMessage(e, t('mobile_special.msg.run_failed')))
+  } finally {
+    if (triggeringTaskId.value === task.id) {
+      triggeringTaskId.value = null
+    }
   }
 }
 
@@ -760,9 +981,125 @@ async function handleDelete(id: number) {
 </script>
 
 <style scoped>
+.empty-template-bar,
+.quick-templates-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  margin-bottom: var(--space-3);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+}
+.empty-template-head,
+.quick-templates-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.empty-template-head strong,
+.quick-templates-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+.empty-template-head span,
+.quick-templates-head span {
+  font-size: 12px;
+  color: var(--c-text-secondary);
+}
+.quick-template-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.template-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-elevated);
+  color: var(--c-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard);
+}
+.template-card:hover {
+  border-color: var(--c-primary-border-hover);
+  background: var(--c-primary-soft);
+}
+.template-card.active {
+  border-color: var(--c-primary);
+  background: var(--c-primary-soft);
+}
+.template-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+.template-card-desc {
+  font-size: 11.5px;
+  color: var(--c-text-secondary);
+  line-height: 1.4;
+}
+.advanced-options-section {
+  margin: var(--space-3) 0;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
+  overflow: hidden;
+}
+.advanced-options-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-3);
+  border: 0;
+  background: transparent;
+  color: var(--c-text);
+  text-align: left;
+  cursor: pointer;
+}
+.advanced-options-toggle:hover {
+  background: var(--c-bg-muted);
+}
+.advanced-toggle-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.advanced-toggle-main strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+.advanced-summary {
+  font-size: 12px;
+  color: var(--c-text-secondary);
+}
+.advanced-toggle-action {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-primary);
+  flex-shrink: 0;
+}
+.advanced-options-body {
+  padding: 0 var(--space-3) var(--space-3);
+  border-top: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
+}
 .form-hint {
   margin-left: 10px;
-  color: #8c8c8c;
+  color: var(--c-text-tertiary);
   font-size: 12px;
 }
 </style>

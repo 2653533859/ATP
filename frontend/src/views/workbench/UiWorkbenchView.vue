@@ -150,7 +150,7 @@
         <CheckCircleOutlined /> {{ t('ui_workbench.recorded_assets', { count: recordedAssetCount }) }}
       </div>
 
-      <section class="studio-grid">
+      <section class="studio-grid" :class="{ 'is-observe-collapsed': observeRailCollapsed }">
         <aside class="module-rail">
           <ModuleTree
             :key="selectedProjectId"
@@ -213,7 +213,13 @@
               </tbody>
             </table>
           </div>
-          <a-empty v-else :description="t('ui_workbench.empty_cases')" />
+          <div v-else class="case-empty-state">
+            <a-empty :description="t('ui_workbench.empty_cases')">
+              <a-button v-if="keyword.trim()" size="small" data-test="clear-case-search-btn" @click="clearCaseSearch">
+                {{ t('common.reset') }}
+              </a-button>
+            </a-empty>
+          </div>
 
           <section v-if="selectedCase" class="case-detail">
             <div class="detail-head">
@@ -257,26 +263,49 @@
           <a-spin v-if="detailLoading" class="detail-loading" />
         </main>
 
-        <aside class="observe-rail panel">
-          <h2>{{ t('ui_workbench.observe_title') }}</h2>
-          <div class="observe-metric-row">
-            <div :title="t('ui_workbench.signals.recent_runs', { count: recentRuns.length })">
-              <strong>{{ recentRuns.length ? recentPassRate + '%' : '—' }}</strong><span>{{ t('ui_workbench.signals.recent_pass_rate') }}</span>
+        <aside class="observe-rail panel" :class="{ 'is-collapsed': observeRailCollapsed }">
+          <div class="observe-rail-head">
+            <h2 v-if="!observeRailCollapsed">{{ t('ui_workbench.observe_title') }}</h2>
+            <a-tooltip :title="observeRailToggleLabel">
+              <a-button
+                size="small"
+                type="text"
+                class="observe-toggle-btn"
+                data-test="toggle-observe-rail"
+                :aria-label="observeRailToggleLabel"
+                :aria-expanded="!observeRailCollapsed"
+                @click="toggleObserveRail"
+              >
+                <RightOutlined v-if="!observeRailCollapsed" />
+                <LeftOutlined v-else />
+                <span class="observe-toggle-text">{{ observeRailToggleShortLabel }}</span>
+              </a-button>
+            </a-tooltip>
+          </div>
+          <template v-if="!observeRailCollapsed">
+            <div class="observe-metric-row">
+              <div :title="t('ui_workbench.signals.recent_runs', { count: recentRuns.length })">
+                <strong>{{ recentRuns.length ? recentPassRate + '%' : '—' }}</strong><span>{{ t('ui_workbench.signals.recent_pass_rate') }}</span>
+              </div>
+              <div><strong>{{ failedRunCount }}</strong><span>{{ t('ui_workbench.failed_runs') }}</span></div>
+              <div><strong>{{ traceRunCount }}</strong><span>{{ t('ui_workbench.trace_runs') }}</span></div>
             </div>
-            <div><strong>{{ failedRunCount }}</strong><span>{{ t('ui_workbench.failed_runs') }}</span></div>
-            <div><strong>{{ traceRunCount }}</strong><span>{{ t('ui_workbench.trace_runs') }}</span></div>
+            <div class="rail-divider" />
+            <div class="panel-kicker">{{ t('ui_workbench.recent_runs') }}</div>
+            <div v-if="recentRuns.length" class="run-list">
+              <button v-for="run in recentRuns.slice(0, 7)" :key="run.id" type="button" class="run-row" @click="openRunDetail(run.id)">
+                <span class="run-status-dot" :class="`status-${run.status}`" />
+                <span class="run-row-main"><strong>{{ run.case_name || t('ui_workbench.run_case_fallback', { id: run.id }) }}</strong><small>#{{ run.id }} · {{ formatTime(run.created_at) }} · {{ runStatusLabel(run.status) }}</small></span>
+                <span class="run-arrow">↗</span>
+              </button>
+            </div>
+            <a-empty v-else :description="t('ui_workbench.no_runs')" />
+            <a-button block class="observe-all" @click="openRunList"><HistoryOutlined /> {{ t('ui_workbench.view_all_runs') }}</a-button>
+          </template>
+          <div v-else class="observe-collapsed-summary">
+            <span class="observe-collapsed-title">{{ t('ui_workbench.observe_title') }}</span>
+            <span v-if="recentRuns.length" class="observe-collapsed-badge tabular-nums">{{ recentRuns.length }}</span>
           </div>
-          <div class="rail-divider" />
-          <div class="panel-kicker">{{ t('ui_workbench.recent_runs') }}</div>
-          <div v-if="recentRuns.length" class="run-list">
-            <button v-for="run in recentRuns.slice(0, 7)" :key="run.id" type="button" class="run-row" @click="openRunDetail(run.id)">
-              <span class="run-status-dot" :class="`status-${run.status}`" />
-              <span class="run-row-main"><strong>{{ run.case_name || t('ui_workbench.run_case_fallback', { id: run.id }) }}</strong><small>#{{ run.id }} · {{ formatTime(run.created_at) }} · {{ runStatusLabel(run.status) }}</small></span>
-              <span class="run-arrow">↗</span>
-            </button>
-          </div>
-          <a-empty v-else :description="t('ui_workbench.no_runs')" />
-          <a-button block class="observe-all" @click="openRunList"><HistoryOutlined /> {{ t('ui_workbench.view_all_runs') }}</a-button>
         </aside>
       </section>
 
@@ -379,8 +408,10 @@ import {
   EyeOutlined,
   GlobalOutlined,
   HistoryOutlined,
+  LeftOutlined,
   PlusOutlined,
   ReloadOutlined,
+  RightOutlined,
   SettingOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons-vue'
@@ -431,11 +462,44 @@ import { useClientApp } from '@/composables/useClientApp'
 type SelectOption<T extends string | number> = { label: string; value: T }
 type RecorderMode = 'case' | 'baseline'
 
-const { t } = useI18n()
+const { locale, t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const { clientInfo, isClientMode, webPlaywrightAvailable, refreshClientInfo } = useClientApp()
+const OBSERVE_RAIL_COLLAPSED_STORAGE_KEY = 'atp:ui-workbench:observe-rail-collapsed:v1'
+
+function readObserveRailCollapsed(): boolean {
+  try {
+    return localStorage.getItem(OBSERVE_RAIL_COLLAPSED_STORAGE_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+const observeRailCollapsed = ref(readObserveRailCollapsed())
+const isEnglishLocale = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
+const observeRailToggleLabel = computed(() => {
+  if (observeRailCollapsed.value) {
+    return isEnglishLocale.value ? 'Expand run observatory' : '展开运行观察'
+  }
+  return isEnglishLocale.value ? 'Collapse run observatory' : '收起运行观察'
+})
+const observeRailToggleShortLabel = computed(() => {
+  if (observeRailCollapsed.value) {
+    return isEnglishLocale.value ? 'Expand' : '展开'
+  }
+  return isEnglishLocale.value ? 'Collapse' : '收起'
+})
+
+function toggleObserveRail() {
+  observeRailCollapsed.value = !observeRailCollapsed.value
+  try {
+    localStorage.setItem(OBSERVE_RAIL_COLLAPSED_STORAGE_KEY, String(observeRailCollapsed.value))
+  } catch {
+    // 忽略浏览器本地存储受限异常
+  }
+}
 const webExecutionTarget = ref<'auto' | 'server'>('auto')
 const webExecutionTargetOptions = computed(() => [
   {
@@ -1005,6 +1069,11 @@ function searchCases() {
   if (selectedProjectId.value) void loadCases(selectedProjectId.value)
 }
 
+function clearCaseSearch() {
+  keyword.value = ''
+  if (selectedProjectId.value) void loadCases(selectedProjectId.value)
+}
+
 function selectCase(item: CaseSummaryItem) {
   selectedCaseId.value = item.id
   void loadCaseDetail(item.id)
@@ -1300,7 +1369,15 @@ onMounted(() => {
 .browser-launch-bar .record-state, .recorded-note { font-size: 13px; color: var(--c-text-secondary); }
 .worker-alert, .readonly-alert, .recorded-note { margin-bottom: 14px; }
 .start-url { flex: 1 1 260px; }
-.studio-grid { display: grid; grid-template-columns: 244px minmax(0, 1fr) 232px; gap: 20px; align-items: start; }
+.studio-grid {
+  display: grid;
+  grid-template-columns: clamp(196px, 18cqi, 260px) minmax(0, 1fr) clamp(220px, 22cqi, 300px);
+  gap: clamp(14px, 1.5cqi, 20px);
+  align-items: start;
+}
+.studio-grid.is-observe-collapsed {
+  grid-template-columns: clamp(196px, 18cqi, 260px) minmax(0, 1fr) 44px;
+}
 .studio-grid > * { min-width: 0; }
 .module-rail {
   display: flex;
@@ -1335,9 +1412,15 @@ h2, h3 { font-size: 16px; font-weight: 600; margin: 0; overflow-wrap: anywhere; 
   gap: 8px 14px;
 }
 .console-head { margin-bottom: 14px; }
-.case-search { margin-left: auto; width: 230px; }
+.case-search { margin-left: auto; width: clamp(180px, 22cqi, 240px); }
 .case-list { overflow: auto; max-height: 46dvh; }
-table { width: 100%; min-width: 575px; border-collapse: collapse; }
+.case-empty-state {
+  padding: var(--space-5) var(--space-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-elevated);
+}
+table { width: 100%; min-width: 520px; border-collapse: collapse; }
 td, th { padding: 10px; font-size: 13px; border-bottom: 1px solid var(--c-border-subtle); }
 th { text-align: left; color: var(--c-text-secondary); background: var(--c-bg-subtle); position: sticky; top: 0; z-index: 1; font-size: 12px; font-weight: 500; }
 td:not(:first-child) { white-space: nowrap; width: 1%; }
@@ -1376,6 +1459,61 @@ tbody tr:hover { background: var(--c-bg-subtle); }
 .config-grid { grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); }
 .config-grid strong { display: block; font-weight: 500; font-size: 13px; }
 .observe-rail { border-left: 1px solid var(--c-border); padding-left: 16px; }
+.observe-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.observe-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--c-text-secondary);
+  padding-inline: var(--space-2);
+  flex-shrink: 0;
+}
+.observe-rail.is-collapsed {
+  padding: var(--space-2) var(--space-1);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-elevated);
+}
+.observe-rail.is-collapsed .observe-toggle-btn {
+  padding-inline: var(--space-1);
+}
+.observe-rail.is-collapsed .observe-toggle-text {
+  display: none;
+}
+.observe-collapsed-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  color: var(--c-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  padding-block: var(--space-1);
+}
+.observe-collapsed-badge {
+  writing-mode: horizontal-tb;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding-inline: 5px;
+  border-radius: var(--radius-full);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  color: var(--c-text);
+  font-size: 11px;
+}
 .observe-metric-row {
   grid-template-columns: repeat(3, 1fr);
   padding: 10px;
@@ -1394,13 +1532,38 @@ tbody tr:hover { background: var(--c-bg-subtle); }
 .diagnostic-tags { border-top: 1px solid var(--c-border); margin-top: 22px; padding-top: 14px; }
 .warning { color: var(--c-warning); }
 @container business (max-width: 1100px) {
-  .studio-grid { grid-template-columns: 224px minmax(0, 1fr); }
+  .studio-grid,
+  .studio-grid.is-observe-collapsed {
+    grid-template-columns: clamp(196px, 26cqi, 240px) minmax(0, 1fr);
+  }
   .observe-rail { grid-column: 1 / -1; padding: 16px 0; border: 0; border-top: 1px solid var(--c-border); }
+  .observe-rail.is-collapsed {
+    padding: var(--space-2) var(--space-3);
+    flex-direction: row-reverse;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .observe-rail.is-collapsed .observe-toggle-text { display: inline; }
+  .observe-rail.is-collapsed .observe-collapsed-summary {
+    writing-mode: horizontal-tb;
+    flex-direction: row;
+  }
   .run-list { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 }
 @container business (max-width: 800px) {
-  .studio-grid { grid-template-columns: minmax(0, 1fr); }
-  .module-rail { position: static; height: auto; min-height: 0; max-height: 240px; overflow: hidden; border: 0; padding: 0; }
+  .studio-grid,
+  .studio-grid.is-observe-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .module-rail {
+    position: static;
+    height: auto;
+    min-height: 0;
+    max-height: 280px;
+    overflow: hidden;
+    border: 0;
+    padding: 0;
+  }
   .case-search { width: 100%; }
 }
 .recording-draft-alert { margin-bottom: 14px; }

@@ -53,6 +53,7 @@ from app.services.group_reports import (
     load_by_ids as _load_by_ids,
 )
 from app.services.junit import append_group_outcome, append_suite, count_cases, sanitize_xml_text, write_outcome
+from app.services.sensitive_data_redactor import redact_sensitive_text
 
 _extract_minio_object = extract_object_name
 router = APIRouter(tags=["导出"])
@@ -220,13 +221,13 @@ async def export_run_junit(
                 "time": f"{(run.duration_ms or 0) / 1000:.3f}",
             },
         )
-        message = run.error_message or f"Run status: {run_status}"
+        message = redact_sensitive_text(run.error_message) or f"Run status: {run_status}"
         write_outcome(tc, run_status, message)
     elif has_matrix_results:
         for index, item in enumerate(matrix_results):
             item = item if isinstance(item, dict) else {}
             status = str(item.get("status") or "error")
-            serial = str(item.get("serial") or f"Device-{index + 1}")
+            serial = sanitize_xml_text(item.get("serial") or f"Device-{index + 1}")
             duration_ms = item.get("duration_ms") if isinstance(item.get("duration_ms"), (int, float)) else 0
             tc = ET.SubElement(
                 suite_el,
@@ -244,12 +245,12 @@ async def export_run_junit(
                 suite_el,
                 "testcase",
                 {
-                    "name": step.name or f"Step-{step.step_index}",
+                    "name": sanitize_xml_text(step.name or f"Step-{step.step_index}"),
                     "classname": f"TestRun-{run.id}",
                     "time": f"{(step.duration_ms or 0) / 1000:.3f}",
                 },
             )
-            write_outcome(tc, step.status.value, step.error_message)
+            write_outcome(tc, getattr(step.status, "value", step.status), step.error_message)
     if run_status == "cancelled" and not has_run_level_issue and suite_el.find("testcase/error") is None:
         tc = ET.SubElement(suite_el, "testcase", {"name": f"Run-{run.id}", "classname": f"TestRun-{run.id}"})
         write_outcome(tc, run_status, run.error_message)
@@ -349,7 +350,7 @@ def _report_cache_object_name(run: TestRun, template_mode: str, cover_signature:
     if run.updated_at:
         ts = run.updated_at.strftime("%Y%m%d%H%M%S%f")
     suffix = hashlib.md5(
-        f"{template_mode}|{cover_signature}|{ts}".encode(),
+        f"s01-v1|{template_mode}|{cover_signature}|{ts}".encode(),
         usedforsecurity=False,
     ).hexdigest()[:12]
     return f"reports/run-{run.id}/{template_mode}-{suffix}.html"

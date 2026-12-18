@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import NotificationList from './NotificationList.vue'
@@ -33,8 +33,14 @@ const {
 }))
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-const { routeQuery } = vi.hoisted(() => ({ routeQuery: { value: {} as Record<string, unknown> } }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: routeQuery.value }) }))
+const { routeState, routerReplace } = vi.hoisted(() => ({
+  routeState: { path: '/system/notifications', query: {} as Record<string, unknown> },
+  routerReplace: vi.fn(),
+}))
+vi.mock('vue-router', () => ({
+  useRoute: () => routeState,
+  useRouter: () => ({ replace: routerReplace }),
+}))
 vi.mock('ant-design-vue', () => ({
   message: { error: messageError, success: messageSuccess, warning: messageWarning },
 }))
@@ -117,6 +123,7 @@ const NOTIFICATION = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  routeState.query = {}
   projectList.mockResolvedValue(PROJECTS)
   notificationList.mockResolvedValue([NOTIFICATION])
   notificationCreate.mockResolvedValue({ id: 6 })
@@ -250,7 +257,7 @@ describe('NotificationList mount', () => {
   })
 
   it('auto-selects project from route query project_id and loads notification configs', async () => {
-    routeQuery.value = { project_id: '2' }
+    routeState.query = { project_id: '2' }
     projectList.mockResolvedValueOnce([
       { id: 1, name: 'P1' },
       { id: 2, name: 'P2' },
@@ -265,6 +272,87 @@ describe('NotificationList mount', () => {
 
     expect((wrapper.vm as any).projectId).toBe(2)
     expect(notificationList).toHaveBeenCalledWith({ project_id: 2 })
-    routeQuery.value = {}
+    routeState.query = {}
+  })
+
+  it('keeps channel filters in one compact row and synchronizes delivery history on filter & mutations', async () => {
+    notificationList.mockResolvedValueOnce([
+      NOTIFICATION,
+      { id: 8, name: 'Release DingTalk', channel: 'dingtalk', is_enabled: true, config: {} },
+    ])
+    notificationDeliveries.mockResolvedValueOnce([
+      { id: 1, project_id: 10, notification_name: 'Failure email', channel: 'email', status: 'sent', attempts: 1, created_at: '2026-12-01T10:00:00Z' },
+      { id: 2, project_id: 10, notification_name: 'Release DingTalk', channel: 'dingtalk', status: 'failed', attempts: 2, error_message: 'timeout', created_at: '2026-12-01T10:05:00Z' },
+    ])
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(wrapper.find('[data-test="channel-filter-row"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="delivery-section"]').exists()).toBe(true)
+    expect(vm.filteredConfigs).toHaveLength(2)
+    expect(vm.filteredDeliveries).toHaveLength(2)
+
+    await wrapper.get('[data-test="channel-filter-dingtalk"]').trigger('click')
+    expect(vm.filteredConfigs).toHaveLength(1)
+    expect(vm.filteredConfigs[0].channel).toBe('dingtalk')
+    expect(vm.filteredDeliveries).toHaveLength(1)
+    expect(vm.filteredDeliveries[0].channel).toBe('dingtalk')
+    expect(wrapper.find('[data-test="delivery-channel-sync-tag"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="reset-filters-btn"]').trigger('click')
+    expect(vm.filteredConfigs).toHaveLength(2)
+    expect(vm.filteredDeliveries).toHaveLength(2)
+
+    notificationDeliveries.mockClear()
+    await vm.handleDelete(8)
+    expect(notificationDeliveries).toHaveBeenCalledWith({ project_id: 10, limit: 20 })
+    wrapper.unmount()
+  })
+
+  it('resets loading flags on project clear, closes edit modal on switch, syncs route query bidirectionally, trims whitespace-only names, and omits redundant customRender', async () => {
+    const reactiveQuery = reactive<Record<string, unknown>>({ project_id: '10' })
+    routeState.query = reactiveQuery
+    projectList.mockResolvedValueOnce([
+      { id: 10, name: 'Core' },
+      { id: 11, name: 'Pay' },
+    ])
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    // deliveryColumns deliveryChannel has no customRender overridden by #bodyCell
+    const deliveryChannelCol = vm.deliveryColumns.find((col: { key: string }) => col.key === 'deliveryChannel')
+    expect(deliveryChannelCol.customRender).toBeUndefined()
+
+    // Whitespace-only name is rejected
+    vm.openEdit(NOTIFICATION)
+    vm.form.name = '   '
+    await vm.handleSave()
+    expect(messageWarning).toHaveBeenCalledWith('system_pages.notification.msg.name_required')
+    expect(notificationUpdate).not.toHaveBeenCalled()
+
+    // Clearing projectId closes modal, clears query, and resets loading flags
+    vm.loading = true
+    vm.deliveryLoading = true
+    vm.projectId = undefined
+    await vm.handleProjectChange()
+    expect(vm.formOpen).toBe(false)
+    expect(vm.loading).toBe(false)
+    expect(vm.deliveryLoading).toBe(false)
+    expect(routerReplace).toHaveBeenCalledWith({ path: '/system/notifications', query: {} })
+
+    // Selecting project updates route query
+    vm.projectId = 11
+    await vm.handleProjectChange()
+    expect(routerReplace).toHaveBeenCalledWith({ path: '/system/notifications', query: { project_id: '11' } })
+
+    // Clearing route query clears projectId
+    reactiveQuery.project_id = undefined
+    await flushPromises()
+    expect(vm.projectId).toBeUndefined()
+    routeState.query = {}
+    wrapper.unmount()
   })
 })

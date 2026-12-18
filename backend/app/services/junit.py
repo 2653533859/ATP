@@ -4,6 +4,8 @@ import re
 import xml.etree.ElementTree as ET
 from typing import Any
 
+from app.services.sensitive_data_redactor import redact_sensitive_text
+
 _XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f]")
 
 
@@ -17,10 +19,11 @@ def write_outcome(tc: ET.Element, status: Any, reason: str | None) -> None:
     if status_str == "passed":
         return
     tag = {"failed": "failure", "skipped": "skipped"}.get(status_str, "error")
-    safe_message = sanitize_xml_text(reason or status_str)
+    safe_reason = redact_sensitive_text(reason) if reason else None
+    safe_message = sanitize_xml_text(safe_reason or status_str)
     node = ET.SubElement(tc, tag, {"message": safe_message})
-    if reason:
-        node.text = sanitize_xml_text(reason)
+    if safe_reason:
+        node.text = sanitize_xml_text(safe_reason)
 
 
 def count_cases(suite: ET.Element) -> None:

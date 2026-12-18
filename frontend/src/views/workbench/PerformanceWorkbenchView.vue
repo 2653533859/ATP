@@ -74,7 +74,23 @@
         </div>
       </section>
 
-      <section class="perf-studio-grid">
+      <section v-if="!tests.length" class="empty-scenarios-guide">
+        <div class="empty-guide-body">
+          <div class="panel-kicker">{{ t('performance_workbench.library_kicker') }}</div>
+          <h2>{{ t('performance.empty_tests') }}</h2>
+          <p>{{ t('performance_workbench.quick_create_hint') }}</p>
+          <div class="empty-guide-actions">
+            <a-button type="primary" :disabled="!canModify" @click="openQuickCreate">
+              <PlusOutlined /> {{ t('performance_workbench.quick_create') }}
+            </a-button>
+            <a-button @click="openFullConsole">
+              <SettingOutlined /> {{ t('performance_workbench.open_full_library') }}
+            </a-button>
+          </div>
+        </div>
+      </section>
+
+      <section v-else class="perf-studio-grid">
         <PerformanceScenarioRail
           :tests="tests"
           :selected-test-id="selectedTestId"
@@ -86,6 +102,7 @@
 
         <main class="perf-console">
           <PerformanceLaunchPanel
+            v-if="selectedTest"
             v-model:environment-id="launchEnvironmentId"
             v-model:node-ids="launchNodeIds"
             v-model:options-text="launchOptionsText"
@@ -98,6 +115,7 @@
             @launch="launchRun"
             @open-console="openFullConsole"
           />
+          <a-empty v-else :description="t('performance_workbench.select_scenario')" />
 
           <div class="console-divider" />
 
@@ -355,7 +373,10 @@ async function loadProjectData() {
     if ([testResult, runResult, environmentResult, nodeResult, executorResult].some((result) => result.status === 'rejected')) {
       loadError.value = t('performance_workbench.load_warning')
     }
-    if (!selectedTestId.value || !tests.value.some((item) => item.id === selectedTestId.value)) {
+    const requestedTestId = positiveInt(route.query.test_id)
+    if (requestedTestId && tests.value.some((item) => item.id === requestedTestId)) {
+      selectedTestId.value = requestedTestId
+    } else if (!selectedTestId.value || !tests.value.some((item) => item.id === selectedTestId.value)) {
       selectedTestId.value = tests.value[0]?.id ?? null
     }
     const requestedRunId = positiveInt(route.query.run_id)
@@ -695,6 +716,44 @@ onBeforeUnmount(stopPolling)
   grid-template-columns: 248px minmax(0, 1fr) 264px;
   gap: 20px;
   align-items: start;
+}
+
+.empty-scenarios-guide {
+  padding: var(--space-6) var(--space-5);
+  border: 1px dashed var(--c-border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--c-bg-elevated);
+}
+
+.empty-guide-body {
+  max-width: 560px;
+}
+
+.empty-guide-body .panel-kicker {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-text-tertiary);
+}
+
+.empty-guide-body h2 {
+  margin: var(--space-1) 0 var(--space-2);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.empty-guide-body p {
+  margin: 0 0 var(--space-4);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--c-text-secondary);
+}
+
+.empty-guide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .perf-studio-grid > * {

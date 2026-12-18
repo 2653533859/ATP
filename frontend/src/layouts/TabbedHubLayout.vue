@@ -1,9 +1,19 @@
 <template>
   <div class="tabbed-hub-shell">
-    <nav v-if="visibleTabs.length > 1" ref="tabbarRef" class="hub-tabbar" :class="{ 'is-graphite': hubId === 'cases' || hubId === 'api' || hubId === 'ui' }" role="tablist" :aria-label="t(hubTitleKey)">
+    <nav
+      v-if="visibleTabs.length > 1"
+      ref="tabbarRef"
+      class="hub-tabbar"
+      :class="{
+        'is-graphite': isGraphiteHub,
+        'has-indicator': Boolean(indicatorStyle.width),
+      }"
+      role="tablist"
+      :aria-label="t(hubTitleKey)"
+    >
       <div v-if="indicatorStyle.width" class="hub-indicator" :style="indicatorStyle" aria-hidden="true"></div>
       <button
-        v-for="tab in visibleTabs"
+        v-for="(tab, index) in visibleTabs"
         :key="tab.path"
         :ref="(el) => setTabRef(tab.path, el)"
         type="button"
@@ -11,7 +21,9 @@
         class="hub-tab-btn"
         :class="{ 'is-active': activeTabPath === tab.path }"
         :aria-selected="activeTabPath === tab.path"
+        :tabindex="activeTabPath === tab.path ? 0 : -1"
         @click="selectTab(tab.path)"
+        @keydown="handleTabKeydown($event, index)"
       >
         <span class="hub-tab-label">{{ t(tab.labelKey) }}</span>
       </button>
@@ -19,7 +31,7 @@
     <div class="hub-view-body">
       <RouterView v-slot="{ Component, route: currentRoute }">
         <Transition :name="tabTransitionName" mode="out-in">
-          <component :is="Component" v-if="Component" :key="currentRoute.path" />
+          <component :is="Component" v-if="Component" :key="projectContextRenderKey(currentRoute)" />
         </Transition>
       </RouterView>
     </div>
@@ -32,7 +44,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { supportsFeature } from '@/runtimeMode'
-import { projectIdFromQuery } from '@/utils/projectContext'
+import { projectContextRenderKey, projectIdFromQuery } from '@/utils/projectContext'
 import {
   TABBED_HUBS,
   getVisibleHubTabs,
@@ -65,11 +77,16 @@ const visibleTabs = computed(() => {
   })
 })
 
+const isGraphiteHub = computed(() => hubId.value === 'cases' || hubId.value === 'api' || hubId.value === 'ui')
 const activeTabPath = computed(() => matchActiveHubTab(visibleTabs.value, route.path))
 const tabTransitionName = ref<'atp-tab-next' | 'atp-tab-prev'>('atp-tab-next')
 const tabbarRef = ref<HTMLElement | null>(null)
 const tabButtonMap = new Map<string, HTMLElement>()
-const indicatorStyle = ref<{ width: string; transform: string }>({ width: '', transform: '' })
+const indicatorStyle = ref<{ width: string; height: string; transform: string }>({
+  width: '',
+  height: '',
+  transform: '',
+})
 let resizeObserver: ResizeObserver | null = null
 
 function setTabRef(path: string, el: Element | ComponentPublicInstance | null) {
@@ -84,12 +101,30 @@ function updateIndicator() {
   const activePath = activeTabPath.value
   const activeEl = activePath ? tabButtonMap.get(activePath) : undefined
   if (!activeEl || !activeEl.offsetWidth) {
-    indicatorStyle.value = { width: '', transform: '' }
+    indicatorStyle.value = { width: '', height: '', transform: '' }
     return
   }
+  const y = isGraphiteHub.value ? activeEl.offsetTop + activeEl.offsetHeight - 2 : activeEl.offsetTop
   indicatorStyle.value = {
     width: `${activeEl.offsetWidth}px`,
-    transform: `translate3d(${activeEl.offsetLeft}px, 0, 0)`,
+    height: isGraphiteHub.value ? '2px' : `${activeEl.offsetHeight}px`,
+    transform: `translate3d(${activeEl.offsetLeft}px, ${y}px, 0)`,
+  }
+}
+
+function handleTabKeydown(event: KeyboardEvent, index: number) {
+  const tabs = visibleTabs.value
+  if (tabs.length <= 1) return
+  let nextIndex: number | null = null
+  if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length
+  else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length
+  else if (event.key === 'Home') nextIndex = 0
+  else if (event.key === 'End') nextIndex = tabs.length - 1
+  if (nextIndex === null) return
+  event.preventDefault()
+  const targetTab = tabs[nextIndex]
+  if (targetTab) {
+    tabButtonMap.get(targetTab.path)?.focus()
   }
 }
 
@@ -135,7 +170,7 @@ function selectTab(targetPath: string) {
 .tabbed-hub-shell {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-3);
   min-width: 0;
 }
 
@@ -143,22 +178,21 @@ function selectTab(targetPath: string) {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: var(--space-1);
   width: fit-content;
   max-width: 100%;
-  padding: 4px;
+  padding: var(--space-1);
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-xs);
-  overflow-x: auto;
-  scrollbar-width: thin;
+  overflow: visible;
 }
 
 .hub-indicator {
   position: absolute;
-  top: 4px;
-  bottom: 4px;
+  top: 0;
   left: 0;
   border-radius: var(--radius-sm);
   background: var(--c-primary-soft);
@@ -166,7 +200,8 @@ function selectTab(targetPath: string) {
   pointer-events: none;
   transition:
     transform var(--duration-base) var(--ease-spring),
-    width var(--duration-base) var(--ease-spring);
+    width var(--duration-base) var(--ease-spring),
+    height var(--duration-base) var(--ease-spring);
 }
 
 .hub-tab-btn {
@@ -174,7 +209,7 @@ function selectTab(targetPath: string) {
   z-index: 1;
   border: 0;
   background: transparent;
-  padding: 7px 14px;
+  padding: 7px var(--space-3);
   border-radius: var(--radius-sm);
   font-size: 13px;
   font-weight: 500;
@@ -202,21 +237,39 @@ function selectTab(targetPath: string) {
 .hub-tabbar.is-graphite {
   width: 100%;
   padding: 0 clamp(0px, 2vw - 8px, 26px);
-  gap: 22px;
+  gap: var(--space-1) var(--space-5);
   background: transparent;
   border: 0;
   border-bottom: 1px solid var(--c-border);
   border-radius: 0;
   box-shadow: none;
 }
-.is-graphite .hub-tab-btn { padding: 4px 0 12px; outline-offset: -2px; }
+.is-graphite .hub-tab-btn {
+  padding: var(--space-1) 2px var(--space-3);
+  border-radius: var(--radius-xs);
+  outline-offset: 2px;
+}
 .is-graphite .hub-tab-btn.is-active { color: var(--c-text); }
 .is-graphite .hub-indicator {
-  top: auto;
+  border: none;
+  border-radius: 0;
+  background: var(--c-text);
+}
+.is-graphite:not(.has-indicator) .hub-tab-btn.is-active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
   bottom: 0;
   height: 2px;
-  border: none;
   background: var(--c-text);
+}
+
+@media (max-width: 640px) {
+  .hub-tabbar.is-graphite {
+    padding-inline: 0;
+    gap: var(--space-1) var(--space-4);
+  }
 }
 
 .hub-view-body {

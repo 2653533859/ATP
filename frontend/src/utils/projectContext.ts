@@ -1,6 +1,6 @@
 import type { LocationQueryValue, RouteLocationNormalizedLoaded, RouteLocationRaw } from 'vue-router'
 
-export function projectIdFromQuery(value: LocationQueryValue | LocationQueryValue[]): number | undefined {
+export function projectIdFromQuery(value: LocationQueryValue | LocationQueryValue[] | undefined): number | undefined {
   const raw = Array.isArray(value) ? value[0] : value
   if (!raw) return undefined
   const parsed = Number(raw)
@@ -36,6 +36,85 @@ export function projectContextRenderKey(
   const rawProjectId = route.query.project_id ?? route.params.projectId
   const projectId = Array.isArray(rawProjectId) ? rawProjectId[0] : rawProjectId
   return `${String(route.name ?? route.path)}:${projectId || 'none'}`
+}
+
+export type RouteProjectScope = 'single' | 'cross' | 'platform'
+
+const PLATFORM_EXACT_ROUTES = new Set([
+  '/login',
+  '/projects',
+  '/account',
+  '/devices',
+  '/system/users',
+  '/system/audit-logs',
+  '/system/startup-config',
+  '/system/storage',
+  '/system/ai-llm-configs',
+  '/system/toolbox',
+  '/system/remote-ops',
+  '/system/config',
+  '/system/config-versions',
+  '/system/run-retention',
+  '/system/dashboard-alerts',
+  '/system/security',
+  '/system/security-governance',
+  '/system/ai-healing-stats',
+  '/system/healing-examples',
+])
+
+const CROSS_PROJECT_EXACT_ROUTES = new Set([
+  '/',
+  '/dashboard',
+  '/workbench/todos',
+  '/todos',
+  '/tasks',
+  '/runs',
+  '/reports',
+  '/bugs',
+  '/defects',
+  '/case-reviews',
+  '/apks',
+  '/mobile-special/reports',
+])
+
+const CROSS_PROJECT_PREFIX_ROUTES = ['/runs/', '/mobile-special/reports/']
+
+function normalizeRoutePath(path: string): string {
+  const clean = path.split('?')[0]?.split('#')[0] ?? '/'
+  if (clean.length > 1 && clean.endsWith('/')) {
+    return clean.slice(0, -1)
+  }
+  return clean || '/'
+}
+
+function matchesRoutePrefix(path: string, prefix: string): boolean {
+  if (prefix.endsWith('/')) {
+    return path.startsWith(prefix)
+  }
+  return path === prefix || path.startsWith(`${prefix}/`)
+}
+
+export function resolveRouteProjectScope(path: string): RouteProjectScope {
+  const normalized = normalizeRoutePath(path)
+
+  if (PLATFORM_EXACT_ROUTES.has(normalized)) {
+    return 'platform'
+  }
+  if (
+    CROSS_PROJECT_EXACT_ROUTES.has(normalized) ||
+    CROSS_PROJECT_PREFIX_ROUTES.some((prefix) => matchesRoutePrefix(normalized, prefix))
+  ) {
+    return 'cross'
+  }
+  return 'single'
+}
+
+export function clearProjectSelectionLocation(
+  route: Pick<RouteLocationNormalizedLoaded, 'name' | 'params' | 'path' | 'query'>,
+): RouteLocationRaw {
+  const query = { ...route.query }
+  delete query.project_id
+  return { path: route.path, query }
 }
 
 export const PROJECTS_CHANGED_EVENT = 'atp:projects-changed'

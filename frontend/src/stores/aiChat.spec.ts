@@ -162,4 +162,43 @@ describe('useAiChatStore', () => {
     store.saveToStorage()
     expect(localStorage.getItem('atp_ai_chat_sessions')).toBeNull()
   })
+
+  it('never persists transient executing status and normalizes residual executing to failed on load', () => {
+    const auth = useAuthStore()
+    auth.user = { id: 12, username: 'hermes', email: 'h@example.com', role: 'engineer' }
+    localStorage.setItem(
+      'atp_ai_chat_sessions:12',
+      JSON.stringify([
+        {
+          id: 's1',
+          title: 'Test',
+          updatedAt: '2026-12-18T00:00:00Z',
+          messages: [
+            {
+              id: 'm1',
+              role: 'assistant',
+              text: 'Proposal',
+              time: '12:00:00',
+              actionProposal: {
+                action: 'run_case',
+                title: 'Run #1',
+                params: { case_id: 1 },
+                status: 'executing',
+              },
+            },
+          ],
+        },
+      ]),
+    )
+
+    const store = useAiChatStore()
+    store.loadFromStorage()
+    expect(store.sessions[0].messages[0].actionProposal?.status).toBe('failed')
+
+    store.sessions[0].messages[0].actionProposal!.status = 'executing'
+    store.saveToStorage()
+    const rawSaved = localStorage.getItem('atp_ai_chat_sessions:12') || ''
+    expect(rawSaved).not.toContain('"executing"')
+    expect(rawSaved).toContain('"failed"')
+  })
 })

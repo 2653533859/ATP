@@ -28,7 +28,7 @@
     </header>
 
     <div v-if="selectedProjectId" class="mode-bar">
-      <div class="workbench-top-mode-switch">
+      <div class="workbench-top-mode-switch" role="tablist" :aria-label="t('api_workbench.title')">
         <button
           type="button"
           class="top-mode-btn"
@@ -60,14 +60,64 @@
           {{ t('api_workbench.mode_automation') }}
         </button>
       </div>
-      <a-button
-        v-if="workbenchView !== 'assets'"
-        size="small"
-        data-test="toggle-collections-pane"
-        @click="sidebarCollapsed = !sidebarCollapsed"
-      >
-        {{ sidebarCollapsed ? t('api_workbench.expand_collections') : t('api_workbench.collapse_collections') }}
-      </a-button>
+      <div class="mode-bar-controls">
+        <div
+          v-if="workbenchView !== 'assets'"
+          class="split-ratio-control"
+          role="group"
+          :aria-label="isEn ? 'Request and response split ratio' : '请求与响应分栏比例'"
+        >
+          <span class="split-ratio-label">{{ isEn ? 'Split' : '分栏比例' }}</span>
+          <div class="split-preset-group">
+            <button
+              v-for="preset in SPLIT_PRESETS"
+              :key="preset"
+              type="button"
+              class="split-preset-btn"
+              :class="{ 'is-active': splitRatio === preset }"
+              :aria-pressed="splitRatio === preset"
+              :data-test="`split-preset-${preset}`"
+              @click="setSplitRatio(preset)"
+            >
+              {{ preset }}:{{ 100 - preset }}
+            </button>
+          </div>
+          <input
+            type="range"
+            class="split-ratio-slider"
+            :min="SPLIT_RATIO_MIN"
+            :max="SPLIT_RATIO_MAX"
+            step="5"
+            :value="effectiveSplitPercent"
+            :aria-label="isEn ? 'Adjust request pane ratio' : '调整请求栏占比'"
+            data-test="split-ratio-slider"
+            @input="handleSplitSliderInput"
+          />
+          <span class="split-ratio-value tabular-nums" data-test="split-ratio-value">{{ effectiveSplitLabel }}</span>
+          <a-button
+            size="small"
+            class="split-reset-btn"
+            :disabled="splitRatio === null"
+            data-test="reset-split-ratio"
+            @click="resetSplitRatio"
+          >
+            <UndoOutlined /> {{ isEn ? 'Reset' : '重置' }}
+          </a-button>
+        </div>
+        <span v-else class="assets-mode-meta tabular-nums">
+          {{ t('api_workbench.interfaces') }} {{ filteredCases.length }} · {{ t('api_workbench.scenarios') }} {{ scenarios.length }}
+        </span>
+        <a-button
+          v-if="workbenchView !== 'assets'"
+          size="small"
+          data-test="toggle-collections-pane"
+          @click="toggleCollectionsPane"
+        >
+          <MenuUnfoldOutlined v-if="sidebarCollapsed" />
+          <MenuFoldOutlined v-else />
+          {{ sidebarCollapsed ? t('api_workbench.expand_collections') : t('api_workbench.collapse_collections') }}
+        </a-button>
+      </div>
     </div>
 
     <a-alert
@@ -81,31 +131,53 @@
     <a-empty v-if="!selectedProjectId" class="project-empty" :description="t('api_workbench.select_project_hint')" />
 
     <template v-else>
-      <section class="workspace-frame" :class="{ 'is-sidebar-hidden': sidebarCollapsed || workbenchView === 'assets' }">
+      <section
+        class="workspace-frame"
+        :class="{
+          'is-assets-view': workbenchView === 'assets',
+          'is-sidebar-hidden': workbenchView === 'assets',
+          'is-sidebar-collapsed': sidebarCollapsed && workbenchView !== 'assets',
+          'has-custom-split': splitRatio !== null,
+        }"
+        :style="workspaceSplitStyle"
+      >
         <aside v-show="!sidebarCollapsed && workbenchView !== 'assets'" class="collections-pane">
           <div class="collections-heading">
             <h2>{{ t('api_workbench.console.collection') }}</h2>
-            <a-dropdown :trigger="['click']" placement="bottomRight">
-              <a-button size="small" type="text" class="collection-plus-btn" :title="t('api_workbench.console.new_request')">
-                <PlusOutlined />
+            <div class="collections-heading-actions">
+              <a-dropdown :trigger="['click']" placement="bottomRight">
+                <a-button size="small" type="text" class="collection-plus-btn" :title="t('api_workbench.console.new_request')">
+                  <PlusOutlined />
+                </a-button>
+                <template #overlay>
+                  <a-menu @click="handlePlusMenuClick">
+                    <a-menu-item key="debug">
+                      <SendOutlined style="margin-right: 8px; color: var(--c-primary)" />
+                      <span>{{ t('api_workbench.menu_new_debug') }}</span>
+                    </a-menu-item>
+                    <a-menu-item key="case" :disabled="!canModify">
+                      <FileAddOutlined style="margin-right: 8px; color: var(--c-success)" />
+                      <span>{{ t('api_workbench.menu_new_case') }}</span>
+                    </a-menu-item>
+                    <a-menu-item key="scenario" :disabled="!canModify">
+                      <ThunderboltOutlined style="margin-right: 8px; color: var(--c-warning)" />
+                      <span>{{ t('api_workbench.menu_new_scenario') }}</span>
+                    </a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
+              <a-button
+                size="small"
+                type="text"
+                class="collection-plus-btn"
+                data-test="collapse-collections-inline"
+                :title="t('api_workbench.collapse_collections')"
+                :aria-label="t('api_workbench.collapse_collections')"
+                @click="collapseCollectionsPane"
+              >
+                <MenuFoldOutlined />
               </a-button>
-              <template #overlay>
-                <a-menu @click="handlePlusMenuClick">
-                  <a-menu-item key="debug">
-                    <SendOutlined style="margin-right: 8px; color: var(--c-primary)" />
-                    <span>{{ t('api_workbench.menu_new_debug') }}</span>
-                  </a-menu-item>
-                  <a-menu-item key="case" :disabled="!canModify">
-                    <FileAddOutlined style="margin-right: 8px; color: var(--c-success)" />
-                    <span>{{ t('api_workbench.menu_new_case') }}</span>
-                  </a-menu-item>
-                  <a-menu-item key="scenario" :disabled="!canModify">
-                    <ThunderboltOutlined style="margin-right: 8px; color: var(--c-warning)" />
-                    <span>{{ t('api_workbench.menu_new_scenario') }}</span>
-                  </a-menu-item>
-                </a-menu>
-              </template>
-            </a-dropdown>
+            </div>
           </div>
           <ModuleTree
             :key="selectedProjectId"
@@ -244,6 +316,24 @@
             <a-button block :disabled="!selectedModuleId || !canModify" @click="openImport"><ThunderboltOutlined />{{ t('api_workbench.import_generate') }}</a-button>
           </div>
         </aside>
+        <div
+          v-if="sidebarCollapsed && workbenchView !== 'assets'"
+          class="collections-collapsed-rail"
+          data-test="collections-collapsed-rail"
+        >
+          <a-button
+            size="small"
+            type="text"
+            class="restore-collections-btn"
+            data-test="restore-collections-pane"
+            :title="t('api_workbench.expand_collections')"
+            :aria-label="t('api_workbench.expand_collections')"
+            @click="expandCollectionsPane"
+          >
+            <MenuUnfoldOutlined />
+          </a-button>
+          <span class="collapsed-rail-label">{{ t('api_workbench.console.collection') }}</span>
+        </div>
         <!-- 资产总览全屏高密度表格视图（接口库 + 场景列表） -->
         <section v-show="workbenchView === 'assets'" class="assets-overview-pane">
           <div class="assets-overview-bar">
@@ -318,7 +408,7 @@
                   v-for="item in filteredCases"
                   :key="item.id"
                   class="dense-asset-row"
-                  @click="handleRequestItemClick(item); setWorkbenchView('debug')"
+                  @click="handleRequestItemClick(item)"
                 >
                   <td>
                     <span class="asset-link-title">{{ item.name }}</span>
@@ -328,7 +418,7 @@
                   <td><span class="record-state" :data-status="lastRunStatus(item)">{{ runStatusLabel(lastRunStatus(item)) }}</span></td>
                   <td style="text-align: right">
                     <div class="dense-row-actions" @click.stop>
-                      <a-button type="link" size="small" @click="handleRequestItemClick(item); setWorkbenchView('debug')">调试</a-button>
+                      <a-button type="link" size="small" @click="handleRequestItemClick(item)">调试</a-button>
                       <a-button type="link" size="small" :disabled="!canModify || !item.is_ready_for_execution" @click="openRun(item)">运行</a-button>
                       <a-button v-if="item.case_type === 'api'" type="link" size="small" :disabled="!canModify" @click="openConvertPerfFromCase(item)">转压测</a-button>
                       <a-button type="link" size="small" @click="openSourceUsagesDrawer(item.id)">引用同步</a-button>
@@ -781,12 +871,15 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import {
   FileAddOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
   SendOutlined,
   ThunderboltOutlined,
   ClusterOutlined,
+  UndoOutlined,
 } from '@ant-design/icons-vue'
 import { parseStepFromCase, type ApiScenarioStep } from '@/types/apiScenario'
 import { useI18n } from 'vue-i18n'
@@ -841,7 +934,8 @@ type ProtocolFilter = 'all' | ApiCaseType
 
 const API_CASE_TYPES: CaseType[] = ['api', 'graphql', 'websocket', 'grpc']
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isEn = computed(() => locale?.value === 'en-US')
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
@@ -913,21 +1007,111 @@ const environmentOptions = computed(() => environments.value.map((environment) =
 const isAutomationMode = ref(false)
 const workbenchView = ref<'assets' | 'debug' | 'automation'>('debug')
 const assetTab = ref<'interfaces' | 'scenarios'>('interfaces')
-const sidebarCollapsed = ref(false)
+const collapsedByView = ref<{ debug: boolean; automation: boolean }>({
+  debug: false,
+  automation: true,
+})
+const sidebarCollapsed = computed<boolean>({
+  get: () => {
+    if (workbenchView.value === 'assets') return true
+    return collapsedByView.value[workbenchView.value]
+  },
+  set: (val: boolean) => {
+    if (workbenchView.value === 'debug' || workbenchView.value === 'automation') {
+      collapsedByView.value[workbenchView.value] = val
+    }
+  },
+})
+
+function toggleCollectionsPane() {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+}
+
+function collapseCollectionsPane() {
+  sidebarCollapsed.value = true
+}
+
+function expandCollectionsPane() {
+  sidebarCollapsed.value = false
+}
+
+const SPLIT_RATIO_STORAGE_KEY = 'atp.apiWorkbench.splitRatio.v1'
+const SPLIT_RATIO_MIN = 30
+const SPLIT_RATIO_MAX = 75
+const SPLIT_PRESETS = [65, 50, 35] as const
+
+function loadSavedSplitRatio(): number | null {
+  try {
+    const raw = window.localStorage.getItem(SPLIT_RATIO_STORAGE_KEY)
+    if (!raw || raw === 'default') return null
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed) && parsed >= SPLIT_RATIO_MIN && parsed <= SPLIT_RATIO_MAX) {
+      return Math.round(parsed)
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null
+}
+
+const splitRatio = ref<number | null>(loadSavedSplitRatio())
+
+function setSplitRatio(next: number | null) {
+  if (next === null) {
+    splitRatio.value = null
+    try {
+      window.localStorage.removeItem(SPLIT_RATIO_STORAGE_KEY)
+    } catch {
+      // ignore storage errors
+    }
+    return
+  }
+  const clamped = Math.min(SPLIT_RATIO_MAX, Math.max(SPLIT_RATIO_MIN, Math.round(next)))
+  splitRatio.value = clamped
+  try {
+    window.localStorage.setItem(SPLIT_RATIO_STORAGE_KEY, String(clamped))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function resetSplitRatio() {
+  setSplitRatio(null)
+}
+
+function handleSplitSliderInput(event: Event) {
+  const value = Number((event.target as HTMLInputElement | null)?.value)
+  if (Number.isFinite(value)) setSplitRatio(value)
+}
+
+const effectiveSplitPercent = computed(() => {
+  if (splitRatio.value !== null) return splitRatio.value
+  return workbenchView.value === 'automation' ? 60 : 52
+})
+
+const effectiveSplitLabel = computed(() => {
+  const left = effectiveSplitPercent.value
+  return `${left}:${100 - left}`
+})
+
+const workspaceSplitStyle = computed<Record<string, string> | undefined>(() => {
+  if (splitRatio.value === null) return undefined
+  return {
+    '--api-split-req': `${splitRatio.value}fr`,
+    '--api-split-res': `${100 - splitRatio.value}fr`,
+  }
+})
 
 function setWorkbenchView(view: 'assets' | 'debug' | 'automation') {
   workbenchView.value = view
   if (view === 'automation') {
     isAutomationMode.value = true
-    sidebarCollapsed.value = true
     void loadScenarios()
   } else {
     isAutomationMode.value = false
     selectedBatchCaseIds.value = []
     if (view === 'assets') {
       void loadScenarios()
-    } else {
-      sidebarCollapsed.value = false
     }
   }
 }
@@ -935,10 +1119,8 @@ function setWorkbenchView(view: 'assets' | 'debug' | 'automation') {
 watch(isAutomationMode, (val) => {
   if (val && workbenchView.value !== 'automation') {
     workbenchView.value = 'automation'
-    sidebarCollapsed.value = true
   } else if (!val && workbenchView.value === 'automation') {
     workbenchView.value = 'debug'
-    sidebarCollapsed.value = false
   }
 })
 const filteredCases = computed(() => {
@@ -1341,7 +1523,7 @@ async function handleProjectChange(value: unknown) {
   scenarios.value = []
   startNewRequest()
   const tasks: Promise<unknown>[] = [loadEnvironments(), loadCases(), loadSchemaAndContractAssets()]
-  if (isAutomationMode.value) {
+  if (isAutomationMode.value || workbenchView.value === 'assets') {
     tasks.push(loadScenarios())
   }
   await Promise.all(tasks)
@@ -1369,7 +1551,7 @@ async function handleModuleReset() {
 async function refreshWorkbench() {
   // loadProjects 会在确认当前项目后统一刷新环境、用例和 URL，避免刷新按钮触发重复请求。
   await loadProjects()
-  if (isAutomationMode.value) {
+  if (isAutomationMode.value || workbenchView.value === 'assets') {
     await loadScenarios()
   }
 }
@@ -1426,6 +1608,7 @@ async function handleRequestItemClick(item: CaseSummaryItem) {
       message.error(errorMessage(error, t('api_workbench.detail_failed')))
     }
   } else {
+    setWorkbenchView('debug')
     selectRequest(item)
   }
 }
@@ -1988,13 +2171,84 @@ onMounted(() => {
 .project-select-dropdown { width: 190px; }
 .readonly-alert { margin: 14px 0; }
 .project-empty { min-height: 320px; padding: 100px 0; }
-.mode-bar, .assets-overview-bar, .assets-bar-tools, .assets-sub-tabs, .workbench-top-mode-switch {
+.mode-bar, .mode-bar-controls, .assets-overview-bar, .assets-bar-tools, .assets-sub-tabs, .workbench-top-mode-switch {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
 }
-.mode-bar, .assets-overview-bar { justify-content: space-between; margin-bottom: 14px; }
+.mode-bar {
+  justify-content: space-between;
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+}
+.assets-overview-bar {
+  justify-content: space-between;
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--c-border-subtle);
+}
+.assets-mode-meta {
+  font-size: 12px;
+  color: var(--c-text-tertiary);
+}
+.split-ratio-control {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px var(--space-2);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+}
+.split-ratio-label {
+  font-size: 12px;
+  color: var(--c-text-secondary);
+  white-space: nowrap;
+}
+.split-preset-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.split-preset-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--c-text-secondary);
+  border-radius: var(--radius-xs);
+  padding: 2px 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
+}
+.split-preset-btn:hover {
+  color: var(--c-text);
+  background: var(--c-bg-muted);
+}
+.split-preset-btn.is-active {
+  color: var(--c-primary);
+  background: var(--c-primary-soft);
+  border-color: var(--c-primary-border-hover);
+  font-weight: 600;
+}
+.split-ratio-slider {
+  width: 78px;
+  accent-color: var(--c-primary);
+  cursor: pointer;
+}
+.split-ratio-value {
+  min-width: 40px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--c-text-secondary);
+  text-align: center;
+}
 .top-mode-btn, .assets-sub-btn {
   border: none;
   background: transparent;
@@ -2003,6 +2257,7 @@ onMounted(() => {
   font-size: 13px;
   color: var(--c-text-secondary);
   cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
 }
 .top-mode-btn:hover, .assets-sub-btn:hover { color: var(--c-text); }
 .top-mode-btn.is-active { color: var(--c-text); font-weight: 600; background: var(--c-bg-muted); }
@@ -2011,12 +2266,29 @@ onMounted(() => {
 .workspace-frame {
   display: grid;
   grid-template-columns: 244px minmax(0, 1fr);
-  border-top: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+  overflow: hidden;
   min-height: 520px;
 }
+.workspace-frame.is-assets-view,
 .workspace-frame.is-sidebar-hidden { grid-template-columns: minmax(0, 1fr); }
-.assets-overview-pane { min-width: 0; padding-top: 14px; }
-.assets-table-scroll { overflow: auto; max-height: max(400px, 65dvh); }
+.workspace-frame.is-sidebar-collapsed { grid-template-columns: 40px minmax(0, 1fr); }
+.assets-overview-pane {
+  min-width: 0;
+  padding: var(--space-4) var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.assets-table-scroll {
+  overflow: auto;
+  max-height: max(400px, 65dvh);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+}
 .atp-dense-table { width: 100%; min-width: 820px; border-collapse: collapse; font-size: 13px; }
 .atp-dense-table thead th {
   position: sticky;
@@ -2024,7 +2296,8 @@ onMounted(() => {
   z-index: 2;
   padding: 10px;
   color: var(--c-text-secondary);
-  background: var(--c-bg-subtle);
+  background: var(--c-table-head-bg);
+  border-bottom: 1px solid var(--c-border);
   text-align: left;
   font-weight: 500;
   font-size: 12px;
@@ -2042,10 +2315,35 @@ onMounted(() => {
   display: flex;
   min-width: 0;
   flex-direction: column;
+  background: var(--c-bg-subtle);
   border-right: 1px solid var(--c-border);
-  padding-right: 14px;
+  padding: 0 var(--space-3) 0 var(--space-4);
   height: clamp(460px, calc(100dvh - 190px), 680px);
   overflow: hidden;
+}
+.collections-collapsed-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-3) 4px;
+  gap: var(--space-2);
+  background: var(--c-bg-subtle);
+  border-right: 1px solid var(--c-border);
+}
+.restore-collections-btn {
+  color: var(--c-text-secondary);
+  border-radius: var(--radius-xs);
+}
+.restore-collections-btn:hover {
+  color: var(--c-primary);
+  background: var(--c-bg-muted);
+}
+.collapsed-rail-label {
+  writing-mode: vertical-rl;
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--c-text-tertiary);
+  user-select: none;
 }
 .collections-pane :deep(.module-tree) {
   flex: 0 1 auto;
@@ -2053,10 +2351,23 @@ onMounted(() => {
   max-height: 210px;
   height: auto;
 }
-.collections-heading { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; padding: 16px 0; }
+.collections-heading { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; padding: 14px 0; }
 .collections-heading h2 { margin: 3px 0 0; color: var(--c-text); font-size: 15px; font-weight: 600; }
-.collection-plus-btn { color: var(--c-text-secondary); border-radius: 6px; transition: color 0.15s ease, background-color 0.15s ease; }
-.collection-plus-btn:hover { color: var(--c-primary); background: var(--c-bg-hover, rgba(0, 0, 0, 0.04)); }
+.collections-heading-actions { display: inline-flex; align-items: center; gap: 2px; }
+.collection-plus-btn { color: var(--c-text-secondary); border-radius: var(--radius-sm); transition: color var(--duration-fast) ease, background-color var(--duration-fast) ease; }
+.collection-plus-btn:hover { color: var(--c-primary); background: var(--c-bg-muted); }
+
+@container console (min-width: 840px) {
+  .api-workbench .workspace-frame.has-custom-split :deep(.console-split-body) {
+    grid-template-columns: minmax(0, var(--api-split-req, 1.1fr)) minmax(0, var(--api-split-res, 1fr));
+  }
+}
+
+@container scenario (min-width: 1140px) {
+  .api-workbench .workspace-frame.has-custom-split :deep(.scenario-workspace:not(.is-response-collapsed)) {
+    grid-template-columns: 216px minmax(280px, var(--api-split-req, 1.35fr)) minmax(240px, var(--api-split-res, 0.9fr));
+  }
+}
 .collection-separator { display: flex; flex-shrink: 0; justify-content: space-between; padding: 15px 0 8px; color: var(--c-text-secondary); font-size: 12px; font-weight: 500; }
 .collection-filters { display: grid; flex-shrink: 0; gap: 8px; padding-bottom: 12px; }
 .collection-filters :deep(.ant-select) { width: 100%; }
@@ -2091,8 +2402,11 @@ onMounted(() => {
 .form-hint { margin-top: 6px; color: var(--c-text-tertiary); font-size: 12px; line-height: 1.5; }
 
 @container business (max-width: 880px) {
-  .workspace-frame { grid-template-columns: minmax(0, 1fr); }
-  .collections-pane { border: none; border-bottom: 1px solid var(--c-border); max-height: 360px; overflow: hidden; padding: 0; }
+  .workspace-frame,
+  .workspace-frame.is-sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .collections-pane { border: none; border-bottom: 1px solid var(--c-border); max-height: 360px; overflow: hidden; padding: 0 var(--space-3); }
+  .collections-collapsed-rail { flex-direction: row; justify-content: flex-start; border-right: 0; border-bottom: 1px solid var(--c-border); padding: var(--space-2) var(--space-3); }
+  .collapsed-rail-label { writing-mode: horizontal-tb; letter-spacing: 0; }
   .collections-pane :deep(.module-tree) { max-height: 140px; }
   .request-list { min-height: 90px; }
   .top-mode-btn { padding-inline: 7px; }

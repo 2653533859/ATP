@@ -9,7 +9,7 @@
         </div>
         <span class="topbar-sep" aria-hidden="true" />
         <a-select
-          v-model:value="selectedProjectId"
+          :value="selectedProjectId"
           :options="projectOptions"
           allow-clear
           size="small"
@@ -17,13 +17,6 @@
           :placeholder="t('hermes.project_placeholder')"
           @change="handleProjectChange"
         />
-        <div v-if="selectedProjectId" class="metric-pills">
-          <span class="metric-pill tabular-nums">{{ t('hermes.cases') }} <b>{{ casesCount }}</b></span>
-          <span class="metric-pill tabular-nums" :class="{ warn: failedTasks.length > 0 }">
-            <i class="pill-dot" />{{ t('hermes.failed') }} <b>{{ failedTasks.length }}</b>
-          </span>
-          <span class="metric-pill tabular-nums">{{ t('hermes.pass_rate') }} <b>{{ passRateText }}</b></span>
-        </div>
       </div>
 
       <div class="topbar-right">
@@ -39,6 +32,8 @@
           size="small"
           class="topbar-toggle"
           :class="{ 'is-active': historyOpen }"
+          data-test="history-toggle"
+          :aria-expanded="historyOpen"
           @click="historyOpen = !historyOpen"
         >
           <HistoryOutlined /> {{ t('hermes.sessions', { count: chatStore.sessions.length }) }}
@@ -48,9 +43,12 @@
           size="small"
           class="topbar-toggle"
           :class="{ 'is-active': contextOpen }"
+          data-test="snapshot-toggle"
+          :aria-expanded="contextOpen"
           @click="contextOpen = !contextOpen"
         >
           <DashboardOutlined /> {{ t('hermes.project_panel') }}
+          <span v-if="!contextOpen && failedTasks.length > 0" class="toggle-warn-badge tabular-nums">{{ failedTasks.length }}</span>
         </a-button>
         <a-button type="primary" size="small" @click="handleNewSession">
           <PlusOutlined /> {{ t('hermes.new_session') }}
@@ -236,15 +234,27 @@
         </div>
       </main>
 
-      <!-- 右侧精简项目面板（仅选中项目且展开时显示） -->
-      <aside v-if="selectedProjectId && contextOpen" class="context-pane">
+      <!-- 右侧精简项目面板（仅选中项目且展开时显示，可收起） -->
+      <aside v-if="selectedProjectId && contextOpen" class="context-pane" data-test="project-snapshot-pane">
         <div class="pane-header">
           <div class="pane-heading">
             <span>{{ t('hermes.snapshot') }}</span>
+            <span v-if="selectedProjectName" class="pane-scope">{{ selectedProjectName }}</span>
           </div>
-          <a-button type="text" size="small" :loading="contextLoading" :aria-label="t('common.refresh')" @click="loadProjectSnapshot">
-            <ReloadOutlined />
-          </a-button>
+          <div class="pane-header-actions">
+            <a-button type="text" size="small" :loading="contextLoading" :aria-label="t('common.refresh')" @click="loadProjectSnapshot">
+              <ReloadOutlined />
+            </a-button>
+            <a-button
+              type="text"
+              size="small"
+              data-test="snapshot-collapse"
+              :aria-label="t('hermes.project_panel')"
+              @click="contextOpen = false"
+            >
+              <CloseOutlined />
+            </a-button>
+          </div>
         </div>
 
         <div class="stat-grid">
@@ -267,8 +277,9 @@
         </div>
 
         <div class="failure-section">
-          <div class="section-header">
+          <div class="section-header section-header-row">
             <span class="section-title">{{ t('hermes.recent_failures') }}</span>
+            <span class="failure-count-pill tabular-nums" :class="{ 'is-warn': failedTasks.length > 0 }">{{ failedTasks.length }}</span>
           </div>
           <a-empty v-if="!failedTasks.length" :description="t('hermes.no_failures')" :image="false" style="margin: 16px 0" />
           <div v-else class="failure-list">
@@ -300,6 +311,7 @@ import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import {
+  CloseOutlined,
   DashboardOutlined,
   DeleteOutlined,
   HistoryOutlined,
@@ -360,7 +372,8 @@ const failedTasks = ref<WorkbenchTaskItem[]>([])
 
 const currentMessages = computed(() => chatStore.currentMessages)
 const projectOptions = computed(() => projects.value.map((p) => ({ label: p.name, value: p.id })))
-const passRateText = computed(() => (totalRuns.value > 0 ? `${passRate.value.toFixed(1)}%` : '--'))
+const selectedProjectName = computed(() => projects.value.find((p) => p.id === selectedProjectId.value)?.name || '')
+const passRateText = computed(() => (totalRuns.value > 0 ? `${passRate.value.toFixed(1)}%` : '—'))
 
 const quickPrompts = computed(() =>
   selectedProjectId.value
@@ -404,6 +417,50 @@ function scrollToBottom() {
   })
 }
 
+let snapshotSeq = 0
+
+function resetProjectSnapshot() {
+  snapshotSeq += 1
+  casesCount.value = 0
+  totalRuns.value = 0
+  passRate.value = 0
+  openDefectsCount.value = 0
+  failedTasks.value = []
+  contextLoading.value = false
+}
+
+function syncRouteProject(nextId: number | undefined) {
+  if (typeof router.replace !== 'function') return
+  const currentQueryId = projectIdFromQuery(route.query.project_id)
+  if (currentQueryId === nextId) return
+  const query = { ...route.query }
+  if (nextId) {
+    query.project_id = String(nextId)
+  } else {
+    delete query.project_id
+  }
+  void router.replace({ query })
+}
+
+function syncSessionScope(nextId: number | undefined, options?: { preserveCurrent?: boolean }) {
+  const current = chatStore.currentSession
+  if (
+    !options?.preserveCurrent &&
+    current &&
+    current.projectId !== nextId &&
+    current.messages.length > 0
+  ) {
+    const existing = chatStore.sessions.find((s) => s.projectId === nextId)
+    if (existing) {
+      chatStore.switchSession(existing.id)
+      return
+    }
+    chatStore.createSession('', nextId)
+    return
+  }
+  chatStore.setSessionProject(nextId)
+}
+
 async function loadProjects() {
   try {
     projects.value = await projectApi.list()
@@ -419,6 +476,8 @@ async function loadProjects() {
 
 async function loadProjectSnapshot() {
   const pid = selectedProjectId.value
+  resetProjectSnapshot()
+  const seq = ++snapshotSeq
   if (!pid) return
   contextLoading.value = true
   try {
@@ -428,14 +487,14 @@ async function loadProjectSnapshot() {
       defectApi.list({ project_id: pid, status: 'open', page_size: 1 }).catch(() => null),
       workbenchApi.tasks({ project_id: pid, status: 'failed', limit: 6 }).catch(() => null),
     ])
-    if (selectedProjectId.value !== pid) return
+    if (seq !== snapshotSeq || selectedProjectId.value !== pid) return
     casesCount.value = caseList.length
     totalRuns.value = overview?.total_runs ?? 0
     passRate.value = overview?.pass_rate ?? 0
     openDefectsCount.value = defects?.total ?? 0
     failedTasks.value = tasks?.items ?? []
   } finally {
-    if (selectedProjectId.value === pid) {
+    if (seq === snapshotSeq && selectedProjectId.value === pid) {
       contextLoading.value = false
     }
   }
@@ -443,16 +502,17 @@ async function loadProjectSnapshot() {
 
 function handleProjectChange(val: unknown) {
   const nextId = typeof val === 'number' && Number.isFinite(val) ? val : undefined
+  if (nextId === selectedProjectId.value) return
+  if (isStreaming.value) {
+    stopStreaming()
+  }
   selectedProjectId.value = nextId
-  chatStore.setSessionProject(nextId)
+  syncSessionScope(nextId, { preserveCurrent: true })
+  syncRouteProject(nextId)
   if (nextId) {
     void loadProjectSnapshot()
   } else {
-    casesCount.value = 0
-    totalRuns.value = 0
-    passRate.value = 0
-    openDefectsCount.value = 0
-    failedTasks.value = []
+    resetProjectSnapshot()
   }
 }
 
@@ -460,8 +520,14 @@ function switchSession(id: string) {
   if (isStreaming.value) return
   chatStore.switchSession(id)
   const sessionProj = chatStore.currentSession?.projectId
-  if (sessionProj && sessionProj !== selectedProjectId.value) {
-    handleProjectChange(sessionProj)
+  if (sessionProj !== selectedProjectId.value) {
+    selectedProjectId.value = sessionProj
+    syncRouteProject(sessionProj)
+    if (sessionProj) {
+      void loadProjectSnapshot()
+    } else {
+      resetProjectSnapshot()
+    }
   }
   scrollToBottom()
 }
@@ -476,6 +542,18 @@ function handleDeleteSession(id: string) {
     stopStreaming()
   }
   chatStore.deleteSession(id)
+  const active = chatStore.currentSession
+  if (active && active.messages.length === 0 && active.projectId == null && selectedProjectId.value) {
+    chatStore.setSessionProject(selectedProjectId.value)
+  } else if (active && active.projectId !== selectedProjectId.value) {
+    selectedProjectId.value = active.projectId
+    syncRouteProject(active.projectId)
+    if (active.projectId) {
+      void loadProjectSnapshot()
+    } else {
+      resetProjectSnapshot()
+    }
+  }
 }
 
 function sendQuickPrompt(prompt: string) {
@@ -559,6 +637,7 @@ async function handleSend() {
       },
     )
 
+    if (!isCurrent()) return
     const msg = chatStore.appendMessage('assistant', finalText || localText || t('hermes.no_output'), targetSessionId)
     if (msg) {
       if (localReasoning.trim()) {
@@ -607,7 +686,6 @@ async function confirmAction(msg: ChatMessage) {
   }
   const actingUserId = authStore.user?.id ?? null
   msg.actionProposal.status = 'executing'
-  chatStore.saveToStorage()
   try {
     const res = await executeAiChatAction({
       project_id: selectedProjectId.value,
@@ -643,9 +721,17 @@ watch(
   () => route.query.project_id,
   (next) => {
     const normalized = projectIdFromQuery(next)
-    if (normalized && normalized !== selectedProjectId.value) {
+    if (normalized !== selectedProjectId.value) {
+      if (isStreaming.value) {
+        stopStreaming()
+      }
       selectedProjectId.value = normalized
-      void loadProjectSnapshot()
+      syncSessionScope(normalized)
+      if (normalized) {
+        void loadProjectSnapshot()
+      } else {
+        resetProjectSnapshot()
+      }
     }
   },
 )
@@ -663,6 +749,7 @@ onMounted(async () => {
   chatStore.loadFromStorage()
   await loadProjects()
   if (selectedProjectId.value) {
+    syncSessionScope(selectedProjectId.value)
     void loadProjectSnapshot()
   }
   scrollToBottom()
@@ -743,49 +830,21 @@ onBeforeUnmount(() => {
   width: 196px;
 }
 
-.metric-pills {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.metric-pill {
+.toggle-warn-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  padding: 2px 9px;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 var(--space-1);
+  margin-left: var(--space-1);
   border-radius: var(--radius-full);
-  border: 1px solid var(--c-border);
-  background: var(--c-bg-body);
-  color: var(--c-text-secondary);
-}
-
-.metric-pill b {
-  font-weight: 600;
-  color: var(--c-text);
-}
-
-.pill-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--c-text-tertiary);
-}
-
-.metric-pill.warn {
-  border-color: transparent;
   background: var(--c-error-soft);
   color: var(--c-error);
-}
-
-.metric-pill.warn b {
-  color: var(--c-error);
-}
-
-.metric-pill.warn .pill-dot {
-  background: var(--c-error);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
 }
 
 .topbar-toggle.is-active {
@@ -838,11 +897,50 @@ onBeforeUnmount(() => {
   padding: 0 0 10px;
 }
 
+.pane-scope {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--c-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 160px;
+}
+
+.pane-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .pane-heading,
 .section-header {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.section-header-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.failure-count-pill {
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-body);
+  color: var(--c-text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.failure-count-pill.is-warn {
+  border-color: transparent;
+  background: var(--c-error-soft);
+  color: var(--c-error);
 }
 
 .history-scroll {
@@ -932,6 +1030,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--space-5) var(--space-5);
 }
 
@@ -1288,6 +1387,9 @@ onBeforeUnmount(() => {
 }
 
 .composer-wrap {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
   padding: 10px var(--space-5) var(--space-4);
   flex-shrink: 0;
   border-top: 1px solid var(--c-border-subtle);
@@ -1471,18 +1573,23 @@ onBeforeUnmount(() => {
 
 @container (max-width: 900px) {
   .hermes-shell {
-    height: auto;
-    min-height: 620px;
+    height: calc(100dvh - 88px);
+    min-height: 520px;
   }
 
   .hermes-body {
     flex-direction: column;
   }
 
+  .chat-pane {
+    flex: 1;
+    min-height: 240px;
+  }
+
   .history-pane,
   .context-pane {
     width: 100%;
-    max-height: 240px;
+    max-height: 180px;
     border-right: 0;
     border-left: 0;
     border-bottom: 1px solid var(--c-border);

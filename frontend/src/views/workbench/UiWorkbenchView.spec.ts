@@ -55,9 +55,11 @@ vi.mock('@ant-design/icons-vue', () => ({
   DesktopOutlined: true,
   EyeOutlined: true,
   HistoryOutlined: true,
+  LeftOutlined: () => null,
   PlayCircleOutlined: true,
   PlusOutlined: true,
   ReloadOutlined: true,
+  RightOutlined: () => null,
   SettingOutlined: true,
   VideoCameraOutlined: true,
 }))
@@ -89,12 +91,14 @@ const globalStubs = {
   AFormItem: passthrough('AFormItem'),
   AInput: passthrough('AInput'),
   AInputNumber: passthrough('AInputNumber'),
+  AInputSearch: passthrough('AInputSearch'),
   AModal: passthrough('AModal'),
   ARow: passthrough('ARow'),
   ASelect: passthrough('ASelect'),
   ASpace: passthrough('ASpace'),
   ASpin: passthrough('ASpin'),
   ATag: passthrough('ATag'),
+  ATooltip: passthrough('ATooltip'),
   ModuleTree: passthrough('ModuleTree'),
   RecordingHistoryDrawer: passthrough('RecordingHistoryDrawer'),
   WebCaseDrawer: passthrough('WebCaseDrawer'),
@@ -103,9 +107,11 @@ const globalStubs = {
   DesktopOutlined: true,
   EyeOutlined: true,
   HistoryOutlined: true,
+  LeftOutlined: passthrough('LeftOutlined'),
   PlayCircleOutlined: true,
   PlusOutlined: true,
   ReloadOutlined: true,
+  RightOutlined: passthrough('RightOutlined'),
   SettingOutlined: true,
   VideoCameraOutlined: true,
 }
@@ -722,6 +728,57 @@ describe('UiWorkbenchView', () => {
     await vm.discardRecoverableDraft()
     expect(vm.recoverableDraftBanner).toBeNull()
     expect(loadLocalRecordingDraft(1, 'web')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('toggles collapse/expand on the right observation rail and preserves module rail and asset links', async () => {
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const grid = wrapper.get('.studio-grid')
+    const toggleBtn = wrapper.get('[data-test="toggle-observe-rail"]')
+    expect(grid.classes()).not.toContain('is-observe-collapsed')
+    expect(toggleBtn.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('.observe-metric-row').exists()).toBe(true)
+    expect(wrapper.find('.module-rail .asset-links').exists()).toBe(true)
+
+    await toggleBtn.trigger('click')
+    expect(grid.classes()).toContain('is-observe-collapsed')
+    expect(wrapper.get('.observe-rail').classes()).toContain('is-collapsed')
+    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.observe-metric-row').exists()).toBe(false)
+    expect(wrapper.find('.observe-collapsed-summary').exists()).toBe(true)
+    expect(wrapper.find('.module-rail .asset-links').exists()).toBe(true)
+    expect(localStorage.getItem('atp:ui-workbench:observe-rail-collapsed:v1')).toBe('true')
+
+    await toggleBtn.trigger('click')
+    expect(grid.classes()).not.toContain('is-observe-collapsed')
+    expect(toggleBtn.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('.observe-metric-row').exists()).toBe(true)
+    expect(localStorage.getItem('atp:ui-workbench:observe-rail-collapsed:v1')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('allows resetting case search when filtered cases are empty', async () => {
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      keyword: string
+      searchCases: () => void
+    }
+    caseList.mockResolvedValueOnce([])
+    vm.keyword = 'missing-case'
+    vm.searchCases()
+    await flushPromises()
+
+    const resetBtn = wrapper.get('[data-test="clear-case-search-btn"]')
+    caseList.mockResolvedValueOnce([webCase])
+    await resetBtn.trigger('click')
+    await flushPromises()
+
+    expect(vm.keyword).toBe('')
+    expect(wrapper.find('.case-list').exists()).toBe(true)
     wrapper.unmount()
   })
 })

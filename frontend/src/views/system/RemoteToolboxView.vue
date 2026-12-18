@@ -39,6 +39,21 @@
       </div>
     </section>
 
+    <div v-if="unhealthyChecks.length" class="unhealthy-locate-bar" data-test="unhealthy-locate-bar">
+      <span class="unhealthy-locate-label">{{ isEn ? 'Locate issue:' : '定位异常服务：' }}</span>
+      <button
+        v-for="item in unhealthyChecks"
+        :key="item.key"
+        type="button"
+        class="unhealthy-locate-chip"
+        :class="`status-${item.status}`"
+        data-test="locate-unhealthy-chip"
+        @click="locateCheck(item)"
+      >
+        {{ t(`remote_toolbox.check.${item.key}`) }} · {{ t(`remote_toolbox.status.${item.status}`) }}
+      </button>
+    </div>
+
     <section v-for="group in checkGroups" :key="group.key" class="toolbox-section">
       <div class="toolbox-section-heading">
         <div>
@@ -49,7 +64,14 @@
       </div>
 
       <div class="toolbox-check-grid">
-        <article v-for="check in group.checks" :key="check.key" class="toolbox-check-card" :class="`status-${check.status}`">
+        <article
+          v-for="check in group.checks"
+          :id="`toolbox-check-${check.key}`"
+          :key="check.key"
+          class="toolbox-check-card"
+          :class="[`status-${check.status}`, { 'is-collapsed': !isCheckExpanded(check) }]"
+          :data-check-key="check.key"
+        >
           <div class="check-card-topline">
             <div class="check-symbol" :class="`status-${check.status}`">
               <component :is="statusIcon(check.status)" />
@@ -59,32 +81,52 @@
                 <h3>{{ t(`remote_toolbox.check.${check.key}`) }}</h3>
                 <span class="check-status">{{ t(`remote_toolbox.status.${check.status}`) }}</span>
               </div>
-              <p>{{ t(`remote_toolbox.code.${check.code}`) }}</p>
             </div>
             <span class="check-latency">{{ t('remote_toolbox.latency', { value: check.latency_ms.toFixed(1) }) }}</span>
           </div>
 
-          <div v-if="check.resources.length" class="resource-list">
-            <div v-for="resource in check.resources" :key="resource.id" class="resource-row">
-              <span class="resource-dot" :class="`status-${resource.status}`" aria-hidden="true" />
-              <div class="resource-copy">
-                <strong>{{ resource.name }}</strong>
-                <span>{{ resource.summary }}</span>
-              </div>
-              <div v-if="metadataItems(resource.metadata).length" class="resource-meta">
-                <span v-for="entry in metadataItems(resource.metadata)" :key="entry.key">
-                  {{ t(entry.label) }}: {{ entry.value }}
-                </span>
+          <div v-if="isCheckExpanded(check)" class="check-details" data-test="check-details">
+            <p class="check-code-desc">{{ t(`remote_toolbox.code.${check.code}`) }}</p>
+            <div v-if="check.resources.length" class="resource-list">
+              <div v-for="resource in check.resources" :key="resource.id" class="resource-row">
+                <span class="resource-dot" :class="`status-${resource.status}`" aria-hidden="true" />
+                <div class="resource-copy">
+                  <strong>{{ resource.name }}</strong>
+                  <span>{{ resource.summary }}</span>
+                </div>
+                <div v-if="metadataItems(resource.metadata).length" class="resource-meta">
+                  <span v-for="entry in metadataItems(resource.metadata)" :key="entry.key">
+                    {{ t(entry.label) }}: {{ entry.value }}
+                  </span>
+                </div>
               </div>
             </div>
+            <div v-else class="resource-empty">{{ t('remote_toolbox.no_resources') }}</div>
           </div>
-          <div v-else class="resource-empty">{{ t('remote_toolbox.no_resources') }}</div>
 
-          <button v-if="routeFor(check.key)" type="button" class="check-action" @click="openRoute(routeFor(check.key)!.path)">
-            {{ t('remote_toolbox.action') }}
-            <span>{{ t(routeFor(check.key)!.label) }}</span>
-            <ArrowRightOutlined />
-          </button>
+          <div class="check-card-footer">
+            <button
+              v-if="routeFor(check.key)"
+              type="button"
+              class="check-action"
+              :class="check.status === 'ok' ? 'is-config' : 'is-fix'"
+              :data-test="check.status === 'ok' ? 'check-config-btn' : 'check-fix-btn'"
+              @click="openRoute(routeFor(check.key)!.path)"
+            >
+              {{ check.status === 'ok' ? viewConfigLabel : t('remote_toolbox.action') }}
+              <span>{{ t(routeFor(check.key)!.label) }}</span>
+              <ArrowRightOutlined />
+            </button>
+            <button
+              type="button"
+              class="check-toggle-btn"
+              data-test="check-toggle-btn"
+              :aria-expanded="isCheckExpanded(check)"
+              @click="toggleCheckExpanded(check)"
+            >
+              {{ isCheckExpanded(check) ? collapseDetailsLabel : expandDetailsLabel }}
+            </button>
+          </div>
         </article>
       </div>
     </section>
@@ -114,10 +156,16 @@ import {
 import { useClientApp } from '@/composables/useClientApp'
 
 const { t, locale } = useI18n()
+const isEn = computed(() => locale?.value === 'en-US')
 const router = useRouter()
 const { clientInfo, isClientMode, refreshClientInfo } = useClientApp()
 const loading = ref(false)
 const rawOverview = ref<RemoteToolboxOverview | null>(null)
+const expandedCheckKeys = ref<Record<string, boolean>>({})
+
+const viewConfigLabel = computed(() => (isEn.value ? 'View Config' : '查看配置'))
+const expandDetailsLabel = computed(() => (isEn.value ? 'Details' : '展开详情'))
+const collapseDetailsLabel = computed(() => (isEn.value ? 'Collapse' : '收起详情'))
 
 const overview = computed<RemoteToolboxOverview | null>(() => {
   const base = rawOverview.value
@@ -143,7 +191,7 @@ const overview = computed<RemoteToolboxOverview | null>(() => {
   }
 
   const nextChecks: RemoteToolboxCheckItem[] = base.checks.map((item) => {
-    if (item.key === 'android_worker') {
+    if (item.key === 'android_worker' && info.connected && info.adb_available) {
       const hasLocal = item.resources.some((r) => r.id === localResourceId)
       return {
         ...item,
@@ -191,18 +239,61 @@ const overview = computed<RemoteToolboxOverview | null>(() => {
   }
 })
 
+const statusSortRank: Record<RemoteToolboxCheckStatus, number> = {
+  error: 0,
+  warning: 1,
+  ok: 2,
+}
+
+function sortChecksByPriority(checks: RemoteToolboxCheckItem[]) {
+  return [...checks].sort((a, b) => statusSortRank[a.status] - statusSortRank[b.status])
+}
+
 const checkGroups = computed(() => [
   {
     index: 1,
     key: 'infrastructure',
-    checks: (overview.value?.checks || []).filter((item) => item.category === 'infrastructure'),
+    checks: sortChecksByPriority(
+      (overview.value?.checks || []).filter((item) => item.category === 'infrastructure'),
+    ),
   },
   {
     index: 2,
     key: 'execution',
-    checks: (overview.value?.checks || []).filter((item) => item.category === 'execution'),
+    checks: sortChecksByPriority(
+      (overview.value?.checks || []).filter((item) => item.category === 'execution'),
+    ),
   },
 ])
+
+const unhealthyChecks = computed(() =>
+  sortChecksByPriority((overview.value?.checks || []).filter((item) => item.status !== 'ok')),
+)
+
+function isCheckExpanded(check: RemoteToolboxCheckItem): boolean {
+  if (Object.prototype.hasOwnProperty.call(expandedCheckKeys.value, check.key)) {
+    return Boolean(expandedCheckKeys.value[check.key])
+  }
+  return check.status !== 'ok'
+}
+
+function toggleCheckExpanded(check: RemoteToolboxCheckItem) {
+  expandedCheckKeys.value = {
+    ...expandedCheckKeys.value,
+    [check.key]: !isCheckExpanded(check),
+  }
+}
+
+function locateCheck(check: RemoteToolboxCheckItem) {
+  expandedCheckKeys.value = {
+    ...expandedCheckKeys.value,
+    [check.key]: true,
+  }
+  if (typeof document !== 'undefined') {
+    const el = document.getElementById(`toolbox-check-${check.key}`)
+    el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+  }
+}
 
 const statusCounts = computed(() => {
   const checks = overview.value?.checks || []
@@ -268,11 +359,15 @@ function metadataItems(metadata: Record<string, unknown>) {
 async function loadOverview() {
   loading.value = true
   try {
-    const [remoteRes] = await Promise.all([
+    const [remoteResult] = await Promise.allSettled([
       remoteToolboxApi.overview(),
       isClientMode.value ? refreshClientInfo() : Promise.resolve(null),
     ])
-    rawOverview.value = remoteRes
+    if (remoteResult.status === 'rejected') {
+      throw remoteResult.reason
+    }
+    expandedCheckKeys.value = {}
+    rawOverview.value = remoteResult.value
   } catch {
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       rawOverview.value = {
@@ -320,35 +415,37 @@ onMounted(loadOverview)
   --toolbox-muted: var(--c-text-secondary);
   --toolbox-line: var(--c-border);
   --toolbox-aqua: var(--c-primary);
-  padding-bottom: 40px;
+  padding-bottom: var(--space-6);
 }
 
 .toolbox-toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
-  height: 48px;
-  padding: 0 16px;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
   background: var(--c-bg-elevated);
   border: 1px solid var(--toolbox-line);
-  border-radius: 10px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-  margin-bottom: 14px;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+  margin-bottom: var(--space-3);
 }
 
 .toolbar-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
   min-width: 0;
-  flex: 1;
+  flex: 1 1 320px;
 }
 
 .toolbar-identity {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex-shrink: 0;
 }
 
@@ -357,7 +454,7 @@ onMounted(loadOverview)
   color: var(--c-primary);
   background: var(--c-primary-soft);
   padding: 5px;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
 }
 
 .toolbar-name {
@@ -366,29 +463,23 @@ onMounted(loadOverview)
   color: var(--c-text);
 }
 
-.toolbar-sep {
-  color: var(--c-text-tertiary);
-  font-size: 13px;
-}
-
 .toolbar-note {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: var(--space-2);
   font-size: 12px;
   color: var(--toolbox-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
 }
 
 .safe-tag {
   background: var(--c-primary-soft);
   color: var(--c-primary);
   border: 1px solid var(--c-border);
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 10px;
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-xs);
+  font-size: 11px;
   font-weight: 600;
 }
 
@@ -400,55 +491,26 @@ onMounted(loadOverview)
 .toolbar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: var(--space-2);
   flex-shrink: 0;
 }
 
-.toolbox-export {
-  border-radius: 6px;
-  font-size: 12px;
-}
-
+.toolbox-export,
 .toolbox-refresh {
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   font-size: 12px;
-  background: var(--c-primary);
-  border-color: var(--c-primary);
-  color: #ffffff;
-}
-.toolbox-refresh:hover,
-.toolbox-refresh:focus-visible {
-  background: var(--c-primary-hover);
-  border-color: var(--c-primary-hover);
-  color: #ffffff;
-}
-
-.toolbox-safe-note {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin: 16px 2px 22px;
-  color: var(--toolbox-muted);
-  font-size: 12px;
-}
-
-.toolbox-safe-note > :first-child {
-  color: var(--toolbox-aqua);
-}
-
-.toolbox-checked-at {
-  margin-left: auto;
-  color: #8da0aa;
 }
 
 .toolbox-overall {
   display: flex;
   align-items: center;
-  gap: 14px;
-  margin-bottom: 34px;
-  padding: 18px 22px;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+  padding: var(--space-4) var(--space-5);
   border: 1px solid var(--toolbox-line);
-  border-radius: 15px;
+  border-radius: var(--radius-lg);
   background: var(--c-bg-elevated);
 }
 
@@ -467,7 +529,7 @@ onMounted(loadOverview)
   display: grid;
   flex: 0 0 auto;
   place-items: center;
-  border-radius: 50%;
+  border-radius: var(--radius-full);
 }
 
 .overall-mark {
@@ -478,20 +540,20 @@ onMounted(loadOverview)
 
 .overall-mark.is-ok,
 .check-symbol.status-ok {
-  color: #128878;
-  background: #dff7f0;
+  color: var(--c-success);
+  background: var(--c-success-soft);
 }
 
 .overall-mark.is-warning,
 .check-symbol.status-warning {
-  color: #bb7608;
-  background: #fff0d5;
+  color: var(--c-warning);
+  background: var(--c-warning-soft);
 }
 
 .overall-mark.is-error,
 .check-symbol.status-error {
-  color: #c34242;
-  background: #ffe3e3;
+  color: var(--c-error);
+  background: var(--c-error-soft);
 }
 
 .overall-copy {
@@ -512,47 +574,103 @@ onMounted(loadOverview)
 
 .overall-counts {
   display: flex;
-  gap: 18px;
+  flex-wrap: wrap;
+  gap: var(--space-4);
   margin-left: auto;
   color: var(--toolbox-muted);
   font-size: 12px;
 }
 
 .overall-counts b {
-  margin-right: 3px;
+  margin-right: var(--space-1);
   color: var(--toolbox-ink);
   font-size: 18px;
+  font-family: var(--font-mono);
 }
 
-.overall-counts .count-ok b { color: #128878; }
-.overall-counts .count-warning b { color: #bb7608; }
-.overall-counts .count-error b { color: #c34242; }
+.overall-counts .count-ok b { color: var(--c-success); }
+.overall-counts .count-warning b { color: var(--c-warning); }
+.overall-counts .count-error b { color: var(--c-error); }
+
+.unhealthy-locate-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
+}
+
+.unhealthy-locate-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-text-secondary);
+}
+
+.unhealthy-locate-chip {
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  color: var(--c-text);
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+
+.unhealthy-locate-chip.status-warning {
+  color: var(--c-warning);
+  background: var(--c-warning-soft);
+}
+
+.unhealthy-locate-chip.status-error {
+  color: var(--c-error);
+  background: var(--c-error-soft);
+}
+
+.unhealthy-locate-chip:hover,
+.unhealthy-locate-chip:focus-visible {
+  border-color: var(--c-primary);
+  outline: 2px solid var(--c-primary-ring);
+  outline-offset: 1px;
+}
 
 .toolbox-section {
-  margin-top: 30px;
+  margin-top: var(--space-6);
 }
 
 .toolbox-section-heading {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 15px;
-  padding-bottom: 12px;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin-bottom: var(--space-3);
+  padding-bottom: var(--space-3);
   border-bottom: 1px solid var(--toolbox-line);
 }
 
 .toolbox-section-heading > div {
   display: flex;
   align-items: baseline;
-  gap: 11px;
+  gap: var(--space-2);
+}
+
+.section-kicker {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--c-text-tertiary);
 }
 
 .toolbox-section-heading h2 {
   margin: 0;
   color: var(--toolbox-ink);
-  font-size: 19px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.02em;
 }
 
@@ -565,17 +683,21 @@ onMounted(loadOverview)
 .toolbox-check-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: var(--space-3);
 }
 
 .toolbox-check-card {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  padding: 20px;
+  padding: var(--space-4);
   border: 1px solid var(--toolbox-line);
-  border-top: 3px solid #aadbd4;
-  border-radius: 13px;
+  border-top: 3px solid var(--c-success);
+  border-radius: var(--radius-lg);
   background: var(--c-bg-elevated);
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
 }
 
 .toolbox-check-card:hover {
@@ -583,13 +705,13 @@ onMounted(loadOverview)
   box-shadow: var(--shadow-xs);
 }
 
-.toolbox-check-card.status-warning { border-top-color: #edbd68; }
-.toolbox-check-card.status-error { border-top-color: #e38d8d; }
+.toolbox-check-card.status-warning { border-top-color: var(--c-warning); }
+.toolbox-check-card.status-error { border-top-color: var(--c-error); }
 
 .check-card-topline {
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
+  align-items: center;
+  gap: var(--space-3);
 }
 
 .check-symbol {
@@ -606,7 +728,8 @@ onMounted(loadOverview)
 .check-title-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .check-title-row h3 {
@@ -614,61 +737,75 @@ onMounted(loadOverview)
   margin: 0;
   color: var(--toolbox-ink);
   font-size: 15px;
-  font-weight: 650;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .check-status {
   flex: 0 0 auto;
-  padding: 2px 7px;
-  color: #128878;
-  border-radius: 10px;
-  background: #e8f9f4;
+  padding: 2px var(--space-2);
+  color: var(--c-success);
+  border-radius: var(--radius-full);
+  background: var(--c-success-soft);
   font-size: 11px;
+  font-weight: 500;
 }
 
-.status-warning .check-status { color: #a66600; background: #fff4de; }
-.status-error .check-status { color: #b23838; background: #ffeded; }
+.status-warning .check-status {
+  color: var(--c-warning);
+  background: var(--c-warning-soft);
+}
+.status-error .check-status {
+  color: var(--c-error);
+  background: var(--c-error-soft);
+}
 
-.check-heading p {
-  margin: 5px 0 0;
+.check-latency {
+  flex: 0 0 auto;
+  color: var(--c-text-tertiary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.check-details {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--c-border-subtle);
+}
+
+.check-code-desc {
+  margin: 0;
   color: var(--toolbox-muted);
   font-size: 12px;
   line-height: 1.5;
 }
 
-.check-latency {
-  flex: 0 0 auto;
-  color: #8ba0a9;
-  font-size: 11px;
-}
-
 .resource-list {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  margin-top: 18px;
-  padding-top: 13px;
-  border-top: 1px solid #edf2f3;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
 }
 
 .resource-row {
   display: flex;
   align-items: center;
   min-width: 0;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .resource-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
-  background: #25a78f;
+  flex-shrink: 0;
+  border-radius: var(--radius-full);
+  background: var(--c-success);
 }
 
-.resource-dot.status-warning { background: #dc971f; }
-.resource-dot.status-error { background: #cf5353; }
+.resource-dot.status-warning { background: var(--c-warning); }
+.resource-dot.status-error { background: var(--c-error); }
 
 .resource-copy {
   display: flex;
@@ -695,30 +832,43 @@ onMounted(loadOverview)
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 4px 9px;
+  gap: var(--space-1) var(--space-2);
   margin-left: auto;
   text-align: right;
 }
 
 .resource-empty {
-  margin-top: 18px;
-  padding-top: 13px;
-  color: #98aab2;
-  border-top: 1px solid #edf2f3;
+  margin-top: var(--space-2);
+  color: var(--c-text-tertiary);
   font-size: 12px;
+}
+
+.check-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--c-border-subtle);
 }
 
 .check-action {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 17px;
+  gap: var(--space-1);
   padding: 0;
   color: var(--toolbox-aqua);
   border: 0;
   background: transparent;
   cursor: pointer;
   font-size: 12px;
+  font-weight: 500;
+}
+
+.check-action.is-fix {
+  color: var(--c-error);
 }
 
 .check-action span {
@@ -728,34 +878,48 @@ onMounted(loadOverview)
 
 .check-action:hover,
 .check-action:focus-visible {
-  color: #0d6e6f;
-  outline: 2px solid #9ce1d6;
+  color: var(--c-primary-hover);
+  outline: 2px solid var(--c-primary-ring);
   outline-offset: 4px;
 }
 
-@media (max-width: 800px) {
-  .toolbox-hero {
-    flex-direction: column;
-    padding: 25px;
-  }
+.check-toggle-btn {
+  margin-left: auto;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-xs);
+  background: var(--c-bg-subtle);
+  color: var(--c-text-secondary);
+  cursor: pointer;
+  font-size: 11px;
+}
 
-  .toolbox-hero-actions { align-items: flex-start; flex-wrap: wrap; }
+.check-toggle-btn:hover,
+.check-toggle-btn:focus-visible {
+  border-color: var(--c-border-strong);
+  color: var(--c-text);
+  outline: 2px solid var(--c-primary-ring);
+  outline-offset: 2px;
+}
+
+@media (max-width: 800px) {
   .toolbox-check-grid { grid-template-columns: 1fr; }
-  .toolbox-section-heading { align-items: flex-start; flex-direction: column; gap: 6px; }
+  .toolbox-section-heading { align-items: flex-start; flex-direction: column; gap: var(--space-1); }
 }
 
 @media (max-width: 560px) {
-  .toolbox-page { padding: 12px; }
-  .toolbox-safe-note { align-items: flex-start; flex-wrap: wrap; }
-  .toolbox-checked-at { width: 100%; margin-left: 22px; }
+  .toolbox-page { padding: var(--space-3); }
   .toolbox-overall { align-items: flex-start; flex-wrap: wrap; }
-  .overall-counts { width: 100%; margin: 2px 0 0 56px; }
+  .overall-counts { width: 100%; margin: 2px 0 0 0; }
   .check-card-topline { flex-wrap: wrap; }
   .check-latency { width: 100%; margin-left: 44px; }
   .resource-meta { margin-left: 14px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .toolbox-check-card { transition: none; }
+  .toolbox-check-card,
+  .unhealthy-locate-chip {
+    transition: none;
+  }
 }
 </style>

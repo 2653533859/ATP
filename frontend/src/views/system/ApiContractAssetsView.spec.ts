@@ -69,13 +69,25 @@ const drawerStub = defineComponent({
   setup: (_props, { slots }) => () => h('div', { 'data-test': 'contract-drawer' }, [slots.default?.(), slots.footer?.()]),
 })
 
+const cardStub = defineComponent({
+  name: 'ACard',
+  setup: (_props, { slots }) => () => h('div', { class: 'card-stub' }, [slots.title?.(), slots.default?.()]),
+})
+
+const radioGroupStub = defineComponent({
+  name: 'ARadioGroup',
+  props: { value: String },
+  emits: ['update:value'],
+  setup: (_props, { slots }) => () => h('div', { class: 'ant-radio-group' }, slots.default?.()),
+})
+
 function mountPage() {
   return mount(ApiContractAssetsView, {
     global: {
       stubs: {
         AAlert: passthrough('AAlert'),
         AButton: buttonStub,
-        ACard: passthrough('ACard'),
+        ACard: cardStub,
         ACol: passthrough('ACol'),
         ACollapse: passthrough('ACollapse'),
         ACollapsePanel: passthrough('ACollapsePanel'),
@@ -85,7 +97,7 @@ function mountPage() {
         AInput: passthrough('AInput'),
         APopconfirm: passthrough('APopconfirm'),
         ARadioButton: passthrough('ARadioButton'),
-        ARadioGroup: passthrough('ARadioGroup'),
+        ARadioGroup: radioGroupStub,
         ARow: passthrough('ARow'),
         ASelect: passthrough('ASelect'),
         ASpace: passthrough('ASpace'),
@@ -224,5 +236,83 @@ describe('ApiContractAssetsView', () => {
 
     const createBtn = wrapper.findAll('button').find((button) => button.text().includes('api_contract_assets.new_asset'))!
     expect(createBtn.attributes('disabled')).toBeDefined()
+  })
+
+  it('renders horizontal role filters and stacked-ready comparison workspace while keeping 2-version selection', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    const filterGroup = wrapper.find('[data-test="contract-role-filter"]')
+    expect(filterGroup.exists()).toBe(true)
+    expect(filterGroup.classes()).toContain('role-filter-group')
+
+    expect(vm.filteredAssets).toHaveLength(2)
+    vm.roleFilter = 'provider'
+    await flushPromises()
+    expect(vm.filteredAssets).toHaveLength(1)
+    expect(vm.filteredAssets[0].role).toBe('provider')
+
+    vm.roleFilter = 'consumer'
+    await flushPromises()
+    expect(vm.filteredAssets).toHaveLength(1)
+    expect(vm.filteredAssets[0].role).toBe('consumer')
+
+    expect(wrapper.find('[data-test="contract-workspace-grid"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="contract-compare-pane"]').exists()).toBe(true)
+    expect(vm.baselineAssetId).toBe(11)
+    expect(vm.currentAssetId).toBe(12)
+
+    await vm.compareAssets()
+    expect(compareAssets).toHaveBeenCalledWith(1, 11, 12)
+    expect(vm.comparison.summary).toBe('1 breaking change')
+    wrapper.unmount()
+  })
+
+  it('discards stale loadAssets, compareAssets, and previewImpact responses on concurrent changes', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    // 1. loadAssets discards stale response when project switches
+    let resolveLoad1!: (val: unknown) => void
+    let resolveLoad2!: (val: unknown) => void
+    assetList
+      .mockImplementationOnce(() => new Promise((r) => { resolveLoad1 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveLoad2 = r }))
+
+    vm.projectId = 1
+    const pLoad1 = vm.loadAssets()
+    vm.projectId = 2
+    const pLoad2 = vm.loadAssets()
+    resolveLoad2([{ ...ASSETS[1], id: 22, project_id: 2 }])
+    await pLoad2
+    resolveLoad1([{ ...ASSETS[0], id: 11, project_id: 1 }])
+    await pLoad1
+    expect(vm.assets.map((a: { id: number }) => a.id)).toEqual([22])
+
+    // 2. compareAssets & previewImpact discard stale responses if selection changes
+    vm.assets = ASSETS
+    vm.projectId = 1
+    vm.baselineAssetId = 11
+    vm.currentAssetId = 12
+    let resolveCompare!: (val: unknown) => void
+    let resolveImpact!: (val: unknown) => void
+    compareAssets.mockImplementationOnce(() => new Promise((r) => { resolveCompare = r }))
+    previewImpact.mockImplementationOnce(() => new Promise((r) => { resolveImpact = r }))
+
+    const pCompare = vm.compareAssets()
+    const pImpact = vm.previewImpact()
+    vm.currentAssetId = 11
+    await flushPromises()
+
+    resolveCompare({ compatible: true, breaking_changes: [], warnings: [], summary: 'stale' })
+    resolveImpact({ diffs: [], scenario_impacts: [] })
+    await pCompare
+    await pImpact
+
+    expect(vm.comparison).toBeNull()
+    expect(vm.impactPreview).toBeNull()
+    wrapper.unmount()
   })
 })

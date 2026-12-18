@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import PlanList from './PlanList.vue'
@@ -42,16 +42,18 @@ const {
   planRun: vi.fn(),
   planUpdate: vi.fn(),
   projectList: vi.fn(),
-  planRouteQuery: {} as Record<string, string>,
+  planRouteQuery: {} as Record<string, string | undefined>,
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
   suiteList: vi.fn(),
 }))
 
+const reactivePlanRouteQuery = reactive(planRouteQuery)
+
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key) }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => authState }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: planRouteQuery }),
+  useRoute: () => ({ query: reactivePlanRouteQuery }),
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 vi.mock('ant-design-vue', () => ({
@@ -147,6 +149,7 @@ const tableStub = defineComponent({
               h('span', { class: 'plan-name' }, String(record.name)),
               slots.bodyCell?.({ column: { key: 'schedule_type' }, record }),
               slots.bodyCell?.({ column: { key: 'is_enabled' }, record }),
+              slots.bodyCell?.({ column: { key: 'next_run_at' }, record }),
               slots.bodyCell?.({ column: { key: 'suites' }, record }),
               slots.bodyCell?.({ column: { key: 'action' }, record }),
             ]),
@@ -182,9 +185,15 @@ function mountPlanList() {
         ATable: tableStub,
         ATag: defineComponent({ name: 'ATag', setup: (_p, { slots }) => () => h('span', { 'data-test': 'tag' }, slots.default?.()) }),
         ATextarea: inputStub('ATextarea'),
+        ATooltip: defineComponent({
+          name: 'ATooltip',
+          props: ['title'],
+          setup: (p, { slots }) => () => h('span', { 'data-tooltip': p.title }, slots.default?.()),
+        }),
         BatchOperationBar: passthrough('BatchOperationBar'),
         CalendarOutlined: true,
         PlusOutlined: true,
+        QuestionCircleOutlined: true,
       },
     },
   })
@@ -211,7 +220,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   authState.user = { role: 'admin' }
   window.history.replaceState({}, '', '/')
-  Object.keys(planRouteQuery).forEach((key) => delete planRouteQuery[key])
+  Object.keys(reactivePlanRouteQuery).forEach((key) => delete reactivePlanRouteQuery[key])
   projectList.mockResolvedValue(PROJECTS)
   planList.mockResolvedValue(PLANS)
   suiteList.mockResolvedValue([{ id: 2, name: 'Smoke' }])
@@ -244,8 +253,8 @@ describe('PlanList mount', () => {
   })
 
   it('imports a confirmed Hermes draft without saving it', async () => {
-    planRouteQuery.project_id = '10'
-    planRouteQuery.hermes_draft = '1'
+    reactivePlanRouteQuery.project_id = '10'
+    reactivePlanRouteQuery.hermes_draft = '1'
     window.history.replaceState({
       hermesPlanDraft: {
         projectId: 10,
@@ -296,7 +305,7 @@ describe('PlanList mount', () => {
   })
 
   it('opens the requested plan run from a defect evidence link', async () => {
-    planRouteQuery.run_id = '77'
+    reactivePlanRouteQuery.run_id = '77'
     const wrapper = mountPlanList()
     await chooseProject(wrapper)
 
@@ -381,5 +390,144 @@ describe('PlanList mount', () => {
     await modalConfirm.mock.calls[0][0].onOk()
     expect(planBatchDelete).toHaveBeenCalledWith([1])
     expect(vm.selectedRowKeys).toEqual([])
+  })
+
+  it('distinguishes active scheduled, paused, and unscheduled plans and places stat descriptions in tooltips', async () => {
+    planList.mockResolvedValue([
+      {
+        id: 1,
+        name: 'Cron Active',
+        project_id: 10,
+        suite_ids: [{ suite_id: 2, sort: 0 }],
+        schedule_type: 'cron',
+        cron_expression: '0 9 * * *',
+        is_enabled: true,
+        next_run_at: '2026-07-12T09:00:00Z',
+        created_at: '2026-07-11T01:00:00Z',
+      },
+      {
+        id: 2,
+        name: 'Cron Paused',
+        project_id: 10,
+        suite_ids: [{ suite_id: 2, sort: 0 }],
+        schedule_type: 'cron',
+        cron_expression: '0 9 * * *',
+        is_enabled: false,
+        next_run_at: null,
+        created_at: '2026-07-11T01:00:00Z',
+      },
+      {
+        id: 3,
+        name: 'Manual Plan',
+        project_id: 10,
+        suite_ids: [],
+        schedule_type: 'manual',
+        cron_expression: '',
+        is_enabled: true,
+        next_run_at: null,
+        created_at: '2026-07-11T01:00:00Z',
+      },
+    ])
+
+    const wrapper = mountPlanList()
+    await chooseProject(wrapper)
+
+    expect(wrapper.find('.kpi-sub').exists()).toBe(false)
+    expect(wrapper.findAll('[data-tooltip]').map((n) => n.attributes('data-tooltip'))).toContain('plan.kpi.total_tip')
+
+    const rows = wrapper.findAll('.plan-row')
+    expect(rows).toHaveLength(3)
+    expect(rows[0].find('[data-test="plan-status-tag"]').text()).toBe('plan.status.scheduled')
+    expect(rows[0].find('.plan-next-run-active').exists()).toBe(true)
+    expect(rows[1].find('[data-test="plan-status-tag"]').text()).toBe('plan.status.paused')
+    expect(rows[1].find('[data-test="plan-next-run"]').text()).toBe('plan.next_run.paused')
+    expect(rows[2].find('[data-test="plan-status-tag"]').text()).toBe('plan.status.unscheduled')
+    expect(rows[2].find('[data-test="plan-next-run"]').text()).toBe('plan.next_run.unscheduled')
+
+    ;(wrapper.vm as any).statusFilter = 'paused'
+    ;(wrapper.vm as any).handleStatusFilterChange()
+    await flushPromises()
+    expect(wrapper.findAll('.plan-row')).toHaveLength(1)
+    expect(routerReplace).toHaveBeenLastCalledWith({ query: { project_id: '10', status: 'paused' } })
+    wrapper.unmount()
+  })
+
+  it('clears loading when projectId is cleared via route watch and resets hermesDraftLoaded on openCreate', async () => {
+    reactivePlanRouteQuery.project_id = '10'
+    const wrapper = mountPlanList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    vm.hermesDraftLoaded = true
+    vm.openCreate()
+    expect(vm.hermesDraftLoaded).toBe(false)
+
+    vm.loading = true
+    reactivePlanRouteQuery.project_id = undefined
+    await flushPromises()
+    expect(vm.projectId).toBeUndefined()
+    expect(vm.loading).toBe(false)
+    expect(vm.plans).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('discards stale viewRuns, loadSuites, and loadEnvs responses and copies secret with fallback/error handling', async () => {
+    const wrapper = mountPlanList()
+    await chooseProject(wrapper)
+    const vm = wrapper.vm as any
+
+    let resolveSuites1!: (val: unknown) => void
+    let resolveSuites2!: (val: unknown) => void
+    suiteList
+      .mockImplementationOnce(() => new Promise((r) => { resolveSuites1 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSuites2 = r }))
+    const s1 = vm.loadSuites()
+    const s2 = vm.loadSuites()
+    resolveSuites2([{ id: 22, name: 'Latest Suite' }])
+    await s2
+    resolveSuites1([{ id: 11, name: 'Stale Suite' }])
+    await s1
+    expect(vm.suiteOptions).toEqual([{ label: 'Latest Suite', value: 22 }])
+
+    let resolveEnvs1!: (val: unknown) => void
+    let resolveEnvs2!: (val: unknown) => void
+    environmentList
+      .mockImplementationOnce(() => new Promise((r) => { resolveEnvs1 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveEnvs2 = r }))
+    const e1 = vm.loadEnvs()
+    const e2 = vm.loadEnvs()
+    resolveEnvs2([{ id: 52, name: 'Prod' }])
+    await e2
+    resolveEnvs1([{ id: 51, name: 'Stale Env' }])
+    await e1
+    expect(vm.envOptions).toEqual([{ label: 'Prod', value: 52 }])
+
+    let resolveRuns1!: (val: unknown) => void
+    let resolveRuns2!: (val: unknown) => void
+    planListRuns
+      .mockImplementationOnce(() => new Promise((r) => { resolveRuns1 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveRuns2 = r }))
+    const r1 = vm.viewRuns({ id: 1 })
+    const r2 = vm.viewRuns({ id: 2 })
+    resolveRuns2([{ id: 202, status: 'passed', created_at: '2026-07-11T02:00:00Z' }])
+    await r2
+    resolveRuns1([{ id: 101, status: 'failed', created_at: '2026-07-11T01:00:00Z' }])
+    await r1
+    expect(vm.planRuns.map((item: { id: number }) => item.id)).toEqual([202])
+
+    vm.editingPlan = { ...PLANS[0], webhook_secret: 'sec-123' }
+    const writeText = vi.fn().mockRejectedValueOnce(new Error('denied'))
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const execCommandSpy = vi.fn().mockReturnValue(true)
+    ;(document as any).execCommand = execCommandSpy
+    await vm.copySecret()
+    expect(execCommandSpy).toHaveBeenCalledWith('copy')
+    expect(messageSuccess).toHaveBeenCalledWith('plan.msg.secret_copied')
+
+    writeText.mockRejectedValueOnce(new Error('denied'))
+    execCommandSpy.mockReturnValueOnce(false)
+    await vm.copySecret()
+    expect(messageError).toHaveBeenCalled()
+    wrapper.unmount()
   })
 })

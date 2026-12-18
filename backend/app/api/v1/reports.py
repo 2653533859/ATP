@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from difflib import SequenceMatcher
-import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -32,14 +31,12 @@ from app.schemas.reports import (
 )
 from app.services.project_scope import scope_to_visible_projects
 from app.services.date_bucket import date_bucket
+from app.services.sensitive_data_redactor import redact_sensitive_text
 
 router = APIRouter(tags=["测试报告"])
 
 _FINISHED_STATUSES = {RunStatus.passed, RunStatus.failed, RunStatus.error}
 _ACTIVE_DEFECT_STATUSES = {"open", "in_progress", "reopened"}
-_SENSITIVE_PATTERN = re.compile(
-    r"(?i)(authorization|cookie|set-cookie|password|passwd|token|secret|api[_-]?key)\s*[:=]\s*(?:bearer\s+)?[^,;\n]+"
-)
 
 
 def _value(value: Any) -> str:
@@ -49,8 +46,10 @@ def _value(value: Any) -> str:
 def _safe_error(value: Any, limit: int = 500) -> str | None:
     if value is None:
         return None
-    text = _SENSITIVE_PATTERN.sub(lambda match: f"{match.group(1)}=[REDACTED]", str(value))
-    return text[:limit]
+    redacted = redact_sensitive_text(str(value))
+    if redacted is None:
+        return None
+    return redacted[:limit]
 
 
 def _since(days: int) -> datetime:
@@ -61,9 +60,9 @@ def _quality_score(
     pass_rate: float, coverage_rate: float, open_defects: int, total_cases: int, total_runs: int
 ) -> tuple[float, float]:
     """Return transparent rule-based quality score and defect health percentage."""
-    if total_runs == 0:
-        return 0.0, 100.0 if open_defects == 0 else 0.0
     defect_health = max(0.0, 100.0 - min(open_defects / max(total_cases, 1), 1.0) * 100.0)
+    if total_runs == 0:
+        return 0.0, round(defect_health, 1)
     score = pass_rate * 0.6 + coverage_rate * 0.25 + defect_health * 0.15
     return round(score, 1), round(defect_health, 1)
 

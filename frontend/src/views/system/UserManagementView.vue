@@ -1,34 +1,80 @@
 <template>
-  <div class="page-shell system-page">
-    <div class="page-hero">
-      <div>
+  <div class="page-shell system-page user-management-page">
+    <div class="page-hero user-hero">
+      <div class="user-hero-heading">
         <h2 class="page-title">{{ t('user_management.title') }}</h2>
       </div>
       <div class="user-management-actions">
-        <a-button @click="openDefaultPassword">{{ t('user_management.set_default_password') }}</a-button>
-        <a-button type="primary" @click="openCreate">
+        <a-button :disabled="!hasAdminAccess" data-test="user-default-password-btn" @click="openDefaultPassword">
+          {{ t('user_management.set_default_password') }}
+        </a-button>
+        <a-button type="primary" :disabled="!hasAdminAccess" data-test="user-create-btn" @click="openCreate">
           <PlusOutlined /> {{ t('user_management.create') }}
         </a-button>
       </div>
     </div>
 
-    <div class="page-toolbar">
-      <a-input-search
-        v-model:value="keyword"
-        allow-clear
-        :placeholder="t('user_management.search_placeholder')"
-        style="width: 280px"
-        @search="loadUsers"
-      />
-      <a-button @click="loadUsers">{{ t('common.refresh') }}</a-button>
+    <a-alert
+      v-if="!hasAdminAccess"
+      type="warning"
+      show-icon
+      data-test="user-permission-alert"
+      :message="isEn ? 'Administrator permission is required to view or manage user accounts.' : '仅管理员可查看或管理平台用户账号，当前为只读受限状态。'"
+    />
+
+    <div class="page-toolbar user-toolbar" data-test="user-filter-toolbar">
+      <div class="page-toolbar-main user-filter-controls">
+        <a-input-search
+          v-model:value="keyword"
+          allow-clear
+          class="user-search-input"
+          :placeholder="t('user_management.search_placeholder')"
+          :disabled="!hasAdminAccess"
+          @search="loadUsers"
+        />
+        <a-select
+          v-model:value="roleFilter"
+          allow-clear
+          class="user-filter-select"
+          :placeholder="t('user_management.role')"
+          :disabled="!hasAdminAccess"
+          :options="roleFilterOptions"
+        />
+        <a-select
+          v-model:value="statusFilter"
+          allow-clear
+          class="user-filter-select"
+          :placeholder="t('user_management.status')"
+          :disabled="!hasAdminAccess"
+          :options="statusFilterOptions"
+        />
+      </div>
+      <div class="user-toolbar-actions">
+        <a-button type="primary" ghost :loading="loading" :disabled="!hasAdminAccess" data-test="user-query-btn" @click="loadUsers">
+          {{ t('common.search') }}
+        </a-button>
+        <a-button :disabled="!hasAdminAccess || !hasActiveFilters" data-test="user-reset-btn" @click="resetFilters">
+          {{ t('common.reset') }}
+        </a-button>
+        <a-button :loading="loading" :disabled="!hasAdminAccess" data-test="user-refresh-btn" @click="loadUsers">
+          {{ t('common.refresh') }}
+        </a-button>
+      </div>
     </div>
 
     <a-card class="table-panel" :bordered="false">
-      <a-table :data-source="users" :columns="columns" :loading="loading" row-key="id" :pagination="{ pageSize: 20 }">
+      <a-table
+        :data-source="filteredUsers"
+        :columns="columns"
+        :loading="loading"
+        row-key="id"
+        :pagination="{ pageSize: 20 }"
+        :scroll="{ x: 760 }"
+      >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'username'">
             <div class="username-cell">
-              <span>{{ record.username }}</span>
+              <span class="username-text">{{ record.username }}</span>
               <a-tag v-if="isSelf(asUser(record))" color="blue">{{ t('user_management.current_account') }}</a-tag>
             </div>
           </template>
@@ -41,8 +87,8 @@
             </a-tag>
           </template>
           <template v-else-if="column.key === 'action'">
-            <a-space size="small">
-              <a-button type="link" size="small" @click="openEdit(asUser(record))">
+            <a-space size="small" wrap>
+              <a-button type="link" size="small" :disabled="!hasAdminAccess" @click="openEdit(asUser(record))">
                 {{ t('common.edit') }}
               </a-button>
               <a-tooltip v-if="deleteDisabledReason(asUser(record))" :title="deleteDisabledReason(asUser(record))">
@@ -57,9 +103,10 @@
                 :ok-text="t('common.delete')"
                 :cancel-text="t('common.cancel')"
                 ok-type="danger"
+                :disabled="!hasAdminAccess"
                 @confirm="handleDelete(asUser(record))"
               >
-                <a-button type="link" size="small" danger :loading="deletingId === record.id">
+                <a-button type="link" size="small" danger :disabled="!hasAdminAccess" :loading="deletingId === record.id">
                   {{ t('common.delete') }}
                 </a-button>
               </a-popconfirm>
@@ -93,7 +140,7 @@
         type="info"
         show-icon
         :message="t('user_management.self_edit_hint')"
-        style="margin-bottom: 16px"
+        class="modal-alert-gap"
       />
       <a-form layout="vertical">
         <a-form-item :label="t('user_management.username')" required>
@@ -132,7 +179,7 @@
       v-model:open="deleteConflictOpen"
       :title="t('user_management.delete_conflict_title')"
     >
-      <a-alert type="warning" show-icon :message="conflictDetail" style="margin-bottom: 12px" />
+      <a-alert type="warning" show-icon :message="conflictDetail" class="modal-alert-gap-sm" />
       <p v-if="conflictUser && !conflictUser.is_active" class="muted-text">
         {{ t('user_management.delete_conflict_already_disabled') }}
       </p>
@@ -160,10 +207,14 @@ import { useI18n } from 'vue-i18n'
 import { userApi, type AdminUserItem } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiError } from '@/utils/apiError'
+import { canManageSystem } from '@/utils/permissions'
 
-const { t } = useI18n()
+const i18n = useI18n()
+const { t } = i18n
+const isEn = computed(() => (i18n as { locale?: { value?: string } }).locale?.value === 'en-US')
 const auth = useAuthStore()
 const asUser = (record: unknown) => record as AdminUserItem
+const hasAdminAccess = computed(() => canManageSystem(auth.user?.role))
 const users = ref<AdminUserItem[]>([])
 const loading = ref(false)
 const saving = ref(false)
@@ -173,14 +224,18 @@ const editing = ref<AdminUserItem | null>(null)
 const defaultPasswordOpen = ref(false)
 const defaultPasswordSaving = ref(false)
 const defaultPassword = ref('')
-const defaultPasswordVisible = ref(true)
+const defaultPasswordVisible = ref(false)
 const deleteConflictOpen = ref(false)
 const conflictUser = ref<AdminUserItem | null>(null)
 const conflictDetail = ref('')
 const disablingConflict = ref(false)
 let defaultPasswordRequest = 0
 let initialPasswordRequest = 0
+let loadSeq = 0
 const keyword = ref('')
+const loadedKeyword = ref('')
+const roleFilter = ref<AdminUserItem['role'] | undefined>(undefined)
+const statusFilter = ref<'active' | 'disabled' | undefined>(undefined)
 const form = reactive({
   username: '',
   email: '',
@@ -189,9 +244,32 @@ const form = reactive({
   is_active: true,
 })
 
+const roleFilterOptions = computed(() => [
+  { label: roleLabel('admin'), value: 'admin' },
+  { label: roleLabel('engineer'), value: 'engineer' },
+  { label: roleLabel('tester'), value: 'tester' },
+  { label: roleLabel('viewer'), value: 'viewer' },
+])
+
+const statusFilterOptions = computed(() => [
+  { label: t('common.enabled'), value: 'active' },
+  { label: t('common.disabled'), value: 'disabled' },
+])
+
+const hasActiveFilters = computed(() => Boolean(keyword.value.trim() || roleFilter.value || statusFilter.value))
+
+const filteredUsers = computed(() =>
+  users.value.filter((item) => {
+    if (roleFilter.value && item.role !== roleFilter.value) return false
+    if (statusFilter.value === 'active' && !item.is_active) return false
+    if (statusFilter.value === 'disabled' && item.is_active) return false
+    return true
+  }),
+)
+
 const columns = computed(() => [
-  { title: t('user_management.username'), dataIndex: 'username', key: 'username' },
-  { title: t('user_management.email'), dataIndex: 'email', key: 'email' },
+  { title: t('user_management.username'), dataIndex: 'username', key: 'username', minWidth: 180 },
+  { title: t('user_management.email'), dataIndex: 'email', key: 'email', minWidth: 200 },
   { title: t('user_management.role'), dataIndex: 'role', key: 'role', width: 130 },
   { title: t('user_management.status'), dataIndex: 'is_active', key: 'is_active', width: 100 },
   { title: t('common.actions'), key: 'action', width: 150 },
@@ -205,10 +283,14 @@ function isSelf(user: AdminUserItem): boolean {
 }
 
 function isLastActiveAdmin(user: AdminUserItem): boolean {
+  if (loadedKeyword.value) return false
   return user.role === 'admin' && user.is_active && activeAdminCount.value <= 1
 }
 
 function deleteDisabledReason(user: AdminUserItem): string {
+  if (!hasAdminAccess.value) {
+    return isEn.value ? 'Administrator permission required' : '仅管理员可执行删除操作'
+  }
   if (isSelf(user)) return t('user_management.cannot_delete_self')
   if (isLastActiveAdmin(user)) return t('user_management.cannot_delete_last_admin')
   return ''
@@ -219,9 +301,10 @@ function roleLabel(role: string) {
 }
 
 async function openDefaultPassword() {
+  if (!hasAdminAccess.value) return
   const request = ++defaultPasswordRequest
   defaultPassword.value = ''
-  defaultPasswordVisible.value = true
+  defaultPasswordVisible.value = false
   defaultPasswordOpen.value = true
   try {
     const { password } = await userApi.initialPassword()
@@ -236,6 +319,7 @@ async function openDefaultPassword() {
 }
 
 async function saveDefaultPassword() {
+  if (!hasAdminAccess.value) return
   if (defaultPassword.value.length < 8 || defaultPassword.value.length > 128) {
     message.warning(t('user_management.default_password_length'))
     return
@@ -262,6 +346,7 @@ function resetForm() {
 }
 
 async function openCreate() {
+  if (!hasAdminAccess.value) return
   const request = ++initialPasswordRequest
   editing.value = null
   resetForm()
@@ -279,6 +364,7 @@ async function openCreate() {
 }
 
 function openEdit(user: AdminUserItem) {
+  if (!hasAdminAccess.value) return
   initialPasswordRequest++
   editing.value = user
   form.username = user.username
@@ -294,17 +380,34 @@ function errorMessage(error: unknown, fallback = t('user_management.save_failed'
 }
 
 async function loadUsers() {
+  if (!hasAdminAccess.value) return
+  const seq = ++loadSeq
+  const queryKeyword = keyword.value.trim() || undefined
   loading.value = true
   try {
-    users.value = await userApi.list(keyword.value.trim() || undefined)
+    const result = await userApi.list(queryKeyword)
+    if (seq !== loadSeq) return
+    users.value = result
+    loadedKeyword.value = queryKeyword ?? ''
   } catch (error: unknown) {
+    if (seq !== loadSeq) return
     message.error(errorMessage(error))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
+async function resetFilters() {
+  keyword.value = ''
+  roleFilter.value = undefined
+  statusFilter.value = undefined
+  await loadUsers()
+}
+
 async function handleSave() {
+  if (!hasAdminAccess.value) return
   if (!form.username.trim() || !form.email.trim() || (!editing.value && !form.password)) {
     message.warning(t('user_management.required_hint'))
     return
@@ -348,6 +451,16 @@ async function handleSave() {
   }
 }
 
+function isConflictError(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null) {
+    const typed = error as { status?: unknown; response?: { status?: unknown } }
+    if (typed.status === 409 || typed.response?.status === 409) {
+      return true
+    }
+  }
+  return false
+}
+
 async function handleDelete(user: AdminUserItem) {
   const disabledReason = deleteDisabledReason(user)
   if (disabledReason) {
@@ -361,7 +474,7 @@ async function handleDelete(user: AdminUserItem) {
     await loadUsers()
   } catch (error: unknown) {
     const detail = errorMessage(error, t('user_management.delete_failed'))
-    if (detail.includes('关联') || detail.includes('禁用账号')) {
+    if (isConflictError(error)) {
       conflictUser.value = user
       conflictDetail.value = detail
       deleteConflictOpen.value = true
@@ -374,6 +487,7 @@ async function handleDelete(user: AdminUserItem) {
 }
 
 async function disableConflictUser() {
+  if (!hasAdminAccess.value) return
   const target = conflictUser.value
   if (!target) return
   disablingConflict.value = true
@@ -390,21 +504,77 @@ async function disableConflictUser() {
 }
 
 onMounted(() => {
-  if (auth.user?.role && auth.user.role !== 'admin') return
+  if (!hasAdminAccess.value) return
   void loadUsers()
 })
 </script>
 
 <style scoped>
+.user-hero {
+  flex-wrap: wrap;
+}
+
+.user-hero-heading {
+  min-width: 0;
+}
+
 .user-management-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.user-toolbar {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.user-filter-controls {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+
+.user-search-input {
+  flex: 1 1 220px;
+  min-width: 180px;
+  max-width: 300px;
+}
+
+.user-filter-select {
+  flex: 0 1 150px;
+  min-width: 130px;
+}
+
+.user-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .username-cell {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.username-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  color: var(--c-text);
+  font-weight: 500;
+}
+
+.modal-alert-gap {
+  margin-bottom: var(--space-4);
+}
+
+.modal-alert-gap-sm {
+  margin-bottom: var(--space-3);
 }
 </style>

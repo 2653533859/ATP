@@ -9,50 +9,77 @@
           show-search
           :filter-option="filterProject"
           :placeholder="t('report_center.all_projects')"
+          :aria-label="t('report_center.all_projects')"
           :options="projectOptions"
           class="project-select"
         />
-        <a-select v-model:value="days" :options="dayOptions" class="days-select" />
+        <a-select
+          v-model:value="days"
+          :options="dayOptions"
+          :aria-label="isEn ? 'Time range' : '统计周期'"
+          class="days-select"
+        />
         <a-button :loading="loading" @click="loadReport">{{ t('report_center.refresh') }}</a-button>
         <a-button :loading="exporting" @click="exportTrend">{{ t('report_center.export_trend') }}</a-button>
-        <a-button type="text" @click="openAsset('/cases')">{{ t('menu.cases') }}</a-button>
-        <a-button type="text" @click="openAsset('/suites')">{{ t('menu.suites') }}</a-button>
-        <a-button type="text" @click="openAsset('/plans')">{{ t('menu.plans') }}</a-button>
+        <a-dropdown :trigger="['click']" placement="bottomRight">
+          <a-button data-test="report-quick-links-btn">
+            {{ t('report_center.quick_links') }} <DownOutlined />
+          </a-button>
+          <template #overlay>
+            <a-menu>
+              <a-menu-item key="cases" data-test="quick-link-cases" @click="openAsset('/cases')">
+                {{ t('menu.cases') }}
+              </a-menu-item>
+              <a-menu-item key="suites" data-test="quick-link-suites" @click="openAsset('/suites')">
+                {{ t('menu.suites') }}
+              </a-menu-item>
+              <a-menu-item key="plans" data-test="quick-link-plans" @click="openAsset('/plans')">
+                {{ t('menu.plans') }}
+              </a-menu-item>
+            </a-menu>
+          </template>
+        </a-dropdown>
       </div>
     </header>
 
-    <a-alert
-      v-if="loadError"
-      class="report-alert"
-      type="warning"
-      show-icon
-      :message="t('report_center.load_failed')"
-      :description="t('report_center.load_failed_hint')"
-    />
+    <a-spin v-if="reportState !== 'error'" :spinning="isInitialOrActiveLoading">
+      <div
+        v-if="reportState === 'empty_sample'"
+        class="report-empty-banner"
+        data-test="report-empty-sample-banner"
+      >
+        <strong>{{ emptySampleTitle }}</strong>
+        <span>{{ emptySampleDescription }}</span>
+      </div>
 
-    <a-spin :spinning="loading">
       <section class="metric-strip">
-        <div>
+        <div data-test="metric-quality-score">
           <span>{{ t('report_center.score.title') }}</span>
-          <strong>{{ overview.quality_score.toFixed(1) }}<small> / 100</small></strong>
-          <small>{{ qualityLabel }}</small>
+          <strong>
+            {{ qualityScoreDisplay }}<small v-if="hasExecutionSamples"> / 100</small>
+          </strong>
+          <small :class="qualityLabelClass" data-test="quality-label">{{ qualityLabel }}</small>
         </div>
-        <div>
+        <div data-test="metric-total-runs">
           <span>{{ t('report_center.metrics.runs_in_period') }}</span>
-          <strong>{{ overview.total_runs }}</strong>
-          <small>{{ t('report_center.metrics.passed') }} {{ overview.passed_runs }}</small>
+          <strong>{{ reportState === 'loading' ? '—' : overview.total_runs }}</strong>
+          <small>{{ t('report_center.metrics.passed') }} {{ reportState === 'loading' ? '—' : overview.passed_runs }}</small>
         </div>
-        <div>
+        <div data-test="metric-coverage">
           <span>{{ t('report_center.metrics.case_coverage') }}</span>
-          <strong>{{ overview.coverage_rate.toFixed(1) }}%</strong>
-          <small>{{ t('report_center.metrics.executed_cases') }} {{ overview.executed_cases }} / {{ overview.total_cases }}</small>
+          <strong>{{ coverageDisplay }}</strong>
+          <small>{{ t('report_center.metrics.executed_cases') }} {{ reportState === 'loading' ? '—' : `${overview.executed_cases} / ${overview.total_cases}` }}</small>
         </div>
-        <div>
+        <div data-test="metric-pass-rate">
           <span>{{ t('report_center.metrics.pass_rate') }}</span>
-          <strong>{{ overview.pass_rate.toFixed(1) }}%</strong>
-          <small :class="{ 'has-errors': overview.failed_runs + overview.error_runs }">
+          <strong>{{ passRateDisplay }}</strong>
+          <small
+            v-if="hasExecutionSamples"
+            :class="{ 'has-errors': overview.failed_runs + overview.error_runs > 0 }"
+          >
             {{ t('report_center.metrics.failed_error') }} {{ overview.failed_runs + overview.error_runs }}
           </small>
+          <small v-else class="quality-neutral">{{ noExecutionSampleShort }}</small>
         </div>
       </section>
 
@@ -64,7 +91,15 @@
             </div>
             <span class="card-note">{{ t('report_center.trend.note') }}</span>
           </div>
-          <v-chart :key="chartTheme" class="trend-chart" :option="trendOption" :theme="chartTheme" autoresize />
+          <v-chart
+            v-if="hasExecutionSamples && hasTrendSamples"
+            :key="chartTheme"
+            class="trend-chart"
+            :option="trendOption"
+            :theme="chartTheme"
+            autoresize
+          />
+          <a-empty v-else data-test="trend-empty" :description="t('report_center.runs.empty')" />
         </article>
 
         <article class="report-card health-card">
@@ -77,20 +112,20 @@
             <div v-for="item in scoreBreakdown" :key="item.key" class="score-breakdown-item">
               <div class="breakdown-label">
                 <span>{{ item.label }}</span>
-                <strong>{{ item.value.toFixed(1) }}%</strong>
+                <strong>{{ item.display }}</strong>
               </div>
-              <div class="breakdown-track"><span :style="{ width: `${Math.min(item.value, 100)}%` }" /></div>
+              <div class="breakdown-track"><span :style="{ width: `${Math.min(Math.max(item.percent, 0), 100)}%` }" /></div>
             </div>
           </div>
           <p class="health-note">{{ t('report_center.score.formula') }}</p>
           <div class="health-list">
             <div class="health-row">
               <span>{{ t('report_center.health.total_cases') }}</span>
-              <strong>{{ overview.total_cases }}</strong>
+              <strong>{{ reportState === 'loading' ? '—' : overview.total_cases }}</strong>
             </div>
             <div class="health-row">
               <span>{{ t('report_center.health.avg_duration') }}</span>
-              <strong>{{ formatDuration(overview.avg_duration_ms) }}</strong>
+              <strong>{{ hasExecutionSamples ? formatDuration(overview.avg_duration_ms) : '—' }}</strong>
             </div>
             <div class="health-row" :class="{ 'value-warning': overview.open_defects }">
               {{ t('report_center.score.open_defects', { count: overview.open_defects }) }}
@@ -107,13 +142,13 @@
           </div>
           <span class="card-note">{{ t('report_center.protocol.note') }}</span>
         </div>
-        <div v-if="overview.case_type_stats.length" class="protocol-list">
+        <div v-if="hasExecutionSamples && overview.case_type_stats.length" class="protocol-list">
           <div v-for="item in overview.case_type_stats" :key="item.case_type" class="protocol-row">
             <div class="protocol-row-top">
               <strong>{{ caseTypeLabel(item.case_type) }}</strong>
-              <span>{{ item.pass_rate.toFixed(1) }}%</span>
+              <span>{{ formatProtocolPassRate(item) }}</span>
             </div>
-            <div class="protocol-track"><span :style="{ width: `${Math.max(0, Math.min(item.pass_rate, 100))}%` }" /></div>
+            <div class="protocol-track"><span :style="{ width: `${protocolPassRatePercent(item)}%` }" /></div>
             <div class="protocol-meta">
               <span>{{ t('report_center.protocol.runs', { count: item.total_runs }) }}</span>
               <span>{{ t('report_center.protocol.result', { passed: item.passed_runs, failed: item.failed_runs + item.error_runs }) }}</span>
@@ -164,13 +199,27 @@
         </div>
         <div class="compare-controls">
           <div class="compare-select">
-            <label>{{ t('report_center.compare.baseline') }}</label>
-            <a-select v-model:value="baselineRunId" :options="runOptions" :placeholder="t('report_center.compare.select_run')" @change="syncCurrentRun" />
+            <label for="report-baseline-run">{{ t('report_center.compare.baseline') }}</label>
+            <a-select
+              id="report-baseline-run"
+              v-model:value="baselineRunId"
+              :options="runOptions"
+              :placeholder="t('report_center.compare.select_run')"
+              :aria-label="t('report_center.compare.baseline')"
+              @change="syncCurrentRun"
+            />
           </div>
           <span class="compare-arrow">→</span>
           <div class="compare-select">
-            <label>{{ t('report_center.compare.current') }}</label>
-            <a-select v-model:value="currentRunId" :options="runOptions" :placeholder="t('report_center.compare.select_run')" @change="syncBaselineRun" />
+            <label for="report-current-run">{{ t('report_center.compare.current') }}</label>
+            <a-select
+              id="report-current-run"
+              v-model:value="currentRunId"
+              :options="runOptions"
+              :placeholder="t('report_center.compare.select_run')"
+              :aria-label="t('report_center.compare.current')"
+              @change="syncBaselineRun"
+            />
           </div>
           <a-button type="primary" :disabled="!canCompare" :loading="compareLoading" @click="compareRuns">
             {{ t('report_center.compare.action') }}
@@ -256,12 +305,20 @@
         </div>
       </section>
     </a-spin>
+    <section v-else class="report-error-card" data-test="report-error-state" role="alert">
+      <strong>{{ t('report_center.load_failed') }}</strong>
+      <p>{{ t('report_center.load_failed_hint') }}</p>
+      <a-button type="primary" data-test="report-error-retry-btn" @click="loadReport">
+        {{ retryLabel }}
+      </a-button>
+    </section>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
+import { DownOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { useRoute, useRouter } from 'vue-router'
@@ -269,7 +326,17 @@ import VChart from 'vue-echarts'
 import { statisticsApi, projectApi, reportApi, type ProjectItem, type ReportCompareItem, type ReportOverviewItem } from '@/api'
 import { useChartTheme } from '@/utils/chartTheme'
 
-const { t } = useI18n()
+const i18n = useI18n()
+const { t } = i18n
+const isEn = computed(() => (i18n as { locale?: { value?: string } }).locale?.value === 'en-US')
+const retryLabel = computed(() => (isEn.value ? 'Retry' : '重试'))
+const emptySampleTitle = computed(() => (isEn.value ? 'Pending execution' : '待执行 · 暂无执行样本'))
+const emptySampleDescription = computed(() =>
+  isEn.value
+    ? 'No completed runs in this period yet. Run test cases to generate pass rates, quality score, and trends.'
+    : '当前统计周期内暂无已完成的执行记录，完成首次执行后生成通过率、质量评分与趋势。',
+)
+const noExecutionSampleShort = computed(() => (isEn.value ? 'No run samples' : '暂无执行样本'))
 const route = useRoute()
 const router = useRouter()
 const { chartTheme } = useChartTheme()
@@ -278,6 +345,7 @@ const projects = ref<ProjectItem[]>([])
 const projectId = ref<number | undefined>(positiveInt(route.query.project_id))
 const days = ref(reportDays(route.query.days))
 const loading = ref(false)
+const hasLoadedReport = ref(false)
 const exporting = ref(false)
 const loadError = ref(false)
 const compareLoading = ref(false)
@@ -286,6 +354,8 @@ const baselineRunId = ref<number | undefined>()
 const currentRunId = ref<number | undefined>()
 const comparison = ref<ReportCompareItem | null>(null)
 let requestSerial = 0
+let compareRequestSeq = 0
+let routeWatchReady = false
 
 const emptyOverview = (selectedProjectId = projectId.value, selectedDays = days.value): ReportOverviewItem => ({
   project_id: selectedProjectId ?? null,
@@ -322,17 +392,100 @@ function buildRunOptions() {
   }))
 }
 const runOptions = computed(() => buildRunOptions())
+type ReportDataState = 'loading' | 'error' | 'empty_sample' | 'valid_value'
+
+const isInitialOrActiveLoading = computed(() => loading.value || (!hasLoadedReport.value && !loadError.value))
+
+const reportState = computed<ReportDataState>(() => {
+  if (isInitialOrActiveLoading.value) return 'loading'
+  if (loadError.value) return 'error'
+  if (overview.total_runs <= 0) return 'empty_sample'
+  return 'valid_value'
+})
+
+const hasExecutionSamples = computed(() => reportState.value === 'valid_value')
+const hasTrendSamples = computed(() => overview.trend.some((item) => item.total > 0))
+
+const passRateValue = computed<number | null>(() => {
+  if (!hasExecutionSamples.value) return null
+  if (overview.passed_runs <= 0) return 0
+  return Number.isFinite(overview.pass_rate)
+    ? overview.pass_rate
+    : (overview.passed_runs / overview.total_runs) * 100
+})
+
+const coverageRateValue = computed<number | null>(() => {
+  if (reportState.value === 'loading' || reportState.value === 'error' || overview.total_cases <= 0) return null
+  if (overview.executed_cases <= 0) return 0
+  return Number.isFinite(overview.coverage_rate)
+    ? overview.coverage_rate
+    : (overview.executed_cases / overview.total_cases) * 100
+})
+
+const defectHealthValue = computed<number | null>(() => {
+  if (reportState.value === 'loading' || reportState.value === 'error' || overview.total_cases <= 0) return null
+  return Number.isFinite(overview.defect_health_rate) ? overview.defect_health_rate : 100
+})
+
+const qualityScoreDisplay = computed(() =>
+  hasExecutionSamples.value ? overview.quality_score.toFixed(1) : '—',
+)
+
+const passRateDisplay = computed(() =>
+  passRateValue.value == null ? '—' : `${passRateValue.value.toFixed(1)}%`,
+)
+
+const coverageDisplay = computed(() =>
+  coverageRateValue.value == null ? '—' : `${coverageRateValue.value.toFixed(1)}%`,
+)
+
 const qualityLabel = computed(() => {
+  if (reportState.value === 'loading') return isEn.value ? 'Loading…' : '加载中…'
+  if (reportState.value === 'error') return isEn.value ? 'Load failed' : '加载失败'
+  if (!hasExecutionSamples.value) return emptySampleTitle.value
   if (overview.quality_score >= 90) return t('report_center.score.excellent')
   if (overview.quality_score >= 75) return t('report_center.score.good')
   if (overview.quality_score >= 60) return t('report_center.score.watch')
   return t('report_center.score.risk')
 })
+
+const qualityLabelClass = computed(() => {
+  if (!hasExecutionSamples.value) return 'quality-neutral'
+  if (overview.quality_score < 60) return 'quality-risk'
+  return ''
+})
+
 const scoreBreakdown = computed(() => [
-  { key: 'pass', label: t('report_center.score.pass_rate'), value: overview.pass_rate },
-  { key: 'coverage', label: t('report_center.score.coverage'), value: overview.coverage_rate },
-  { key: 'defect', label: t('report_center.score.defect_health'), value: overview.defect_health_rate },
+  {
+    key: 'pass',
+    label: t('report_center.score.pass_rate'),
+    display: passRateDisplay.value,
+    percent: passRateValue.value ?? 0,
+  },
+  {
+    key: 'coverage',
+    label: t('report_center.score.coverage'),
+    display: coverageDisplay.value,
+    percent: coverageRateValue.value ?? 0,
+  },
+  {
+    key: 'defect',
+    label: t('report_center.score.defect_health'),
+    display: defectHealthValue.value == null ? '—' : `${defectHealthValue.value.toFixed(1)}%`,
+    percent: defectHealthValue.value ?? 0,
+  },
 ])
+
+function protocolPassRatePercent(item: ReportOverviewItem['case_type_stats'][number]): number {
+  if (item.total_runs <= 0 || item.passed_runs <= 0) return 0
+  const raw = Number.isFinite(item.pass_rate) ? item.pass_rate : (item.passed_runs / item.total_runs) * 100
+  return Math.max(0, Math.min(raw, 100))
+}
+
+function formatProtocolPassRate(item: ReportOverviewItem['case_type_stats'][number]): string {
+  if (item.total_runs <= 0) return '—'
+  return `${protocolPassRatePercent(item).toFixed(1)}%`
+}
 const canCompare = computed(() => {
   const baseline = overview.recent_runs.find((run) => run.id === baselineRunId.value)
   const current = overview.recent_runs.find((run) => run.id === currentRunId.value)
@@ -350,7 +503,7 @@ const trendOption = computed(() => ({
   ],
   series: [
     { name: t('report_center.trend.runs'), type: 'bar', yAxisIndex: 0, barMaxWidth: 22, itemStyle: { opacity: 0.38 }, data: overview.trend.map((item) => item.total) },
-    { name: t('report_center.trend.pass_rate'), type: 'line', yAxisIndex: 1, showSymbol: overview.trend.length < 15, symbolSize: 5, data: overview.trend.map((item) => item.pass_rate) },
+    { name: t('report_center.trend.pass_rate'), type: 'line', yAxisIndex: 1, showSymbol: overview.trend.length < 15, symbolSize: 5, data: overview.trend.map((item) => (item.total > 0 ? item.pass_rate : null)) },
   ],
 }))
 
@@ -516,6 +669,14 @@ function openAsset(path: '/cases' | '/suites' | '/plans') {
 async function loadProjects() {
   try {
     projects.value = await projectApi.list()
+    if (projectId.value && !projects.value.some((p) => p.id === projectId.value)) {
+      projectId.value = undefined
+      if (typeof router?.replace === 'function') {
+        const nextQuery = { ...route.query }
+        delete nextQuery.project_id
+        void router.replace({ query: nextQuery })
+      }
+    }
   } catch {
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       projects.value = [
@@ -532,6 +693,8 @@ async function loadProjects() {
 
 async function loadReport() {
   const serial = ++requestSerial
+  compareRequestSeq += 1
+  compareLoading.value = false
   loading.value = true
   loadError.value = false
   try {
@@ -588,11 +751,12 @@ async function loadReport() {
       compareError.value = ''
     }
   } finally {
-    if (serial === requestSerial) loading.value = false
+    if (serial === requestSerial) {
+      hasLoadedReport.value = true
+      loading.value = false
+    }
   }
 }
-
-let compareRequestSeq = 0
 
 async function compareRuns() {
   if (!canCompare.value || !baselineRunId.value || !currentRunId.value) return
@@ -634,6 +798,18 @@ async function exportTrend() {
   }
 }
 
+watch(
+  () => route.query.project_id,
+  (raw) => {
+    if (!projects.value.length) return
+    const nextPid = positiveInt(raw)
+    const validPid = nextPid && projects.value.some((p) => p.id === nextPid) ? nextPid : undefined
+    if (validPid !== projectId.value) {
+      projectId.value = validPid
+    }
+  },
+)
+
 watch([projectId, days], ([nextProjectId, nextDays]) => {
   void router.replace({
     query: {
@@ -642,11 +818,14 @@ watch([projectId, days], ([nextProjectId, nextDays]) => {
       days: String(nextDays),
     },
   })
-  if (nextDays !== overview.days || nextProjectId !== overview.project_id) void loadReport()
+  if (routeWatchReady && (nextDays !== overview.days || (nextProjectId ?? null) !== (overview.project_id ?? null))) {
+    void loadReport()
+  }
 })
 
 onMounted(async () => {
   await loadProjects()
+  routeWatchReady = true
   await loadReport()
 })
 </script>
@@ -662,15 +841,45 @@ onMounted(async () => {
 
 .project-select { width: 184px; }
 .days-select { width: 116px; }
-.report-alert { margin-bottom: 16px; }
+.report-empty-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-4);
+  padding: 10px 14px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
+  font-size: 13px;
+  color: var(--report-muted);
+}
+.report-empty-banner strong {
+  color: var(--report-ink);
+  font-weight: 600;
+}
+.report-error-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  background: var(--c-bg-elevated);
+  color: var(--report-muted);
+}
+.report-error-card p { margin: 0; }
+.quality-neutral { color: var(--c-text-tertiary); }
+.quality-risk { color: var(--c-error); font-weight: 500; }
 .report-two-column {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(290px, 1fr);
-  gap: 24px;
+  gap: var(--space-5);
 }
-.report-card { min-width: 0; padding-block: 6px 24px; }
-.health-card { border-left: 1px solid var(--report-line); padding-left: 24px; }
-section.report-card { border-top: 1px solid var(--report-line); padding-top: 22px; }
+.report-card { min-width: 0; padding-block: 6px var(--space-5); }
+.health-card { border-left: 1px solid var(--report-line); padding-left: var(--space-5); }
+section.report-card { border-top: 1px solid var(--report-line); padding-top: var(--space-5); }
 .card-heading, .health-row, .breakdown-label, .protocol-row-top, .protocol-meta {
   display: flex;
   justify-content: space-between;
@@ -679,7 +888,7 @@ section.report-card { border-top: 1px solid var(--report-line); padding-top: 22p
 }
 .card-heading { margin-bottom: 18px; flex-wrap: wrap; }
 .card-heading h2 { margin: 0; font-size: 16px; color: var(--report-ink); font-weight: 600; }
-.card-note, .health-note, .protocol-meta { font-size: 12px; color: var(--report-muted); }
+.card-note, .health-note, .protocol-meta { font-size: 12px; color: var(--report-muted); overflow-wrap: anywhere; }
 .trend-chart { width: 100%; height: 302px; }
 .score-breakdown { display: grid; gap: 12px; }
 .breakdown-label, .health-row { color: var(--report-muted); font-size: 13px; }
@@ -740,13 +949,19 @@ section.report-card { border-top: 1px solid var(--report-line); padding-top: 22p
 .step-error-text { font-size: 12px; color: var(--c-error); word-break: break-word; }
 
 .run-link:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
-@container business (max-width: 800px) {
-  .report-two-column, .protocol-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .health-card { padding: 20px 0; border: 0; border-top: 1px solid var(--report-line); }
+@container business (max-width: 1040px) {
+  .report-two-column, .protocol-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+  .health-card { padding: var(--space-4) 0 0; border: 0; border-top: 1px solid var(--report-line); }
   .compare-controls { align-items: stretch; flex-direction: column; }
   .compare-arrow { display: none; }
   .trend-chart { height: 240px; }
   .project-select { flex: 1; min-width: 122px; }
-  .report-page .view-actions :deep(.ant-btn-text) { padding-inline: 5px; }
+}
+@media (max-width: 1120px) {
+  .report-two-column, .protocol-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+  .health-card { padding: var(--space-4) 0 0; border: 0; border-top: 1px solid var(--report-line); }
+  .compare-controls { align-items: stretch; flex-direction: column; }
+  .compare-arrow { display: none; }
+  .trend-chart { height: 240px; }
 }
 </style>

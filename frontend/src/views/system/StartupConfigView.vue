@@ -1,9 +1,9 @@
 <template>
   <div class="page-shell startup-config system-page">
-    <header class="config-toolbar page-header">
-      <div class="toolbar-left">
-        <SettingOutlined class="toolbar-icon" />
-        <h2 class="toolbar-title page-title">{{ t('system_pages.startup_config.title') }}</h2>
+    <header class="page-hero config-header">
+      <div class="header-left">
+        <SettingOutlined class="header-icon" />
+        <h2 class="page-title">{{ t('system_pages.startup_config.title') }}</h2>
       </div>
       <div class="hero-status">
         <a-tag :color="isReady ? 'success' : 'warning'">
@@ -40,22 +40,22 @@
       :description="t('system_pages.startup_config.storage_note')"
     />
 
-    <section class="config-toolbar">
+    <section class="config-toolbar" :aria-label="t('system_pages.startup_config.preset_title')">
       <div class="toolbar-groups">
-        <div class="profile-picker">
+        <div class="toolbar-group profile-picker">
           <div class="toolbar-label">{{ t('system_pages.startup_config.profile_title') }}</div>
           <a-select
             v-model:value="selectedProfile"
             :options="profileOptions"
             :aria-label="t('system_pages.startup_config.profile_title')"
-            style="min-width: 260px"
+            class="profile-select"
             @update:value="applyProfile"
           />
           <span class="profile-note">{{ t(profileDescriptionKey) }}</span>
         </div>
-        <div>
+        <div class="toolbar-group preset-group">
           <div class="toolbar-label">{{ t('system_pages.startup_config.preset_title') }}</div>
-          <a-space wrap>
+          <a-space wrap class="toolbar-button-group">
             <a-button @click="applyPreset('docker')">
               <CloudServerOutlined /> {{ t('system_pages.startup_config.preset_docker') }}
             </a-button>
@@ -68,17 +68,19 @@
           </a-space>
         </div>
       </div>
-      <a-space wrap>
-        <a-button @click="saveDraft">
-          <SaveOutlined /> {{ t('system_pages.startup_config.action.save') }}
-        </a-button>
-        <a-button @click="copyEnv">
-          <CopyOutlined /> {{ t('system_pages.startup_config.action.copy') }}
-        </a-button>
-        <a-button type="primary" @click="downloadEnv">
-          <DownloadOutlined /> {{ t('system_pages.startup_config.action.download') }}
-        </a-button>
-      </a-space>
+      <div class="toolbar-actions">
+        <a-space wrap class="toolbar-button-group">
+          <a-button @click="saveDraft">
+            <SaveOutlined /> {{ t('system_pages.startup_config.action.save') }}
+          </a-button>
+          <a-button @click="copyEnv">
+            <CopyOutlined /> {{ t('system_pages.startup_config.action.copy') }}
+          </a-button>
+          <a-button type="primary" @click="downloadEnv">
+            <DownloadOutlined /> {{ t('system_pages.startup_config.action.download') }}
+          </a-button>
+        </a-space>
+      </div>
     </section>
 
     <section class="readiness-strip">
@@ -761,70 +763,38 @@ onMounted(loadDraft)
 
 <style scoped>
 .startup-config {
-  padding-bottom: 20px;
+  padding-bottom: var(--space-5);
 }
 
-.config-toolbar {
+.config-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
-  height: 48px;
-  padding: 0 16px;
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-xs);
-  margin-bottom: 16px;
+  gap: var(--space-3) var(--space-4);
+  min-height: 48px;
+  padding: var(--space-3) var(--space-4);
 }
-.toolbar-left {
+
+.header-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
+  min-width: 0;
 }
-.toolbar-icon {
+
+.header-icon {
   color: var(--c-primary);
   font-size: 16px;
-}
-.toolbar-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--c-text);
-}
-.hero-copy,
-.hero-status {
-  position: relative;
-  z-index: 1;
-}
-
-.eyebrow {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: #c7d2fe;
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.config-hero h1 {
-  margin: 10px 0 6px;
-  font-size: 30px;
-  letter-spacing: -0.035em;
-}
-
-.config-hero p {
-  max-width: 680px;
-  margin: 0;
-  color: #dbeafe;
-  font-size: 14px;
+  flex-shrink: 0;
 }
 
 .hero-status {
   display: flex;
+  flex-wrap: wrap;
   flex-direction: row;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
 }
 
 .draft-state {
@@ -834,15 +804,16 @@ onMounted(loadDraft)
 
 .boot-runway {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  padding: 16px 4px 2px;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-1) var(--space-1) 0;
 }
 
 .runway-step {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   color: var(--c-text-tertiary);
   font-size: 12px;
   font-weight: 600;
@@ -859,8 +830,8 @@ onMounted(loadDraft)
   height: 28px;
   place-items: center;
   border: 1px solid var(--c-border-strong);
-  border-radius: 50%;
-  font-family: 'SFMono-Regular', Consolas, monospace;
+  border-radius: var(--radius-full);
+  font-family: var(--font-mono);
   font-size: 11px;
 }
 
@@ -871,64 +842,96 @@ onMounted(loadDraft)
 }
 
 .runway-line {
-  width: 54px;
+  flex: 0 1 54px;
+  min-width: 16px;
   height: 1px;
   background: var(--c-border);
-}
-
-.config-alert {
-  margin-top: 14px;
 }
 
 .config-toolbar,
 .readiness-strip,
 .config-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 18px;
   border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--c-bg-elevated);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-xs);
 }
 
 .config-toolbar {
-  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4);
 }
 
 .toolbar-groups {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 24px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4) var(--space-6);
+  min-width: 0;
+}
+
+.toolbar-group {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .profile-picker {
   display: flex;
-  min-width: 320px;
+  flex: 1 1 320px;
+  max-width: 460px;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-2);
+}
+
+.profile-select {
+  width: 100%;
+  max-width: 100%;
+}
+
+.preset-group {
+  flex: 1 1 280px;
+}
+
+.toolbar-button-group {
+  max-width: 100%;
+}
+
+.toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--c-border-subtle);
 }
 
 .profile-note {
-  max-width: 430px;
   color: var(--c-text-tertiary);
   font-size: 12px;
   line-height: 1.5;
 }
 
 .toolbar-label {
-  margin-bottom: 8px;
+  margin-bottom: var(--space-2);
   color: var(--c-text-secondary);
   font-size: 12px;
   font-weight: 600;
 }
 
 .readiness-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-start;
-  margin-top: 14px;
+  gap: var(--space-3) var(--space-4);
+  min-width: 0;
+  padding: var(--space-4);
 }
 
 .readiness-icon {
@@ -937,7 +940,7 @@ onMounted(loadDraft)
   height: 34px;
   flex: 0 0 34px;
   place-items: center;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   color: var(--c-warning);
   background: var(--c-warning-soft);
 }
@@ -949,9 +952,10 @@ onMounted(loadDraft)
 
 .readiness-copy {
   display: flex;
-  min-width: 220px;
+  flex: 1 1 260px;
+  min-width: 0;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--space-1);
 }
 
 .readiness-copy strong {
@@ -960,18 +964,18 @@ onMounted(loadDraft)
 }
 
 .readiness-copy span {
-  overflow: hidden;
   color: var(--c-text-secondary);
   font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .readiness-meter {
   height: 6px;
-  flex: 1;
+  flex: 1 1 160px;
+  min-width: 120px;
   overflow: hidden;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: var(--c-bg-subtle);
 }
 
@@ -980,29 +984,30 @@ onMounted(loadDraft)
   height: 100%;
   border-radius: inherit;
   background: var(--c-primary);
-  transition: width 0.3s ease;
+  transition: width var(--duration-slow) var(--ease-standard);
 }
 
 .readiness-percent {
   min-width: 42px;
   color: var(--c-primary);
-  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 600;
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .dependency-check-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  margin-top: 14px;
-  padding: 16px 18px;
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-4);
   border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--c-bg-elevated);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-xs);
 }
 
 .dependency-check-heading h2 {
@@ -1041,7 +1046,7 @@ onMounted(loadDraft)
 }
 
 .config-tabs {
-  margin-top: 14px;
+  margin-top: 0;
 }
 
 .tab-label {
@@ -1072,11 +1077,11 @@ onMounted(loadDraft)
 
 .section-count {
   flex: none;
-  padding: 5px 9px;
-  border-radius: 999px;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-full);
   color: var(--c-primary);
   background: var(--c-primary-soft);
-  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
 }
 
@@ -1084,11 +1089,11 @@ onMounted(loadDraft)
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 2px 22px;
-  padding: 20px 22px 6px;
+  padding: var(--space-5) var(--space-5) var(--space-2);
   border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--c-bg-elevated);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-xs);
 }
 
 .field-wide {
@@ -1097,19 +1102,19 @@ onMounted(loadDraft)
 
 .field-wrap :deep(.ant-form-item-label > label) {
   color: var(--c-text-secondary);
-  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
 }
 
 .field-wrap :deep(.ant-form-item-extra) {
-  margin-top: 5px;
+  margin-top: var(--space-1);
 }
 
 .field-meta {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   line-height: 1.45;
 }
 
@@ -1123,14 +1128,14 @@ onMounted(loadDraft)
   flex: 0 0 auto;
   padding: 1px 6px;
   border: 1px solid var(--c-border);
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   color: var(--c-text-tertiary);
   font-size: 10px;
   white-space: nowrap;
 }
 
 .field-state.required {
-  border-color: rgba(217, 119, 6, 0.3);
+  border-color: var(--c-warning);
   color: var(--c-warning);
   background: var(--c-warning-soft);
 }
@@ -1145,9 +1150,12 @@ onMounted(loadDraft)
 }
 
 .config-footer {
-  margin-top: 14px;
-  padding-top: 12px;
-  padding-bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
   color: var(--c-text-tertiary);
   font-size: 12px;
 }
@@ -1155,12 +1163,11 @@ onMounted(loadDraft)
 .config-footer span {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--space-2);
 }
 
 @media (max-width: 800px) {
-  .config-hero,
-  .config-toolbar,
+  .config-header,
   .readiness-strip,
   .dependency-check-card,
   .config-footer {
@@ -1168,12 +1175,12 @@ onMounted(loadDraft)
     flex-direction: column;
   }
 
-  .config-hero {
-    padding: 22px;
-  }
-
   .hero-status {
     align-items: flex-start;
+  }
+
+  .toolbar-actions {
+    justify-content: flex-start;
   }
 
   .config-toolbar :deep(.ant-space) {
@@ -1181,14 +1188,14 @@ onMounted(loadDraft)
   }
 
   .toolbar-groups,
-  .profile-picker {
+  .profile-picker,
+  .preset-group {
     width: 100%;
+    max-width: none;
+    flex-basis: auto;
   }
 
-  .profile-picker :deep(.ant-select) {
-    width: 100%;
-  }
-
+  .readiness-copy,
   .readiness-meter {
     width: 100%;
     flex: none;
@@ -1204,7 +1211,7 @@ onMounted(loadDraft)
 
   .field-grid {
     grid-template-columns: minmax(0, 1fr);
-    padding: 18px 16px 4px;
+    padding: var(--space-4) var(--space-4) var(--space-1);
   }
 
   .field-wide {

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  clearProjectSelectionLocation,
   projectContextRenderKey,
   projectIdFromQuery,
   projectSelectionLocation,
+  resolveRouteProjectScope,
   selectAvailableProjectId,
 } from './projectContext'
 
@@ -38,5 +40,77 @@ describe('project context', () => {
     expect(projectContextRenderKey({ name: 'hermes', params: {}, path: '/hermes', query: { project_id: '3' } })).toBe('hermes:3')
     expect(projectContextRenderKey({ name: 'hermes', params: {}, path: '/hermes', query: { project_id: '7' } })).toBe('hermes:7')
     expect(projectContextRenderKey({ name: 'project-cases', params: { projectId: '5' }, path: '/projects/5/cases', query: {} })).toBe('project-cases:5')
+  })
+
+  it('clears project_id while preserving remaining query parameters on cross-project routes', () => {
+    expect(
+      clearProjectSelectionLocation({
+        name: 'tasks',
+        params: {},
+        path: '/tasks',
+        query: { project_id: '7', status: 'running' },
+      }),
+    ).toEqual({
+      path: '/tasks',
+      query: { status: 'running' },
+    })
+  })
+
+  it('resolves platform, cross-project, and single-project scopes across router paths', () => {
+    expect(resolveRouteProjectScope('/projects')).toBe('platform')
+    expect(resolveRouteProjectScope('/account')).toBe('platform')
+    expect(resolveRouteProjectScope('/devices')).toBe('platform')
+    expect(resolveRouteProjectScope('/system/users')).toBe('platform')
+    expect(resolveRouteProjectScope('/system/audit-logs')).toBe('platform')
+    expect(resolveRouteProjectScope('/system/startup-config')).toBe('platform')
+    expect(resolveRouteProjectScope('/system/storage')).toBe('platform')
+    expect(resolveRouteProjectScope('/system/ai-llm-configs')).toBe('platform')
+    expect(resolveRouteProjectScope('/system/toolbox')).toBe('platform')
+    expect(resolveRouteProjectScope('/system/config')).toBe('platform')
+    expect(resolveRouteProjectScope('/system/run-retention')).toBe('platform')
+    expect(resolveRouteProjectScope('/system/dashboard-alerts')).toBe('platform')
+    expect(resolveRouteProjectScope('/system/security')).toBe('platform')
+    expect(resolveRouteProjectScope('/system/ai-healing-stats')).toBe('platform')
+    expect(resolveRouteProjectScope('/system/healing-examples')).toBe('platform')
+
+    expect(resolveRouteProjectScope('/')).toBe('cross')
+    expect(resolveRouteProjectScope('/dashboard')).toBe('cross')
+    expect(resolveRouteProjectScope('/workbench/todos')).toBe('cross')
+    expect(resolveRouteProjectScope('/tasks')).toBe('cross')
+    expect(resolveRouteProjectScope('/runs')).toBe('cross')
+    expect(resolveRouteProjectScope('/runs/42')).toBe('cross')
+    expect(resolveRouteProjectScope('/reports')).toBe('cross')
+    expect(resolveRouteProjectScope('/bugs')).toBe('cross')
+    expect(resolveRouteProjectScope('/case-reviews')).toBe('cross')
+    expect(resolveRouteProjectScope('/apks')).toBe('cross')
+    expect(resolveRouteProjectScope('/mobile-special/reports')).toBe('cross')
+    expect(resolveRouteProjectScope('/mobile-special/reports/18')).toBe('cross')
+
+    expect(resolveRouteProjectScope('/cases')).toBe('single')
+    expect(resolveRouteProjectScope('/cases/99?project_id=3')).toBe('single')
+    expect(resolveRouteProjectScope('/projects/3/cases')).toBe('single')
+    expect(resolveRouteProjectScope('/projects/3/overview')).toBe('single')
+    expect(resolveRouteProjectScope('/suites')).toBe('single')
+    expect(resolveRouteProjectScope('/plans')).toBe('single')
+    expect(resolveRouteProjectScope('/api-workbench')).toBe('single')
+    expect(resolveRouteProjectScope('/mock-rules')).toBe('single')
+    expect(resolveRouteProjectScope('/system/api-contract-assets')).toBe('single')
+    expect(resolveRouteProjectScope('/ui-workbench')).toBe('single')
+    expect(resolveRouteProjectScope('/system/web-assets')).toBe('single')
+    expect(resolveRouteProjectScope('/mobile-special/workbench')).toBe('single')
+    expect(resolveRouteProjectScope('/mobile-special/compat-page-sets')).toBe('single')
+    expect(resolveRouteProjectScope('/mobile-special/tasks')).toBe('single')
+    expect(resolveRouteProjectScope('/performance-workbench')).toBe('single')
+    expect(resolveRouteProjectScope('/system/performance')).toBe('single')
+    expect(resolveRouteProjectScope('/ai-workbench')).toBe('single')
+    expect(resolveRouteProjectScope('/system/datasets')).toBe('single')
+    expect(resolveRouteProjectScope('/system/environments')).toBe('single')
+    expect(resolveRouteProjectScope('/system/global-variables')).toBe('single')
+    expect(resolveRouteProjectScope('/system/notifications')).toBe('single')
+    expect(resolveRouteProjectScope('/system/bug-trackers')).toBe('single')
+    expect(resolveRouteProjectScope('/requirements')).toBe('single')
+    expect(resolveRouteProjectScope('/knowledge')).toBe('single')
+    expect(resolveRouteProjectScope('/hermes')).toBe('single')
+    expect(resolveRouteProjectScope('/ios-assets')).toBe('single')
   })
 })

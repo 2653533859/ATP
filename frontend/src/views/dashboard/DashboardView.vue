@@ -84,8 +84,11 @@
         <span>{{ t('dashboard.workbench.pending_reviews') }}</span>
         <strong class="workbench-card-value">{{ overviewLoadFailed || loading ? '—' : workbench.pendingReviews }}</strong>
       </button>
-      <div class="metric">
-        <span>{{ t('dashboard.pass_rate') }}</span>
+      <div class="metric" data-testid="pass-rate-metric">
+        <span class="metric-label-row">
+          <span>{{ t('dashboard.pass_rate') }}</span>
+          <span class="metric-period-badge" data-testid="pass-rate-period">{{ selectedPeriodLabel }}</span>
+        </span>
         <strong class="workbench-card-value">{{ overviewLoadFailed || loading || !overview.total_runs ? '—' : overview.pass_rate.toFixed(1) + '%' }}</strong>
       </div>
     </section>
@@ -111,11 +114,19 @@
           </tr>
         </thead>
         <tbody>
-          <tr v-for="run in recentRuns" :key="run.id">
+          <tr
+            v-for="run in recentRuns"
+            :key="run.id"
+            tabindex="0"
+            class="run-row"
+            @click="goToRunDetail(run.id)"
+            @keydown.enter.prevent="goToRunDetail(run.id)"
+            @keydown.space.prevent="goToRunDetail(run.id)"
+          >
             <td class="run-id">#{{ run.id }}</td>
             <td class="run-name">
-              <button type="button" class="run-link" @click="goToRunDetail(run.id)">
-                {{ run.case_name || run.case?.name || '#' + run.case_id }}
+              <button type="button" class="run-link" tabindex="-1" @click.stop="goToRunDetail(run.id)">
+                {{ recentRunCaseLabel(run) }}
               </button>
             </td>
             <td class="run-result">
@@ -161,8 +172,8 @@
         <div v-if="!loading && !overviewLoadFailed && overview.total_runs === 0" class="empty-state">
           <a-empty :description="emptyDescription">
             <a-space>
-              <a-button type="primary" @click="goToCaseManagement(projectId)">{{ t('dashboard.go_cases') }}</a-button>
-              <a-button @click="loadFirstScreen()">{{ t('common.refresh') }}</a-button>
+              <a-button type="primary" @click="goToCaseManagement(effectiveProjectId)">{{ t('dashboard.go_cases') }}</a-button>
+              <a-button @click="refreshDashboard()">{{ t('common.refresh') }}</a-button>
             </a-space>
           </a-empty>
         </div>
@@ -247,7 +258,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch, type ComponentPublicInstance } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import Draggable from 'vuedraggable'
@@ -268,6 +279,7 @@ import {
   type DashboardLayoutItem,
 } from '@/utils/dashboardView'
 
+const route = useRoute()
 const router = useRouter()
 const { t, locale } = useI18n()
 const { chartTheme } = useChartTheme()
@@ -319,7 +331,7 @@ type PassRateTrendItem = {
   date: string
   total: number
   passed: number
-  rate: number
+  rate: number | null
 }
 
 type DurationTrendItem = {
@@ -363,7 +375,19 @@ const DASHBOARD_LAYOUT_SETTING_KEY = 'dashboard.layout'
 
 type LayoutItem = DashboardLayoutItem
 
+const VALID_DAYS = new Set([7, 30, 90, 180, 365])
+const VALID_CASE_TYPES = new Set<DashboardCaseType>(['api', 'graphql', 'websocket', 'grpc', 'web', 'android', 'ios'])
+const VALID_AGGREGATES = new Set<Aggregate | 'auto'>(['auto', 'daily', 'weekly', 'monthly'])
+const FILTER_QUERY_KEYS = new Set(['scope', 'project_id', 'days', 'case_type', 'aggregate'])
+
+function querySingleValue(value: unknown): string | undefined {
+  const raw = Array.isArray(value) ? value[0] : value
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
+}
+
 function initialScope(): DashboardScope {
+  const fromQuery = querySingleValue(route?.query?.scope)
+  if (fromQuery === 'project' || fromQuery === 'global') return fromQuery
   try {
     return localStorage.getItem(DASHBOARD_SCOPE_KEY) === 'project' ? 'project' : 'global'
   } catch {
@@ -372,6 +396,11 @@ function initialScope(): DashboardScope {
 }
 
 function initialProjectId(): number | undefined {
+  const fromQuery = querySingleValue(route?.query?.project_id)
+  if (fromQuery) {
+    const parsedQuery = Number(fromQuery)
+    if (Number.isInteger(parsedQuery) && parsedQuery > 0) return parsedQuery
+  }
   try {
     const raw = localStorage.getItem(DASHBOARD_PROJECT_KEY)
     const parsed = raw ? Number(raw) : undefined
@@ -379,6 +408,27 @@ function initialProjectId(): number | undefined {
   } catch {
     return undefined
   }
+}
+
+function initialDays(): number {
+  const fromQuery = querySingleValue(route?.query?.days)
+  if (fromQuery) {
+    const parsed = Number(fromQuery)
+    if (VALID_DAYS.has(parsed)) return parsed
+  }
+  return 30
+}
+
+function initialCaseType(): DashboardCaseType | undefined {
+  const fromQuery = querySingleValue(route?.query?.case_type) as DashboardCaseType | undefined
+  if (fromQuery && VALID_CASE_TYPES.has(fromQuery)) return fromQuery
+  return undefined
+}
+
+function initialAggregate(): Aggregate | 'auto' {
+  const fromQuery = querySingleValue(route?.query?.aggregate) as Aggregate | 'auto' | undefined
+  if (fromQuery && VALID_AGGREGATES.has(fromQuery)) return fromQuery
+  return 'auto'
 }
 
 function cloneDefaultLayout(): LayoutItem[] {
@@ -406,8 +456,8 @@ const dashboardScope = ref<DashboardScope>(initialScope())
 const projectId = ref<number | undefined>(initialProjectId())
 const settingsOpen = ref(false)
 const dashboardLayout = ref<LayoutItem[]>(loadDashboardLayoutFromLocal())
-const days = ref(30)
-const caseType = ref<DashboardCaseType | undefined>(undefined)
+const days = ref(initialDays())
+const caseType = ref<DashboardCaseType | undefined>(initialCaseType())
 const loading = ref(false)
 const workbenchLoading = ref(false)
 const workbenchUpdatedAt = ref('')
@@ -464,10 +514,13 @@ const triggerTypeLabel = (type: string) => {
   return translated === key ? type : translated
 }
 
-const aggregate = ref<Aggregate | 'auto'>('auto')
+const aggregate = ref<Aggregate | 'auto'>(initialAggregate())
 const aggregateOptions = computed(() => ['auto', 'daily', 'weekly', 'monthly'].map(value => ({
   value, label: t(`dashboard.aggregate.${value}`),
 })))
+const selectedPeriodLabel = computed(() =>
+  dayOptions.value.find(option => option.value === days.value)?.label ?? t('dashboard.filter_window', { days: days.value }),
+)
 const effectiveAggregate = computed<Aggregate>(() => {
   if (aggregate.value !== 'auto') return aggregate.value
   return days.value > 90 ? 'weekly' : 'daily'
@@ -491,12 +544,16 @@ function resetWorkbench() {
 }
 
 function fillPassRateGaps(data: PassRateTrendItem[], numDays: number): PassRateTrendItem[] {
-  return fillTrendGaps(
+  const filled = fillTrendGaps(
     data,
     numDays,
-    (date) => ({ date, total: 0, passed: 0, rate: 0 }),
+    (date) => ({ date, total: 0, passed: 0, rate: null }),
     { aggregate: effectiveAggregate.value },
   )
+  return filled.map(item => ({
+    ...item,
+    rate: item.total > 0 ? item.rate : null,
+  }))
 }
 
 function fillDurationGaps(data: DurationTrendItem[], numDays: number): DurationTrendItem[] {
@@ -505,6 +562,14 @@ function fillDurationGaps(data: DurationTrendItem[], numDays: number): DurationT
     numDays,
     (date) => ({ date, avg_duration_ms: 0, max_duration_ms: 0, run_count: 0 }),
     { aggregate: effectiveAggregate.value },
+  )
+}
+
+function hasIsolatedSamplePoint(data: Array<{ total: number }>): boolean {
+  return data.some((item, idx) =>
+    item.total > 0
+    && (idx === 0 || data[idx - 1].total === 0)
+    && (idx === data.length - 1 || data[idx + 1].total === 0),
   )
 }
 
@@ -526,8 +591,9 @@ function buildPassRateOption(data: PassRateTrendItem[] = []) {
       {
         name: t('dashboard.charts.pass_rate'),
         type: 'line' as const,
-        showSymbol: data.length === 1,
-        data: data.map(item => item.rate),
+        connectNulls: false,
+        showSymbol: hasIsolatedSamplePoint(data),
+        data: data.map(item => (item.total > 0 ? item.rate : null)),
       },
       {
         name: t('dashboard.charts.run_count'),
@@ -700,8 +766,9 @@ function buildAggregateTrendOption(data: AggregateTrendItem[] = [], label: strin
       {
         name: `${label} ${t('dashboard.charts.pass_rate_suffix')}`,
         type: 'line' as const,
-        showSymbol: data.length === 1,
-        data: data.map(item => item.rate),
+        connectNulls: false,
+        showSymbol: hasIsolatedSamplePoint(data),
+        data: data.map(item => (item.total > 0 ? item.rate : null)),
       },
       {
         name: `${label} ${t('dashboard.charts.run_count_suffix')}`,
@@ -741,7 +808,43 @@ function goToToolbox() {
   void router.push({ name: 'system-toolbox' })
 }
 
+type RecentRunDisplayItem = RunDetailItem & {
+  case_code?: string | null
+  case_title?: string | null
+  case?: { name?: string | null; case_code?: string | null }
+}
+
+function recentRunCaseLabel(run: RecentRunDisplayItem): string {
+  const name = run.case_name?.trim() || run.case?.name?.trim() || run.case_title?.trim()
+  if (name) return name
+  const code = run.case_code?.trim() || run.case?.case_code?.trim()
+  if (code) return code
+  return `#${run.case_id}`
+}
+
+function syncFiltersToRoute() {
+  if (typeof router.replace !== 'function') return
+  const currentQuery = route?.query ?? {}
+  const nextQuery: Record<string, string | string[]> = {}
+  for (const [key, value] of Object.entries(currentQuery)) {
+    if (!FILTER_QUERY_KEYS.has(key) && value != null) {
+      nextQuery[key] = value as string | string[]
+    }
+  }
+  if (dashboardScope.value === 'project') {
+    nextQuery.scope = 'project'
+    if (projectId.value) nextQuery.project_id = String(projectId.value)
+  }
+  if (days.value !== 30) nextQuery.days = String(days.value)
+  if (caseType.value) nextQuery.case_type = caseType.value
+  if (aggregate.value !== 'auto') nextQuery.aggregate = aggregate.value
+  if (JSON.stringify(currentQuery) !== JSON.stringify(nextQuery)) {
+    void router.replace({ query: nextQuery })
+  }
+}
+
 function goToRunDetail(runId: number) {
+  syncFiltersToRoute()
   void router.push({ name: 'run-detail', params: { runId: String(runId) } })
 }
 
@@ -1006,7 +1109,7 @@ function chartTitle(key: LayoutChartKey): string {
 const chartDefinitions = computed(() => ({
   pass_rate_trend: {
     key: 'pass_rate_trend' as const,
-    title: chartTitle('pass_rate_trend'),
+    title: `${chartTitle('pass_rate_trend')} · ${selectedPeriodLabel.value}`,
     dataAttr: 'pass_rate_trend',
     lazyKey: 'passRate' as const,
     loader: loadPassRateTrend,
@@ -1349,7 +1452,7 @@ async function loadModuleDefects(generation = loadGeneration) {
   }
 }
 
-watch([dashboardScope, projectId, days, caseType, aggregate], async () => {
+async function refreshDashboard() {
   const generation = ++loadGeneration
   await loadFirstScreen(generation)
   if (!isCurrentLoad(generation)) return
@@ -1358,6 +1461,11 @@ watch([dashboardScope, projectId, days, caseType, aggregate], async () => {
   await loadWorkbench(generation)
   if (!isCurrentLoad(generation)) return
   await refreshLoadedCharts(generation)
+}
+
+watch([dashboardScope, projectId, days, caseType, aggregate], async () => {
+  syncFiltersToRoute()
+  await refreshDashboard()
 })
 
 watch(dashboardScope, (scope) => {
@@ -1529,6 +1637,25 @@ function formatAlertTime(value?: string | null) {
   border-color: var(--c-border-strong);
   box-shadow: var(--shadow-xs);
 }
+.metric-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.metric-period-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-subtle);
+  color: var(--c-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
 .workbench-card-value {
   color: var(--c-text);
   font-size: 30px;
@@ -1582,7 +1709,12 @@ function formatAlertTime(value?: string | null) {
   white-space: nowrap;
 }
 .runs-table tr { position: relative; }
+.runs-table tbody tr { cursor: pointer; }
 .runs-table tbody tr:hover, .runs-table tbody tr:focus-within { background: var(--c-bg-subtle); }
+.runs-table tbody tr:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: -2px;
+}
 .run-name { width: 41%; }
 .run-link {
   text-align: left;

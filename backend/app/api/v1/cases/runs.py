@@ -7,10 +7,11 @@ import binascii
 import asyncio
 import re
 from datetime import datetime, timezone
-from typing import Union
+from typing import Any, Union
 
 import app.api.v1.cases as _cases
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import ValidationError
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -30,6 +31,7 @@ from app.schemas.case import (
     PaginatedRunsOut,
     RunCursorPage,
     RunTriggerRequest,
+    StepResultOut,
     TestRunListItem,
     TestRunOut,
     RunTriageIn,
@@ -50,6 +52,11 @@ from app.services.device_resolution import DeviceResolutionError
 from app.services.failure_diagnosis import generate_failure_diagnosis
 from app.services.execution_dispatch import stage_execution, wake_dispatcher
 from app.services.project_scope import visible_project_ids
+from app.services.sensitive_data_redactor import (
+    redact_sensitive_data,
+    redact_sensitive_text,
+    redact_url_credentials,
+)
 from app.services.web_run_control import request_cancel
 
 router = APIRouter(tags=["用例管理"])
@@ -109,6 +116,67 @@ async def _get_run_with_access(
     return run
 
 
+def _redact_step_out(step: StepResultOut) -> StepResultOut:
+    return step.model_copy(
+        update={
+            "request_data": redact_sensitive_data(step.request_data),
+            "response_data": redact_sensitive_data(step.response_data),
+            "error_message": redact_sensitive_text(step.error_message),
+            "healing_suggestion": redact_sensitive_text(step.healing_suggestion),
+            "screenshot_url": redact_url_credentials(step.screenshot_url),
+        }
+    )
+
+
+def _serialize_redacted_run_out(run: Any) -> TestRunOut:
+    out = TestRunOut.model_validate(run)
+    return out.model_copy(
+        update={
+            "error_message": redact_sensitive_text(out.error_message),
+            "result_summary": redact_sensitive_data(out.result_summary),
+            "iteration_data": redact_sensitive_data(out.iteration_data),
+            "steps": [_redact_step_out(step) for step in out.steps],
+        }
+    )
+
+
+def _serialize_redacted_run_list_item(run: Any) -> TestRunListItem:
+    item = TestRunListItem.model_validate(run)
+    return item.model_copy(
+        update={
+            "error_message": redact_sensitive_text(item.error_message),
+            "result_summary": redact_sensitive_data(item.result_summary),
+        }
+    )
+
+
+def _redact_run_response(run: Any) -> Any:
+    if hasattr(run, "_sa_instance_state"):
+        return _serialize_redacted_run_out(run)
+    try:
+        return _serialize_redacted_run_out(run)
+    except ValidationError:
+        if getattr(run, "error_message", None):
+            run.error_message = redact_sensitive_text(run.error_message)
+        if getattr(run, "result_summary", None) is not None:
+            run.result_summary = redact_sensitive_data(run.result_summary)
+        if getattr(run, "iteration_data", None) is not None:
+            run.iteration_data = redact_sensitive_data(run.iteration_data)
+        if isinstance(getattr(run, "steps", None), list):
+            for step in run.steps:
+                if getattr(step, "request_data", None) is not None:
+                    step.request_data = redact_sensitive_data(step.request_data)
+                if getattr(step, "response_data", None) is not None:
+                    step.response_data = redact_sensitive_data(step.response_data)
+                if getattr(step, "error_message", None):
+                    step.error_message = redact_sensitive_text(step.error_message)
+                if getattr(step, "healing_suggestion", None):
+                    step.healing_suggestion = redact_sensitive_text(step.healing_suggestion)
+                if getattr(step, "screenshot_url", None):
+                    step.screenshot_url = redact_url_credentials(step.screenshot_url)
+        return run
+
+
 @router.post("/cases/{case_id}/run", response_model=TestRunOut, status_code=status.HTTP_202_ACCEPTED)
 async def trigger_run(
     case_id: int,
@@ -120,7 +188,7 @@ async def trigger_run(
     await db.commit()
     notify_case_dispatch(client_id)
     result = await db.execute(select(TestRun).where(TestRun.id == run.id).options(selectinload(TestRun.steps)))
-    return TestRunOut.model_validate(result.scalar_one())
+    return _serialize_redacted_run_out(result.scalar_one())
 
 
 def notify_case_dispatch(client_id: str | None) -> None:
@@ -347,7 +415,7 @@ async def list_runs(
         rows = rows[:limit]
         next_cursor = _encode_cursor(rows[-1].created_at, rows[-1].id) if has_more and rows else None
         return RunCursorPage(
-            items=[TestRunListItem.model_validate(item) for item in rows],
+            items=[_serialize_redacted_run_list_item(item) for item in rows],
             next_cursor=next_cursor,
             has_more=has_more,
         )
@@ -357,7 +425,7 @@ async def list_runs(
     query = query.offset((page - 1) * page_size).limit(page_size)
     result = await db.execute(query)
     return PaginatedRunsOut(
-        items=[TestRunListItem.model_validate(item) for item in result.scalars().all()],
+        items=[_serialize_redacted_run_list_item(item) for item in result.scalars().all()],
         total=total or 0,
         page=page,
         page_size=page_size,
@@ -370,7 +438,8 @@ async def get_run(
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
-    return await _get_run_with_access(db, _, run_id)
+    run = await _get_run_with_access(db, _, run_id)
+    return _serialize_redacted_run_out(run)
 
 
 @router.delete("/runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -469,7 +538,7 @@ async def stop_web_run(
         from app.services.web_run_control import clear_cancel_request
 
         await asyncio.to_thread(clear_cancel_request, run.id)
-    return run
+    return _redact_run_response(run)
 
 
 @router.post("/runs/{run_id}/generate-gif", response_model=TestRunOut)
@@ -491,7 +560,7 @@ async def generate_run_gif(
     run.result_summary = summary
     await db.commit()
     await db.refresh(run)
-    return run
+    return _redact_run_response(run)
 
 
 @router.post("/runs/{run_id}/failure-diagnosis", response_model=FailureDiagnosisOut)
@@ -505,7 +574,9 @@ async def diagnose_run_failure(
     diagnosis = await generate_failure_diagnosis(db, run_id)
     if diagnosis is None:
         raise HTTPException(status_code=404, detail="执行记录不存在")
-    return diagnosis
+    if isinstance(diagnosis, FailureDiagnosisOut):
+        return FailureDiagnosisOut.model_validate(redact_sensitive_data(diagnosis.model_dump()))
+    return redact_sensitive_data(diagnosis)
 
 
 @router.post(
@@ -571,4 +642,4 @@ async def update_run_triage(
     )
     await db.commit()
     await db.refresh(run)
-    return run
+    return _redact_run_response(run)

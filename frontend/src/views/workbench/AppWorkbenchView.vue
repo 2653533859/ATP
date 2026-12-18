@@ -45,8 +45,9 @@
           </template>
         </a-dropdown>
         <a-button
-          v-if="selectedProjectId"
+          v-if="selectedProjectId && activeTab === 'case' && androidCases.length > 0"
           type="primary"
+          data-testid="header-create-android-case"
           :disabled="!canModify || loading || positiveInt(route.query.project_id) !== selectedProjectId"
           @click="openCreateCase"
         >
@@ -171,7 +172,18 @@
               </a-popconfirm>
             </div>
           </div>
-          <a-empty v-else :description="emptyDeviceDescription" />
+          <div v-else class="device-onboarding-empty" data-testid="device-pool-onboarding">
+            <MobileOutlined class="onboarding-empty-icon" />
+            <p class="onboarding-empty-desc">{{ emptyDeviceDescription }}</p>
+            <div class="onboarding-empty-actions">
+              <a-button type="primary" size="small" @click="openNodeModal">
+                <WifiOutlined /> 接入真机 / 节点
+              </a-button>
+              <a-button size="small" :loading="scanning" :disabled="!canManageDevices" @click="scanDevices">
+                <ReloadOutlined /> 重新扫描
+              </a-button>
+            </div>
+          </div>
 
           <div v-if="selectedDevice" class="device-focus" :class="{ 'focus-offline': effectiveDeviceStatus(selectedDevice) === 'offline' }">
             <div class="focus-heading">
@@ -286,6 +298,27 @@
                 </div>
               </aside>
               <div class="app-case-main">
+                <div
+                  v-if="onlineDeviceCount === 0 && !loading && positiveInt(route.query.project_id) === selectedProjectId"
+                  class="device-onboarding-banner"
+                  data-testid="device-onboarding-banner"
+                >
+                  <div class="onboarding-banner-text">
+                    <strong>未连接在线真机 · 可直接手动编排用例</strong>
+                    <span>{{ isDesktopClient ? '通过 USB 连接手机并开启调试授权，或配置局域网 WiFi 真机；未接入设备时仍可新建与编辑用例步骤。' : '启动 ATP-Desktop 客户端接入本机 USB 真机，或连接云端节点 WiFi 真机；未接入设备时仍可新建与编辑用例步骤。' }}</span>
+                  </div>
+                  <div class="onboarding-banner-actions">
+                    <a-button type="primary" size="small" @click="openNodeModal">
+                      <WifiOutlined /> 接入真机指南
+                    </a-button>
+                    <a-button size="small" :loading="scanning" :disabled="!canManageDevices" @click="scanDevices">
+                      <ReloadOutlined /> 重新扫描
+                    </a-button>
+                    <a-button v-if="!devicePoolVisible" size="small" @click="toggleDevicePool">
+                      {{ t('app_workbench.expand_device_pool') }}
+                    </a-button>
+                  </div>
+                </div>
                 <div v-if="recordedDraftSteps.length && recordedDraftProjectId === selectedProjectId" class="draft-row">
                   <a-button type="link" :disabled="!canModify" @click="openRecordedDraft">
                     {{ t('app_workbench.edit_recorded_draft', { count: recordedDraftSteps.length }) }}
@@ -544,6 +577,21 @@
                     <EyeOutlined /> 打开真机投屏
                   </a-button>
                 </div>
+                <div v-else class="observe-device-card observe-device-onboarding" data-testid="observe-device-onboarding">
+                  <div class="observe-device-top">
+                    <span class="observe-device-dot status-offline" />
+                    <strong>尚未接入真机</strong>
+                  </div>
+                  <p class="observe-onboarding-hint">接入 USB 或 WiFi 真机后可进行投屏录制与真机运行；当前仍可手动编排步骤。</p>
+                  <div class="observe-onboarding-actions">
+                    <a-button block size="small" type="primary" @click="openNodeModal">
+                      <WifiOutlined /> 接入设备
+                    </a-button>
+                    <a-button v-if="!devicePoolVisible" block size="small" @click="toggleDevicePool">
+                      {{ t('app_workbench.expand_device_pool') }}
+                    </a-button>
+                  </div>
+                </div>
               </aside>
             </div>
           </div>
@@ -628,7 +676,7 @@
 
           <!-- Tab 4: 最近执行记录 -->
           <div v-show="activeTab === 'activity'" class="tab-pane">
-            <div class="sub-deck-card" style="height: 100%; overflow-y: auto">
+            <div class="sub-deck-card natural-deck-card" data-testid="recent-runs-section">
               <div class="sub-deck-head">
                 <span class="sub-deck-title"><HistoryOutlined /> {{ t('app_workbench.activity_title') }}</span>
                 <a-button type="link" size="small" @click="openSpecialReports">{{ t('app_workbench.view_all_runs') }}</a-button>
@@ -652,7 +700,7 @@
 
           <!-- Tab 5: APK 与兼容 -->
           <div v-show="activeTab === 'assets'" class="tab-pane">
-            <div class="sub-deck-card" style="height: 100%; overflow-y: auto">
+            <div class="sub-deck-card natural-deck-card" data-testid="apk-assets-section">
               <div class="sub-deck-head">
                 <span class="sub-deck-title"><AndroidOutlined /> {{ t('app_workbench.asset_title') }}</span>
                 <a-button type="link" size="small" @click="openApks">{{ t('app_workbench.manage_apks') }}</a-button>
@@ -682,7 +730,37 @@
           </div>
           <!-- Tab 6: 内嵌式真机操控台（仿 AutoDroid DeviceStage，无遮罩弹窗） -->
           <div v-show="activeTab === 'mirror'" class="tab-pane mirror-tab-pane">
+            <div
+              v-if="!selectedDevice || effectiveDeviceStatus(selectedDevice) === 'offline'"
+              class="mirror-onboarding-state"
+              data-testid="mirror-device-onboarding"
+            >
+              <MobileOutlined class="empty-card-icon" />
+              <strong class="mirror-onboarding-title">
+                {{ selectedDevice ? `${selectedDevice.name || selectedDevice.model || selectedDevice.serial} 当前离线` : '尚未连接可用真机' }}
+              </strong>
+              <p class="mirror-onboarding-desc">
+                {{ selectedDevice
+                  ? '真机投屏与实时录制需要在线设备。请检查 USB 连线并确认手机已开启调试授权后重新扫描，或切换其他在线设备。'
+                  : '请先连接 USB 真机（开启调试授权）或接入局域网 WiFi 设备；未接入设备时，也可先返回「Android 用例」手动编排步骤。' }}
+              </p>
+              <div class="mirror-onboarding-actions">
+                <a-button type="primary" size="small" @click="openNodeModal">
+                  <WifiOutlined /> 接入真机指南
+                </a-button>
+                <a-button size="small" :loading="scanning" :disabled="!canManageDevices" @click="scanDevices">
+                  <ReloadOutlined /> 重新扫描设备
+                </a-button>
+                <a-button v-if="!devicePoolVisible" size="small" @click="toggleDevicePool">
+                  <MobileOutlined /> {{ t('app_workbench.expand_device_pool') }}
+                </a-button>
+                <a-button size="small" @click="switchMainTab('case')">
+                  返回编排用例
+                </a-button>
+              </div>
+            </div>
             <DeviceMirrorStage
+              v-else
               :open="Boolean(selectedProjectId && activeTab === 'mirror' && selectedDevice)"
               :device="selectedDevice"
               :project-id="selectedProjectId"
@@ -974,13 +1052,19 @@ const launchDeviceSelectId = computed<number | undefined>({
 })
 const selectedCaseId = ref<number | undefined>(undefined)
 const caseSearchKeyword = ref('')
-const devicePoolVisible = ref<boolean>(
-  typeof window !== 'undefined' && window.localStorage?.getItem('atp.appWorkbench.devicePoolVisible') === '1',
-)
+const DEVICE_POOL_PREF_KEY = 'atp.appWorkbench.devicePoolVisible'
+function loadDevicePoolPreference(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage?.getItem(DEVICE_POOL_PREF_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+const devicePoolVisible = ref<boolean>(loadDevicePoolPreference())
 function toggleDevicePool() {
   devicePoolVisible.value = !devicePoolVisible.value
   try {
-    window.localStorage?.setItem('atp.appWorkbench.devicePoolVisible', devicePoolVisible.value ? '1' : '0')
+    window.localStorage?.setItem(DEVICE_POOL_PREF_KEY, devicePoolVisible.value ? '1' : '0')
   } catch {
     // ignore storage errors
   }
@@ -1091,7 +1175,6 @@ const launchMode = ref<LaunchMode>('case')
 
 function switchMainTab(tab: 'case' | 'mirror' | 'special' | 'agent' | 'activity' | 'assets') {
   activeTab.value = tab
-  if ((tab === 'mirror' || tab === 'agent') && !selectedDevice.value) devicePoolVisible.value = true
   if (tab === 'case' || tab === 'special') {
     launchMode.value = tab
   }
@@ -1208,7 +1291,10 @@ function isWifiDevice(device: DeviceItem): boolean {
 
 async function refreshWorkers() {
   if (selectedProjectId.value) {
-    await loadWorkers(selectedProjectId.value, projectSequence)
+    const projectId = selectedProjectId.value
+    const sequence = projectDataSequence
+    await loadWorkers(projectId, sequence)
+    if (!isCurrentProjectData(sequence, projectId) || workbenchUnmounted) return
     if (workers.value.length) {
       message.success(`检测到 ${workers.value.length} 个节点在线`)
     } else {
@@ -1284,7 +1370,7 @@ const runAndroidCaseDisabledReason = computed(() => {
   if (lease.value) return '当前已占用设备，请先释放占用再执行'
   if (!selectedDevice.value) return t('case.studio.offline')
   const devStatus = effectiveDeviceStatus(selectedDevice.value)
-  if (devStatus === 'offline') return '当前选中设备处于离线状态，无法执行'
+  if (devStatus === 'offline') return '当前选中设备处于离线状态，仍可手动编排步骤；执行请连接在线设备。'
   if (devStatus === 'busy') return '当前选中设备正被占用（执行中/投屏控制），请先释放后再运行'
   if (!selectedAndroidCase.value) return ''
   if (!selectedAndroidCase.value.is_ready_for_execution) return t('case.studio.missing')
@@ -1405,7 +1491,8 @@ function isCurrentProjectData(sequence: number, projectId: number) {
   return sequence === projectDataSequence && selectedProjectId.value === projectId
 }
 
-async function loadProjectData() {
+async function loadProjectData(options: { autoSelectDevice?: boolean } = {}) {
+  const { autoSelectDevice = true } = options
   const projectId = selectedProjectId.value
   const sequence = ++projectDataSequence
   if (!projectId) {
@@ -1438,8 +1525,12 @@ async function loadProjectData() {
     if (!isCurrentProjectData(sequence, projectId)) return
     await loadAndroidRuns(projectId, sequence)
     if (!isCurrentProjectData(sequence, projectId)) return
-    if (!selectedDeviceId.value || !devices.value.some((device) => device.id === selectedDeviceId.value)) {
-      selectedDeviceId.value = onlineDevices.value[0]?.id ?? devices.value[0]?.id ?? null
+    if (autoSelectDevice) {
+      if (!selectedDeviceId.value || !devices.value.some((device) => device.id === selectedDeviceId.value)) {
+        selectedDeviceId.value = onlineDevices.value[0]?.id ?? devices.value[0]?.id ?? null
+      }
+    } else if (selectedDeviceId.value && !devices.value.some((device) => device.id === selectedDeviceId.value)) {
+      selectedDeviceId.value = null
     }
     if (!selectedCaseId.value || !androidCases.value.some((item) => item.id === selectedCaseId.value)) {
       selectedCaseId.value = androidCases.value[0]?.id
@@ -1748,10 +1839,7 @@ async function releaseLease(silent = false) {
   }
 }
 
-async function runAndroidCase() {
-  const current = selectedAndroidCase.value
-  const device = selectedDevice.value
-  if (!current || !device || !canRunAndroidCase.value) return
+async function executeAndroidCase(current: CaseSummaryItem, device: DeviceItem) {
   runLoading.value = true
   try {
     const detail = await Promise.resolve(caseApi.get(current.id)).catch(() => null)
@@ -1783,6 +1871,13 @@ async function runAndroidCase() {
   } finally {
     runLoading.value = false
   }
+}
+
+async function runAndroidCase() {
+  const current = selectedAndroidCase.value
+  const device = selectedDevice.value
+  if (!current || !device || !canRunAndroidCase.value) return
+  await executeAndroidCase(current, device)
 }
 
 async function runSpecialTask() {
@@ -2087,22 +2182,32 @@ async function handleCaseSaved(caseId?: number, runTarget?: { deviceId: number; 
   activeRecordingRecordId.value = null
   usingRecordedDraft.value = false
   if (selectedProjectId.value) {
+    const isSaveAndRun = Boolean(runTarget && caseId && runTarget.projectId === selectedProjectId.value)
+    await loadProjectData({ autoSelectDevice: !isSaveAndRun })
     if (caseId) selectedCaseId.value = caseId
     else if (!wasEdit) selectedCaseId.value = undefined
-    await loadProjectData()
     const activeId = selectedCaseId.value ?? null
     if (activeId) {
       void loadSelectedCaseDetail(activeId)
     }
-    if (!runTarget || !caseId || runTarget.projectId !== selectedProjectId.value) return
-    const target = devices.value.find(device => device.id === runTarget.deviceId)
-    if (!target || selectedCaseId.value !== caseId || !selectedAndroidCase.value?.is_ready_for_execution
-      || effectiveDeviceStatus(target) !== 'online' || !canModify.value || lease.value || runLoading.value) {
+    if (!isSaveAndRun || !runTarget || !caseId) return
+    const target = devices.value.find((device) => device.id === runTarget.deviceId)
+    const targetCase = androidCases.value.find((item) => item.id === caseId) ?? selectedAndroidCase.value
+    if (
+      !target
+      || !targetCase
+      || targetCase.id !== caseId
+      || !targetCase.is_ready_for_execution
+      || effectiveDeviceStatus(target) !== 'online'
+      || !canModify.value
+      || lease.value
+      || runLoading.value
+    ) {
       message.warning(t('case.studio.run_blocked'))
       return
     }
     selectedDeviceId.value = target.id
-    await runAndroidCase()
+    await executeAndroidCase(targetCase, target)
   }
 }
 
@@ -2767,7 +2872,119 @@ onUnmounted(() => {
   border-radius: 50%;
   background: var(--c-success);
 }
-.live-dot.muted { background: var(--c-warning); }
+.live-dot.muted { background: var(--c-warning); animation: none; }
+
+.device-onboarding-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding: var(--space-4) var(--space-3);
+  border: 1px dashed var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
+}
+.onboarding-empty-icon {
+  font-size: 22px;
+  color: var(--c-primary);
+}
+.onboarding-empty-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--c-text-secondary);
+}
+.onboarding-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.device-onboarding-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
+}
+.onboarding-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+.onboarding-banner-text strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+.onboarding-banner-text span {
+  font-size: 12px;
+  color: var(--c-text-secondary);
+  line-height: 1.45;
+}
+.onboarding-banner-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.observe-onboarding-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--c-text-secondary);
+}
+.observe-onboarding-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.mirror-onboarding-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: var(--space-3);
+  padding: var(--space-6) var(--space-5);
+  border: 1px dashed var(--c-border);
+  border-radius: var(--radius-lg);
+  background: var(--c-bg-subtle);
+}
+.mirror-onboarding-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+.mirror-onboarding-desc {
+  margin: 0;
+  max-width: 520px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--c-text-secondary);
+}
+.mirror-onboarding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.natural-deck-card {
+  height: auto;
+  min-height: 0;
+}
 
 .device-status-dot {
   flex: 0 0 8px;

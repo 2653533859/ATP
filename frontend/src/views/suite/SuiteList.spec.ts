@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import SuiteList from './SuiteList.vue'
@@ -15,6 +15,7 @@ const {
   modalConfirm,
   projectList,
   routerPush,
+  routerReplace,
   suiteBatchCopy,
   suiteBatchDelete,
   suiteCreate,
@@ -36,6 +37,7 @@ const {
   modalConfirm: vi.fn(),
   projectList: vi.fn(),
   routerPush: vi.fn(),
+  routerReplace: vi.fn(),
   suiteBatchCopy: vi.fn(),
   suiteBatchDelete: vi.fn(),
   suiteCreate: vi.fn(),
@@ -43,14 +45,16 @@ const {
   suiteGetRun: vi.fn(),
   suiteList: vi.fn(),
   suiteListRuns: vi.fn(),
-  suiteRouteQuery: {} as Record<string, string>,
+  suiteRouteQuery: {} as Record<string, string | undefined>,
   suiteRun: vi.fn(),
   suiteUpdate: vi.fn(),
 }))
 
+const reactiveSuiteRouteQuery = reactive(suiteRouteQuery)
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: suiteRouteQuery }),
-  useRouter: () => ({ push: routerPush }),
+  useRoute: () => ({ query: reactiveSuiteRouteQuery }),
+  useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: { value: 'zh-CN' }, t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key) }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => authState }))
@@ -174,7 +178,11 @@ function mountSuiteList() {
         ACol: passthrough('ACol'),
         ADrawer: passthrough('ADrawer'),
         AForm: passthrough('AForm'),
-        AFormItem: passthrough('AFormItem'),
+        AFormItem: defineComponent({
+          name: 'AFormItem',
+          props: ['label'],
+          setup: (props, { slots }) => () => h('div', { 'data-label': props.label }, [props.label ? h('span', props.label) : null, slots.default?.()]),
+        }),
         AInput: inputStub('AInput'),
         AInputNumber: inputStub('AInputNumber'),
         AInputSearch: inputStub('AInputSearch'),
@@ -188,13 +196,18 @@ function mountSuiteList() {
         ATable: tableStub,
         ATag: defineComponent({ name: 'ATag', setup: (_p, { slots }) => () => h('span', { 'data-test': 'tag' }, slots.default?.()) }),
         ATextarea: inputStub('ATextarea'),
-        ATooltip: passthrough('ATooltip'),
+        ATooltip: defineComponent({
+          name: 'ATooltip',
+          props: ['title'],
+          setup: (p, { slots }) => () => h('span', { 'data-tooltip': p.title }, slots.default?.()),
+        }),
         ATreeSelect: selectStub,
         Draggable: passthrough('Draggable'),
         BatchOperationBar: passthrough('BatchOperationBar'),
         FolderOpenOutlined: true,
         HolderOutlined: true,
         PlusOutlined: true,
+        QuestionCircleOutlined: true,
       },
     },
   })
@@ -231,7 +244,7 @@ const CASES = [
 beforeEach(() => {
   vi.clearAllMocks()
   authState.user = { role: 'admin' }
-  Object.keys(suiteRouteQuery).forEach((key) => delete suiteRouteQuery[key])
+  Object.keys(reactiveSuiteRouteQuery).forEach((key) => delete reactiveSuiteRouteQuery[key])
   projectList.mockResolvedValue(PROJECTS)
   suiteList.mockResolvedValue(SUITES)
   caseList.mockResolvedValue(CASES)
@@ -281,7 +294,7 @@ describe('SuiteList mount', () => {
   })
 
   it('opens the requested suite run from a defect evidence link', async () => {
-    suiteRouteQuery.run_id = '66'
+    reactiveSuiteRouteQuery.run_id = '66'
     const wrapper = mountSuiteList()
     await chooseProject(wrapper)
 
@@ -374,5 +387,94 @@ describe('SuiteList mount', () => {
     expect(editBtn.attributes('disabled')).toBeDefined()
     expect(runBtn.attributes('disabled')).toBeDefined()
     expect(deleteBtn.attributes('disabled')).toBeDefined()
+  })
+
+  it('places stat descriptions in tooltips, highlights execution mode and case count, and syncs project_id query', async () => {
+    suiteList.mockResolvedValue([
+      {
+        id: 1,
+        name: 'Parallel Suite',
+        project_id: 10,
+        case_ids: [{ case_id: 100, sort: 0 }, { case_id: 101, sort: 1 }],
+        config: { execution_mode: 'parallel', fail_strategy: 'continue', max_workers: 4, min_pass_rate: 0.8 },
+        created_at: '2026-07-11T01:00:00Z',
+      },
+      {
+        id: 2,
+        name: 'Serial Empty Suite',
+        project_id: 10,
+        case_ids: [],
+        config: { execution_mode: 'sequential', fail_strategy: 'fast-fail', max_workers: 1, min_pass_rate: 0.8 },
+        created_at: '2026-07-11T01:00:00Z',
+      },
+    ])
+
+    const wrapper = mountSuiteList()
+    await chooseProject(wrapper)
+
+    expect(wrapper.find('.kpi-sub').exists()).toBe(false)
+    expect(wrapper.findAll('[data-tooltip]').map((n) => n.attributes('data-tooltip'))).toContain('suite.kpi.total_tip')
+    expect(routerReplace).toHaveBeenCalledWith({ query: { project_id: '10' } })
+
+    const rows = wrapper.findAll('.suite-row')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('suite.execution_modes.parallel')
+    expect(rows[0].text()).toContain('suite.parallel_workers_tag:{"n":4}')
+    expect(rows[0].text()).toContain('suite.case_count_tag:{"count":2}')
+    expect(rows[1].text()).toContain('suite.execution_modes.sequential')
+    expect(rows[1].text()).toContain('suite.empty_cases_tag')
+    wrapper.unmount()
+  })
+
+  it('shows min_pass_rate for sequential require-minimum-pass-rate, handles cleared route project_id, guards loadCases/handleRun, and opens runs with noopener,noreferrer', async () => {
+    reactiveSuiteRouteQuery.project_id = '10'
+    const wrapper = mountSuiteList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    vm.form.config.execution_mode = 'sequential'
+    vm.form.config.fail_strategy = 'require-minimum-pass-rate'
+    await flushPromises()
+    expect(wrapper.text()).toContain('suite.form.min_pass_rate_label')
+    expect(wrapper.text()).not.toContain('suite.form.max_workers_label')
+
+    let resolveCases1!: (val: unknown) => void
+    let resolveCases2!: (val: unknown) => void
+    caseList
+      .mockImplementationOnce(() => new Promise((r) => { resolveCases1 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveCases2 = r }))
+    vm.formProjectId = 10
+    const c1 = vm.loadCases(10)
+    const c2 = vm.loadCases(10)
+    resolveCases2([{ ...CASES[0], id: 202, name: 'Latest Case' }])
+    await c2
+    resolveCases1([{ ...CASES[0], id: 101, name: 'Stale Case' }])
+    await c1
+    expect(vm.availableCases.map((c: { id: number }) => c.id)).toEqual([202])
+
+    let resolveEnv1!: (val: unknown) => void
+    let resolveEnv2!: (val: unknown) => void
+    environmentList
+      .mockImplementationOnce(() => new Promise((r) => { resolveEnv1 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveEnv2 = r }))
+    const h1 = vm.handleRun({ ...SUITES[0], id: 1 })
+    const h2 = vm.handleRun({ ...SUITES[0], id: 2 })
+    resolveEnv2([{ id: 72, name: 'Env 2' }])
+    await h2
+    resolveEnv1([{ id: 71, name: 'Env 1' }])
+    await h1
+    expect(vm.runEnvOptions).toEqual([{ label: 'Env 2', value: 72 }])
+
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    vm.goToRunDetail(88)
+    expect(openSpy).toHaveBeenCalledWith('/runs/88', '_blank', 'noopener,noreferrer')
+    openSpy.mockRestore()
+
+    suiteList.mockClear()
+    reactiveSuiteRouteQuery.project_id = undefined
+    await flushPromises()
+    expect(vm.projectFilter).toBeUndefined()
+    expect(suiteList).toHaveBeenCalledWith(undefined)
+    wrapper.unmount()
   })
 })

@@ -3,85 +3,162 @@
     <div class="page-hero">
       <div>
         <h2 class="page-title">{{ t('system_pages.notification.title') }}</h2>
+        <p class="page-subtitle">{{ t('system_pages.notification.subtitle') }}</p>
       </div>
       <a-button type="primary" :disabled="!projectId" @click="openCreate">
         <PlusOutlined /> {{ t('system_pages.notification.add') }}
       </a-button>
     </div>
-    <div class="page-toolbar">
-      <a-space>
+
+    <div class="page-toolbar notification-filter-row" data-test="channel-filter-row">
+      <div class="filter-controls-group">
         <a-select
           v-model:value="projectId"
           :placeholder="t('mobile_special.select_project')"
-          style="width: 200px"
+          class="filter-project-select"
           allow-clear
           :options="projectOptions"
+          data-test="project-select"
           @change="handleProjectChange"
         />
-      </a-space>
+        <div class="channel-filter-pills" role="group" :aria-label="channelFilterAria">
+          <button
+            v-for="option in channelFilterOptions"
+            :key="option.value"
+            type="button"
+            class="channel-pill"
+            :class="{ active: channelFilter === option.value }"
+            :data-test="`channel-filter-${option.value}`"
+            @click="channelFilter = option.value"
+          >
+            {{ option.label }}
+          </button>
+        </div>
+        <a-input
+          v-model:value="searchKeyword"
+          :placeholder="searchPlaceholder"
+          class="filter-search-input"
+          allow-clear
+          data-test="channel-search"
+        />
+        <a-button
+          v-if="hasActiveFilters"
+          size="small"
+          data-test="reset-filters-btn"
+          @click="resetFilters"
+        >
+          {{ resetFilterLabel }}
+        </a-button>
+      </div>
+      <div class="filter-meta-actions">
+        <span class="filter-count-text">
+          {{ channelCountText }}
+        </span>
+        <a-button
+          size="small"
+          :disabled="!projectId"
+          :loading="loading || deliveryLoading"
+          data-test="refresh-all-btn"
+          @click="handleProjectChange"
+        >
+          {{ t('common.refresh') }}
+        </a-button>
+      </div>
     </div>
 
-    <a-card class="table-panel" :bordered="false">
-      <a-table
-        :columns="columns"
-        :data-source="configs"
-        :loading="loading"
-        row-key="id"
-        size="middle"
-        :pagination="{ pageSize: 20 }"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'channel'">
-            <a-tag :color="channelColor(record.channel)">{{ channelLabel(record.channel) }}</a-tag>
-          </template>
-          <template v-if="column.key === 'is_enabled'">
-            <a-tag :color="record.is_enabled ? 'green' : 'default'">{{ record.is_enabled ? t('common.enabled') : t('common.disabled') }}</a-tag>
-          </template>
-          <template v-if="column.key === 'action'">
-            <a-space>
-              <a-button type="link" size="small" @click="openEdit(asNotification(record))">{{ t('common.edit') }}</a-button>
-              <a-button type="link" size="small" :loading="testingId === record.id" @click="handleTest(asNotification(record))">{{ t('system_pages.notification.test') }}</a-button>
-              <a-popconfirm :title="t('common.confirm_delete')" @confirm="handleDelete(record.id)">
-                <a-button type="link" size="small" danger>{{ t('common.delete') }}</a-button>
-              </a-popconfirm>
-            </a-space>
-          </template>
-        </template>
-      </a-table>
-    </a-card>
+    <section class="notification-section" data-test="channels-section">
+      <div class="section-header-row">
+        <div class="section-header-copy">
+          <h3 class="section-title">{{ channelSectionTitle }}</h3>
+          <span class="section-meta-badge">{{ filteredConfigs.length }} / {{ configs.length }}</span>
+        </div>
+      </div>
 
-    <a-card v-if="projectId" class="table-panel delivery-panel" :bordered="false">
-      <template #title>
-        <a-space>
-          <span>{{ t('system_pages.notification.delivery_history') }}</span>
-          <a-button type="link" size="small" :loading="deliveryLoading" @click="loadDeliveries">
+      <a-card class="table-panel" :bordered="false">
+        <a-table
+          :columns="columns"
+          :data-source="filteredConfigs"
+          :loading="loading"
+          :locale="{ emptyText: projectId ? t('common.no_data') : t('system_pages.notification.msg.select_project') }"
+          row-key="id"
+          size="middle"
+          :pagination="{ pageSize: 20 }"
+          :scroll="{ x: 720 }"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'channel'">
+              <a-tag :color="channelColor(record.channel)">{{ channelLabel(record.channel) }}</a-tag>
+            </template>
+            <template v-if="column.key === 'is_enabled'">
+              <a-tag :color="record.is_enabled ? 'green' : 'default'">{{ record.is_enabled ? t('common.enabled') : t('common.disabled') }}</a-tag>
+            </template>
+            <template v-if="column.key === 'action'">
+              <a-space>
+                <a-button type="link" size="small" @click="openEdit(asNotification(record))">{{ t('common.edit') }}</a-button>
+                <a-button type="link" size="small" :loading="testingId === record.id" @click="handleTest(asNotification(record))">{{ t('system_pages.notification.test') }}</a-button>
+                <a-popconfirm :title="t('common.confirm_delete')" @confirm="handleDelete(record.id)">
+                  <a-button type="link" size="small" danger>{{ t('common.delete') }}</a-button>
+                </a-popconfirm>
+              </a-space>
+            </template>
+          </template>
+        </a-table>
+      </a-card>
+    </section>
+
+    <section v-if="projectId" class="delivery-section" data-test="delivery-section">
+      <div class="section-header-row delivery-header-row">
+        <div class="section-header-copy">
+          <h3 class="section-title">{{ t('system_pages.notification.delivery_history') }}</h3>
+          <a-tag v-if="channelFilter !== 'all'" :color="channelColor(channelFilter)" data-test="delivery-channel-sync-tag">
+            {{ channelLabel(channelFilter) }}
+          </a-tag>
+          <span class="section-meta-badge">{{ deliverySummaryText }}</span>
+        </div>
+        <div class="delivery-header-controls">
+          <a-select
+            v-model:value="deliveryStatusFilter"
+            size="small"
+            class="delivery-status-select"
+            :options="deliveryStatusFilterOptions"
+            data-test="delivery-status-filter"
+          />
+          <a-button type="link" size="small" :loading="deliveryLoading" data-test="refresh-deliveries-btn" @click="() => loadDeliveries()">
             {{ t('common.refresh') }}
           </a-button>
-        </a-space>
-      </template>
-      <a-table
-        :columns="deliveryColumns"
-        :data-source="deliveries"
-        :loading="deliveryLoading"
-        row-key="id"
-        size="small"
-        :pagination="false"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'deliveryStatus'">
-            <a-tag :color="record.status === 'sent' ? 'green' : 'red'">
-              {{ deliveryStatusLabel(record.status) }}
-            </a-tag>
+        </div>
+      </div>
+
+      <a-card class="table-panel delivery-panel" :bordered="false">
+        <a-table
+          :columns="deliveryColumns"
+          :data-source="filteredDeliveries"
+          :loading="deliveryLoading"
+          :locale="{ emptyText: t('common.no_data') }"
+          row-key="id"
+          size="small"
+          :pagination="{ pageSize: 10 }"
+          :scroll="{ x: 720 }"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'deliveryChannel'">
+              <a-tag :color="channelColor(record.channel)">{{ channelLabel(record.channel) }}</a-tag>
+            </template>
+            <template v-else-if="column.key === 'deliveryStatus'">
+              <a-tag :color="record.status === 'sent' ? 'green' : 'red'">
+                {{ deliveryStatusLabel(record.status) }}
+              </a-tag>
+            </template>
+            <template v-else-if="column.key === 'deliveryCreatedAt'">
+              {{ formatDate(record.created_at) }}
+            </template>
+            <template v-else-if="column.key === 'deliveryError'">
+              <span class="delivery-error">{{ record.error_message || '-' }}</span>
+            </template>
           </template>
-          <template v-else-if="column.key === 'deliveryCreatedAt'">
-            {{ formatDate(record.created_at) }}
-          </template>
-          <template v-else-if="column.key === 'deliveryError'">
-            <span class="delivery-error">{{ record.error_message || '-' }}</span>
-          </template>
-        </template>
-      </a-table>
-    </a-card>
+        </a-table>
+      </a-card>
+    </section>
 
     <a-modal
       v-model:open="formOpen"
@@ -183,7 +260,7 @@
             <a-input v-model:value="dingtalkUrl" placeholder="https://oapi.dingtalk.com/robot/send?access_token=..." />
           </a-form-item>
           <a-form-item :label="t('system_pages.notification.dingtalk_secret')">
-            <a-input v-model:value="dingtalkSecret" placeholder="SEC..." />
+            <a-input-password v-model:value="dingtalkSecret" autocomplete="new-password" placeholder="SEC..." />
           </a-form-item>
         </template>
 
@@ -196,8 +273,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, ref, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { projectIdFromQuery, selectAvailableProjectId } from '@/utils/projectContext'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { message } from 'ant-design-vue'
@@ -218,6 +295,8 @@ import {
 const asNotification = (record: unknown) => record as NotificationRecord
 
 type NotificationChannel = 'email' | 'wechat' | 'dingtalk'
+type ChannelFilterValue = 'all' | NotificationChannel
+type DeliveryStatusFilterValue = 'all' | 'sent' | 'failed'
 type NotificationScope = 'all' | 'suites' | 'plans'
 type NotificationStatusFilter = 'passed' | 'failed' | 'error'
 
@@ -241,7 +320,14 @@ const deliveries = ref<NotificationDeliveryItem[]>([])
 const loading = ref(false)
 const deliveryLoading = ref(false)
 const projectId = ref<number | undefined>(undefined)
+const projects = ref<ProjectItem[]>([])
 const projectOptions = ref<Array<{ label: string; value: number }>>([])
+
+const channelFilter = ref<ChannelFilterValue>('all')
+const searchKeyword = ref('')
+const deliveryStatusFilter = ref<DeliveryStatusFilterValue>('all')
+
+let projectRequestSeq = 0
 
 const formOpen = ref(false)
 const isEdit = ref(false)
@@ -265,7 +351,68 @@ const selectedPlanIds = ref<number[]>([])
 const statusFilters = ref<NotificationStatusFilter[]>(['failed', 'error'])
 const retryAttempts = ref(0)
 const retryBackoffSeconds = ref(1)
-const { t } = useI18n()
+const i18n = useI18n()
+const { t } = i18n
+const isEn = computed(() => (i18n as { locale?: { value?: string } }).locale?.value === 'en-US')
+
+const channelFilterAria = computed(() => (isEn.value ? 'Filter by channel' : '按渠道筛选'))
+const searchPlaceholder = computed(() => (isEn.value ? 'Search channel name' : '搜索通知名称'))
+const resetFilterLabel = computed(() => (isEn.value ? 'Reset' : '重置'))
+const channelSectionTitle = computed(() => (isEn.value ? 'Configured channels' : '渠道配置列表'))
+
+const channelFilterOptions = computed<Array<{ label: string; value: ChannelFilterValue }>>(() => [
+  { label: isEn.value ? 'All' : '全部渠道', value: 'all' },
+  { label: t('system_pages.notification.channels.email'), value: 'email' },
+  { label: t('system_pages.notification.channels.wechat'), value: 'wechat' },
+  { label: t('system_pages.notification.channels.dingtalk'), value: 'dingtalk' },
+])
+
+const deliveryStatusFilterOptions = computed(() => [
+  { label: isEn.value ? 'All statuses' : '全部状态', value: 'all' },
+  { label: t('system_pages.notification.delivery_status.sent'), value: 'sent' },
+  { label: t('system_pages.notification.delivery_status.failed'), value: 'failed' },
+])
+
+const hasActiveFilters = computed(() =>
+  channelFilter.value !== 'all' || searchKeyword.value.trim().length > 0 || deliveryStatusFilter.value !== 'all',
+)
+
+const filteredConfigs = computed(() => {
+  const keyword = searchKeyword.value.trim().toLowerCase()
+  return configs.value.filter((item) => {
+    if (channelFilter.value !== 'all' && item.channel !== channelFilter.value) return false
+    if (keyword && !item.name.toLowerCase().includes(keyword)) return false
+    return true
+  })
+})
+
+const filteredDeliveries = computed(() => {
+  const keyword = searchKeyword.value.trim().toLowerCase()
+  return deliveries.value.filter((item) => {
+    if (channelFilter.value !== 'all' && item.channel !== channelFilter.value) return false
+    if (deliveryStatusFilter.value !== 'all' && item.status !== deliveryStatusFilter.value) return false
+    if (keyword && !(item.notification_name || '').toLowerCase().includes(keyword)) return false
+    return true
+  })
+})
+
+const channelCountText = computed(() =>
+  isEn.value
+    ? `${filteredConfigs.value.length} channel(s)`
+    : `${filteredConfigs.value.length} 条渠道`,
+)
+
+const deliverySummaryText = computed(() => {
+  const total = filteredDeliveries.value.length
+  const failed = filteredDeliveries.value.filter((item) => item.status !== 'sent').length
+  return isEn.value ? `${total} records (${failed} failed)` : `共 ${total} 条 · 失败 ${failed} 条`
+})
+
+function resetFilters() {
+  channelFilter.value = 'all'
+  searchKeyword.value = ''
+  deliveryStatusFilter.value = 'all'
+}
 
 function getErrorMessage(error: unknown, fallback: string) {
   const axiosError = error as AxiosError<{ detail?: string; message?: string }>
@@ -297,7 +444,6 @@ const deliveryColumns = computed(() => [
     dataIndex: 'channel',
     key: 'deliveryChannel',
     width: 100,
-    customRender: ({ text }: { text: string }) => channelLabel(text),
   },
   { title: t('system_pages.notification.delivery_columns.status'), key: 'deliveryStatus', width: 90 },
   { title: t('system_pages.notification.delivery_columns.attempts'), dataIndex: 'attempts', key: 'attempts', width: 80 },
@@ -341,12 +487,30 @@ function formatDate(value?: string | null) {
 }
 
 const route = useRoute()
+const router = useRouter()
+
+function syncRouteProjectId(nextProjectId?: number) {
+  if (!router || typeof router.replace !== 'function') return
+  const currentQuery = route?.query ?? {}
+  const currentQueryId = projectIdFromQuery(currentQuery.project_id)
+  if (currentQueryId === nextProjectId) return
+  const nextQuery = { ...currentQuery }
+  if (nextProjectId) {
+    nextQuery.project_id = String(nextProjectId)
+  } else {
+    delete nextQuery.project_id
+  }
+  void Promise.resolve(
+    router.replace({ ...(route?.path ? { path: route.path } : {}), query: nextQuery }),
+  ).catch(() => {})
+}
 
 onMounted(async () => {
   try {
-    const projects = await projectApi.list()
-    projectOptions.value = projects.map((p: ProjectItem) => ({ label: p.name, value: p.id }))
-    const initialProjectId = selectAvailableProjectId(projectIdFromQuery(route.query.project_id), projects)
+    const projectList = await projectApi.list()
+    projects.value = projectList
+    projectOptions.value = projectList.map((p: ProjectItem) => ({ label: p.name, value: p.id }))
+    const initialProjectId = selectAvailableProjectId(projectIdFromQuery(route.query.project_id), projectList)
     if (initialProjectId !== undefined) {
       projectId.value = initialProjectId
       await handleProjectChange()
@@ -354,51 +518,97 @@ onMounted(async () => {
   } catch { /* ignore */ }
 })
 
-async function loadConfigs() {
-  if (!projectId.value) { configs.value = []; deliveries.value = []; return }
+watch(
+  () => route?.query?.project_id,
+  (rawQuery) => {
+    if (!projects.value.length) return
+    const queryPid = projectIdFromQuery(rawQuery)
+    if (queryPid === undefined) {
+      if (projectId.value !== undefined) {
+        projectId.value = undefined
+        void handleProjectChange()
+      }
+      return
+    }
+    if (projects.value.some((item) => item.id === queryPid) && queryPid !== projectId.value) {
+      projectId.value = queryPid
+      void handleProjectChange()
+    }
+  },
+)
+
+async function loadConfigs(seq = projectRequestSeq) {
+  const targetProjectId = projectId.value
+  if (!targetProjectId) { configs.value = []; deliveries.value = []; return }
   loading.value = true
   try {
-    configs.value = await notificationApi.list({ project_id: projectId.value })
+    const list = await notificationApi.list({ project_id: targetProjectId })
+    if (seq !== projectRequestSeq || projectId.value !== targetProjectId) return
+    configs.value = list
   } catch (error) {
+    if (seq !== projectRequestSeq) return
     configs.value = []
     message.error(getErrorMessage(error, t('system_pages.notification.msg.load_failed')))
   }
-  finally { loading.value = false }
+  finally {
+    if (seq === projectRequestSeq) loading.value = false
+  }
 }
 
-async function loadDeliveries() {
-  if (!projectId.value) { deliveries.value = []; return }
+async function loadDeliveries(seq = projectRequestSeq) {
+  const targetProjectId = projectId.value
+  if (!targetProjectId) { deliveries.value = []; return }
   deliveryLoading.value = true
   try {
-    deliveries.value = await notificationApi.deliveries({ project_id: projectId.value, limit: 20 })
+    const list = await notificationApi.deliveries({ project_id: targetProjectId, limit: 20 })
+    if (seq !== projectRequestSeq || projectId.value !== targetProjectId) return
+    deliveries.value = list
   } catch (error) {
+    if (seq !== projectRequestSeq) return
     deliveries.value = []
     message.error(getErrorMessage(error, t('system_pages.notification.msg.delivery_load_failed')))
   }
-  finally { deliveryLoading.value = false }
+  finally {
+    if (seq === projectRequestSeq) deliveryLoading.value = false
+  }
 }
 
-async function loadTargets() {
-  if (!projectId.value) {
+async function loadTargets(seq = projectRequestSeq) {
+  const targetProjectId = projectId.value
+  if (!targetProjectId) {
     suites.value = []
     plans.value = []
     return
   }
   try {
     const [suiteList, planList] = await Promise.all([
-      suiteApi.list({ project_id: projectId.value }),
-      planApi.list({ project_id: projectId.value }),
+      suiteApi.list({ project_id: targetProjectId }),
+      planApi.list({ project_id: targetProjectId }),
     ])
+    if (seq !== projectRequestSeq || projectId.value !== targetProjectId) return
     suites.value = suiteList
     plans.value = planList
   } catch {
+    if (seq !== projectRequestSeq) return
     suites.value = []
     plans.value = []
   }
 }
 
 async function handleProjectChange() {
-  await Promise.all([loadConfigs(), loadTargets(), loadDeliveries()])
+  const seq = ++projectRequestSeq
+  formOpen.value = false
+  configs.value = []
+  deliveries.value = []
+  suites.value = []
+  plans.value = []
+  syncRouteProjectId(projectId.value)
+  if (!projectId.value) {
+    loading.value = false
+    deliveryLoading.value = false
+    return
+  }
+  await Promise.all([loadConfigs(seq), loadTargets(seq), loadDeliveries(seq)])
 }
 
 function resetChannelFields() {
@@ -497,7 +707,7 @@ function buildConfig(): Record<string, unknown> {
 
 async function handleSave() {
   if (!projectId.value && !isEdit.value) { message.warning(t('system_pages.notification.msg.select_project')); return }
-  if (!form.value.name) { message.warning(t('system_pages.notification.msg.name_required')); return }
+  if (!form.value.name.trim()) { message.warning(t('system_pages.notification.msg.name_required')); return }
   if (form.value.channel === 'email' && !emailRecipients.value.trim()) {
     message.warning(t('system_pages.notification.msg.recipients_required'))
     return
@@ -533,7 +743,7 @@ async function handleSave() {
   saving.value = true
   try {
     const payload = {
-      name: form.value.name,
+      name: form.value.name.trim(),
       channel: form.value.channel,
       config: buildConfig(),
       is_enabled: form.value.is_enabled,
@@ -545,7 +755,7 @@ async function handleSave() {
     }
     message.success(isEdit.value ? t('system_pages.notification.msg.update_success') : t('system_pages.notification.msg.create_success'))
     formOpen.value = false
-    loadConfigs()
+    await Promise.all([loadConfigs(), loadDeliveries()])
   } catch (error) {
     message.error(getErrorMessage(error, t('system_pages.notification.msg.save_failed')))
   }
@@ -571,7 +781,7 @@ async function handleDelete(id: number) {
   try {
     await notificationApi.delete(id)
     message.success(t('system_pages.notification.msg.delete_success'))
-    loadConfigs()
+    await Promise.all([loadConfigs(), loadDeliveries()])
   } catch (error) {
     message.error(getErrorMessage(error, t('system_pages.notification.msg.delete_failed')))
   }
@@ -579,17 +789,145 @@ async function handleDelete(id: number) {
 </script>
 
 <style scoped>
+.notification-filter-row {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.filter-controls-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.filter-project-select {
+  width: 200px;
+}
+
+.channel-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
+}
+
+.channel-pill {
+  min-height: 26px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--c-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
+}
+
+.channel-pill.active {
+  background: var(--c-bg-elevated);
+  color: var(--c-text);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.channel-pill:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 1px;
+}
+
+.filter-search-input {
+  width: 180px;
+}
+
+.filter-meta-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.filter-count-text {
+  color: var(--c-text-tertiary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.notification-section,
+.delivery-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.delivery-section {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--c-border);
+}
+
+.section-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.section-header-copy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.section-title {
+  margin: 0;
+  color: var(--c-text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.section-meta-badge {
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  color: var(--c-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.delivery-header-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.delivery-status-select {
+  width: 120px;
+}
+
 .form-hint {
-  margin-top: 6px;
-  color: #8c8c8c;
+  margin-top: var(--space-1);
+  color: var(--c-text-tertiary);
   font-size: 12px;
 }
 
-.delivery-panel {
-  margin-top: 16px;
+.delivery-error {
+  color: var(--c-error);
 }
 
-.delivery-error {
-  color: #cf1322;
+@media (max-width: 720px) {
+  .filter-project-select,
+  .filter-search-input {
+    width: 100%;
+  }
 }
 </style>

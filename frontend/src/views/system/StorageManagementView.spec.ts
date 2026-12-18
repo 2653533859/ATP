@@ -65,7 +65,7 @@ const buttonStub = defineComponent({
   name: 'AButton',
   props: { disabled: Boolean },
   emits: ['click'],
-  setup: (props, { slots, emit }) => () => h('button', { disabled: props.disabled, onClick: () => emit('click') }, slots.default?.()),
+  setup: (props, { slots, attrs, emit }) => () => h('button', { ...attrs, disabled: props.disabled, onClick: () => emit('click') }, slots.default?.()),
 })
 
 const popconfirmStub = defineComponent({
@@ -293,5 +293,89 @@ describe('StorageManagementView mount', () => {
 
     expect(messageError).toHaveBeenCalledWith('storage unavailable')
     expect(vm.statsLoading).toBe(false)
+  })
+
+  it('promotes storage capacity and quota alert cards above the policy table', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const alertEl = wrapper.get('[data-test="storage-alert-card"]').element
+    const capacityEl = wrapper.get('[data-test="storage-capacity-cards"]').element
+    const policyEl = wrapper.get('[data-test="storage-policy-card"]').element
+
+    expect(alertEl.compareDocumentPosition(policyEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(capacityEl.compareDocumentPosition(policyEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('invalidates preview on scope/days change, preserves result after execute, guards orphan execute, clears disabled policy prefixes, and discards stale reconcile', async () => {
+    policyList.mockResolvedValueOnce([{ ...POLICIES[0], enabled: false }])
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    // All policies disabled -> selectedPrefixes cleared
+    expect(vm.selectedPrefixes).toEqual([])
+
+    // Only orphan references without repairOrphans keeps execute disabled
+    vm.selectedPrefixes = ['reports/']
+    await flushPromises()
+    storagePreview.mockResolvedValueOnce({
+      ...PREVIEW,
+      deletable_count: 0,
+      deletable_objects: [],
+      orphan_reference_count: 2,
+    })
+    await vm.loadPreview()
+    expect(vm.previewedPrefixes).toEqual(['reports/'])
+    expect((wrapper.find('[data-test="storage-execute-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    vm.repairOrphans = true
+    await flushPromises()
+    expect((wrapper.find('[data-test="storage-execute-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    // Executing preserves result via loadPreview({ keepResult: true })
+    await wrapper.find('[data-test="storage-execute-btn"]').trigger('click')
+    await modalConfirm.mock.calls[0][0].onOk()
+    expect(vm.result).toEqual({
+      requested_count: 1,
+      deleted_count: 1,
+      skipped_referenced_count: 0,
+      missing_count: 0,
+      repaired_reference_count: 1,
+    })
+
+    // Changing retentionDays or selectedPrefixes invalidates preview
+    vm.retentionDays = 90
+    await flushPromises()
+    expect(vm.preview).toBeNull()
+    expect(vm.previewedPrefixes).toEqual([])
+
+    await vm.loadPreview()
+    expect(vm.preview).not.toBeNull()
+    vm.selectedPrefixes = ['scripts/']
+    await flushPromises()
+    expect(vm.preview).toBeNull()
+
+    // Stale dataset reconcile response is discarded when project changes
+    let resolveSlowReconcile!: (value: unknown) => void
+    storageReconcile.mockReturnValueOnce(new Promise((resolve) => { resolveSlowReconcile = resolve }))
+    vm.datasetProjectId = 1
+    vm.runDatasetReconcile()
+    vm.datasetProjectId = 2
+    vm.onDatasetProjectChange()
+    resolveSlowReconcile({
+      project_id: 1,
+      dry_run: true,
+      scanned_count: 5,
+      referenced_count: 3,
+      orphan_count: 2,
+      orphaned_objects: [],
+      truncated: false,
+      deleted_count: 0,
+      errors: [],
+    })
+    await flushPromises()
+    expect(vm.datasetReconcile).toBeNull()
+    wrapper.unmount()
   })
 })

@@ -121,6 +121,7 @@ describe('ConfigurationCenterView', () => {
 
     expect(projectList).toHaveBeenCalledOnce()
     expect(overview).toHaveBeenCalledWith(null)
+    expect(revisions).toHaveBeenCalledOnce()
     expect(revisions).toHaveBeenCalledWith({ domain: 'environment', resource_id: 11, project_id: 1, limit: 50 })
     expect(wrapper.text()).toContain('测试环境')
     expect(wrapper.text()).toContain('v41')
@@ -174,6 +175,36 @@ describe('ConfigurationCenterView', () => {
     expect(messageError).not.toHaveBeenCalled()
     expect((wrapper.vm as any).loadError).toBe('network failure')
     expect(wrapper.text()).toContain('测试环境')
+    wrapper.unmount()
+  })
+
+  it('guards formatDate against invalid dates, awaits selectResource on rollback, and discards stale overviews', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.formatDate('not-a-date')).toBe('—')
+    expect(vm.formatDate('')).toBe('—')
+
+    // Confirm rollback awaits selectResource before picking restored revision
+    const restoredRev = { ...REVISION, id: 42 }
+    await vm.selectRevision(REVISION)
+    revisions.mockResolvedValue([restoredRev, REVISION])
+    diff.mockResolvedValueOnce({ ...DIFF, revision_id: 42 })
+    vm.openRollback()
+    vm.rollbackToken = 'ROLLBACK'
+    await vm.confirmRollback()
+    expect(vm.selectedRevisionId).toBe(42)
+
+    // Stale overview response is ignored
+    let resolveSlow!: (value: unknown) => void
+    overview.mockReturnValueOnce(new Promise((resolve) => { resolveSlow = resolve }))
+    const slowOverview = vm.loadOverview()
+    overview.mockResolvedValueOnce(OVERVIEW)
+    await vm.loadOverview()
+    resolveSlow({ ...OVERVIEW, sections: [] })
+    await slowOverview
+    expect(vm.sections).toHaveLength(2)
     wrapper.unmount()
   })
 })

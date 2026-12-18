@@ -56,7 +56,7 @@ vi.mock('ant-design-vue', () => ({
   message: { error: vi.fn(), success: vi.fn(), warning: messageWarning },
   Modal: { confirm: modalConfirm },
 }))
-vi.mock('@ant-design/icons-vue', () => ({ ReloadOutlined: true, CheckSquareOutlined: true, ScheduleOutlined: true, PlusOutlined: true }))
+vi.mock('@ant-design/icons-vue', () => ({ ReloadOutlined: true, CheckSquareOutlined: true, QuestionCircleOutlined: true, ScheduleOutlined: true, PlusOutlined: true }))
 vi.mock('@/api', () => ({
   projectApi: { list: projectList },
   runApi: { generateFailureDiagnosis },
@@ -123,6 +123,7 @@ const globalStubs = {
   ASpin: passthrough('ASpin'),
   ATable: tableStub,
   ATag: passthrough('ATag'),
+  ATooltip: passthrough('ATooltip'),
   AEmpty: passthrough('AEmpty'),
   APagination: passthrough('APagination'),
   ARadioGroup: defineComponent({
@@ -165,6 +166,7 @@ const globalStubs = {
     },
   }),
   ReloadOutlined: true,
+  QuestionCircleOutlined: true,
   PlusOutlined: true,
 }
 
@@ -513,6 +515,132 @@ describe('WorkbenchTodosView', () => {
     await modalConfirm.mock.calls[2][0].onOk()
     await flushPromises()
     expect(batchUnsnoozeTodos).toHaveBeenCalledWith(['device:5'])
+
+    wrapper.unmount()
+  })
+
+  it('condenses aggregation description into a help tooltip and hides batch bar until rows are selected', async () => {
+    overview.mockResolvedValue({
+      generated_at: '2026-11-30T03:00:00Z',
+      project_id: null,
+      counts: { pending_reviews: 1, failed_runs: 1, overdue_plans: 0, device_anomalies: 0, total_todos: 2, active_todos: 2, snoozed_todos: 0 },
+      todos: [
+        {
+          id: 'failed-run:case:88',
+          kind: 'failed_run',
+          priority: 'high',
+          title: '失败运行 88',
+          description: '失败',
+          status: 'failed',
+          created_at: '2026-11-30T02:00:00Z',
+          path: '/runs/88',
+          metadata: {},
+        },
+        {
+          id: 'review:19',
+          kind: 'case_review',
+          priority: 'medium',
+          title: '待评审 19',
+          description: '待评审',
+          status: 'pending',
+          created_at: '2026-11-30T02:01:00Z',
+          path: '/cases/19',
+          metadata: { case_id: 19 },
+        },
+      ],
+      tasks: [],
+      has_more_todos: false,
+      has_more_tasks: false,
+    })
+
+    const wrapper = mount(WorkbenchTodosView, { global: { stubs: globalStubs } })
+    await flushPromises()
+
+    expect(wrapper.find('.scope-alert').exists()).toBe(false)
+    const helpBtn = wrapper.find('[data-testid="todos-scope-help"]')
+    expect(helpBtn.exists()).toBe(true)
+    expect(helpBtn.attributes('title')).toContain('workbench.todos_scope_description')
+
+    // Batch bar must be hidden when no rows are selected
+    expect(wrapper.find('[data-testid="todo-batch-bar"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('workbench.batch_delete')
+
+    // Clicking metric filter card filters the list directly
+    await wrapper.find('[data-testid="metric-filter-failed_runs"]').trigger('click')
+    expect(wrapper.text()).toContain('失败运行 88')
+    expect(wrapper.text()).not.toContain('待评审 19')
+    expect(wrapper.find('[data-testid="active-kind-filter-tag"]').exists()).toBe(true)
+
+    // Clicking the same metric card again clears the kind filter
+    await wrapper.find('[data-testid="metric-filter-failed_runs"]').trigger('click')
+    expect(wrapper.text()).toContain('待评审 19')
+
+    // Selecting a row shows the batch bar; clearing selection removes it cleanly
+    const vm = wrapper.vm as unknown as {
+      selectedRowKeys: string[]
+      rowSelection: { onChange: (keys: (string | number)[]) => void }
+    }
+    vm.rowSelection.onChange(['failed-run:case:88'])
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="todo-batch-bar"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="todo-clear-selection"]').trigger('click')
+    expect(vm.selectedRowKeys).toEqual([])
+    expect(wrapper.find('[data-testid="todo-batch-bar"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('workbench.batch_delete')
+
+    wrapper.unmount()
+  })
+
+  it('keeps pagination visible for snoozed todos > 50 and hides mismatched pagination when kindFilter is active', async () => {
+    overview.mockResolvedValue({
+      generated_at: '2026-12-01T00:00:00Z',
+      project_id: null,
+      counts: {
+        pending_reviews: 5,
+        failed_runs: 10,
+        overdue_plans: 0,
+        device_anomalies: 0,
+        total_todos: 15,
+        active_todos: 15,
+        snoozed_todos: 65,
+      },
+      todos: [
+        {
+          id: 'failed-run:case:1',
+          kind: 'failed_run',
+          priority: 'high',
+          title: '失败运行 1',
+          description: '失败',
+          status: 'failed',
+          created_at: '2026-12-01T00:00:00Z',
+          path: '/runs/1',
+          metadata: {},
+          is_snoozed: true,
+        },
+      ],
+      tasks: [],
+      has_more_todos: true,
+      has_more_tasks: false,
+    })
+
+    const wrapper = mount(WorkbenchTodosView, { global: { stubs: globalStubs } })
+    await flushPromises()
+
+    // Active view has <= 50 items -> no pagination
+    expect(wrapper.findComponent({ name: 'APagination' }).exists()).toBe(false)
+
+    // Switch to snoozed view (> 50 snoozed items while total_todos is 15) -> pagination renders
+    await wrapper.find('.a-radio-group-stub').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.pagination-row').exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'APagination' }).exists()).toBe(true)
+
+    // Activate local kindFilter -> mismatched pagination is disabled/hidden and scoped hint is shown
+    await wrapper.find('[data-testid="metric-filter-failed_runs"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'APagination' }).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="kind-filter-pagination-hint"]').exists()).toBe(true)
 
     wrapper.unmount()
   })

@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, nextTick, reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import DatasetLibrary from './DatasetLibrary.vue'
@@ -21,7 +21,10 @@ const {
   messageError,
   messageSuccess,
   messageWarning,
+  modalConfirm,
   routerPush,
+  routerReplace,
+  mockRoute,
 } = vi.hoisted(() => ({
   projectList: vi.fn(),
   datasetList: vi.fn(),
@@ -39,22 +42,30 @@ const {
   messageError: vi.fn(),
   messageSuccess: vi.fn(),
   messageWarning: vi.fn(),
+  modalConfirm: vi.fn(),
   routerPush: vi.fn(),
+  routerReplace: vi.fn(),
+  mockRoute: { path: '/system/datasets', query: {} as Record<string, string | undefined> },
 }))
 
+const reactiveRoute = reactive(mockRoute)
+
 vi.mock('vue-i18n', () => ({
-  useI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({
+    t: (key: string) => (key === 'system_pages.dataset.impact_reasons.case_dataset_binding' ? '用例直接绑定' : key),
+  }),
 }))
 const authState = vi.hoisted(() => ({ user: { role: 'admin' } }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => authState }))
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {} }),
-  useRouter: () => ({ push: routerPush }),
+  useRoute: () => reactiveRoute,
+  useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 
 vi.mock('ant-design-vue', () => ({
   message: { error: messageError, success: messageSuccess, warning: messageWarning },
+  Modal: { confirm: modalConfirm },
 }))
 
 vi.mock('@/api', () => ({
@@ -82,7 +93,11 @@ const buttonStub = defineComponent({
   name: 'AButton',
   props: { disabled: Boolean },
   emits: ['click'],
-  setup: (props, { slots, emit }) => () => h('button', { disabled: props.disabled, onClick: () => emit('click') }, slots.default?.()),
+  setup: (props, { attrs, slots, emit }) => () => h(
+    'button',
+    { ...attrs, disabled: props.disabled, onClick: () => emit('click') },
+    slots.default?.(),
+  ),
 })
 
 const inputStub = (name: string, tag: 'input' | 'textarea') => defineComponent({
@@ -103,16 +118,53 @@ const drawerStub = defineComponent({
   ]),
 })
 
+const dropdownStub = defineComponent({
+  name: 'ADropdown',
+  setup: (_props, { slots }) => () => h('div', { class: 'dropdown-stub' }, [
+    slots.default?.(),
+    slots.overlay?.(),
+  ]),
+})
+
+const menuItemStub = defineComponent({
+  name: 'AMenuItem',
+  props: { disabled: Boolean, danger: Boolean },
+  emits: ['click'],
+  setup: (props, { attrs, slots, emit }) => () => h(
+    'button',
+    {
+      ...attrs,
+      'data-menu-item': 'true',
+      disabled: props.disabled,
+      onClick: () => {
+        if (!props.disabled) emit('click')
+      },
+    },
+    slots.default?.(),
+  ),
+})
+
 const tableStub = defineComponent({
   name: 'ATable',
-  props: ['dataSource'],
-  setup: (props, { slots }) => () => h(
+  inheritAttrs: false,
+  props: ['columns', 'dataSource', 'scroll', 'expandedRowKeys'],
+  setup: (props, { attrs, slots }) => () => h(
     'div',
-    { 'data-test': 'dataset-table' },
-    (props.dataSource || []).map((record: Record<string, unknown>) => h(
+    { ...attrs, 'data-scroll-x': props.scroll?.x ?? '' },
+    (props.dataSource || []).map((record: Record<string, unknown>, index: number) => h(
       'div',
       { class: 'dataset-row', key: String(record.id) },
-      slots.bodyCell?.({ column: { key: 'actions' }, record }),
+      [
+        ...(props.columns || []).map((column: Record<string, unknown>) =>
+          h(
+            'div',
+            { class: `cell-${String(column.key)}` },
+            slots.bodyCell?.({ column, record, index }) ?? String(record[String(column.dataIndex)] ?? ''),
+          )),
+        ...(Array.isArray(props.expandedRowKeys) && props.expandedRowKeys.includes(record.id)
+          ? [h('div', { class: 'dataset-expanded-row' }, slots.expandedRowRender?.({ record }))]
+          : []),
+      ],
     )),
   ),
 })
@@ -137,26 +189,83 @@ function mountPage() {
         ACheckbox: passthrough('ACheckbox'),
         ACol: passthrough('ACol'),
         ADrawer: drawerStub,
+        ADropdown: dropdownStub,
         AForm: passthrough('AForm'),
         AFormItem: passthrough('AFormItem'),
         AInput: inputStub('AInput', 'input'),
         AInputNumber: passthrough('AInputNumber'),
         AInputSearch: passthrough('AInputSearch'),
+        AMenu: passthrough('AMenu'),
+        AMenuDivider: passthrough('AMenuDivider'),
+        AMenuItem: menuItemStub,
         AModal: passthrough('AModal'),
         APopconfirm: confirmStub,
         ARadio: passthrough('ARadio'),
         ARadioButton: passthrough('ARadioButton'),
         ARadioGroup: passthrough('ARadioGroup'),
         ARow: passthrough('ARow'),
-        ASelect: passthrough('ASelect'),
+        ASelect: defineComponent({
+          name: 'ASelect',
+          inheritAttrs: false,
+          props: ['value', 'disabled', 'options'],
+          emits: ['update:value', 'change'],
+          setup: (props, { attrs, emit }) => () => h('div', { class: 'select-stub' }, [
+            h(
+              'button',
+              {
+                ...attrs,
+                disabled: props.disabled,
+                onClick: () => {
+                  const target = (props.options as Array<{ value: number }> | undefined)?.[1]?.value ?? 2
+                  emit('update:value', target)
+                  emit('change', target)
+                },
+              },
+              'select',
+            ),
+            h(
+              'button',
+              {
+                'data-test': 'dataset-project-clear-btn',
+                onClick: () => {
+                  emit('update:value', undefined)
+                  emit('change', undefined)
+                },
+              },
+              'clear',
+            ),
+          ]),
+        }),
         ASpace: passthrough('ASpace'),
-        ASpin: passthrough('ASpin'),
+        ASpin: defineComponent({
+          name: 'ASpin',
+          props: ['spinning'],
+          setup: (props, { slots }) => () => h('div', { 'data-spinning': String(props.spinning) }, slots.default?.()),
+        }),
+        AEmpty: defineComponent({
+          name: 'AEmpty',
+          props: ['description'],
+          setup: (props, { slots }) => () => h('div', { 'data-empty-desc': props.description }, [
+            h('span', props.description),
+            slots.default?.(),
+          ]),
+        }),
         AStatistic: passthrough('AStatistic'),
         ATable: tableStub,
+        ATabPane: passthrough('ATabPane'),
+        ATabs: passthrough('ATabs'),
         ATextarea: inputStub('ATextarea', 'textarea'),
         ATag: passthrough('ATag'),
+        ATooltip: defineComponent({
+          name: 'ATooltip',
+          props: ['title'],
+          setup: (props, { slots }) => () => h('span', { 'data-tooltip': props.title }, slots.default?.()),
+        }),
         AUpload: passthrough('AUpload'),
+        FileAddOutlined: true,
+        MoreOutlined: true,
         PlusOutlined: true,
+        ThunderboltOutlined: true,
       },
     },
   })
@@ -178,6 +287,9 @@ const DATASETS = [{
 
 beforeEach(() => {
   vi.clearAllMocks()
+  projectList.mockReset()
+  datasetList.mockReset()
+  reactiveRoute.query = {}
   authState.user = { role: 'admin' }
   projectList.mockResolvedValue(PROJECTS)
   datasetList.mockResolvedValue(DATASETS)
@@ -357,7 +469,12 @@ describe('DatasetLibrary mount', () => {
 
     await vm.openImpact(DATASETS[0])
     expect(datasetImpact).toHaveBeenCalledWith(11)
-    await wrapper.find('[data-test="confirm"]').trigger('click')
+    modalConfirm.mockImplementationOnce(async ({ onOk }: { onOk?: () => Promise<void> | void }) => {
+      await onOk?.()
+    })
+    await wrapper.find('.dataset-row [data-menu-item="true"]:last-child').trigger('click')
+    await flushPromises()
+    expect(modalConfirm).toHaveBeenCalledOnce()
     expect(datasetDelete).toHaveBeenCalledWith(11)
     expect(messageSuccess).toHaveBeenCalledWith('common.deleted')
   })
@@ -387,10 +504,283 @@ describe('DatasetLibrary mount', () => {
 
     const createBtn = wrapper.findAll('button').find((button) => button.text().includes('dataset.create'))!
     const editBtn = wrapper.findAll('button').find((button) => button.text() === 'common.edit')!
-    const deleteBtn = wrapper.findAll('button').find((button) => button.text() === 'common.delete')!
+    const generateBtn = wrapper.findAll('button').find((button) => button.text().includes('system_pages.dataset.ai_generate') && !button.attributes('data-menu-item'))!
+    const aiDataMenuItem = wrapper.findAll('button[data-menu-item="true"]').find((button) => button.text().includes('system_pages.dataset.ai_generate_data'))!
+    const uploadMenuItem = wrapper.findAll('button[data-menu-item="true"]').find((button) => button.text().includes('system_pages.dataset.upload'))!
+    const impactMenuItem = wrapper.findAll('button[data-menu-item="true"]').find((button) => button.text().includes('system_pages.dataset.impact'))!
+    const versionsMenuItem = wrapper.findAll('button[data-menu-item="true"]').find((button) => button.text().includes('system_pages.dataset.versions'))!
+    const deleteBtn = wrapper.findAll('button[data-menu-item="true"]').find((button) => button.text() === 'common.delete')!
     expect(createBtn.attributes('disabled')).toBeDefined()
     expect(editBtn.attributes('disabled')).toBeDefined()
+    expect(generateBtn.attributes('disabled')).toBeDefined()
+    expect(aiDataMenuItem.attributes('disabled')).toBeDefined()
+    expect(uploadMenuItem.attributes('disabled')).toBeDefined()
+    expect(impactMenuItem.attributes('disabled')).toBeUndefined()
+    expect(versionsMenuItem.attributes('disabled')).toBeUndefined()
     expect(deleteBtn.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('compacts table columns, localizes timestamps, and keeps full name tooltips', async () => {
+    const longName = 'Web 示例数据 — 超长数据集名称用于验证文本省略与完整名称悬浮提示'
+    datasetList.mockResolvedValueOnce([{
+      ...DATASETS[0],
+      name: longName,
+      format: 'csv',
+      storage_mode: 'minio',
+      row_count: 42,
+      schema_field_count: 6,
+    }])
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    const { formatLocalDateTime } = await import('@/utils/dateTime')
+    const expectedFullTime = formatLocalDateTime(DATASETS[0].updated_at)
+
+    expect(vm.columns.map((c: any) => c.key)).toEqual([
+      'id',
+      'name',
+      'format_storage',
+      'validation_policy',
+      'row_schema',
+      'updated_at',
+      'actions',
+    ])
+    expect(wrapper.find('[data-test="dataset-table"]').attributes('data-scroll-x')).toBe('1000')
+    expect(wrapper.find('.dataset-name-text').text()).toBe(longName)
+    expect(wrapper.find('.dataset-name-text').attributes('title')).toBe(longName)
+    expect(wrapper.find('.cell-format_storage').text()).toContain('CSV')
+    expect(wrapper.find('.cell-format_storage').text()).toContain('system_pages.dataset.storage_minio')
+    expect(wrapper.find('.cell-row_schema').text()).toBe('42 / 6')
+    expect(wrapper.find('.dataset-time').text()).toBe(expectedFullTime.slice(5, 16))
+    expect(wrapper.find('.dataset-time').attributes('title')).toBe(expectedFullTime)
+
+    await wrapper.find('.dataset-row .cell-actions button').trigger('click')
+    await flushPromises()
+    expect(datasetGet).toHaveBeenCalledWith(11)
+    expect(vm.editorOpen).toBe(true)
+
+    const menuItems = wrapper.findAll('.dataset-row button[data-menu-item="true"]')
+    await menuItems.find((item) => item.text().includes('system_pages.dataset.impact'))!.trigger('click')
+    await flushPromises()
+    expect(datasetImpact).toHaveBeenCalledWith(11)
+    expect(vm.impactOpen).toBe(true)
+
+    await menuItems.find((item) => item.text().includes('system_pages.dataset.versions'))!.trigger('click')
+    await flushPromises()
+    expect(datasetVersions).toHaveBeenCalledWith(11)
+    expect(vm.versionOpen).toBe(true)
+  })
+
+  it('syncs route.query.project_id on initial load, selector change, and external route updates', async () => {
+    projectList.mockResolvedValueOnce([
+      { id: 1, name: 'Core', owner_id: 1 },
+      { id: 2, name: 'Mobile', owner_id: 1 },
+    ])
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(routerReplace).toHaveBeenCalledWith({
+      path: '/system/datasets',
+      query: { project_id: '1' },
+    })
+
+    const selectBtn = wrapper.find('[data-test="dataset-project-select"]')
+    expect(selectBtn.attributes('aria-label')).toBe('system_pages.dataset.select_project')
+    await selectBtn.trigger('click')
+    await flushPromises()
+
+    expect(datasetList).toHaveBeenLastCalledWith(2)
+    expect(routerReplace).toHaveBeenLastCalledWith({
+      path: '/system/datasets',
+      query: { project_id: '2' },
+    })
+
+    routerReplace.mockClear()
+    reactiveRoute.query = { project_id: '1' }
+    await flushPromises()
+    expect(datasetList).toHaveBeenLastCalledWith(1)
+    expect(routerReplace).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('discards stale loadList responses and resets transient state on project switch', async () => {
+    projectList.mockResolvedValueOnce([
+      { id: 1, name: 'Core', owner_id: 1 },
+      { id: 2, name: 'Mobile', owner_id: 1 },
+    ])
+
+    let resolveProj1Refresh!: (val: typeof DATASETS) => void
+    let resolveProj2!: (val: typeof DATASETS) => void
+    datasetList
+      .mockResolvedValueOnce(DATASETS)
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        resolveProj1Refresh = resolve
+      }))
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        resolveProj2 = resolve
+      }))
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    vm.keyword = 'Users'
+    vm.editorOpen = true
+    vm.editing = { id: 11 }
+    vm.pendingUpload = { id: 11, file: { name: 'a.json' } }
+    vm.loadError = 'old error'
+
+    await wrapper.find('[data-test="dataset-refresh-btn"]').trigger('click')
+    reactiveRoute.query = { project_id: '2' }
+    await nextTick()
+
+    expect(vm.keyword).toBe('')
+    expect(vm.editorOpen).toBe(false)
+    expect(vm.editing).toBeNull()
+    expect(vm.pendingUpload).toBeNull()
+    expect(vm.loadError).toBeNull()
+
+    resolveProj2([{ ...DATASETS[0], id: 22, project_id: 2, name: 'MobileUsers' }])
+    await flushPromises()
+    expect(wrapper.find('.dataset-name-text').text()).toBe('MobileUsers')
+
+    resolveProj1Refresh([{ ...DATASETS[0], id: 99, project_id: 1, name: 'StaleCoreUsers' }])
+    await flushPromises()
+    expect(wrapper.findAll('.dataset-row')).toHaveLength(1)
+    expect(wrapper.find('.dataset-name-text').text()).toBe('MobileUsers')
+    wrapper.unmount()
+  })
+
+  it('renders standalone unselected-project state without double empty state and disables scroll.x when empty', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.find('[data-test="dataset-project-clear-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="dataset-unselected-project"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="dataset-summary-row"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="dataset-table"]').exists()).toBe(false)
+
+    datasetList.mockResolvedValueOnce([])
+    await wrapper.find('[data-test="dataset-select-first-project-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="dataset-unselected-project"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="dataset-table"]').attributes('data-scroll-x')).toBe('')
+    wrapper.unmount()
+  })
+
+  it('shows explicit loadError state with Retry button and recovers on retry', async () => {
+    datasetList.mockRejectedValueOnce(new Error('datasets fetch failed'))
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(messageError).toHaveBeenCalledWith('datasets fetch failed')
+    expect(wrapper.find('[data-test="dataset-error-state"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="dataset-summary-row"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="dataset-table"]').exists()).toBe(false)
+    const retryBtn = wrapper.find('[data-test="dataset-retry-btn"]')
+    expect(retryBtn.text()).toBe('重试')
+
+    datasetList.mockResolvedValueOnce(DATASETS)
+    await retryBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="dataset-error-state"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="dataset-table"]').exists()).toBe(true)
+    expect(wrapper.find('.dataset-name-text').text()).toBe('Users')
+    wrapper.unmount()
+  })
+
+  it('distinguishes AI generate cases vs AI generate data and loads schema/versions/impact in expandable row', async () => {
+    projectList.mockResolvedValueOnce([
+      { id: 1, name: 'Core', owner_id: 1 },
+      { id: 2, name: 'Mobile', owner_id: 1 },
+    ])
+    datasetVersions.mockResolvedValue([{ id: 1, version: 2, change_type: 'update', row_count: 2, created_at: '2026-08-01T10:00:00Z' }])
+    datasetImpact.mockResolvedValue({ dataset_id: 11, cases: [{ id: 5, name: 'Login', reason: 'case_dataset_binding' }], suites: [], plans: [], total_count: 1 })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    const aiDataBtn = wrapper.find('[data-test="dataset-ai-data-btn"]')
+    const aiCasesBtn = wrapper.find('[data-test="dataset-ai-cases-btn"]')
+    expect(aiDataBtn.text()).toContain('system_pages.dataset.ai_generate_data')
+    expect(aiCasesBtn.text()).toContain('system_pages.dataset.ai_generate')
+    const tooltips = wrapper.findAll('[data-tooltip]').map((n) => n.attributes('data-tooltip'))
+    expect(tooltips).toContain('system_pages.dataset.ai_generate_data_tooltip')
+    expect(tooltips).toContain('system_pages.dataset.ai_generate_cases_tooltip')
+
+    vm.onExpandDatasetRow(true, DATASETS[0])
+    await flushPromises()
+    expect(datasetGet).toHaveBeenCalledWith(11)
+    expect(datasetVersions).toHaveBeenCalledWith(11)
+    expect(datasetImpact).toHaveBeenCalledWith(11)
+    const expandedPanel = wrapper.find('[data-test="dataset-expand-11"]')
+    expect(expandedPanel.exists()).toBe(true)
+    expect(expandedPanel.text()).toContain('id')
+    expect(expandedPanel.text()).toContain('v2')
+    expect(expandedPanel.text()).toContain('system_pages.dataset.impact_found')
+
+    await wrapper.find('[data-test="dataset-project-select"]').trigger('click')
+    await flushPromises()
+    expect(vm.expandedRowKeys).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('uses per-dataset seq for concurrent row expansions, fixes impactReasonLabel key, and guards generateAIDataset/confirmValidationAction on project switch', async () => {
+    projectList.mockResolvedValueOnce([
+      { id: 1, name: 'Core', owner_id: 1 },
+      { id: 2, name: 'Mobile', owner_id: 1 },
+    ])
+    datasetList.mockResolvedValue([
+      DATASETS[0],
+      { ...DATASETS[0], id: 22, name: 'Orders' },
+    ])
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    let resolveGet11!: (val: unknown) => void
+    let resolveGet22!: (val: unknown) => void
+    datasetGet
+      .mockImplementationOnce(() => new Promise((r) => { resolveGet11 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveGet22 = r }))
+    const p11 = vm.loadExpandedDetail(11)
+    const p22 = vm.loadExpandedDetail(22)
+    resolveGet22({ ...DATASETS[0], id: 22, rows: [], schema_fields: [{ name: 'order_id', type: 'string', required: true }] })
+    await p22
+    resolveGet11({ ...DATASETS[0], id: 11, rows: [], schema_fields: [{ name: 'user_id', type: 'integer', required: true }] })
+    await p11
+    expect(vm.expandedRowState[11].detail.schema_fields[0].name).toBe('user_id')
+    expect(vm.expandedRowState[22].detail.schema_fields[0].name).toBe('order_id')
+
+    expect(vm.impactReasonLabel('case_dataset_binding')).toBe('用例直接绑定')
+    expect(vm.impactReasonLabel('unknown_reason')).toBe('unknown_reason')
+
+    let resolveAi!: (val: unknown) => void
+    datasetAiGenerate.mockImplementationOnce(() => new Promise((r) => { resolveAi = r }))
+    vm.openAIDatasetGeneration()
+    vm.aiDatasetName = 'Stale AI'
+    const aiPromise = vm.generateAIDataset()
+    await vm.switchProject(2, false)
+    resolveAi({ project_id: 1, dataset_id: null, rows: [{ a: 1 }], schema_fields: [], warnings: [] })
+    await aiPromise
+    expect(vm.editorOpen).toBe(false)
+
+    let resolveUpload!: (val: unknown) => void
+    datasetUpload.mockImplementationOnce(() => new Promise((r) => { resolveUpload = r }))
+    vm.pendingUpload = { id: 11, file: new File(['{}'], 'u.json') }
+    vm.validationOpen = true
+    const uploadPromise = vm.confirmValidationAction()
+    await vm.switchProject(1, false)
+    resolveUpload({})
+    await uploadPromise
+    expect(messageSuccess).not.toHaveBeenCalledWith('system_pages.dataset.upload_success')
     wrapper.unmount()
   })
 })

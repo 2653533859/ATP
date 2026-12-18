@@ -18,25 +18,32 @@
           @change="onProjectChange"
         />
         <a-button size="small" @click="loadDefects">{{ t('defect.refresh') }}</a-button>
-        <a-button type="primary" size="small" @click="openCreate()">{{ t('defect.new') }}</a-button>
+        <a-button v-if="canEditDefect" type="primary" size="small" data-test="defect-create-btn" @click="openCreate()">{{ t('defect.new') }}</a-button>
       </div>
     </header>
 
-    <a-alert class="defect-note" type="info" show-icon :message="t('defect.intro')" />
-
     <section class="defect-summary" aria-label="defect summary">
       <div class="summary-card summary-card-accent">
-        <span class="summary-label">{{ t('defect.status.open') }}</span>
+        <div class="summary-label-row">
+          <span class="summary-label">{{ t('defect.status.open') }}</span>
+          <span class="summary-scope-tag" data-test="defect-kpi-scope">{{ currentPageScopeLabel }}</span>
+        </div>
         <strong>{{ openCount }}</strong>
         <span class="summary-hint">{{ t('defect.status.in_progress') }} · {{ inProgressCount }}</span>
       </div>
       <div class="summary-card">
-        <span class="summary-label">{{ t('defect.table.evidence') }}</span>
+        <div class="summary-label-row">
+          <span class="summary-label">{{ t('defect.table.evidence') }}</span>
+          <span class="summary-scope-tag" data-test="defect-kpi-scope">{{ currentPageScopeLabel }}</span>
+        </div>
         <strong>{{ evidenceCount }}</strong>
         <span class="summary-hint">{{ t('defect.evidence.linked_runs', { count: evidenceCount }) }}</span>
       </div>
       <div class="summary-card">
-        <span class="summary-label">{{ t('defect.table.occurrence') }}</span>
+        <div class="summary-label-row">
+          <span class="summary-label">{{ t('defect.table.occurrence') }}</span>
+          <span class="summary-scope-tag" data-test="defect-kpi-scope">{{ currentPageScopeLabel }}</span>
+        </div>
         <strong>{{ occurrenceCount }}</strong>
         <span class="summary-hint">{{ t('defect.status.resolved') }} · {{ resolvedCount }}</span>
       </div>
@@ -56,9 +63,13 @@
         <a-select v-model:value="statusFilter" allow-clear :placeholder="t('defect.status_filter')" :options="statusOptions" @change="reloadFirstPage" />
         <a-select v-model:value="priorityFilter" allow-clear :placeholder="t('defect.priority_filter')" :options="priorityOptions" @change="reloadFirstPage" />
         <a-select v-model:value="severityFilter" allow-clear :placeholder="t('defect.severity_filter')" :options="severityOptions" @change="reloadFirstPage" />
+        <a-button v-if="hasActiveFilters" size="small" data-test="defect-clear-filters" @click="clearFilters">
+          {{ t('defect.clear_filters') }}
+        </a-button>
       </div>
 
       <a-table
+        v-if="loading || defects.length"
         :columns="columns"
         :data-source="defects"
         :loading="loading"
@@ -80,16 +91,35 @@
             </div>
           </template>
           <template v-else-if="column.key === 'status'">
-            <a-tag :color="statusColor(record.status)">{{ t(`defect.status.${record.status}`) }}</a-tag>
+            <a-tag :color="statusColor(record.status)" data-test="defect-status-tag">{{ t(`defect.status.${record.status}`) }}</a-tag>
           </template>
           <template v-else-if="column.key === 'priority'">
             <span :class="['priority-mark', `priority-${record.priority.toLowerCase()}`]">{{ record.priority }}</span>
           </template>
           <template v-else-if="column.key === 'severity'">
-            {{ t(`defect.severity.${record.severity}`) }}
+            <a-tag :color="severityColor(record.severity)" data-test="defect-severity-tag">{{ t(`defect.severity.${record.severity}`) }}</a-tag>
           </template>
           <template v-else-if="column.key === 'evidence'">
-            <a-badge :count="record.run_links.length" :show-zero="true" :number-style="{ backgroundColor: record.run_links.length ? '#315efb' : '#c5cad8' }" />
+            <div v-if="record.run_links?.length" class="evidence-cell">
+              <a-button
+                type="link"
+                size="small"
+                class="evidence-run-link"
+                data-test="defect-evidence-link"
+                @click="openRun(record.run_links[0], record.project_id)"
+              >
+                {{ t(`defect.evidence.run_type.${record.run_links[0].run_type}`) }} #{{ record.run_links[0].run_id }}
+              </a-button>
+              <a-button
+                v-if="record.run_links.length > 1"
+                type="link"
+                size="small"
+                @click="openDetail(asDefect(record))"
+              >
+                {{ t('defect.evidence.more', { count: record.run_links.length - 1 }) }}
+              </a-button>
+            </div>
+            <span v-else class="muted-text" data-test="defect-evidence-empty">{{ t('defect.evidence.none') }}</span>
           </template>
           <template v-else-if="column.key === 'updated_at'">
             <span class="muted-text">{{ formatTime(record.updated_at) }}</span>
@@ -123,7 +153,14 @@
         </template>
       </a-table>
 
-      <a-empty v-if="!loading && !defects.length" :description="t('common.no_data')" class="empty-state" />
+      <a-empty v-else :description="emptyStateDescription" class="empty-state" data-test="defect-empty-state">
+        <a-button v-if="hasActiveFilters" data-test="defect-empty-clear-btn" @click="clearFilters">
+          {{ t('defect.clear_filters') }}
+        </a-button>
+        <a-button v-else-if="canEditDefect" type="primary" @click="openCreate()">
+          {{ t('defect.new') }}
+        </a-button>
+      </a-empty>
       <div class="table-footer">
         <span>{{ t('defect.total_count', { count: total }) }}</span>
         <a-pagination v-model:current="page" :page-size="pageSize" :total="total" size="small" show-less-items @change="loadDefects" />
@@ -179,7 +216,7 @@
       </template>
     </a-drawer>
 
-    <a-drawer v-model:open="detailOpen" :title="t('defect.detail.title')" width="640px">
+    <a-drawer v-model:open="detailOpen" :title="t('defect.detail.title')" width="640px" @close="closeDetail">
       <template v-if="selectedDefect">
         <div class="detail-heading">
           <span class="defect-id">#{{ selectedDefect.id }}</span>
@@ -299,7 +336,7 @@
             </a-button>
           </div>
           <div class="drawer-footer-actions">
-            <a-button @click="detailOpen = false">{{ t('defect.form.cancel') }}</a-button>
+            <a-button @click="closeDetail">{{ t('defect.form.cancel') }}</a-button>
             <a-button
               v-if="canEditDefect"
               type="primary"
@@ -390,7 +427,10 @@ import {
   type ProjectMemberItem,
 } from '@/api'
 
-const { t } = useI18n()
+const i18n = useI18n()
+const { t } = i18n
+const isEn = computed(() => (i18n as { locale?: { value?: string } }).locale?.value === 'en-US')
+const currentPageScopeLabel = computed(() => (isEn.value ? 'Current page' : '当前页'))
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
@@ -491,7 +531,7 @@ const columns = computed(() => [
   { title: t('defect.table.priority'), key: 'priority', width: 85 },
   { title: t('defect.table.severity'), key: 'severity', width: 100 },
   { title: t('defect.table.occurrence'), dataIndex: 'occurrence_count', key: 'occurrence', width: 95 },
-  { title: t('defect.table.evidence'), key: 'evidence', width: 80 },
+  { title: t('defect.table.evidence'), key: 'evidence', width: 165 },
   { title: t('defect.table.updated_at'), key: 'updated_at', width: 150 },
   { title: t('defect.table.actions'), key: 'actions', width: 255 },
 ])
@@ -501,6 +541,16 @@ const inProgressCount = computed(() => defects.value.filter((item) => item.statu
 const resolvedCount = computed(() => defects.value.filter((item) => item.status === 'resolved' || item.status === 'closed').length)
 const evidenceCount = computed(() => defects.value.reduce((sum, item) => sum + item.run_links.length, 0))
 const occurrenceCount = computed(() => defects.value.reduce((sum, item) => sum + item.occurrence_count, 0))
+const hasActiveFilters = computed(() => Boolean(
+  keywordFilter.value.trim()
+  || statusFilter.value
+  || priorityFilter.value
+  || severityFilter.value
+  || linkedRunView.value,
+))
+const emptyStateDescription = computed(() =>
+  hasActiveFilters.value ? t('defect.empty_filtered') : t('defect.empty_initial'),
+)
 const canSubmitCreate = computed(() => Boolean(createForm.title.trim() && (contextRunId.value || projectId.value)))
 const canEditDefect = computed(() => auth.user?.role !== 'viewer')
 const canManageExternal = computed(() => ['admin', 'engineer'].includes(auth.user?.role || ''))
@@ -551,6 +601,16 @@ function statusColor(status: DefectStatus) {
   return ({ open: 'orange', in_progress: 'blue', resolved: 'green', reopened: 'purple', closed: 'default' } as Record<DefectStatus, string>)[status]
 }
 
+function severityColor(severity: DefectSeverity) {
+  return ({
+    blocker: 'red',
+    critical: 'volcano',
+    major: 'orange',
+    minor: 'blue',
+    trivial: 'default',
+  } as Record<DefectSeverity, string>)[severity]
+}
+
 function externalTrackerLabel(type: BugTrackerType) {
   return ({ jira: 'Jira', zentao: '禅道', github: 'GitHub Issues', gitlab: 'GitLab Issues' } as Record<BugTrackerType, string>)[type]
 }
@@ -584,15 +644,24 @@ async function loadProjects() {
   }
 }
 
+let membersLoadSeq = 0
+let externalTrackersLoadSeq = 0
+let defectsLoadSeq = 0
+
 async function loadMembers(targetProjectId = projectId.value) {
+  const seq = ++membersLoadSeq
   if (!targetProjectId) {
     members.value = []
+    membersLoading.value = false
     return
   }
   membersLoading.value = true
   try {
-    members.value = await projectMemberApi.list(targetProjectId)
+    const list = await projectMemberApi.list(targetProjectId)
+    if (seq !== membersLoadSeq) return
+    members.value = list
   } catch {
+    if (seq !== membersLoadSeq) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       members.value = [
         { user_id: 1, username: 'admin', email: 'admin@example.com', role: 'owner', created_at: new Date().toISOString() },
@@ -602,25 +671,33 @@ async function loadMembers(targetProjectId = projectId.value) {
     members.value = []
     message.error(t('defect.msg.assignee_load_failed'))
   } finally {
-    membersLoading.value = false
+    if (seq === membersLoadSeq) {
+      membersLoading.value = false
+    }
   }
 }
 
 async function loadExternalTrackers(targetProjectId: number) {
+  const seq = ++externalTrackersLoadSeq
   try {
-    externalTrackers.value = await bugTrackerApi.list({ project_id: targetProjectId })
+    const list = await bugTrackerApi.list({ project_id: targetProjectId })
+    if (seq !== externalTrackersLoadSeq) return
+    externalTrackers.value = list
   } catch {
+    if (seq !== externalTrackersLoadSeq) return
     externalTrackers.value = []
     message.error(t('defect.external.tracker_load_failed'))
   }
 }
 
 async function loadDefects() {
+  const seq = ++defectsLoadSeq
+  const targetProjectId = projectId.value
   loading.value = true
   try {
     const trimmedKeyword = keywordFilter.value.trim()
     const result = await defectApi.list({
-      project_id: projectId.value,
+      project_id: targetProjectId,
       run_type: linkedRunView.value ? contextRunType.value : undefined,
       run_id: linkedRunView.value ? contextRunId.value : undefined,
       status: statusFilter.value,
@@ -630,6 +707,7 @@ async function loadDefects() {
       page: page.value,
       page_size: pageSize,
     })
+    if (seq !== defectsLoadSeq || projectId.value !== targetProjectId) return
     defects.value = result.items.map((item) => ({ ...item, external_links: item.external_links || [] }))
     total.value = result.total
     const requested = requestedDefectId.value
@@ -641,6 +719,7 @@ async function loadDefects() {
       } else {
         try {
           const detail = await defectApi.get(requested)
+          if (seq !== defectsLoadSeq || projectId.value !== targetProjectId) return
           if (!projectId.value || detail.project_id === projectId.value) {
             openDetail(detail)
             requestedDefectId.value = undefined
@@ -651,6 +730,7 @@ async function loadDefects() {
       }
     }
   } catch {
+    if (seq !== defectsLoadSeq || projectId.value !== targetProjectId) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       defects.value = [
         {
@@ -660,7 +740,8 @@ async function loadDefects() {
           priority: 'P0',
           severity: 'blocker',
           project_id: projectId.value || 1,
-          assignee_name: 'qa-engineer',
+          assignee_id: null,
+          run_links: [],
           external_links: [],
           created_at: new Date().toISOString(),
         },
@@ -671,7 +752,8 @@ async function loadDefects() {
           priority: 'P1',
           severity: 'critical',
           project_id: projectId.value || 1,
-          assignee_name: 'dev-lead',
+          assignee_id: null,
+          run_links: [],
           external_links: [],
           created_at: new Date(Date.now() - 86400000).toISOString(),
         },
@@ -683,7 +765,9 @@ async function loadDefects() {
     total.value = 0
     message.error(t('defect.msg.load_failed'))
   } finally {
-    loading.value = false
+    if (seq === defectsLoadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -694,6 +778,29 @@ function reloadFirstPage() {
 
 function onKeywordChange() {
   if (!keywordFilter.value.trim()) reloadFirstPage()
+}
+
+function clearFilters() {
+  keywordFilter.value = ''
+  statusFilter.value = undefined
+  priorityFilter.value = undefined
+  severityFilter.value = undefined
+  requestedDefectId.value = undefined
+  const shouldReplaceQuery = linkedRunView.value || route.query.defect_id !== undefined
+  if (linkedRunView.value) {
+    contextRunType.value = undefined
+    contextRunId.value = undefined
+  }
+  if (shouldReplaceQuery && typeof router?.replace === 'function') {
+    const query = { ...route.query }
+    delete query.view
+    delete query.run_type
+    delete query.run_id
+    delete query.defect_id
+    void router.replace({ query })
+  }
+  page.value = 1
+  void loadDefects()
 }
 
 function quickActionLabel(status: DefectStatus) {
@@ -734,6 +841,7 @@ function resetCreateForm() {
 }
 
 function openCreate(fromContext = false) {
+  if (!canEditDefect.value) return
   if (!fromContext) {
     contextRunType.value = undefined
     contextRunId.value = undefined
@@ -838,14 +946,25 @@ async function syncExternalLink(link: DefectExternalLinkItem) {
 
 function unlinkExternalLink(link: DefectExternalLinkItem) {
   if (!selectedDefect.value) return
+  const targetDefect = selectedDefect.value
   Modal.confirm({
     title: t('defect.external.unlink_confirm'),
     onOk: async () => {
       try {
-        await defectApi.unlinkExternal(selectedDefect.value!.id, link.id)
-        selectedDefect.value = {
-          ...selectedDefect.value!,
-          external_links: (selectedDefect.value!.external_links || []).filter((item) => item.id !== link.id),
+        await defectApi.unlinkExternal(targetDefect.id, link.id)
+        const nextLinks = (targetDefect.external_links || []).filter((item) => item.id !== link.id)
+        if (selectedDefect.value?.id === targetDefect.id) {
+          selectedDefect.value = {
+            ...selectedDefect.value,
+            external_links: nextLinks,
+          }
+        }
+        const index = defects.value.findIndex((item) => item.id === targetDefect.id)
+        if (index >= 0) {
+          defects.value[index] = {
+            ...defects.value[index],
+            external_links: nextLinks,
+          }
         }
         message.success(t('defect.external.unlink_success'))
       } catch {
@@ -856,6 +975,7 @@ function unlinkExternalLink(link: DefectExternalLinkItem) {
 }
 
 async function submitCreate() {
+  if (!canEditDefect.value) return
   if (!canSubmitCreate.value) {
     message.warning(contextRunId.value ? t('defect.form.title') : t('defect.msg.select_project'))
     return
@@ -891,6 +1011,19 @@ async function submitCreate() {
   } finally {
     saving.value = false
   }
+}
+
+function clearDefectIdQuery() {
+  if (route.query.defect_id === undefined || typeof router?.replace !== 'function') return
+  const query = { ...route.query }
+  delete query.defect_id
+  void router.replace({ query })
+}
+
+function closeDetail() {
+  detailOpen.value = false
+  requestedDefectId.value = undefined
+  clearDefectIdQuery()
 }
 
 function openDetail(item: DefectItem) {
@@ -1049,8 +1182,8 @@ async function pushExternalLink(link: DefectExternalLinkItem) {
   }
 }
 
-function openRun(link: DefectRunLinkItem) {
-  const targetProjectId = selectedDefect.value?.project_id || projectId.value
+function openRun(link: DefectRunLinkItem, fallbackProjectId?: number) {
+  const targetProjectId = fallbackProjectId ?? selectedDefect.value?.project_id ?? projectId.value
   const projectQuery = targetProjectId ? { project_id: String(targetProjectId) } : undefined
   if (link.run_type === 'case') {
     void router.push({
@@ -1072,7 +1205,7 @@ function openRun(link: DefectRunLinkItem) {
     void router.push({
       name: 'performance-workbench',
       query: {
-        project_id: String(targetProjectId || ''),
+        ...(targetProjectId ? { project_id: String(targetProjectId) } : {}),
         run_id: String(link.run_id),
       },
     })
@@ -1081,7 +1214,7 @@ function openRun(link: DefectRunLinkItem) {
   void router.push({
     path: link.run_type === 'suite' ? '/suites' : '/plans',
     query: {
-      project_id: String(targetProjectId || ''),
+      ...(targetProjectId ? { project_id: String(targetProjectId) } : {}),
       run_id: String(link.run_id),
     },
   })
@@ -1132,14 +1265,15 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  height: 48px;
-  padding: 0 16px;
-  margin-bottom: 16px;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
+  margin-bottom: var(--space-4);
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
-  border-radius: 8px;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
 }
 .toolbar-left {
   display: flex;
@@ -1221,35 +1355,39 @@ onMounted(async () => {
 }
 
 .summary-card {
-  position: relative;
-  min-height: 104px;
-  padding: 16px 18px;
-  overflow: hidden;
+  padding: var(--space-4);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);
   background: var(--c-bg-elevated);
   box-shadow: var(--shadow-xs);
-  transition: border-color 0.15s ease;
+  transition: border-color var(--duration-fast) var(--ease-standard);
 }
 
 .summary-card:hover {
   border-color: var(--c-border-strong);
 }
 
-.summary-card::after {
-  position: absolute;
-  right: -24px;
-  bottom: -36px;
-  width: 110px;
-  height: 110px;
-  content: '';
-  border: 1px solid var(--c-border-subtle);
-  border-radius: 50%;
-}
-
 .summary-card-accent {
   border-color: var(--c-primary);
   background: var(--c-bg-elevated);
+}
+
+.summary-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.summary-scope-tag {
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-subtle);
+  color: var(--c-text-tertiary);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
 }
 
 .summary-label,
@@ -1333,10 +1471,21 @@ onMounted(async () => {
   font-weight: 600;
 }
 
-.priority-p0 { color: #a8071a; background: #fff1f0; }
-.priority-p1 { color: #d4380d; background: #fff2e8; }
-.priority-p2 { color: #315efb; background: #f0f5ff; }
-.priority-p3 { color: #68718a; background: #f2f3f6; }
+.priority-p0 { color: var(--c-error); background: var(--c-error-soft); }
+.priority-p1 { color: var(--c-warning); background: var(--c-warning-soft); }
+.priority-p2 { color: var(--c-info); background: var(--c-info-soft); }
+.priority-p3 { color: var(--c-text-tertiary); background: var(--c-bg-muted); }
+
+.evidence-cell {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.evidence-run-link {
+  padding-inline: 0;
+}
 
 .muted-text { color: var(--defect-muted); font-size: 12px; }
 .empty-state { padding: 36px 0; }
@@ -1371,9 +1520,9 @@ onMounted(async () => {
 .external-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .external-card-head > div { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .external-card-head strong { overflow: hidden; color: var(--defect-ink); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
-.external-link { display: block; margin-top: 8px; overflow: hidden; color: #315efb; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.external-link { display: block; margin-top: 8px; overflow: hidden; color: var(--c-primary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .external-card-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-top: 8px; color: var(--defect-muted); font-size: 11px; }
-.external-error { margin-top: 8px; color: #c41d7f; font-size: 11px; line-height: 1.5; }
+.external-error { margin-top: 8px; color: var(--c-error); font-size: 11px; line-height: 1.5; }
 .external-card-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 9px; }
 .external-form-hint { margin: 14px 0 0; color: var(--defect-muted); font-size: 12px; line-height: 1.6; }
 
@@ -1387,7 +1536,7 @@ onMounted(async () => {
 
 .evidence-card-head { display: flex; align-items: center; gap: 7px; }
 .evidence-card-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
-.evidence-card pre { max-height: 240px; margin: 10px 0 0; overflow: auto; color: #52607a; font-size: 11px; white-space: pre-wrap; }
+.evidence-card pre { max-height: 240px; margin: 10px 0 0; overflow: auto; color: var(--c-text-secondary); font-size: 11px; white-space: pre-wrap; }
 .title-labels { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .row-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; }
 .detail-footer-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; }

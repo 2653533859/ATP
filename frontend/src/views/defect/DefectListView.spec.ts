@@ -11,6 +11,7 @@ const {
   bugTrackerList,
   defectCreateExternal,
   defectPushExternal,
+  defectUnlinkExternal,
   defectLinkRun,
   defectUnlinkRun,
   projectList,
@@ -19,6 +20,7 @@ const {
   defectUpdate,
   defectDelete,
   routerPush,
+  routerReplace,
 } = vi.hoisted(() => ({
   authUser: { role: 'engineer' as string },
   routeQuery: {} as Record<string, string>,
@@ -26,6 +28,7 @@ const {
   bugTrackerList: vi.fn(),
   defectCreateExternal: vi.fn(),
   defectPushExternal: vi.fn(),
+  defectUnlinkExternal: vi.fn(),
   defectLinkRun: vi.fn(),
   defectUnlinkRun: vi.fn(),
   projectList: vi.fn(),
@@ -34,6 +37,7 @@ const {
   defectUpdate: vi.fn(),
   defectDelete: vi.fn(),
   routerPush: vi.fn(),
+  routerReplace: vi.fn(),
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -41,7 +45,7 @@ vi.mock('vue-i18n', () => ({
 }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: routeQuery }),
-  useRouter: () => ({ replace: vi.fn(), push: routerPush }),
+  useRouter: () => ({ replace: routerReplace, push: routerPush }),
 }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: authUser }) }))
 vi.mock('ant-design-vue', () => ({
@@ -60,6 +64,7 @@ vi.mock('@/api', () => ({
     unlinkRun: defectUnlinkRun,
     createExternal: defectCreateExternal,
     pushExternal: defectPushExternal,
+    unlinkExternal: defectUnlinkExternal,
   },
 }))
 
@@ -71,27 +76,49 @@ const tableStub = defineComponent({
   props: ['dataSource'],
   setup: (props, { slots }) => () => h(
     'div',
+    { 'data-test': 'defect-table' },
     (props.dataSource || []).map((record: Record<string, unknown>) => h(
       'div',
       { class: 'defect-row', key: String(record.id) },
       [
         slots.bodyCell?.({ column: { key: 'title' }, record }),
+        slots.bodyCell?.({ column: { key: 'status' }, record }),
+        slots.bodyCell?.({ column: { key: 'severity' }, record }),
+        slots.bodyCell?.({ column: { key: 'evidence' }, record }),
         slots.bodyCell?.({ column: { key: 'actions' }, record }),
       ],
     )),
   ),
 })
 
+const buttonStub = defineComponent({
+  name: 'AButton',
+  props: { disabled: Boolean },
+  emits: ['click'],
+  setup: (props, { attrs, slots, emit }) => () => h(
+    'button',
+    { ...attrs, disabled: props.disabled, onClick: () => emit('click') },
+    slots.default?.(),
+  ),
+})
+
 const globalStubs = {
   AAlert: passthrough('AAlert'),
-  AButton: passthrough('AButton'),
+  AButton: buttonStub,
   ABadge: passthrough('ABadge'),
   ACard: passthrough('ACard'),
   ACol: passthrough('ACol'),
   ADescriptions: passthrough('ADescriptions'),
   ADescriptionsItem: passthrough('ADescriptionsItem'),
   ADrawer: passthrough('ADrawer'),
-  AEmpty: passthrough('AEmpty'),
+  AEmpty: defineComponent({
+    name: 'AEmpty',
+    props: ['description'],
+    setup: (props, { attrs, slots }) => () => h('div', { ...attrs, 'data-empty-desc': props.description }, [
+      h('span', props.description),
+      slots.default?.(),
+    ]),
+  }),
   AForm: passthrough('AForm'),
   AFormItem: passthrough('AFormItem'),
   AInput: passthrough('AInput'),
@@ -121,6 +148,7 @@ beforeEach(() => {
   bugTrackerList.mockResolvedValue([])
   defectCreateExternal.mockResolvedValue(undefined)
   defectPushExternal.mockResolvedValue({})
+  defectUnlinkExternal.mockResolvedValue(undefined)
 })
 
 describe('DefectListView', () => {
@@ -379,5 +407,128 @@ describe('DefectListView', () => {
     expect(defectDelete).toHaveBeenCalledWith(10)
     expect(vm.detailOpen).toBe(false)
     wrapper.unmount()
+  })
+
+  it('renders a single empty state with clear-filters action, highlights severity/status, and navigates via row evidence link', async () => {
+    const wrapper = mount(DefectListView, { global: { stubs: globalStubs } })
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(wrapper.findAll('[data-test="defect-empty-state"]')).toHaveLength(1)
+    expect(wrapper.find('[data-test="defect-table"]').exists()).toBe(false)
+
+    vm.keywordFilter = 'missing-keyword'
+    vm.statusFilter = 'open'
+    await vm.reloadFirstPage()
+    await flushPromises()
+    expect(wrapper.find('[data-test="defect-empty-state"]').attributes('data-empty-desc')).toBe('defect.empty_filtered')
+    await wrapper.find('[data-test="defect-empty-clear-btn"]').trigger('click')
+    await flushPromises()
+    expect(vm.keywordFilter).toBe('')
+    expect(vm.statusFilter).toBeUndefined()
+
+    defectList.mockResolvedValueOnce({
+      items: [{
+        id: 22,
+        project_id: 1,
+        case_id: 9,
+        title: 'API 500 error',
+        status: 'open',
+        priority: 'P0',
+        severity: 'blocker',
+        labels: [],
+        occurrence_count: 2,
+        creator_id: 7,
+        assignee_id: null,
+        created_at: '2026-08-24T00:00:00Z',
+        updated_at: '2026-08-24T00:00:00Z',
+        run_links: [{ id: 1, run_type: 'case', run_id: 88, evidence: {}, linked_by: 7, created_at: '' }],
+        external_links: [],
+      }],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    })
+    await vm.loadDefects()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="defect-status-tag"]').text()).toBe('defect.status.open')
+    expect(wrapper.find('[data-test="defect-severity-tag"]').text()).toBe('defect.severity.blocker')
+    await wrapper.find('[data-test="defect-evidence-link"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({
+      name: 'run-detail',
+      params: { runId: 88 },
+      query: { project_id: '1' },
+    })
+    wrapper.unmount()
+  })
+
+  it('syncs defects on unlinkExternalLink, guards header create for viewer, clears defect_id, labels KPI scope, and omits empty project_id in openRun', async () => {
+    const sampleDefect = {
+      id: 30,
+      project_id: 1,
+      case_id: null,
+      title: 'Sync bug',
+      status: 'open' as const,
+      priority: 'P1' as const,
+      severity: 'major' as const,
+      labels: [],
+      occurrence_count: 1,
+      creator_id: 1,
+      assignee_id: null,
+      created_at: '2026-08-24T00:00:00Z',
+      updated_at: '2026-08-24T00:00:00Z',
+      run_links: [],
+      external_links: [{
+        id: 77,
+        defect_id: 30,
+        tracker_id: 5,
+        tracker_name: 'Jira',
+        tracker_type: 'jira' as const,
+        external_key: 'ATP-77',
+        external_url: 'https://jira.example/ATP-77',
+        external_title: 'Sync bug',
+        external_status: 'Open',
+        sync_state: 'linked' as const,
+        last_synced_at: null,
+        last_error: null,
+        created_by: 1,
+        created_at: '',
+        updated_at: '',
+      }],
+    }
+    defectList.mockResolvedValue({ items: [sampleDefect], total: 1, page: 1, page_size: 20 })
+    routeQuery.defect_id = '30'
+
+    const wrapper = mount(DefectListView, { global: { stubs: globalStubs } })
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(wrapper.findAll('[data-test="defect-kpi-scope"]')).toHaveLength(3)
+    expect(wrapper.find('[data-test="defect-create-btn"]').exists()).toBe(true)
+
+    vm.unlinkExternalLink(sampleDefect.external_links[0])
+    await modalConfirm.mock.calls[0][0].onOk()
+    expect(vm.selectedDefect.external_links).toEqual([])
+    expect(vm.defects[0].external_links).toEqual([])
+
+    vm.closeDetail()
+    expect(routerReplace).toHaveBeenCalledWith({ query: {} })
+
+    vm.selectedDefect = { id: 30 }
+    vm.projectId = undefined
+    vm.openRun({ id: 1, run_type: 'suite', run_id: 99, evidence: {}, linked_by: 1, created_at: '' })
+    expect(routerPush).toHaveBeenCalledWith({ path: '/suites', query: { run_id: '99' } })
+
+    routeQuery.defect_id = '30'
+    vm.clearFilters()
+    expect(routerReplace).toHaveBeenLastCalledWith({ query: {} })
+    wrapper.unmount()
+
+    authUser.role = 'viewer'
+    const viewerWrapper = mount(DefectListView, { global: { stubs: globalStubs } })
+    await flushPromises()
+    expect(viewerWrapper.find('[data-test="defect-create-btn"]').exists()).toBe(false)
+    viewerWrapper.unmount()
   })
 })

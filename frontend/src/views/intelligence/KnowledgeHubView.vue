@@ -19,7 +19,7 @@
             @change="handleProjectChange"
           />
         </div>
-        <div class="toolbar-search">
+        <div class="search-group" data-test="knowledge-search-group">
           <a-input
             v-model:value="keyword"
             allow-clear
@@ -28,14 +28,17 @@
             :placeholder="t('knowledge_hub.search_placeholder')"
             @press-enter="loadKnowledge"
           />
+          <a-button type="primary" size="small" :loading="loading" class="toolbar-btn" data-test="knowledge-search-btn" @click="loadKnowledge">
+            <template #icon><SearchOutlined /></template>
+            {{ t('knowledge_hub.search_action') }}
+          </a-button>
+          <a-button size="small" class="toolbar-btn" data-test="knowledge-reset-btn" :disabled="!hasActiveFilters && !keyword" @click="resetFilters">
+            {{ t('common.reset') }}
+          </a-button>
         </div>
       </div>
 
       <div class="toolbar-right">
-        <a-button type="primary" size="small" :loading="loading" class="toolbar-btn" @click="loadKnowledge">
-          <template #icon><SearchOutlined /></template>
-          {{ t('knowledge_hub.search_action') }}
-        </a-button>
         <a-button v-if="canCreate" size="small" class="toolbar-btn" @click="openCreate">
           <template #icon><PlusOutlined /></template>
           {{ t('knowledge_hub.create_action') }}
@@ -45,23 +48,17 @@
 
     <a-alert v-if="loadError" class="load-alert" type="warning" show-icon :message="loadError" />
 
-    <section class="signal-strip" :aria-label="t('knowledge_hub.source_index')">
-      <div class="signal-summary">
-        <span class="signal-label">{{ t('knowledge_hub.result_title') }}</span>
-        <strong>{{ total }}</strong>
-        <span>{{ t('knowledge_hub.result_count', { count: total }) }}</span>
-      </div>
-      <a-tooltip :title="t('knowledge_hub.source_all')" placement="bottom">
-        <button
-          type="button"
-          class="source-pill source-pill-all"
-          :class="{ active: !sourceFilter }"
-          @click="selectSource(undefined)"
-        >
-          <span class="source-icon"><AppstoreOutlined /></span>
-          <span><b>{{ t('knowledge_hub.source_all') }}</b><small>{{ total }}</small></span>
-        </button>
-      </a-tooltip>
+    <section class="category-strip" data-test="knowledge-category-filters" :aria-label="t('knowledge_hub.source_index')">
+      <button
+        type="button"
+        class="source-chip source-chip-all"
+        :class="{ active: !sourceFilter }"
+        @click="selectSource(undefined)"
+      >
+        <AppstoreOutlined class="chip-icon" />
+        <span>{{ t('knowledge_hub.source_all') }}</span>
+        <b class="chip-count tabular-nums">{{ total }}</b>
+      </button>
       <a-tooltip
         v-for="source in sourceTypes"
         :key="source"
@@ -70,19 +67,20 @@
       >
         <button
           type="button"
-          class="source-pill"
+          class="source-chip"
           :class="[`source-${source}`, { active: sourceFilter === source }]"
           @click="selectSource(source)"
         >
-          <span class="source-icon"><component :is="sourceIcon(source)" /></span>
-          <span><b>{{ t(`knowledge_hub.source.${source}`) }}</b><small>{{ sourceCounts[source] || 0 }}</small></span>
+          <component :is="sourceIcon(source)" class="chip-icon" />
+          <span>{{ t(`knowledge_hub.source.${source}`) }}</span>
+          <b class="chip-count tabular-nums">{{ sourceCounts[source] || 0 }}</b>
         </button>
       </a-tooltip>
     </section>
 
-    <section class="knowledge-grid">
+    <section class="knowledge-grid" :class="{ 'reader-expanded': readerExpanded }">
 
-      <main class="result-panel panel">
+      <main v-if="!readerExpanded" class="result-panel panel">
         <div class="result-heading">
           <div>
             <h2>{{ t('knowledge_hub.result_title') }}</h2>
@@ -101,7 +99,10 @@
           <SearchOutlined />
           <strong>{{ t('knowledge_hub.no_results_title') }}</strong>
           <span>{{ t('knowledge_hub.no_results_description') }}</span>
-          <a-button v-if="canCreate" type="link" @click="openCreate">{{ t('knowledge_hub.empty_action') }} →</a-button>
+          <div class="empty-actions">
+            <a-button v-if="hasActiveFilters" size="small" data-test="empty-reset-btn" @click="resetFilters">{{ t('common.reset') }}</a-button>
+            <a-button v-if="canCreate" type="link" @click="openCreate">{{ t('knowledge_hub.empty_action') }} →</a-button>
+          </div>
         </div>
         <div v-else class="result-list">
           <article
@@ -133,36 +134,46 @@
         </div>
       </main>
 
-      <aside class="reader-panel panel">
+      <aside class="reader-panel panel" data-test="knowledge-reader-pane">
         <template v-if="selectedItem">
           <div class="reader-heading">
             <span class="panel-kicker">EVIDENCE READER</span>
             <div class="reader-actions">
+              <a-button
+                type="text"
+                size="small"
+                data-test="reader-expand-btn"
+                @click="readerExpanded = !readerExpanded"
+              >
+                {{ readerExpanded ? (isEn ? 'Split view' : '分栏阅读') : (isEn ? 'Full reader' : '独立阅读') }}
+              </a-button>
               <a-button v-if="selectedDetail?.is_editable" type="text" size="small" @click="openEdit"><EditOutlined /> {{ t('knowledge_hub.edit') }}</a-button>
               <a-popconfirm v-if="selectedDetail?.is_editable && selectedDetail.document_id" :title="t('knowledge_hub.delete_confirm')" @confirm="deleteEntry">
                 <a-button type="text" danger size="small"><DeleteOutlined /></a-button>
               </a-popconfirm>
             </div>
           </div>
-          <div class="reader-source-line">
-            <span class="source-row-icon" :class="`source-${selectedItem.source_type}`"><component :is="sourceIcon(selectedItem.source_type)" /></span>
-            <span>{{ t(`knowledge_hub.source.${selectedItem.source_type}`) }}</span>
-            <a-tag v-if="selectedItem.is_global" color="blue">{{ t('knowledge_hub.global') }}</a-tag>
+          <div class="reader-body">
+            <div class="reader-source-line">
+              <span class="source-row-icon" :class="`source-${selectedItem.source_type}`"><component :is="sourceIcon(selectedItem.source_type)" /></span>
+              <span>{{ t(`knowledge_hub.source.${selectedItem.source_type}`) }}</span>
+              <a-tag v-if="selectedItem.is_global" color="blue">{{ t('knowledge_hub.global') }}</a-tag>
+            </div>
+            <h2>{{ selectedItem.title }}</h2>
+            <div v-if="loadingDetail" class="reader-loading"><a-spin size="small" /></div>
+            <template v-else>
+              <p v-if="selectedDetail?.summary" class="reader-summary">{{ selectedDetail.summary }}</p>
+              <article class="reader-content">{{ selectedDetail?.content || selectedItem.excerpt }}</article>
+              <div v-if="selectedItem.tags.length" class="reader-tags"><a-tag v-for="tag in selectedItem.tags" :key="tag">{{ tag }}</a-tag></div>
+              <dl class="reader-meta">
+                <div><dt>{{ t('knowledge_hub.status_filter') }}</dt><dd>{{ statusLabel(selectedItem.status) }}</dd></div>
+                <div><dt>{{ t('knowledge_hub.reader_version', { version: selectedDetail?.version || 1 }) }}</dt><dd>{{ formatTime(selectedItem.updated_at) }}</dd></div>
+                <div v-if="selectedItem.source_ref"><dt>{{ t('knowledge_hub.source_ref') }}</dt><dd>{{ selectedItem.source_ref }}</dd></div>
+              </dl>
+              <a-button v-if="selectedItem.target_path" class="open-source-button" block @click="openSource(selectedItem)"><LinkOutlined /> {{ t('knowledge_hub.open_source') }}</a-button>
+              <p class="scope-note reader-scope"><GlobalOutlined v-if="selectedItem.is_global" /><LockOutlined v-else /> {{ selectedItem.is_global ? t('knowledge_hub.reader_global') : t('knowledge_hub.reader_project') }}</p>
+            </template>
           </div>
-          <h2>{{ selectedItem.title }}</h2>
-          <div v-if="loadingDetail" class="reader-loading"><a-spin size="small" /></div>
-          <template v-else>
-            <p v-if="selectedDetail?.summary" class="reader-summary">{{ selectedDetail.summary }}</p>
-            <div class="reader-content">{{ selectedDetail?.content || selectedItem.excerpt }}</div>
-            <div v-if="selectedItem.tags.length" class="reader-tags"><a-tag v-for="tag in selectedItem.tags" :key="tag">{{ tag }}</a-tag></div>
-            <dl class="reader-meta">
-              <div><dt>{{ t('knowledge_hub.status_filter') }}</dt><dd>{{ statusLabel(selectedItem.status) }}</dd></div>
-              <div><dt>{{ t('knowledge_hub.reader_version', { version: selectedDetail?.version || 1 }) }}</dt><dd>{{ formatTime(selectedItem.updated_at) }}</dd></div>
-              <div v-if="selectedItem.source_ref"><dt>{{ t('knowledge_hub.source_ref') }}</dt><dd>{{ selectedItem.source_ref }}</dd></div>
-            </dl>
-            <a-button v-if="selectedItem.target_path" class="open-source-button" block @click="openSource(selectedItem)"><LinkOutlined /> {{ t('knowledge_hub.open_source') }}</a-button>
-            <p class="scope-note reader-scope"><GlobalOutlined v-if="selectedItem.is_global" /><LockOutlined v-else /> {{ selectedItem.is_global ? t('knowledge_hub.reader_global') : t('knowledge_hub.reader_project') }}</p>
-          </template>
         </template>
         <a-empty v-else :description="t('knowledge_hub.reader_hint')" />
       </aside>
@@ -190,7 +201,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
@@ -224,6 +235,7 @@ import {
 } from '@/api'
 import { canEditProjectByRole } from '@/utils/permissions'
 import { useAuthStore } from '@/stores/auth'
+import { formatLocalDateTime } from '@/utils/dateTime'
 
 type KnowledgeForm = {
   project_id: number | undefined
@@ -238,6 +250,7 @@ type KnowledgeForm = {
 type KnowledgeScopeValue = number | '__global__'
 
 const { t, locale } = useI18n()
+const isEn = computed(() => locale.value === 'en-US')
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
@@ -258,10 +271,13 @@ const loadingDetail = ref(false)
 const saving = ref(false)
 const editorOpen = ref(false)
 const editingId = ref<number | null>(null)
+const readerExpanded = ref(false)
 const form = ref<KnowledgeForm>(emptyForm())
 const scopeSelection = ref<KnowledgeScopeValue | undefined>(selectedProjectId.value ?? '__global__')
 let loadSequence = 0
 let detailSequence = 0
+
+const hasActiveFilters = computed(() => Boolean(keyword.value.trim() || sourceFilter.value || statusFilter.value))
 
 const sourceTypes: KnowledgeSourceType[] = ['standard', 'solution', 'runbook', 'experience', 'defect', 'requirement', 'execution']
 const projectOptions = computed(() => projects.value.map((project) => ({ label: project.name, value: project.id })))
@@ -308,11 +324,11 @@ function syncRoute(knowledgeId = requestedKnowledgeId.value) {
 }
 
 async function loadProjects() {
+  let projectLoadFailed = ''
   try {
     projects.value = await projectApi.list()
     if (selectedProjectId.value && !projects.value.some((project) => project.id === selectedProjectId.value)) selectedProjectId.value = null
     syncRoute()
-    await loadKnowledge()
   } catch (error) {
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       projects.value = [
@@ -321,10 +337,14 @@ async function loadProjects() {
       ]
       selectedProjectId.value = 1
       syncRoute()
-      await loadKnowledge()
-      return
+    } else {
+      projects.value = []
+      projectLoadFailed = errorMessage(error, t('knowledge_hub.load_projects_failed'))
     }
-    loadError.value = errorMessage(error, t('knowledge_hub.load_projects_failed'))
+  }
+  await loadKnowledge()
+  if (projectLoadFailed && !loadError.value) {
+    loadError.value = projectLoadFailed
   }
 }
 
@@ -348,7 +368,12 @@ async function loadKnowledge() {
       : null
     const next = requested || results.value.find((item) => item.key === selectedItem.value?.key) || results.value[0] || null
     if (next) await selectItem(next)
-    else { selectedItem.value = null; selectedDetail.value = null }
+    else {
+      detailSequence += 1
+      loadingDetail.value = false
+      selectedItem.value = null
+      selectedDetail.value = null
+    }
     if (requested) {
       requestedKnowledgeId.value = null
       syncRoute(null)
@@ -391,7 +416,10 @@ async function selectItem(item: KnowledgeSearchItem) {
   selectedItem.value = item
   selectedDetail.value = null
   const sequence = ++detailSequence
-  if (!item.document_id) return
+  if (!item.document_id) {
+    loadingDetail.value = false
+    return
+  }
   loadingDetail.value = true
   try {
     const detail = await knowledgeApi.get(item.document_id)
@@ -412,6 +440,13 @@ async function handleProjectChange(value?: unknown) {
 
 function selectSource(value?: KnowledgeSourceType) {
   sourceFilter.value = value
+  void loadKnowledge()
+}
+
+function resetFilters() {
+  keyword.value = ''
+  sourceFilter.value = undefined
+  statusFilter.value = undefined
   void loadKnowledge()
 }
 
@@ -515,9 +550,28 @@ function statusLabel(status: string) {
   return known.includes(status) ? t(`knowledge_hub.status.${status}`) : status
 }
 
-function formatTime(value: string) {
-  return new Date(value).toLocaleString(locale.value === 'zh-CN' ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+function formatTime(value?: string | null) {
+  if (!value || !value.trim()) return '—'
+  const trimmed = value.trim()
+  const normalized = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)
+    ? `${trimmed.replace(' ', 'T')}Z`
+    : trimmed
+  if (Number.isNaN(new Date(normalized).getTime())) return '—'
+  return formatLocalDateTime(value, '—')
 }
+
+watch(
+  () => route.query.project_id,
+  (raw) => {
+    const nextPid = positiveInt(raw)
+    const validPid = nextPid && (!projects.value.length || projects.value.some((project) => project.id === nextPid)) ? nextPid : null
+    if (validPid !== selectedProjectId.value) {
+      selectedProjectId.value = validPid
+      requestedKnowledgeId.value = null
+      void loadKnowledge()
+    }
+  },
+)
 
 onMounted(() => { void loadProjects() })
 </script>
@@ -528,20 +582,22 @@ onMounted(() => { void loadProjects() })
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
-  height: 48px;
-  padding: 0 16px;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
   background: var(--c-bg-elevated);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-  margin-bottom: 14px;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+  margin-bottom: var(--space-3);
 }
 
 .toolbar-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: var(--space-2);
   min-width: 0;
   flex: 1;
 }
@@ -576,7 +632,15 @@ onMounted(() => { void loadProjects() })
   width: 180px;
 }
 
-.toolbar-search {
+.search-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.search-input {
   width: 240px;
 }
 
@@ -606,19 +670,35 @@ onMounted(() => { void loadProjects() })
   clip: rect(0, 0, 0, 0);
   border: 0;
 }
-.load-alert { margin-top: 16px; }
-.signal-strip { display: flex; align-items: stretch; gap: 8px; margin: 12px 0 16px; overflow-x: auto; } .signal-summary { display: flex; min-width: 120px; flex-direction: column; justify-content: center; padding: 4px 12px; border-right: 1px solid var(--line); } .signal-label { color: var(--muted); font-size: 11px; font-weight: 500; } .signal-summary strong { margin: 1px 0; font-size: 18px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1.2; } .signal-summary > span:last-child { color: var(--muted); font-size: 10px; }
-.source-pill { display: flex; min-width: 116px; align-items: center; gap: 8px; padding: 5px 10px; border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-bg-elevated); color: var(--ink); text-align: left; cursor: pointer; transition: border-color .15s ease, background-color .15s ease; } .source-pill:hover { border-color: var(--c-primary); } .source-pill.active { border-color: var(--c-primary); background: var(--c-primary-soft); color: var(--c-primary); } .source-pill > span:last-child { display: grid; gap: 1px; } .source-pill b { font-size: 11px; white-space: nowrap; line-height: 1.2; } .source-pill.active b { color: var(--c-primary); } .source-pill small { color: var(--muted); font-size: 10px; line-height: 1.1; } .source-icon { display: grid; place-items: center; flex: 0 0 auto; width: 24px; height: 24px; border-radius: var(--radius-sm); font-size: 12px; background: var(--c-bg-subtle); color: var(--c-text-secondary); } .source-row-icon { display: grid; place-items: center; flex: 0 0 auto; width: 28px; height: 28px; border-radius: var(--radius-sm); background: var(--c-bg-subtle); color: var(--c-text-secondary); } .source-pill-all .source-icon { background: var(--c-primary-soft); color: var(--c-primary); }
-.source-standard .source-icon, .source-row-icon.source-standard { background: var(--c-primary-soft); color: var(--c-primary); } .source-solution .source-icon, .source-row-icon.source-solution { background: var(--c-warning-soft); color: var(--c-warning); } .source-runbook .source-icon, .source-row-icon.source-runbook { background: var(--c-bg-subtle); color: var(--c-text-secondary); } .source-experience .source-icon, .source-row-icon.source-experience { background: var(--c-success-soft); color: var(--c-success); } .source-defect .source-icon, .source-row-icon.source-defect { background: var(--c-error-soft); color: var(--c-error); } .source-requirement .source-icon, .source-row-icon.source-requirement { background: var(--c-primary-soft); color: var(--c-primary); } .source-execution .source-icon, .source-row-icon.source-execution { background: var(--c-bg-subtle); color: var(--c-text-secondary); }
-.knowledge-grid { display: grid; grid-template-columns: minmax(380px, 1.15fr) minmax(380px, 1fr); gap: 16px; align-items: start; } .panel { border: 1px solid var(--c-border); border-radius: var(--radius-lg); background: var(--c-bg-elevated); box-shadow: var(--shadow-xs); } .reader-panel, .result-panel { min-height: 650px; padding: 20px; }
+.load-alert { margin-top: var(--space-3); }
+.category-strip { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-2) 0 var(--space-3); }
+.source-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--c-border); border-radius: var(--radius-full); background: var(--c-bg-elevated); color: var(--ink); font-size: 12px; line-height: 1.3; cursor: pointer; transition: border-color var(--duration-fast) ease, background-color var(--duration-fast) ease; }
+.source-chip:hover { border-color: var(--c-primary); background: var(--c-bg-subtle); }
+.source-chip.active { border-color: var(--c-primary); background: var(--c-primary-soft); color: var(--c-primary); font-weight: 500; }
+.chip-icon { font-size: 12px; flex-shrink: 0; }
+.chip-count { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.source-chip.active .chip-count { color: var(--c-primary); }
+.source-row-icon { display: grid; place-items: center; flex: 0 0 auto; width: 28px; height: 28px; border-radius: var(--radius-sm); background: var(--c-bg-subtle); color: var(--c-text-secondary); }
+.source-row-icon.source-standard { background: var(--c-primary-soft); color: var(--c-primary); } .source-row-icon.source-solution { background: var(--c-warning-soft); color: var(--c-warning); } .source-row-icon.source-runbook { background: var(--c-bg-subtle); color: var(--c-text-secondary); } .source-row-icon.source-experience { background: var(--c-success-soft); color: var(--c-success); } .source-row-icon.source-defect { background: var(--c-error-soft); color: var(--c-error); } .source-row-icon.source-requirement { background: var(--c-primary-soft); color: var(--c-primary); } .source-row-icon.source-execution { background: var(--c-bg-subtle); color: var(--c-text-secondary); }
+.knowledge-grid { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(400px, 1.15fr); gap: var(--space-4); align-items: start; }
+.knowledge-grid.reader-expanded { grid-template-columns: minmax(0, 1fr); }
+.panel { border: 1px solid var(--c-border); border-radius: var(--radius-lg); background: var(--c-bg-elevated); box-shadow: var(--shadow-xs); }
+.result-panel { min-height: 540px; padding: var(--space-4); }
+.reader-panel { position: sticky; top: var(--space-3); max-height: calc(100dvh - 110px); min-height: 540px; padding: var(--space-4); display: flex; flex-direction: column; overflow: hidden; background: var(--c-bg-elevated); }
+.reader-expanded .reader-panel { position: static; max-height: none; }
+.reader-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: var(--space-1); }
+.empty-actions { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
 .panel-heading, .result-heading, .reader-heading, .result-footer, .result-topline { display: flex; align-items: center; justify-content: space-between; gap: 10px; } .result-heading h2 { margin: 4px 0 0; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
 .scope-note { display: flex; gap: 7px; margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; line-height: 1.55; } .scope-note .anticon { flex: 0 0 auto; color: var(--c-primary); }
 .result-actions { display: flex; align-items: center; gap: 8px; } .result-actions .ant-select { width: 120px; } .result-meta { display: flex; gap: 8px; align-items: center; min-height: 36px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; } .active-filter { padding: 2px 8px; border-radius: var(--radius-xs); background: var(--c-primary-soft); color: var(--c-primary); }
 .result-loading, .reader-loading { display: grid; min-height: 260px; place-items: center; } .result-empty { display: flex; min-height: 410px; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--muted); text-align: center; } .result-empty > :first-child { color: var(--c-text-tertiary); font-size: 28px; } .result-empty strong { color: var(--ink); }
-.result-list { display: grid; gap: 8px; padding-top: 12px; } .result-card { position: relative; display: flex; gap: 12px; min-height: 112px; overflow: hidden; padding: 12px 14px; border: 1px solid var(--c-border); border-radius: var(--radius-md); outline: none; background: var(--c-bg-elevated); cursor: pointer; transition: border-color .15s ease, background-color .15s ease; } .result-card:hover, .result-card:focus-visible { border-color: var(--c-primary); background: var(--c-bg-subtle); } .result-card.selected { border-color: var(--c-primary); background: var(--c-primary-soft); } .result-card-spine { flex: 0 0 3px; min-height: 80px; border-radius: 99px; background: var(--c-border-strong); } .result-card-spine.source-standard { background: var(--c-primary); }
-.reader-panel { background: var(--c-bg-elevated); } .reader-heading { align-items: flex-start; } .reader-actions { display: flex; gap: 4px; } .reader-source-line { display: flex; align-items: center; gap: 8px; margin-top: 20px; color: var(--c-primary); font-size: 11px; font-weight: 600; } .reader-panel h2 { margin: 12px 0 8px; font-size: 20px; font-weight: 600; line-height: 1.3; letter-spacing: -0.02em; } .reader-summary { padding: 12px; border-left: 3px solid var(--c-primary); background: var(--c-primary-soft); color: var(--c-text); font-size: 12px; line-height: 1.65; } .reader-content { max-height: 390px; overflow: auto; padding: 12px; border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-bg-subtle); color: var(--c-text); font-size: 12px; line-height: 1.75; white-space: pre-line; } .reader-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.result-list { display: grid; gap: 8px; padding-top: 12px; } .result-card { position: relative; display: flex; gap: 12px; min-height: 112px; overflow: hidden; padding: 12px 14px; border: 1px solid var(--c-border); border-radius: var(--radius-md); outline: none; background: var(--c-bg-elevated); cursor: pointer; transition: border-color .15s ease, background-color .15s ease; } .result-card:hover, .result-card:focus-visible { border-color: var(--c-primary); background: var(--c-bg-subtle); } .result-card.selected { border-color: var(--c-primary); background: var(--c-primary-soft); } .result-card-spine { flex: 0 0 3px; min-height: 80px; border-radius: var(--radius-full); background: var(--c-border-strong); } .result-card-spine.source-standard { background: var(--c-primary); }
+.reader-heading { align-items: center; flex-shrink: 0; padding-bottom: var(--space-2); border-bottom: 1px solid var(--c-border-subtle); } .reader-actions { display: flex; gap: 4px; } .reader-source-line { display: flex; align-items: center; gap: 8px; margin-top: var(--space-3); color: var(--c-primary); font-size: 12px; font-weight: 600; } .reader-panel h2 { margin: 10px 0 10px; font-size: 20px; font-weight: 600; line-height: 1.35; letter-spacing: -0.02em; } .reader-summary { padding: var(--space-3); border-left: 3px solid var(--c-primary); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--c-primary-soft); color: var(--c-text); font-size: 13px; line-height: 1.65; } .reader-content { padding: var(--space-4); border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-bg-subtle); color: var(--c-text); font-size: 14px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 72ch; } .reader-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.reader-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--space-2); margin: var(--space-3) 0; padding: var(--space-3); border: 1px solid var(--c-border-subtle); border-radius: var(--radius-md); background: var(--c-bg-body); }
+.reader-meta dt { font-size: 11px; color: var(--c-text-tertiary); }
+.reader-meta dd { margin: 2px 0 0; font-size: 12px; color: var(--c-text); overflow-wrap: anywhere; }
 .editor-note { display: flex; gap: 8px; margin-bottom: 20px; padding: 12px; border-radius: var(--radius-md); background: var(--c-bg-subtle); border: 1px solid var(--c-border); color: var(--c-text-secondary); font-size: 12px; line-height: 1.6; } .editor-note .anticon { flex: 0 0 auto; margin-top: 2px; color: var(--c-primary); } .drawer-footer { display: flex; justify-content: flex-end; gap: 8px; }
-@media (max-width: 1024px) { .knowledge-grid { grid-template-columns: 1fr; } .reader-panel { min-height: auto; } .reader-content { max-height: 250px; } }
-@media (max-width: 800px) { .knowledge-hero { flex-direction: column; padding: 23px; } .hero-controls { flex-basis: auto; } .signal-strip { margin-right: -12px; } .reader-panel, .result-panel { min-height: auto; } .result-panel { order: 1; } .reader-panel { order: 2; } .result-heading { align-items: flex-start; flex-direction: column; } .result-actions { width: 100%; } .result-actions .ant-select { flex: 1; width: auto; } }
-@media (prefers-reduced-motion: reduce) { .source-pill, .result-card { transition: none; } }
+@media (max-width: 1024px) { .knowledge-grid { grid-template-columns: 1fr; } .reader-panel { position: static; max-height: none; min-height: auto; } }
+@media (max-width: 800px) { .search-input { width: 100%; min-width: 160px; flex: 1; } .reader-panel, .result-panel { min-height: auto; } .result-panel { order: 1; } .reader-panel { order: 2; } .result-heading { align-items: flex-start; flex-direction: column; } .result-actions { width: 100%; } .result-actions .ant-select { flex: 1; width: auto; } }
+@media (prefers-reduced-motion: reduce) { .source-chip, .result-card { transition: none; } }
 </style>

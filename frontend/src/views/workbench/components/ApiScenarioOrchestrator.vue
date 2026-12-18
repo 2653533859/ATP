@@ -87,8 +87,8 @@
       </div>
     </div>
 
-    <!-- 三栏核心工作区：左(步骤流) + 中(请求与校验配置) + 右(响应与字段点选) -->
-    <div class="scenario-workspace">
+    <!-- 三栏核心工作区：左(步骤流) + 中(请求与校验配置) + 右/下(响应与字段点选) -->
+    <div class="scenario-workspace" :class="{ 'is-response-collapsed': responsePaneCollapsed }">
       <!-- 第一栏：步骤流 (Steps Flow) -->
       <aside class="steps-flow-pane">
         <div class="flow-heading">
@@ -112,6 +112,8 @@
               tabindex="0"
               role="button"
               @click="selectStep(step.uid)"
+              @keydown.enter.self="selectStep(step.uid)"
+              @keydown.space.self.prevent="selectStep(step.uid)"
             >
               <div class="step-card-top">
                 <span class="step-drag-handle" :title="t('api_scenario.ui_drag_reorder_title')">⋮⋮</span>
@@ -196,38 +198,84 @@
             </a-button>
           </div>
 
-          <!-- 请求方法 + 请求地址 + 取值 + 调试本步 -->
-          <div class="request-address-grid">
-            <div class="addr-col-method">
-              <label class="field-label">{{ t('api_scenario.ui_method') }}</label>
+          <!-- 请求方法与地址主行 + 次级工具栏 -->
+          <div class="request-address-bar" data-test="request-address-bar">
+            <div class="request-address-label-row">
+              <label class="field-label">{{ t('api_scenario.ui_method') }} / {{ t('api_scenario.ui_request_url') }}</label>
+            </div>
+            <div class="request-address-primary" data-test="request-primary-row">
               <a-select
                 v-model:value="currentStep.method"
                 class="method-select"
+                data-test="step-method-select"
                 @change="markDirty"
               >
                 <a-select-option v-for="m in HTTP_METHODS" :key="m" :value="m">{{ m }}</a-select-option>
               </a-select>
+              <a-input
+                v-model:value="currentStep.url"
+                :placeholder="t('api_scenario.ui_https_example_com_api_v1_resource_or_api_path')"
+                class="url-input"
+                data-test="step-url-input"
+                @change="markDirty"
+              />
             </div>
 
-            <div class="addr-col-url">
-              <label class="field-label">{{ t('api_scenario.ui_request_url') }}</label>
-              <div class="url-input-group">
-                <a-input
-                  v-model:value="currentStep.url"
-                  :placeholder="t('api_scenario.ui_https_example_com_api_v1_resource_or_api_path')"
-                  class="url-input"
-                  @change="markDirty"
-                />
+            <div class="request-action-toolbar" data-test="request-secondary-toolbar">
+              <div class="request-action-left">
                 <a-button
+                  size="small"
                   class="var-picker-btn"
                   data-test="url-ref-picker-btn"
                   @click="openReferencePicker({ kind: 'url' }, true)"
                 >{{ t('api_scenario.ui_value_2') }}</a-button>
+                <TemplatePickerPopover
+                  :items="stepParamPickerItems"
+                  :width="350"
+                  @select="(item) => applyStepParamPreset(item.id)"
+                >
+                  <a-button size="small" data-test="quick-param-preset-btn">
+                    {{ t('api_scenario.ui_common_params') }}<DownOutlined />
+                  </a-button>
+                </TemplatePickerPopover>
+                <TemplatePickerPopover
+                  :items="stepHeaderPickerItems"
+                  :width="350"
+                  @select="(item) => applyStepHeaderPreset(item.id)"
+                >
+                  <a-button size="small" data-test="quick-header-preset-btn">
+                    {{ t('api_scenario.ui_common_headers') }}<DownOutlined />
+                  </a-button>
+                </TemplatePickerPopover>
+                <label class="timeout-inline" :title="t('api_scenario.ui_timeout_seconds_1_60')">
+                  <span class="timeout-inline-label">{{ timeoutShortLabel }}</span>
+                  <a-input-number
+                    v-model:value="currentStep.timeout"
+                    :min="1"
+                    :max="60"
+                    size="small"
+                    class="timeout-inline-input"
+                    data-test="step-timeout-input"
+                    @change="markDirty"
+                  />
+                </label>
+              </div>
 
+              <div class="request-action-right">
+                <a-button
+                  size="small"
+                  class="response-toggle-btn"
+                  data-test="toggle-response-pane-btn"
+                  @click="responsePaneCollapsed = !responsePaneCollapsed"
+                >
+                  {{ responsePaneCollapsed ? expandResponseLabel : collapseResponseLabel }}
+                </a-button>
                 <a-dropdown-button
                   type="primary"
+                  size="small"
                   :disabled="!canModify"
                   :loading="debugging"
+                  data-test="debug-step-btn"
                   @click="debugCurrentStep('single')"
                 >{{ t('api_scenario.ui_debug_step') }}<template #overlay>
                     <a-menu @click="({ key }) => debugCurrentStep(key as 'single' | 'through')">
@@ -586,82 +634,108 @@
       </section>
 
       <!-- 第三栏：实时响应与字段快速点选面板 (Response & Field Picker) -->
-      <aside class="step-response-pane">
-        <template v-if="currentStep && stepDebugResults[currentStep.uid]">
-          <div class="response-status-header">
-            <div class="status-badges">
+      <aside
+        class="step-response-pane"
+        :class="{ 'is-collapsed': responsePaneCollapsed }"
+        data-test="step-response-pane"
+      >
+        <div class="response-pane-bar">
+          <div class="response-pane-bar-left">
+            <span class="response-pane-title">{{ t('api_workbench.console.response') }}</span>
+            <template v-if="currentStep && stepDebugResults[currentStep.uid] && responsePaneCollapsed">
               <a-tag :color="currentDebugResult?.status_code && currentDebugResult.status_code < 400 ? 'success' : 'error'">
                 HTTP {{ currentDebugResult?.status_code || 'ERR' }}
               </a-tag>
               <span class="elapsed-tag">{{ currentDebugResult?.elapsed_ms ?? 0 }} ms</span>
-              <a-tag v-if="!(currentStep.assertions || []).length" color="orange">{{ t('api_scenario.ui_unchecked') }}</a-tag>
-              <a-tag v-else :color="currentDebugResult?.passed ? 'green' : 'red'">
-                {{ currentDebugResult?.passed ? t('api_scenario.ui_verify_passed') : t('api_scenario.ui_failed_assertions_exist') }}
-              </a-tag>
-            </div>
-            <a-space size="small">
-              <a-button size="small" :loading="recheckingAssertions" @click="recheckCurrentStepAssertions">{{ t('api_scenario.ui_offline_re_check') }}</a-button>
-              <a-button size="small" type="primary" ghost :disabled="!canModify" :loading="suggestionLoading" data-test="open-single-ai-suggest" @click="openSingleAiSuggestModal">{{ t('api_scenario.ui_ai_assertions') }}</a-button>
-              <a-button
-                v-if="hasUndoableSingleAiForCurrentStep"
-                size="small"
-                type="link"
-                danger
-                data-test="undo-single-ai-btn"
-                @click="undoLastSingleAiSuggestions"
-              >{{ t('api_scenario.ui_undo_ai_suggestions') }}</a-button>
-            </a-space>
+            </template>
           </div>
+          <a-button
+            size="small"
+            type="link"
+            data-test="response-pane-collapse-btn"
+            @click="responsePaneCollapsed = !responsePaneCollapsed"
+          >
+            {{ responsePaneCollapsed ? expandResponseLabel : t('api_scenario.ui_collapse') }}
+          </a-button>
+        </div>
 
-          <a-tabs v-model:activeKey="responseTab" size="small" class="response-tabs">
-            <a-tab-pane key="fields" :tab="t('api_scenario.ui_pick_fields_assert_extract')">
-              <div v-if="flattenedResponseFields.length" class="response-fields-list">
-                <div
-                  v-for="field in flattenedResponseFields"
-                  :key="field.path"
-                  class="response-field-item"
-                >
-                  <div class="field-main">
-                    <code class="field-path">{{ field.path }}</code>
-                    <span class="field-val" :title="field.displayValue">{{ field.displayValue }}</span>
-                  </div>
-                  <div class="field-actions">
-                    <a-button type="link" size="small" @click="quickAddAssertionFromField(field)">{{ t('api_scenario.ui_assertion') }}</a-button>
-                    <a-button type="link" size="small" @click="quickAddExtractionFromField(field)">{{ t('api_scenario.ui_value') }}</a-button>
-                    <a-button
-                      v-if="field.valueType === 'string' || field.valueType === 'number'"
-                      :type="isAuthCandidatePath(field.path) ? 'primary' : 'link'"
-                      :ghost="isAuthCandidatePath(field.path)"
-                      size="small"
-                      data-test="use-for-auth-btn"
-                      @click="openApplyAuthModal(field)"
-                    >{{ t('api_scenario.ui_use_for_auth') }}</a-button>
+        <div v-show="!responsePaneCollapsed" class="response-pane-body" data-test="response-pane-body">
+          <template v-if="currentStep && stepDebugResults[currentStep.uid]">
+            <div class="response-status-header">
+              <div class="status-badges">
+                <a-tag :color="currentDebugResult?.status_code && currentDebugResult.status_code < 400 ? 'success' : 'error'">
+                  HTTP {{ currentDebugResult?.status_code || 'ERR' }}
+                </a-tag>
+                <span class="elapsed-tag">{{ currentDebugResult?.elapsed_ms ?? 0 }} ms</span>
+                <a-tag v-if="!(currentStep.assertions || []).length" color="orange">{{ t('api_scenario.ui_unchecked') }}</a-tag>
+                <a-tag v-else :color="currentDebugResult?.passed ? 'green' : 'red'">
+                  {{ currentDebugResult?.passed ? t('api_scenario.ui_verify_passed') : t('api_scenario.ui_failed_assertions_exist') }}
+                </a-tag>
+              </div>
+              <a-space size="small" wrap>
+                <a-button size="small" :loading="recheckingAssertions" @click="recheckCurrentStepAssertions">{{ t('api_scenario.ui_offline_re_check') }}</a-button>
+                <a-button size="small" type="primary" ghost :disabled="!canModify" :loading="suggestionLoading" data-test="open-single-ai-suggest" @click="openSingleAiSuggestModal">{{ t('api_scenario.ui_ai_assertions') }}</a-button>
+                <a-button
+                  v-if="hasUndoableSingleAiForCurrentStep"
+                  size="small"
+                  type="link"
+                  danger
+                  data-test="undo-single-ai-btn"
+                  @click="undoLastSingleAiSuggestions"
+                >{{ t('api_scenario.ui_undo_ai_suggestions') }}</a-button>
+              </a-space>
+            </div>
+
+            <a-tabs v-model:activeKey="responseTab" size="small" class="response-tabs">
+              <a-tab-pane key="fields" :tab="t('api_scenario.ui_pick_fields_assert_extract')">
+                <div v-if="flattenedResponseFields.length" class="response-fields-list">
+                  <div
+                    v-for="field in flattenedResponseFields"
+                    :key="field.path"
+                    class="response-field-item"
+                  >
+                    <div class="field-main">
+                      <code class="field-path">{{ field.path }}</code>
+                      <span class="field-val" :title="field.displayValue">{{ field.displayValue }}</span>
+                    </div>
+                    <div class="field-actions">
+                      <a-button type="link" size="small" @click="quickAddAssertionFromField(field)">{{ t('api_scenario.ui_assertion') }}</a-button>
+                      <a-button type="link" size="small" @click="quickAddExtractionFromField(field)">{{ t('api_scenario.ui_value') }}</a-button>
+                      <a-button
+                        v-if="field.valueType === 'string' || field.valueType === 'number'"
+                        :type="isAuthCandidatePath(field.path) ? 'primary' : 'link'"
+                        :ghost="isAuthCandidatePath(field.path)"
+                        size="small"
+                        data-test="use-for-auth-btn"
+                        @click="openApplyAuthModal(field)"
+                      >{{ t('api_scenario.ui_use_for_auth') }}</a-button>
+                    </div>
                   </div>
                 </div>
-              </div>
-              <pre v-else class="response-raw-pre">{{ currentDebugResult?.body || t('api_scenario.ui_empty_response_body') }}</pre>
-            </a-tab-pane>
+                <pre v-else class="response-raw-pre">{{ currentDebugResult?.body || t('api_scenario.ui_empty_response_body') }}</pre>
+              </a-tab-pane>
 
-            <a-tab-pane key="raw" :tab="t('api_scenario.ui_raw_response')">
-              <pre class="response-raw-pre">{{ formattedResponseBody }}</pre>
-            </a-tab-pane>
+              <a-tab-pane key="raw" :tab="t('api_scenario.ui_raw_response')">
+                <pre class="response-raw-pre">{{ formattedResponseBody }}</pre>
+              </a-tab-pane>
 
-            <a-tab-pane key="assertions" :tab="t('api_scenario.ui_tab_assertion_results_count', { count: (currentDebugResult?.assertionDetails || []).length })">
-              <div v-if="!(currentDebugResult?.assertionDetails || []).length" class="kv-empty">{{ t('api_scenario.ui_no_assertions_configured_for_this_step') }}</div>
-              <div
-                v-for="(ar, idx) in currentDebugResult?.assertionDetails || []"
-                :key="idx"
-                class="assertion-result-item"
-                :class="ar.passed ? 'is-pass' : 'is-fail'"
-              >
-                <span class="ar-badge">{{ ar.passed ? 'PASS' : 'FAIL' }}</span>
-                <span class="ar-text">{{ ar.label }}（{{ t('api_scenario.ui_actual_value') }}: <code>{{ ar.actual }}</code>）</span>
-              </div>
-            </a-tab-pane>
-          </a-tabs>
-        </template>
+              <a-tab-pane key="assertions" :tab="t('api_scenario.ui_tab_assertion_results_count', { count: (currentDebugResult?.assertionDetails || []).length })">
+                <div v-if="!(currentDebugResult?.assertionDetails || []).length" class="kv-empty">{{ t('api_scenario.ui_no_assertions_configured_for_this_step') }}</div>
+                <div
+                  v-for="(ar, idx) in currentDebugResult?.assertionDetails || []"
+                  :key="idx"
+                  class="assertion-result-item"
+                  :class="ar.passed ? 'is-pass' : 'is-fail'"
+                >
+                  <span class="ar-badge">{{ ar.passed ? 'PASS' : 'FAIL' }}</span>
+                  <span class="ar-text">{{ ar.label }}（{{ t('api_scenario.ui_actual_value') }}: <code>{{ ar.actual }}</code>）</span>
+                </div>
+              </a-tab-pane>
+            </a-tabs>
+          </template>
 
-        <div v-else class="response-empty-hint">{{ t('api_scenario.ui_send_a_request_inspect_the_response_here_and_pic') }}</div>
+          <div v-else class="response-empty-hint">{{ t('api_scenario.ui_send_a_request_inspect_the_response_here_and_pic') }}</div>
+        </div>
       </aside>
     </div>
 
@@ -764,7 +838,7 @@
         <div v-if="!currentEnvVariables.length" class="kv-empty">{{ t('api_scenario.ui_this_environment_has_no_custom_variables') }}</div>
         <div v-for="ev in currentEnvVariables" :key="ev.key" class="env-var-row">
           <code>{{ formatVarToken(ev.key) }}</code>
-          <span>{{ ev.value }}</span>
+          <span>{{ ev.is_secret ? (isEn ? 'Secret (decrypted at runtime)' : '敏感变量（执行时解密注入）') : ev.value }}</span>
         </div>
       </div>
     </a-modal>
@@ -1235,7 +1309,12 @@ const stepAssertionPickerItems = ASSERTION_PRESETS.map((ap) => ({
   preview: ap.preview,
 }))
 
-const { t } = useI18n()
+const i18n = useI18n()
+const { t } = i18n
+const isEn = computed(() => (i18n as { locale?: { value?: string } }).locale?.value === 'en-US')
+const timeoutShortLabel = computed(() => (isEn.value ? 'Timeout (s)' : '超时(秒)'))
+const collapseResponseLabel = computed(() => (isEn.value ? 'Collapse response' : '收起响应'))
+const expandResponseLabel = computed(() => (isEn.value ? 'Expand response' : '展开响应'))
 
 const emit = defineEmits<{
   exit: []
@@ -1264,6 +1343,7 @@ const debugging = ref(false)
 
 const inspectorMainTab = ref<'request' | 'assertions' | 'extractions'>('request')
 const responseTab = ref<'fields' | 'raw' | 'assertions'>('fields')
+const responsePaneCollapsed = ref(false)
 
 const stepDebugResults = ref<Record<string, StepDebugResult>>({})
 const suggestionLoading = ref(false)
@@ -1352,6 +1432,7 @@ const currentEnvVariables = computed(() => {
     return loadedEnvVariables.value.map((v) => ({
       key: v.key,
       value: String(v.value ?? ''),
+      is_secret: Boolean(v.is_secret),
     }))
   }
   const vars = (selectedEnv.value as Record<string, unknown> | null)?.variables
@@ -1359,11 +1440,16 @@ const currentEnvVariables = computed(() => {
   return Object.entries(vars as Record<string, unknown>).map(([key, value]) => ({
     key,
     value: String(value ?? ''),
+    is_secret: false,
   }))
 })
 
+const nonSecretEnvVariables = computed(() =>
+  currentEnvVariables.value.filter((ev) => !ev.is_secret),
+)
+
 const selectedEnvBaseUrl = computed(() => {
-  const fromVars = currentEnvVariables.value.find(
+  const fromVars = nonSecretEnvVariables.value.find(
     (item) => item.key.trim().toLowerCase() === 'base_url',
   )?.value
   if (typeof fromVars === 'string' && fromVars.trim() && !fromVars.includes('*')) {
@@ -1454,6 +1540,7 @@ function selectStep(uid: string) {
 }
 
 function resetExecutionState() {
+  stepSyncSeq += 1
   runtimeVariables.value = {}
   stepDebugResults.value = {}
   pendingSuggestions.value = null
@@ -1513,8 +1600,12 @@ watch(
         if (restoreDraftFromStorage()) {
           loadStepIntoEditor(currentStep.value)
           void refreshStepSyncStatuses()
+        } else if (props.scenarios && props.scenarios.length) {
+          loadScenarioRecord(props.scenarios[0])
         } else {
-          loadStepIntoEditor(null)
+          addBlankStep()
+          isDirty.value = false
+          saveDraftToStorage()
         }
       }
       return
@@ -1580,10 +1671,7 @@ watch(
 watch(
   () => props.environments,
   (envs) => {
-    if (!envs.length) {
-      selectedEnvId.value = undefined
-      return
-    }
+    if (!envs.length) return
     if (!selectedEnvId.value || !envs.some((env) => env.id === selectedEnvId.value)) {
       selectedEnvId.value = envs[0].id
     }
@@ -1621,17 +1709,20 @@ function openAddStepDrawer() {
 
 async function confirmAddSelectedLibraryCases() {
   if (!selectedLibraryIds.value.length) return
+  const expectedProjectId = props.projectId
   addingLibrarySteps.value = true
   try {
     let lastUid: string | null = null
     for (const id of selectedLibraryIds.value) {
       try {
         const detail = await caseApi.get(id)
+        if (props.projectId !== expectedProjectId) return
         const parsed = parseStepFromCase(detail)
         const step = toOrchestratorStep(parsed, id)
         steps.value.push(step)
         lastUid = step.uid
       } catch {
+        if (props.projectId !== expectedProjectId) return
         const summary = props.cases.find((c) => c.id === id)
         if (summary) {
           const step = toOrchestratorStep({ name: summary.name, method: 'GET', url: '' }, id)
@@ -1640,6 +1731,7 @@ async function confirmAddSelectedLibraryCases() {
         }
       }
     }
+    if (props.projectId !== expectedProjectId) return
     if (lastUid) {
       selectStep(lastUid)
     }
@@ -1756,7 +1848,7 @@ function interpolateString(input: string, vars: Record<string, string>): string 
 
 function buildEffectiveVarMap(): Record<string, string> {
   const map: Record<string, string> = {}
-  for (const ev of currentEnvVariables.value) {
+  for (const ev of nonSecretEnvVariables.value) {
     map[ev.key] = ev.value
   }
   if (!map.base_url && selectedEnvBaseUrl.value) {
@@ -1864,7 +1956,8 @@ function extractStepVariables(
 }
 
 async function executeSingleStepDebug(step: OrchestratorStep): Promise<boolean> {
-  if (!props.projectId) {
+  const expectedProjectId = props.projectId
+  if (!expectedProjectId) {
     message.warning(t('api_scenario.ui_select_project_first'))
     return false
   }
@@ -1903,7 +1996,7 @@ async function executeSingleStepDebug(step: OrchestratorStep): Promise<boolean> 
     }
   }
 
-  const res = await caseApi.previewRequest(props.projectId, {
+  const res = await caseApi.previewRequest(expectedProjectId, {
     method: (step.method || 'GET').toUpperCase(),
     url: rawUrl,
     headers,
@@ -1916,6 +2009,7 @@ async function executeSingleStepDebug(step: OrchestratorStep): Promise<boolean> 
     timeout: Math.min(Math.max(Number(step.timeout || 30), 1), 60),
     env_id: selectedEnvId.value ?? null,
   })
+  if (props.projectId !== expectedProjectId) return false
 
   let parsedBodyJson: unknown = null
   if (res.body) {
@@ -1952,23 +2046,31 @@ async function executeSingleStepDebug(step: OrchestratorStep): Promise<boolean> 
 
 async function debugCurrentStep(mode: 'single' | 'through') {
   if (!currentStep.value || !props.canModify) return
+  const expectedProjectId = props.projectId
   debugging.value = true
+  responsePaneCollapsed.value = false
   try {
     if (mode === 'through') {
       runtimeVariables.value = {}
       pendingSuggestions.value = null
       const targetIdx = currentStepIndex.value
       for (let i = 0; i <= targetIdx; i++) {
+        if (props.projectId !== expectedProjectId) return
         const s = steps.value[i]
+        if (!s) break
         selectStep(s.uid)
         await executeSingleStepDebug(s)
+        if (props.projectId !== expectedProjectId) return
       }
+      if (props.projectId !== expectedProjectId) return
       message.success(t('api_scenario.ui_ran_to_step', { step: targetIdx + 1 }))
     } else {
       await executeSingleStepDebug(currentStep.value)
     }
   } catch (err: unknown) {
-    message.error(t('api_scenario.ui_debug_request_failed', { detail: extractApiError(err, t('api_scenario.ui_check_url_or_network')) }))
+    if (props.projectId === expectedProjectId) {
+      message.error(t('api_scenario.ui_debug_request_failed', { detail: extractApiError(err, t('api_scenario.ui_check_url_or_network')) }))
+    }
   } finally {
     debugging.value = false
   }
@@ -2406,7 +2508,8 @@ function quickAddExtractionFromField(field: { path: string; rawValue: unknown })
 }
 
 async function handleSaveScenario(silent = false): Promise<number | null> {
-  if (!props.projectId) {
+  const expectedProjectId = props.projectId
+  if (!expectedProjectId) {
     message.warning(t('api_scenario.ui_select_project'))
     return null
   }
@@ -2443,7 +2546,7 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
     }))
 
     const payload = {
-      project_id: props.projectId,
+      project_id: expectedProjectId,
       module_id: props.moduleId,
       name: scenarioName.value.trim(),
       description: scenarioDescription.value.trim(),
@@ -2454,6 +2557,7 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
 
     if (editingCaseId.value) {
       const updated = await apiScenarioApi.update(editingCaseId.value, payload)
+      if (props.projectId !== expectedProjectId) return null
       editingScenarioVersion.value = updated.version ?? editingScenarioVersion.value
       isDirty.value = false
       saveDraftToStorage()
@@ -2462,6 +2566,7 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
       return updated.id
     } else {
       const created = await apiScenarioApi.create(payload)
+      if (props.projectId !== expectedProjectId) return null
       editingCaseId.value = created.id
       editingScenarioVersion.value = created.version ?? 1
       isDirty.value = false
@@ -2471,7 +2576,9 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
       return created.id
     }
   } catch (err: unknown) {
-    message.error(t('api_scenario.ui_save_failed', { detail: extractApiError(err, t('api_scenario.ui_check_input')) }))
+    if (props.projectId === expectedProjectId) {
+      message.error(t('api_scenario.ui_save_failed', { detail: extractApiError(err, t('api_scenario.ui_check_input')) }))
+    }
     return null
   } finally {
     saving.value = false
@@ -2480,33 +2587,38 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
 
 async function handleRunScenario() {
   if (!steps.value.length || !props.canModify) return
+  const expectedProjectId = props.projectId
   runningScenario.value = true
   let scenarioId = editingCaseId.value
   const startedAt = performance.now()
   try {
     if (!scenarioId || isDirty.value) {
       scenarioId = await handleSaveScenario(true)
-      if (!scenarioId) return
+      if (!scenarioId || props.projectId !== expectedProjectId) return
     }
     resetExecutionState()
     let allPassed = true
     let passedCount = 0
     for (let i = 0; i < steps.value.length; i++) {
+      if (props.projectId !== expectedProjectId) return
       const s = steps.value[i]
       selectStep(s.uid)
       const stepOk = await executeSingleStepDebug(s)
+      if (props.projectId !== expectedProjectId) return
       if (stepOk) {
         passedCount++
       } else {
         allPassed = false
       }
     }
+    if (props.projectId !== expectedProjectId) return
     const durationMs = Math.round(performance.now() - startedAt)
     if (scenarioId) {
       await apiScenarioApi.recordRun(scenarioId, {
         status: allPassed ? 'passed' : 'failed',
         duration_ms: durationMs,
       })
+      if (props.projectId !== expectedProjectId) return
       emit('saved', scenarioId)
     }
     if (allPassed) {
@@ -2515,10 +2627,12 @@ async function handleRunScenario() {
       message.warning(t('api_scenario.ui_run_completed', { passed: passedCount, total: steps.value.length, duration: durationMs }))
     }
   } catch (err: unknown) {
+    if (props.projectId !== expectedProjectId) return
     const durationMs = Math.round(performance.now() - startedAt)
     if (scenarioId) {
       try {
         await apiScenarioApi.recordRun(scenarioId, { status: 'failed', duration_ms: durationMs })
+        if (props.projectId !== expectedProjectId) return
         emit('saved', scenarioId)
       } catch {}
     }
@@ -2647,12 +2761,13 @@ function buildScenarioDagNodes() {
 
 function buildInitialScenarioContext() {
   const ctx: Record<string, unknown> = {}
-  for (const ev of currentEnvVariables.value) {
+  for (const ev of nonSecretEnvVariables.value) {
     if (ev.key) ctx[ev.key] = ev.value
   }
   if (!ctx.base_url && selectedEnvBaseUrl.value) {
     ctx.base_url = selectedEnvBaseUrl.value
   }
+  Object.assign(ctx, runtimeVariables.value)
   return ctx
 }
 
@@ -2963,7 +3078,8 @@ function toggleBatchChoice(mapObj: Record<string, number[]>, uid: string, idx: n
 }
 
 async function runBatchAiSuggest() {
-  if (!steps.value.length || !props.canModify || !props.projectId) return
+  const expectedProjectId = props.projectId
+  if (!steps.value.length || !props.canModify || !expectedProjectId) return
   batchSuggestLoading.value = true
   batchAiDrawerOpen.value = true
   batchAiPhase.value = 'running'
@@ -2972,13 +3088,20 @@ async function runBatchAiSuggest() {
   try {
     if (apiDebugSessionId.value && typeof apiScenarioApi.deleteDebugSession === 'function') {
       await apiScenarioApi.deleteDebugSession(apiDebugSessionId.value).catch(() => undefined)
+      if (props.projectId !== expectedProjectId) return
       apiDebugSessionId.value = null
     }
     const created = await apiScenarioApi.createDebugSession({
-      project_id: props.projectId,
+      project_id: expectedProjectId,
       editor_id: `scenario-${editingCaseId.value ?? 'draft'}`,
       env_id: selectedEnvId.value,
     })
+    if (props.projectId !== expectedProjectId) {
+      if (typeof apiScenarioApi.deleteDebugSession === 'function') {
+        void apiScenarioApi.deleteDebugSession(created.session_id).catch(() => undefined)
+      }
+      return
+    }
     apiDebugSessionId.value = created.session_id
     const debugSteps = buildScenarioDebugStepsPayload()
     const execRes = await apiScenarioApi.executeDebugSession(created.session_id, {
@@ -2986,6 +3109,7 @@ async function runBatchAiSuggest() {
       mode: 'collect',
       extra_vars: buildInitialScenarioContext(),
     })
+    if (props.projectId !== expectedProjectId) return
     for (const stepRes of execRes.executed || []) {
       const uid = String(stepRes.step_uid || '')
       const resp = stepRes.response as Record<string, unknown> | null | undefined
@@ -3004,10 +3128,11 @@ async function runBatchAiSuggest() {
     }
     batchAiPhase.value = 'generating'
     const batch = await caseApi.suggestScenarioAssertions({
-      project_id: props.projectId,
+      project_id: expectedProjectId,
       debug_session_id: created.session_id,
       steps: debugSteps,
     })
+    if (props.projectId !== expectedProjectId) return
     batchAiItems.value = batch.items || []
     const nextA: Record<string, number[]> = {}
     const nextE: Record<string, number[]> = {}
@@ -3019,6 +3144,7 @@ async function runBatchAiSuggest() {
     batchChosenExtractions.value = nextE
     batchAiPhase.value = 'review'
   } catch (err: unknown) {
+    if (props.projectId !== expectedProjectId) return
     batchAiPhase.value = 'review'
     message.error(extractApiError(err, t('api_scenario.ui_batch_generate_failed')))
   } finally {
@@ -3472,7 +3598,7 @@ defineExpose({
 
 /* 第二栏：配置器 */
 .step-inspector-pane {
-  padding: 16px 20px;
+  padding: var(--space-4) 18px;
   border-right: 1px solid var(--c-border);
   overflow-y: auto;
   min-width: 0;
@@ -3481,12 +3607,14 @@ defineExpose({
 .step-title-bar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .step-name-input {
-  max-width: 320px;
+  flex: 1 1 220px;
+  max-width: 340px;
   font-weight: 600;
 }
 
@@ -3495,11 +3623,17 @@ defineExpose({
   color: var(--c-text-tertiary);
 }
 
-.request-address-grid {
-  display: grid;
-  grid-template-columns: 104px minmax(0, 1fr);
-  gap: 10px;
+.request-address-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   margin-bottom: 14px;
+}
+
+.request-address-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .field-label {
@@ -3507,22 +3641,73 @@ defineExpose({
   font-size: 12px;
   font-weight: 600;
   color: var(--c-text-secondary);
-  margin-bottom: 6px;
+  margin-bottom: 0;
+}
+
+.request-address-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
 }
 
 .method-select {
-  width: 100%;
+  flex: 0 0 108px;
+  width: 108px;
+}
+
+.url-input {
+  flex: 1 1 320px;
+  min-width: 280px;
 }
 
 .url-input-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
-.url-input {
-  flex: 1;
+.url-input-group > :first-child {
+  flex: 1 1 200px;
   min-width: 0;
+}
+
+.request-action-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px 10px;
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.request-action-left,
+.request-action-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.timeout-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--c-text-secondary);
+}
+
+.timeout-inline-label {
+  white-space: nowrap;
+}
+
+.timeout-inline-input {
+  width: 68px;
 }
 
 .var-menu-sub {
@@ -3656,6 +3841,41 @@ defineExpose({
   min-width: 0;
 }
 
+.step-response-pane.is-collapsed {
+  padding: 8px 16px;
+  overflow: visible;
+}
+
+.response-pane-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--c-border-subtle);
+}
+
+.step-response-pane.is-collapsed .response-pane-bar {
+  padding-bottom: 0;
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+
+.response-pane-bar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.response-pane-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+
 .response-empty-hint {
   padding: 24px 8px;
   color: var(--c-text-tertiary);
@@ -3664,8 +3884,10 @@ defineExpose({
 
 .response-status-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-bottom: 10px;
 }
 
@@ -3963,12 +4185,24 @@ defineExpose({
   color: var(--c-text-tertiary);
 }
 
-@container scenario (min-width: 1060px) {
+@container scenario (min-width: 1140px) {
   .scenario-workspace {
     max-height: max(580px, 66dvh);
-    grid-template-columns: 224px minmax(0, 1.15fr) minmax(320px, 0.95fr);
+    grid-template-columns: 216px minmax(480px, 1.35fr) minmax(300px, 0.9fr);
     min-height: 0;
     overflow: hidden;
+  }
+  .scenario-workspace.is-response-collapsed {
+    grid-template-columns: 216px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .scenario-workspace.is-response-collapsed .step-inspector-pane {
+    border-right: 0;
+  }
+  .scenario-workspace.is-response-collapsed .step-response-pane {
+    grid-column: 1 / -1;
+    height: auto;
+    border-top: 1px solid var(--c-border);
   }
   .steps-flow-pane,
   .step-inspector-pane,
@@ -3979,9 +4213,12 @@ defineExpose({
   }
 }
 
-@container scenario (max-width: 1059px) {
+@container scenario (max-width: 1139px) {
   .scenario-workspace {
     grid-template-columns: 205px minmax(0, 1fr);
+  }
+  .step-inspector-pane {
+    border-right: 0;
   }
   .step-response-pane {
     grid-column: 1 / -1;
@@ -3990,7 +4227,9 @@ defineExpose({
 }
 @container scenario (max-width: 720px) {
   .scenario-workspace { grid-template-columns: minmax(0, 1fr); }
+  .steps-flow-pane { border-right: 0; border-bottom: 1px solid var(--c-border); }
   .scenario-header-left { flex-basis: 100%; }
+  .url-input { flex: 1 1 200px; min-width: 0; }
   .steps-flow-pane, .step-inspector-pane, .step-response-pane { overflow: auto; }
 }
 </style>

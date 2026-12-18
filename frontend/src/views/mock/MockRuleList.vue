@@ -14,13 +14,30 @@
           @change="loadRules"
         />
       </a-space>
-      <a-space>
-        <a-button :disabled="!projectId" @click="handleExportRules">
-          {{ t('mock.export_rules') }}
-        </a-button>
-        <a-upload :disabled="!projectId || !canModify" :show-upload-list="false" accept="application/json" :before-upload="beforeImportRules">
-          <a-button :disabled="!projectId || !canModify">{{ t('mock.import_rules') }}</a-button>
-        </a-upload>
+      <a-space wrap>
+        <input
+          ref="importFileInputRef"
+          type="file"
+          accept="application/json"
+          class="hidden-file-input"
+          data-test="mock-import-file-input"
+          @change="handleImportFileChange"
+        />
+        <a-dropdown :trigger="['click']" :disabled="!projectId" overlay-class-name="atp-compact-dropdown">
+          <a-button :disabled="!projectId" data-test="mock-io-menu-btn">
+            {{ isEn ? 'Import / Export' : '导入 / 导出' }} <DownOutlined />
+          </a-button>
+          <template #overlay>
+            <a-menu @click="handleIoMenuClick">
+              <a-menu-item key="import" :disabled="!projectId || !canModify" data-test="mock-import-menu-item">
+                {{ t('mock.import_rules') }}
+              </a-menu-item>
+              <a-menu-item key="export" :disabled="!projectId" data-test="mock-export-menu-item">
+                {{ t('mock.export_rules') }}
+              </a-menu-item>
+            </a-menu>
+          </template>
+        </a-dropdown>
         <a-button :disabled="!projectId" @click="openLogs">
           <UnorderedListOutlined /> {{ t('mock.request_logs') }}
         </a-button>
@@ -36,17 +53,26 @@
       </a-space>
     </div>
 
-    <a-alert
-      v-if="projectId"
-      type="info"
-      show-icon
-      style="margin-bottom: 0"
-      :message="t('mock.service_url', { url: mockBaseUrl })"
-    >
-      <template #description>
+    <section v-if="projectId" class="mock-endpoint-banner" data-test="mock-endpoint-banner">
+      <div class="mock-endpoint-main">
+        <span class="mock-endpoint-label">{{ mockUrlPrefixLabel }}</span>
+        <code class="mock-endpoint-url" data-test="mock-base-url" :title="mockBaseUrl">{{ mockBaseUrl }}</code>
+        <a-button
+          size="small"
+          class="mock-copy-btn"
+          :class="{ 'is-copied': mockUrlCopied }"
+          data-test="copy-mock-url-btn"
+          @click="copyMockBaseUrl"
+        >
+          <CheckOutlined v-if="mockUrlCopied" />
+          <CopyOutlined v-else />
+          {{ mockUrlCopied ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy URL' : '复制地址') }}
+        </a-button>
+      </div>
+      <div class="mock-endpoint-desc">
         {{ t('mock.service_desc_prefix') }} <code>/api/users/{id}</code>{{ t('mock.service_desc_suffix') }}
-      </template>
-    </a-alert>
+      </div>
+    </section>
 
     <a-table
       :columns="columns"
@@ -351,9 +377,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { PlusOutlined, ThunderboltOutlined, UnorderedListOutlined } from '@ant-design/icons-vue'
+import { CheckOutlined, CopyOutlined, DownOutlined, PlusOutlined, ThunderboltOutlined, UnorderedListOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { useRoute, useRouter } from 'vue-router'
@@ -395,7 +421,8 @@ interface MockRuleForm {
 type MockLogRecord = Record<string, unknown>
 type TableTextRender = { text?: string | number | null }
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isEn = computed(() => locale?.value === 'en-US')
 const router = useRouter()
 const route = useRoute()
 const rules = ref<MockRuleRecord[]>([])
@@ -462,6 +489,60 @@ const snapshotColumns = computed(() => [
 const mockBaseUrl = computed(() =>
   projectId.value ? `${getBackendOrigin()}/mock/${projectId.value}` : '',
 )
+const mockUrlPrefixLabel = computed(() => (isEn.value ? 'Mock Base URL:' : 'Mock 服务地址：'))
+const mockUrlCopied = ref(false)
+const importFileInputRef = ref<HTMLInputElement | null>(null)
+let copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null
+let loadSeq = 0
+let snapshotSeq = 0
+
+onBeforeUnmount(() => {
+  if (copyFeedbackTimer) {
+    clearTimeout(copyFeedbackTimer)
+    copyFeedbackTimer = null
+  }
+})
+
+async function copyMockBaseUrl() {
+  const url = mockBaseUrl.value
+  if (!url) return
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url)
+    } else {
+      throw new Error('clipboard_unavailable')
+    }
+    mockUrlCopied.value = true
+    if (copyFeedbackTimer) clearTimeout(copyFeedbackTimer)
+    copyFeedbackTimer = setTimeout(() => {
+      mockUrlCopied.value = false
+      copyFeedbackTimer = null
+    }, 2000)
+    message.success(isEn.value ? 'Mock endpoint URL copied' : '已复制 Mock 服务地址')
+  } catch {
+    message.warning(isEn.value ? `Copy failed, please copy manually: ${url}` : `复制失败，请手动复制：${url}`)
+  }
+}
+
+function handleIoMenuClick({ key }: { key: string | number }) {
+  const action = String(key)
+  if (action === 'export') {
+    void handleExportRules()
+  } else if (action === 'import' && canModify.value && projectId.value) {
+    importFileInputRef.value?.click()
+  }
+}
+
+async function handleImportFileChange(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (file) {
+    await beforeImportRules(file)
+  }
+  if (input) {
+    input.value = ''
+  }
+}
 
 const columns = computed(() => [
   { title: t('mock.columns.name'), dataIndex: 'name', key: 'name', ellipsis: true },
@@ -535,16 +616,26 @@ onMounted(async () => {
 })
 
 async function loadRules() {
+  const seq = ++loadSeq
   selectedRuleIds.value = []
-  if (!projectId.value) { rules.value = []; return }
+  if (!projectId.value) {
+    rules.value = []
+    loading.value = false
+    return
+  }
+  const currentProjectId = projectId.value
   loading.value = true
   try {
-    rules.value = await mockRuleApi.list({ project_id: projectId.value })
+    const result = await mockRuleApi.list({ project_id: currentProjectId })
+    if (seq !== loadSeq || projectId.value !== currentProjectId) return
+    rules.value = result
   } catch (err: unknown) {
+    if (seq !== loadSeq || projectId.value !== currentProjectId) return
     rules.value = []
     message.error(getErrorMessage(err, t('mock.msg.load_failed')))
+  } finally {
+    if (seq === loadSeq) loading.value = false
   }
-  finally { loading.value = false }
 }
 
 const MAX_AI_MOCK_RULES = 20
@@ -644,14 +735,20 @@ async function saveAIMockRules() {
     return
   }
   aiMockSaving.value = true
+  let succeededCount = 0
   try {
     for (const rule of generatedRules) {
       await mockRuleApi.create({ ...rule, project_id: projectId.value })
+      succeededCount += 1
     }
     aiMockPreviewOpen.value = false
     message.success(t('mock.ai_save_success', { count: generatedRules.length }))
     void loadRules()
   } catch (error: unknown) {
+    if (succeededCount > 0) {
+      aiMockPreviewText.value = JSON.stringify(generatedRules.slice(succeededCount), null, 2)
+      void loadRules()
+    }
     message.error(getErrorMessage(error, t('mock.msg.save_failed')))
   } finally {
     aiMockSaving.value = false
@@ -816,17 +913,21 @@ async function refreshLogs() {
 }
 
 async function openSnapshots(rule: MockRuleRecord) {
+  const seq = ++snapshotSeq
   snapshotsRule.value = rule
+  snapshots.value = []
   snapshotsOpen.value = true
   snapshotsLoading.value = true
   try {
     const res = await mockRuleApi.listSnapshots(rule.id)
+    if (seq !== snapshotSeq || snapshotsRule.value?.id !== rule.id) return
     snapshots.value = res.items
   } catch (err: unknown) {
+    if (seq !== snapshotSeq || snapshotsRule.value?.id !== rule.id) return
     snapshots.value = []
     message.error(getErrorMessage(err, t('mock.msg.load_snapshots_failed')))
   } finally {
-    snapshotsLoading.value = false
+    if (seq === snapshotSeq) snapshotsLoading.value = false
   }
 }
 
@@ -899,6 +1000,59 @@ async function handlePromoteSample(sampleIndex: number) {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+.hidden-file-input {
+  display: none;
+}
+.mock-endpoint-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  border-left: 3px solid var(--c-primary);
+  border-radius: var(--radius-md);
+}
+.mock-endpoint-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.mock-endpoint-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+.mock-endpoint-url {
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-xs);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border-subtle);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--c-primary);
+  overflow-wrap: anywhere;
+}
+.mock-copy-btn.is-copied {
+  color: var(--c-success);
+  border-color: var(--c-success);
+  background: var(--c-success-soft);
+}
+.mock-endpoint-desc {
+  font-size: 12px;
+  color: var(--c-text-secondary);
+  line-height: 1.5;
+}
+.mock-endpoint-desc code {
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  background: var(--c-bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 12px;
 }
 .code-textarea {
   font-family: 'Consolas', 'Monaco', 'Courier New', monospace;

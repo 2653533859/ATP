@@ -766,4 +766,60 @@ describe('PerformanceCenterView', () => {
 
     wrapper.unmount()
   })
+
+  it('promotes execution records above tests table and caps run comparison selection to 4 runs', async () => {
+    runList.mockResolvedValue([1, 2, 3, 4, 5].map((id) => ({
+      id,
+      project_id: 1,
+      performance_test_id: 10,
+      status: 'success',
+      progress_percent: 100,
+      duration_ms: 1000,
+      options_snapshot: {},
+      summary: { rps: 10 + id, p95_ms: 100 + id * 10, p99_ms: 200, error_rate: 0 },
+      created_at: '2026-08-25T10:00:00Z',
+      updated_at: '2026-08-25T10:01:00Z',
+    })))
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    const html = wrapper.html()
+    expect(html.indexOf('performance.runs_title')).toBeGreaterThan(-1)
+    expect(html.indexOf('performance.runs_title')).toBeLessThan(html.lastIndexOf('records-table'))
+    expect(html.indexOf('performance.runs_title')).toBeLessThan(html.indexOf('performance.trend_title'))
+
+    vm.runRowSelection.onChange([1, 2, 3, 4, 5])
+    expect(vm.selectedRunIds).toEqual([2, 3, 4, 5])
+    expect(vm.compareRows).toHaveLength(4)
+    wrapper.unmount()
+  })
+
+  it('guards openRunDetail against project switch and reports loadProjects errors', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    let resolveMetrics!: (val: unknown) => void
+    getMetrics.mockImplementationOnce(() => new Promise((r) => { resolveMetrics = r }))
+
+    const detailPromise = vm.openRunDetail({
+      id: 77,
+      project_id: 1,
+      performance_test_id: 10,
+      status: 'success',
+      progress_percent: 100,
+    })
+    vm.projectId = 2
+    await vm.handleProjectChange()
+    resolveMetrics([])
+    await detailPromise
+    expect(vm.detailOpen).toBe(false)
+
+    projectList.mockRejectedValueOnce(new Error('projects failed'))
+    await vm.loadProjects()
+    expect(messageError).toHaveBeenCalledWith('projects failed')
+    wrapper.unmount()
+  })
 })

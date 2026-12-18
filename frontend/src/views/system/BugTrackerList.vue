@@ -1,9 +1,27 @@
 <template>
-  <div class="page-shell bug-tracker-page">
-    <div>
-      <h2 class="page-title">{{ t('system_pages.bug_tracker.title') }}</h2>
-    </div>
-    <div class="toolbar">
+  <div class="page-shell system-page bug-tracker-page">
+    <header class="page-hero">
+      <div>
+        <h2 class="page-title">{{ t('system_pages.bug_tracker.title') }}</h2>
+        <p class="page-subtitle">{{ t('system_pages.bug_tracker.subtitle') }}</p>
+      </div>
+      <a-button size="small" data-test="bug-tracker-go-internal" @click="goToInternalDefects">
+        {{ t('system_pages.bug_tracker.go_internal_defects') }}
+      </a-button>
+    </header>
+
+    <section class="scope-boundary-grid" data-test="bug-tracker-scope-boundary">
+      <div class="scope-card">
+        <div class="scope-card-title">{{ t('system_pages.bug_tracker.scope_internal_label') }}</div>
+        <p class="scope-card-desc">{{ t('system_pages.bug_tracker.scope_internal_desc') }}</p>
+      </div>
+      <div class="scope-card scope-card--active">
+        <div class="scope-card-title">{{ t('system_pages.bug_tracker.scope_external_label') }}</div>
+        <p class="scope-card-desc">{{ t('system_pages.bug_tracker.scope_external_desc') }}</p>
+      </div>
+    </section>
+
+    <div class="page-toolbar toolbar">
       <a-space>
         <a-select
           v-model:value="projectId"
@@ -11,10 +29,10 @@
           style="width: 200px"
           allow-clear
           :options="projectOptions"
-          @change="loadTrackers"
+          @change="handleProjectChange"
         />
       </a-space>
-      <a-button type="primary" :disabled="!projectId" @click="openCreate">
+      <a-button type="primary" :disabled="!projectId || !canEditCurrentProject" @click="openCreate">
         <PlusOutlined /> {{ t('system_pages.bug_tracker.add') }}
       </a-button>
     </div>
@@ -37,9 +55,9 @@
         <template v-if="column.key === 'action'">
           <a-space>
             <a-button type="link" size="small" :loading="testingId === record.id" @click="handleTestConnection(asTracker(record))">{{ t('system_pages.bug_tracker.test_connection') }}</a-button>
-            <a-button type="link" size="small" @click="openEdit(asTracker(record))">{{ t('common.edit') }}</a-button>
-            <a-popconfirm :title="t('common.confirm_delete')" @confirm="handleDelete(record.id)">
-              <a-button type="link" size="small" danger>{{ t('common.delete') }}</a-button>
+            <a-button type="link" size="small" :disabled="!canEditProject(record.project_id)" @click="openEdit(asTracker(record))">{{ t('common.edit') }}</a-button>
+            <a-popconfirm :title="t('common.confirm_delete')" :disabled="!canEditProject(record.project_id)" @confirm="handleDelete(record.id, record.project_id)">
+              <a-button type="link" size="small" danger :disabled="!canEditProject(record.project_id)">{{ t('common.delete') }}</a-button>
             </a-popconfirm>
           </a-space>
         </template>
@@ -143,8 +161,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, ref, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import type { AxiosError } from 'axios'
 import { PlusOutlined } from '@ant-design/icons-vue'
@@ -153,15 +171,29 @@ import { bugTrackerApi, projectApi, type BugTrackerItem, type BugTrackerType, ty
 import { BUG_TRACKER_MAPPING_TEMPLATES } from '@/utils/smartJson'
 import { projectIdFromQuery, selectAvailableProjectId } from '@/utils/projectContext'
 import { formatLocalDateTime } from '@/utils/dateTime'
+import { canEditProjectByRole } from '@/utils/permissions'
+import { useAuthStore } from '@/stores/auth'
 import SmartJsonEditor from '@/components/common/SmartJsonEditor.vue'
 // a-table #bodyCell 的 record 是 Record<string, any>；数据源类型在此断言收窄
 const asTracker = (record: unknown) => record as BugTrackerItem
 
 const trackers = ref<BugTrackerItem[]>([])
+const projects = ref<ProjectItem[]>([])
 const { t } = useI18n()
+const auth = useAuthStore()
 const loading = ref(false)
 const projectId = ref<number | undefined>(undefined)
 const projectOptions = ref<Array<{ label: string; value: number }>>([])
+let trackersLoadSeq = 0
+
+function canEditProject(pid?: number | null): boolean {
+  if (auth.user?.role === 'admin') return true
+  if (!pid) return false
+  const proj = projects.value.find((p) => p.id === pid)
+  return canEditProjectByRole(auth.user?.role, proj?.current_user_role)
+}
+
+const canEditCurrentProject = computed(() => canEditProject(projectId.value))
 
 const formOpen = ref(false)
 const isEdit = ref(false)
@@ -217,12 +249,50 @@ function typeColor(type: string) {
 }
 
 const route = useRoute()
+const router = useRouter()
+
+function goToInternalDefects() {
+  void router.push({
+    path: '/bugs',
+    query: projectId.value ? { project_id: String(projectId.value) } : undefined,
+  })
+}
+
+function handleProjectChange() {
+  if (typeof router?.replace === 'function') {
+    const query = { ...route.query }
+    if (projectId.value) query.project_id = String(projectId.value)
+    else delete query.project_id
+    void router.replace({ query })
+  }
+  void loadTrackers()
+}
+
+watch(
+  () => route.query?.project_id,
+  (raw) => {
+    if (!projects.value.length) return
+    const nextPid = projectIdFromQuery(raw)
+    if (nextPid === undefined) {
+      if (projectId.value !== undefined) {
+        projectId.value = undefined
+        void loadTrackers()
+      }
+      return
+    }
+    if (projects.value.some((p) => p.id === nextPid) && nextPid !== projectId.value) {
+      projectId.value = nextPid
+      void loadTrackers()
+    }
+  },
+)
 
 onMounted(async () => {
   try {
-    const projects = await projectApi.list()
-    projectOptions.value = projects.map((p: ProjectItem) => ({ label: p.name, value: p.id }))
-    const initialProjectId = selectAvailableProjectId(projectIdFromQuery(route.query.project_id), projects)
+    const list = await projectApi.list()
+    projects.value = list
+    projectOptions.value = list.map((p: ProjectItem) => ({ label: p.name, value: p.id }))
+    const initialProjectId = selectAvailableProjectId(projectIdFromQuery(route.query.project_id), list)
     if (initialProjectId !== undefined) {
       projectId.value = initialProjectId
       await loadTrackers()
@@ -231,15 +301,27 @@ onMounted(async () => {
 })
 
 async function loadTrackers() {
-  if (!projectId.value) { trackers.value = []; return }
+  const seq = ++trackersLoadSeq
+  const targetProjectId = projectId.value
+  if (!targetProjectId) {
+    trackers.value = []
+    loading.value = false
+    return
+  }
   loading.value = true
   try {
-    trackers.value = await bugTrackerApi.list({ project_id: projectId.value })
+    const list = await bugTrackerApi.list({ project_id: targetProjectId })
+    if (seq !== trackersLoadSeq || projectId.value !== targetProjectId) return
+    trackers.value = list
   } catch (error) {
+    if (seq !== trackersLoadSeq || projectId.value !== targetProjectId) return
     trackers.value = []
     message.error(getErrorMessage(error, t('system_pages.bug_tracker.msg.load_failed')))
+  } finally {
+    if (seq === trackersLoadSeq) {
+      loading.value = false
+    }
   }
-  finally { loading.value = false }
 }
 
 function resetFields() {
@@ -262,6 +344,7 @@ function resetFields() {
 }
 
 function openCreate() {
+  if (!canEditProject(projectId.value)) return
   isEdit.value = false
   editingId.value = null
   form.value = { name: '', tracker_type: 'jira', is_enabled: true }
@@ -270,6 +353,7 @@ function openCreate() {
 }
 
 function openEdit(record: BugTrackerItem) {
+  if (!canEditProject(record.project_id)) return
   isEdit.value = true
   editingId.value = record.id
   form.value = { name: record.name, tracker_type: record.tracker_type, is_enabled: record.is_enabled }
@@ -303,30 +387,30 @@ function openEdit(record: BugTrackerItem) {
 function buildConfig(): Record<string, unknown> {
   if (form.value.tracker_type === 'jira') {
     return {
-      base_url: jiraBaseUrl.value,
-      email: jiraEmail.value,
-      api_token: jiraToken.value,
-      project_key: jiraProjectKey.value,
+      base_url: jiraBaseUrl.value.trim(),
+      email: jiraEmail.value.trim(),
+      api_token: jiraToken.value.trim(),
+      project_key: jiraProjectKey.value.trim(),
     }
   } else if (form.value.tracker_type === 'zentao') {
     return {
-      base_url: zentaoBaseUrl.value,
-      account: zentaoAccount.value,
-      password: zentaoPassword.value,
+      base_url: zentaoBaseUrl.value.trim(),
+      account: zentaoAccount.value.trim(),
+      password: zentaoPassword.value.trim(),
       product_id: zentaoProductId.value,
     }
   } else if (form.value.tracker_type === 'github') {
     return {
-      base_url: githubBaseUrl.value || 'https://api.github.com',
-      owner: githubOwner.value,
-      repo: githubRepo.value,
-      token: githubToken.value,
+      base_url: githubBaseUrl.value.trim() || 'https://api.github.com',
+      owner: githubOwner.value.trim(),
+      repo: githubRepo.value.trim(),
+      token: githubToken.value.trim(),
     }
   } else if (form.value.tracker_type === 'gitlab') {
     return {
-      base_url: gitlabBaseUrl.value || 'https://gitlab.com',
-      project_id: gitlabProjectId.value,
-      token: gitlabToken.value,
+      base_url: gitlabBaseUrl.value.trim() || 'https://gitlab.com',
+      project_id: gitlabProjectId.value.trim(),
+      token: gitlabToken.value.trim(),
     }
   }
   return {}
@@ -344,19 +428,19 @@ function buildFieldMapping(): Record<string, unknown> {
 function validateConfig() {
   const config = buildConfig()
   if (form.value.tracker_type === 'jira') {
-    if (!jiraBaseUrl.value || !jiraEmail.value || !jiraProjectKey.value || !jiraToken.value) {
+    if (!jiraBaseUrl.value.trim() || !jiraEmail.value.trim() || !jiraProjectKey.value.trim() || !jiraToken.value.trim()) {
       throw new Error(t('system_pages.bug_tracker.msg.jira_required'))
     }
   } else if (form.value.tracker_type === 'zentao') {
-    if (!zentaoBaseUrl.value || !zentaoAccount.value || !zentaoPassword.value || !zentaoProductId.value) {
+    if (!zentaoBaseUrl.value.trim() || !zentaoAccount.value.trim() || !zentaoPassword.value.trim() || !zentaoProductId.value) {
       throw new Error(t('system_pages.bug_tracker.msg.zentao_required'))
     }
   } else if (form.value.tracker_type === 'github') {
-    if (!githubOwner.value || !githubRepo.value || !githubToken.value) {
+    if (!githubOwner.value.trim() || !githubRepo.value.trim() || !githubToken.value.trim()) {
       throw new Error(t('system_pages.bug_tracker.msg.github_required'))
     }
   } else if (form.value.tracker_type === 'gitlab') {
-    if (!gitlabProjectId.value || !gitlabToken.value) {
+    if (!gitlabProjectId.value.trim() || !gitlabToken.value.trim()) {
       throw new Error(t('system_pages.bug_tracker.msg.gitlab_required'))
     }
   }
@@ -364,12 +448,16 @@ function validateConfig() {
 }
 
 async function handleSave() {
+  const editingTracker = isEdit.value ? trackers.value.find((item) => item.id === editingId.value) : null
+  const targetPid = editingTracker?.project_id ?? projectId.value
   if (!projectId.value && !isEdit.value) { message.warning(t('system_pages.bug_tracker.msg.select_project')); return }
-  if (!form.value.name) { message.warning(t('system_pages.bug_tracker.msg.name_required')); return }
+  if (!canEditProject(targetPid)) return
+  const trimmedName = form.value.name.trim()
+  if (!trimmedName) { message.warning(t('system_pages.bug_tracker.msg.name_required')); return }
   saving.value = true
   try {
     const payload = {
-      name: form.value.name,
+      name: trimmedName,
       tracker_type: form.value.tracker_type,
       config: validateConfig(),
       field_mapping: buildFieldMapping(),
@@ -409,7 +497,9 @@ async function handleTestConnection(record: BugTrackerItem) {
   }
 }
 
-async function handleDelete(id: number) {
+async function handleDelete(id: number, targetProjectId?: number) {
+  const pid = targetProjectId ?? trackers.value.find((item) => item.id === id)?.project_id ?? projectId.value
+  if (!canEditProject(pid)) return
   try {
     await bugTrackerApi.delete(id)
     message.success(t('system_pages.bug_tracker.msg.delete_success'))
@@ -424,11 +514,45 @@ async function handleDelete(id: number) {
 .bug-tracker-page {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-4);
+}
+.scope-boundary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.scope-card {
+  padding: var(--space-3) var(--space-4);
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+}
+.scope-card--active {
+  border-color: var(--c-primary);
+  background: var(--c-primary-soft);
+}
+.scope-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-text);
+  margin-bottom: var(--space-1);
+}
+.scope-card-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--c-text-secondary);
+  line-height: 1.5;
 }
 .toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+@media (max-width: 720px) {
+  .scope-boundary-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

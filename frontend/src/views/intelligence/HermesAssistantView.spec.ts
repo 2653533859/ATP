@@ -100,6 +100,7 @@ function mountView(locale = 'zh-CN') {
         'a-select': SelectStub,
         'a-tag': { template: '<span><slot /></span>' },
         'a-empty': { props: ['description'], template: '<div>{{ description }}</div>' },
+        CloseOutlined: true,
         RobotOutlined: true,
         HistoryOutlined: true,
         DashboardOutlined: true,
@@ -311,6 +312,92 @@ describe('HermesAssistantView', () => {
     resolveAction({ ok: true, action: 'run_case', message: 'done', resource_id: 1, route: '/runs/1' })
     await Promise.all([p1, p2])
     expect(proposalMsg.actionProposal.status).toBe('executed')
+    wrapper.unmount()
+  })
+
+  it('merges duplicate top metrics, collapses project snapshot, and keeps composer usable', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('.metric-pills').exists()).toBe(false)
+    expect(wrapper.find('[data-test="project-snapshot-pane"]').exists()).toBe(true)
+    expect(wrapper.find('textarea.composer-input').attributes('disabled')).toBeUndefined()
+
+    await wrapper.get('[data-test="snapshot-collapse"]').trigger('click')
+    expect(wrapper.find('[data-test="project-snapshot-pane"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="snapshot-toggle"]').trigger('click')
+    expect(wrapper.find('[data-test="project-snapshot-pane"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('syncs session and snapshot scope when switching projects or general sessions', async () => {
+    projectList.mockResolvedValue([{ id: 1, name: 'A' }, { id: 2, name: 'B' }])
+    const wrapper = mountView()
+    await flushPromises()
+    const store = useAiChatStore()
+    expect(store.currentSession?.projectId).toBe(1)
+
+    caseList.mockResolvedValueOnce([{ id: 99, name: 'B用例' }])
+    reportOverview.mockResolvedValueOnce({ total_runs: 0, pass_rate: 0 })
+    defectList.mockResolvedValueOnce({ total: 0, items: [] })
+    taskList.mockResolvedValueOnce({ items: [] })
+
+    await wrapper.get('select').setValue('2')
+    await flushPromises()
+    expect(store.currentSession?.projectId).toBe(2)
+    expect(wrapper.find('[data-test="project-snapshot-pane"]').text()).toContain('—')
+
+    store.createSession('通用会话', undefined)
+    await wrapper.get('[data-test="history-toggle"]').trigger('click')
+    await wrapper.get('.history-item').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="project-snapshot-pane"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('does not persist executing status, guards stream resolve after stopStreaming, and guards loadProjectSnapshot with snapshotSeq', async () => {
+    const auth = (await import('@/stores/auth')).useAuthStore()
+    auth.user = { id: 5, username: 'qa', email: 'qa@example.com', role: 'engineer' }
+    const wrapper = mountView()
+    await flushPromises()
+    const store = useAiChatStore()
+    const vm = wrapper.vm as any
+
+    let resolveStream!: (val: string) => void
+    streamAiChat.mockImplementationOnce(() => new Promise((r) => { resolveStream = r }))
+    vm.inputText = '流式测试'
+    const sendPromise = vm.handleSend()
+    await flushPromises()
+    const msgCountBeforeStop = store.currentMessages.length
+    vm.stopStreaming()
+    resolveStream('late output after stop')
+    await sendPromise
+    expect(store.currentMessages).toHaveLength(msgCountBeforeStop)
+
+    let resolveAction!: (val: unknown) => void
+    executeAiChatAction.mockImplementationOnce(() => new Promise((r) => { resolveAction = r }))
+    const msg = store.appendMessage('assistant', '建议执行')!
+    msg.actionProposal = { action: 'run_case', title: 'Run', summary: 'Run', params: { case_id: 1 }, status: 'pending', projectId: 1 }
+    const actionPromise = vm.confirmAction(msg)
+    expect(msg.actionProposal?.status).toBe('executing')
+    expect(localStorage.getItem('atp_ai_chat_sessions:5')).not.toContain('"executing"')
+    resolveAction({ ok: true, action: 'run_case', message: 'done', resource_id: 1, route: '/runs/1' })
+    await actionPromise
+    expect(localStorage.getItem('atp_ai_chat_sessions:5')).toContain('"executed"')
+
+    let resolveCases1!: (val: unknown) => void
+    let resolveCases2!: (val: unknown) => void
+    caseList
+      .mockImplementationOnce(() => new Promise((r) => { resolveCases1 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveCases2 = r }))
+    const snap1 = vm.loadProjectSnapshot()
+    const snap2 = vm.loadProjectSnapshot()
+    resolveCases2([{ id: 1 }, { id: 2 }, { id: 3 }])
+    await snap2
+    resolveCases1([{ id: 1 }])
+    await snap1
+    expect(vm.casesCount).toBe(3)
     wrapper.unmount()
   })
 })

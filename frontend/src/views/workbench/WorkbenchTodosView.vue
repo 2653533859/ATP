@@ -4,6 +4,17 @@
       <div class="toolbar-left">
         <CheckSquareOutlined class="toolbar-icon" />
         <h1 class="toolbar-title">{{ t('workbench.todos_title') }}</h1>
+        <a-tooltip :title="`${t('workbench.todos_scope_title')}：${t('workbench.todos_scope_description')}`">
+          <button
+            type="button"
+            class="scope-help-btn"
+            data-testid="todos-scope-help"
+            :aria-label="t('workbench.todos_scope_title')"
+            :title="`${t('workbench.todos_scope_title')}：${t('workbench.todos_scope_description')}`"
+          >
+            <QuestionCircleOutlined />
+          </button>
+        </a-tooltip>
       </div>
       <div class="heading-actions toolbar-right">
         <a-select
@@ -25,61 +36,41 @@
     </header>
 
     <div class="metric-grid">
-      <a-card v-for="metric in metrics" :key="metric.key" size="small" class="metric-card">
-        <a-statistic :title="t(metric.labelKey)" :value="count(metric.key)" />
-        <span class="metric-caption">{{ t(metric.captionKey) }}</span>
-      </a-card>
+      <button
+        v-for="metric in metrics"
+        :key="metric.key"
+        type="button"
+        class="metric-filter-card"
+        :class="{ 'is-active': kindFilter === metric.kind }"
+        :aria-pressed="kindFilter === metric.kind"
+        :data-testid="`metric-filter-${metric.key}`"
+        @click="toggleKindFilter(metric.kind)"
+      >
+        <a-card size="small" class="metric-card">
+          <a-statistic :title="t(metric.labelKey)" :value="count(metric.key)" />
+          <span class="metric-caption">{{ t(metric.captionKey) }}</span>
+        </a-card>
+      </button>
     </div>
-
-    <a-alert
-      class="scope-alert"
-      type="info"
-      show-icon
-      :message="t('workbench.todos_scope_title')"
-      :description="t('workbench.todos_scope_description')"
-    />
 
     <a-card :bordered="false" class="todo-card">
       <template #title>
         <div class="card-title-row">
           <div class="title-left">
             <span>{{ t('workbench.todo_list_title') }}</span>
-            <a-tag v-if="overview" color="blue">{{ t('workbench.todo_count', { count: currentTotalTodos }) }}</a-tag>
+            <a-tag v-if="overview" color="blue">{{ t('workbench.todo_count', { count: currentListTotal }) }}</a-tag>
+            <a-tag
+              v-if="activeMetricLabel"
+              closable
+              color="geekblue"
+              data-testid="active-kind-filter-tag"
+              @close.prevent="setKindFilter('all')"
+            >
+              {{ activeMetricLabel }}
+            </a-tag>
             <span v-if="overview?.has_more_todos" class="list-hint">{{ t('workbench.todo_has_more') }}</span>
           </div>
           <div class="card-title-actions">
-            <span v-if="selectedRowKeys.length" class="selected-text">
-              {{ t('workbench.selected_count', { count: selectedRowKeys.length }) }}
-            </span>
-            <a-space size="small">
-              <a-button
-                v-if="snoozeFilter === 'exclude'"
-                size="small"
-                :disabled="!selectedRowKeys.length"
-                :loading="batchSubmitting"
-                @click="handleBatchIgnore"
-              >
-                {{ t('workbench.batch_ignore') }}
-              </a-button>
-              <a-button
-                v-else
-                size="small"
-                :disabled="!selectedRowKeys.length"
-                :loading="batchSubmitting"
-                @click="handleBatchUnsnooze"
-              >
-                {{ t('workbench.batch_unsnooze') }}
-              </a-button>
-              <a-button
-                size="small"
-                danger
-                :disabled="!selectedRowKeys.length"
-                :loading="batchSubmitting"
-                @click="handleBatchDelete"
-              >
-                {{ t('workbench.batch_delete') }}
-              </a-button>
-            </a-space>
             <a-radio-group v-model:value="snoozeFilter" size="small" @change="handleSnoozeFilterChange">
               <a-radio-button value="exclude">{{ t('workbench.filter_active') }} ({{ activeTodosCount }})</a-radio-button>
               <a-radio-button value="only">{{ t('workbench.filter_snoozed') }} ({{ snoozedTodosCount }})</a-radio-button>
@@ -87,8 +78,47 @@
           </div>
         </div>
       </template>
+      <div v-if="selectedRowKeys.length > 0" class="todo-batch-bar" data-testid="todo-batch-bar">
+        <span class="selected-text">
+          {{ t('workbench.selected_count', { count: selectedRowKeys.length }) }}
+        </span>
+        <a-space size="small" wrap>
+          <a-button
+            v-if="snoozeFilter === 'exclude'"
+            size="small"
+            :loading="batchSubmitting"
+            @click="handleBatchIgnore"
+          >
+            {{ t('workbench.batch_ignore') }}
+          </a-button>
+          <a-button
+            v-else
+            size="small"
+            :loading="batchSubmitting"
+            @click="handleBatchUnsnooze"
+          >
+            {{ t('workbench.batch_unsnooze') }}
+          </a-button>
+          <a-button
+            size="small"
+            danger
+            :loading="batchSubmitting"
+            @click="handleBatchDelete"
+          >
+            {{ t('workbench.batch_delete') }}
+          </a-button>
+          <a-button
+            size="small"
+            type="link"
+            data-testid="todo-clear-selection"
+            @click="clearSelection"
+          >
+            {{ t('common.cancel_selection') }}
+          </a-button>
+        </a-space>
+      </div>
       <a-table
-        :data-source="overview?.todos ?? []"
+        :data-source="displayedTodos"
         :columns="columns"
         :loading="loading"
         row-key="id"
@@ -188,14 +218,18 @@
           </template>
         </template>
       </a-table>
-      <div v-if="count('total_todos') > todoPageSize" class="pagination-row">
+      <div v-if="todoPaginationTotal > todoPageSize" class="pagination-row">
         <a-pagination
+          v-if="kindFilter === 'all'"
           :current="todoPage"
           :page-size="todoPageSize"
           :total="todoPaginationTotal"
           show-less-items
           @change="handleTodoPageChange"
         />
+        <span v-else class="list-hint" data-testid="kind-filter-pagination-hint">
+          {{ activeMetricLabel }} · {{ t('workbench.todo_count', { count: currentListTotal }) }}
+        </span>
       </div>
     </a-card>
 
@@ -308,7 +342,7 @@ import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { useRoute, useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
-import { CheckSquareOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { CheckSquareOutlined, QuestionCircleOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { caseApi, projectApi, workbenchApi, type CaseDetailItem, type ProjectItem, type WorkbenchOverviewItem, type WorkbenchTodoItem } from '@/api'
 import { extractApiError } from '@/utils/apiError'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
@@ -319,6 +353,8 @@ const router = useRouter()
 const projects = ref<ProjectItem[]>([])
 const projectId = ref<number | undefined>(toProjectId(route.query.project_id))
 const snoozeFilter = ref<'exclude' | 'only'>('exclude')
+type TodoKindFilter = 'all' | 'case_review' | 'failed_run' | 'overdue_plan' | 'device_anomaly'
+const kindFilter = ref<TodoKindFilter>('all')
 const todoPageSize = 50
 const maxTodoOffset = 1000
 const maxTodoPage = Math.floor(maxTodoOffset / todoPageSize) + 1
@@ -330,13 +366,26 @@ const currentTotalTodos = computed(() => {
   if (snoozeFilter.value === 'only') return snoozedTodosCount.value
   return activeTodosCount.value
 })
+const displayedTodos = computed(() => {
+  const todos = overview.value?.todos ?? []
+  if (kindFilter.value === 'all') return todos
+  return todos.filter((item) => item.kind === kindFilter.value)
+})
+const currentListTotal = computed(() =>
+  kindFilter.value === 'all' ? currentTotalTodos.value : displayedTodos.value.length,
+)
+const activeMetricLabel = computed(() => {
+  if (kindFilter.value === 'all') return ''
+  const matched = metrics.find((metric) => metric.kind === kindFilter.value)
+  return matched ? t(matched.labelKey) : ''
+})
 const todoPaginationTotal = computed(() => Math.min(currentTotalTodos.value, maxTodoOffset + todoPageSize))
 const loading = ref(false)
 const deletingTodoId = ref<string | null>(null)
 const selectedRowKeys = ref<string[]>([])
 const batchSubmitting = ref(false)
 const selectedTodos = computed(() =>
-  (overview.value?.todos ?? []).filter((item) => selectedRowKeys.value.includes(item.id)),
+  displayedTodos.value.filter((item) => selectedRowKeys.value.includes(item.id)),
 )
 const selectedDeletableTodos = computed(() => selectedTodos.value.filter(canDeleteTodo))
 const rowSelection = computed(() => ({
@@ -368,11 +417,16 @@ function asTodo(record: unknown): WorkbenchTodoItem {
   return record as WorkbenchTodoItem
 }
 
-const metrics = [
-  { key: 'pending_reviews', labelKey: 'workbench.metrics.pending_reviews', captionKey: 'workbench.metrics.pending_reviews_caption' },
-  { key: 'failed_runs', labelKey: 'workbench.metrics.failed_runs', captionKey: 'workbench.metrics.failed_runs_caption' },
-  { key: 'overdue_plans', labelKey: 'workbench.metrics.overdue_plans', captionKey: 'workbench.metrics.overdue_plans_caption' },
-  { key: 'device_anomalies', labelKey: 'workbench.metrics.device_anomalies', captionKey: 'workbench.metrics.device_anomalies_caption' },
+const metrics: Array<{
+  key: string
+  kind: Exclude<TodoKindFilter, 'all'>
+  labelKey: string
+  captionKey: string
+}> = [
+  { key: 'pending_reviews', kind: 'case_review', labelKey: 'workbench.metrics.pending_reviews', captionKey: 'workbench.metrics.pending_reviews_caption' },
+  { key: 'failed_runs', kind: 'failed_run', labelKey: 'workbench.metrics.failed_runs', captionKey: 'workbench.metrics.failed_runs_caption' },
+  { key: 'overdue_plans', kind: 'overdue_plan', labelKey: 'workbench.metrics.overdue_plans', captionKey: 'workbench.metrics.overdue_plans_caption' },
+  { key: 'device_anomalies', kind: 'device_anomaly', labelKey: 'workbench.metrics.device_anomalies', captionKey: 'workbench.metrics.device_anomalies_caption' },
 ]
 
 const columns = computed(() => [
@@ -457,7 +511,7 @@ async function loadOverview() {
     const result = await workbenchApi.overview(params)
     if (requestSequence === loadSequence) {
       overview.value = result
-      const visibleIds = new Set((result.todos ?? []).map((item) => item.id))
+      const visibleIds = new Set(displayedTodos.value.map((item) => item.id))
       selectedRowKeys.value = selectedRowKeys.value.filter((id) => visibleIds.has(id))
     }
   } catch {
@@ -513,21 +567,34 @@ async function loadOverview() {
   }
 }
 
+function clearSelection() {
+  selectedRowKeys.value = []
+}
+
+function setKindFilter(nextKind: TodoKindFilter) {
+  kindFilter.value = nextKind
+  clearSelection()
+}
+
+function toggleKindFilter(kind: Exclude<TodoKindFilter, 'all'>) {
+  setKindFilter(kindFilter.value === kind ? 'all' : kind)
+}
+
 function handleProjectChange() {
   todoPage.value = 1
-  selectedRowKeys.value = []
+  clearSelection()
   loadOverview()
 }
 
 function handleTodoPageChange(nextPage: number) {
   todoPage.value = Math.min(Math.max(nextPage, 1), maxTodoPage)
-  selectedRowKeys.value = []
+  clearSelection()
   loadOverview()
 }
 
 function handleSnoozeFilterChange() {
   todoPage.value = 1
-  selectedRowKeys.value = []
+  clearSelection()
   loadOverview()
 }
 
@@ -804,19 +871,19 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
   height: 48px;
-  padding: 0 16px;
-  margin-bottom: 4px;
+  padding: 0 var(--space-4);
+  margin-bottom: var(--space-1);
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
-  border-radius: 8px;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
 }
 .toolbar-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
 }
 .toolbar-icon {
@@ -826,9 +893,31 @@ onBeforeUnmount(() => {
 .toolbar-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 650;
+  font-weight: 600;
   color: var(--c-text);
   white-space: nowrap;
+}
+.scope-help-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--c-text-tertiary);
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard);
+}
+.scope-help-btn:hover {
+  color: var(--c-primary);
+  background: var(--c-bg-subtle);
+}
+.scope-help-btn:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
 }
 .toolbar-divider {
   color: var(--c-text-tertiary);
@@ -885,12 +974,38 @@ h1 {
 .metric-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--space-3);
+}
+
+.metric-filter-card {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-md);
+}
+
+.metric-filter-card:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
 }
 
 .metric-card {
   border: 1px solid var(--c-border);
   border-radius: var(--radius-md);
+  transition: border-color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard);
+}
+
+.metric-filter-card:hover .metric-card {
+  border-color: var(--c-border-strong);
+}
+
+.metric-filter-card.is-active .metric-card {
+  border-color: var(--c-primary);
+  background: var(--c-primary-soft);
 }
 
 .metric-caption {
@@ -899,13 +1014,22 @@ h1 {
   font-size: 12px;
 }
 
-.scope-alert,
 .todo-card {
   border-radius: var(--radius-md);
+  border: 1px solid var(--c-border);
 }
 
-.todo-card {
+.todo-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
 }
 
 .pagination-row {
@@ -937,10 +1061,19 @@ h1 {
   text-align: right;
 }
 
+.card-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 .title-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
+  flex-wrap: wrap;
 }
 
 .card-title-actions {
@@ -963,25 +1096,25 @@ h1 {
 }
 
 .snooze-info {
-  margin-top: 4px;
+  margin-top: var(--space-1);
   font-size: 12px;
-  color: #8c8c8c;
+  color: var(--c-text-tertiary);
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
 }
 
 .snooze-reason {
-  background: #f5f5f5;
+  background: var(--c-bg-subtle);
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
 }
 
 .action-ignore-btn {
-  color: var(--c-text-tertiary, #8c8c8c);
+  color: var(--c-text-tertiary);
 }
 .action-ignore-btn:hover {
-  color: var(--c-text-secondary, #595959);
+  color: var(--c-text-secondary);
 }
 
 .quick-review-content {

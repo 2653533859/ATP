@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.case import TestRun
 from app.models.plan import PlanRun
 from app.models.suite import SuiteRun
+from app.services.sensitive_data_redactor import redact_sensitive_text
 
 _TEMPLATE_ENV = Environment(autoescape=select_autoescape(["html", "xml"]))
 
@@ -153,7 +154,10 @@ async def build_suite_run_report_html(db: AsyncSession, suite_run: SuiteRun) -> 
                 "status": item.get("status", normalize_status(getattr(actual_run, "status", None))),
                 "duration": format_duration(item.get("duration_ms") or getattr(actual_run, "duration_ms", None)),
                 "environment": getattr(actual_run, "environment", None) or "-",
-                "error_message": item.get("error") or getattr(actual_run, "error_message", None) or "",
+                "error_message": redact_sensitive_text(
+                    item.get("error") or getattr(actual_run, "error_message", None) or ""
+                )
+                or "",
             }
         )
 
@@ -182,7 +186,7 @@ async def build_suite_run_report_html(db: AsyncSession, suite_run: SuiteRun) -> 
                 "status": normalize_status(suite_run.status),
                 "duration": format_duration(suite_run.duration_ms),
                 "description": "当前套件下所有用例执行结果。",
-                "error_message": suite_run.error_message,
+                "error_message": redact_sensitive_text(suite_run.error_message),
                 "headers": ["用例", "状态", "耗时", "环境", "错误信息"],
                 "rows": case_rows,
             }
@@ -235,7 +239,10 @@ async def build_plan_run_report_html(db: AsyncSession, plan_run: PlanRun) -> str
                         case_item.get("duration_ms") or getattr(actual_run, "duration_ms", None)
                     ),
                     "environment": getattr(actual_run, "environment", None) or "-",
-                    "error_message": case_item.get("error") or getattr(actual_run, "error_message", None) or "",
+                    "error_message": redact_sensitive_text(
+                        case_item.get("error") or getattr(actual_run, "error_message", None) or ""
+                    )
+                    or "",
                 }
             )
 
@@ -245,7 +252,7 @@ async def build_plan_run_report_html(db: AsyncSession, plan_run: PlanRun) -> str
                 "status": normalize_status(getattr(suite_run, "status", item.get("status", "pending"))),
                 "duration": format_duration(getattr(suite_run, "duration_ms", None)),
                 "description": f"套件执行 ID：{suite_run_id or '-'}",
-                "error_message": item.get("error") or getattr(suite_run, "error_message", None),
+                "error_message": redact_sensitive_text(item.get("error") or getattr(suite_run, "error_message", None)),
                 "headers": ["用例", "状态", "耗时", "环境", "错误信息"],
                 "rows": case_rows,
             }

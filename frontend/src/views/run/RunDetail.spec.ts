@@ -4,13 +4,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import RunDetail from './RunDetail.vue'
 
-const { createRunWebSocket, defectCreateFromRun, messageError, routerBack, runExportHtml, runExportJunit, runGet, runStop, tracingGetConfig } = vi.hoisted(() => ({
+const { createRunWebSocket, defectCreateFromRun, messageError, messageInfo, messageSuccess, routerBack, runExportHtml, runExportJunit, runExportPdf, runGet, runStop, tracingGetConfig } = vi.hoisted(() => ({
   createRunWebSocket: vi.fn(),
   defectCreateFromRun: vi.fn(),
   messageError: vi.fn(),
+  messageInfo: vi.fn(),
+  messageSuccess: vi.fn(),
   routerBack: vi.fn(),
   runExportHtml: vi.fn(),
   runExportJunit: vi.fn(),
+  runExportPdf: vi.fn(),
   runGet: vi.fn(),
   runStop: vi.fn(),
   tracingGetConfig: vi.fn(),
@@ -21,7 +24,7 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ back: routerBack }),
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('ant-design-vue', () => ({ Empty: { PRESENTED_IMAGE_SIMPLE: 'empty' }, message: { error: messageError, success: vi.fn() } }))
+vi.mock('ant-design-vue', () => ({ Empty: { PRESENTED_IMAGE_SIMPLE: 'empty' }, message: { error: messageError, info: messageInfo, success: messageSuccess } }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { role: 'engineer' }, fetchMe: vi.fn() }) }))
 vi.mock('@/utils/websocket', () => ({ createRunWebSocket }))
 vi.mock('@/api', () => ({
@@ -31,12 +34,18 @@ vi.mock('@/api', () => ({
   caseApi: { get: vi.fn().mockResolvedValue(null) },
   defectApi: { createFromRun: defectCreateFromRun, list: vi.fn().mockResolvedValue({ items: [], total: 0 }) },
   projectApi: { list: vi.fn().mockResolvedValue([{ id: 1, name: 'Demo', current_user_role: 'editor' }]), getModules: vi.fn().mockResolvedValue([]) },
-  runApi: { exportHtml: runExportHtml, exportPdf: vi.fn(), exportJunit: runExportJunit, get: runGet, stop: runStop, generateGif: vi.fn() },
+  runApi: { exportHtml: runExportHtml, exportPdf: runExportPdf, exportJunit: runExportJunit, get: runGet, stop: runStop, generateGif: vi.fn() },
   tracingApi: { getConfig: tracingGetConfig, getTrace: vi.fn() },
 }))
 
 const passthrough = (name: string) =>
-  defineComponent({ name, setup: (_p, { slots }) => () => h('div', slots.default?.()) })
+  defineComponent({ name, setup: (_p, { slots }) => () => h('div', [slots.header?.(), slots.extra?.(), slots.message?.(), slots.overlay?.(), slots.default?.()]) })
+
+const menuItemStub = defineComponent({
+  name: 'AMenuItem',
+  emits: ['click'],
+  setup: (_p, { slots, emit }) => () => h('button', { onClick: (e: MouseEvent) => emit('click', e) }, slots.default?.()),
+})
 
 type TestWsMessage = { type: string; status?: string; duration_ms?: number }
 let wsMessageHandler: ((message: TestWsMessage) => void) | null = null
@@ -46,16 +55,22 @@ function mountRunDetail() {
     global: {
       stubs: {
         A: passthrough('A'),
-        AButton: defineComponent({ name: 'AButton', emits: ['click'], setup: (_p, { slots, emit }) => () => h('button', { onClick: () => emit('click') }, slots.default?.()) }),
+        AButton: defineComponent({ name: 'AButton', emits: ['click'], setup: (_p, { slots, emit }) => () => h('button', { onClick: (e: MouseEvent) => emit('click', e) }, slots.default?.()) }),
         ACard: passthrough('ACard'),
         ACol: passthrough('ACol'),
+        ACollapse: passthrough('ACollapse'),
+        ACollapsePanel: passthrough('ACollapsePanel'),
+        AAlert: passthrough('AAlert'),
         ADescriptions: passthrough('ADescriptions'),
         ADescriptionsItem: passthrough('ADescriptionsItem'),
+        ADropdown: passthrough('ADropdown'),
         AEmpty: passthrough('AEmpty'),
         AForm: passthrough('AForm'),
         AFormItem: passthrough('AFormItem'),
         AImage: passthrough('AImage'),
         AInput: passthrough('AInput'),
+        AMenu: passthrough('AMenu'),
+        AMenuItem: menuItemStub,
         AModal: passthrough('AModal'),
         APopconfirm: defineComponent({ name: 'APopconfirm', emits: ['confirm'], setup: (_p, { slots, emit }) => () => h('div', { 'data-test': 'popconfirm', onClick: () => emit('confirm') }, slots.default?.()) }),
         ARow: passthrough('ARow'),
@@ -70,10 +85,16 @@ function mountRunDetail() {
         BugOutlined: true,
         BulbOutlined: true,
         CameraOutlined: true,
+        CopyOutlined: true,
+        DownOutlined: true,
+        DownloadOutlined: true,
         FilePdfOutlined: true,
         FileTextOutlined: true,
+        FullscreenOutlined: true,
         LinkOutlined: true,
         LoadingOutlined: true,
+        PictureOutlined: true,
+        PlayCircleOutlined: true,
         VideoCameraOutlined: true,
         WarningOutlined: true,
         StopOutlined: true,
@@ -99,6 +120,7 @@ beforeEach(() => {
     steps: [{ step_index: 0, name: 'assert text', status: 'failed', error_message: 'missing text', screenshot_url: 'https://minio/1.png' }],
   })
   runExportHtml.mockResolvedValue(new Blob(['html']))
+  runExportPdf.mockResolvedValue(new Blob(['pdf']))
   runExportJunit.mockResolvedValue(new Blob(['junit']))
   createRunWebSocket.mockImplementation((_runId: number, onMessage: (message: TestWsMessage) => void) => {
     wsMessageHandler = onMessage
@@ -160,16 +182,68 @@ describe('RunDetail mount', () => {
     expect(routerBack).toHaveBeenCalledOnce()
   })
 
-  it('exposes JUnit XML export from the run detail', async () => {
+  it('merges HTML, PDF, and JUnit XML exports into a single Export dropdown', async () => {
     const wrapper = mountRunDetail()
     await flushPromises()
 
-    const junitButton = wrapper.findAll('button').find((button) => button.text().includes('run.export_junit'))
-    expect(junitButton).toBeDefined()
-    await junitButton!.trigger('click')
+    expect(wrapper.find('[data-testid="run-export-dropdown"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="export-html-item"]').trigger('click')
+    await wrapper.get('[data-testid="export-pdf-item"]').trigger('click')
+    await wrapper.get('[data-testid="export-junit-item"]').trigger('click')
     await flushPromises()
 
+    expect(runExportHtml).toHaveBeenCalledWith(42)
+    expect(runExportPdf).toHaveBeenCalledWith(42)
     expect(runExportJunit).toHaveBeenCalledWith(42)
+  })
+
+  it('auto-expands failed and error steps first while compressing investigation summary on clean passed runs', async () => {
+    runGet.mockResolvedValueOnce({
+      id: 42,
+      case_id: 100,
+      status: 'failed',
+      trace_id: 'trace-fail',
+      environment: 'staging',
+      duration_ms: 210,
+      created_at: '2026-07-11T01:00:00Z',
+      error_message: 'step 2 failed',
+      result_summary: {},
+      steps: [
+        { step_index: 0, name: 'step 1 ok', status: 'passed' },
+        { step_index: 1, name: 'step 2 fail', status: 'failed', error_message: 'bad status' },
+        { step_index: 2, name: 'step 3 err', status: 'error', error_message: 'timeout' },
+      ],
+    })
+    const failedWrapper = mountRunDetail()
+    await flushPromises()
+    expect((failedWrapper.vm as any).expandedKeys).toEqual([1, 2])
+    expect(failedWrapper.find('[data-testid="investigation-panel"]').exists()).toBe(true)
+    expect(failedWrapper.find('[data-testid="investigation-compact-summary"]').exists()).toBe(false)
+    failedWrapper.unmount()
+
+    runGet.mockResolvedValueOnce({
+      id: 42,
+      case_id: 100,
+      status: 'passed',
+      trace_id: 'trace-pass',
+      environment: 'staging',
+      duration_ms: 110,
+      created_at: '2026-07-11T01:00:00Z',
+      error_message: null,
+      result_summary: {},
+      steps: [
+        { step_index: 0, name: 'step 1 ok', status: 'passed' },
+        { step_index: 1, name: 'step 2 ok', status: 'passed' },
+      ],
+    })
+    const passedWrapper = mountRunDetail()
+    await flushPromises()
+    expect(passedWrapper.find('[data-testid="investigation-compact-summary"]').exists()).toBe(true)
+    expect(passedWrapper.find('[data-testid="investigation-panel"]').exists()).toBe(false)
+
+    await passedWrapper.get('[data-testid="toggle-investigation-btn"]').trigger('click')
+    expect(passedWrapper.find('[data-testid="investigation-panel"]').exists()).toBe(true)
+    passedWrapper.unmount()
   })
 
   it('renders Android device matrix child results', async () => {
@@ -575,6 +649,252 @@ describe('RunDetail mount', () => {
     const errEmpty = wrapper.find('[data-test="run-load-error"]')
     expect(errEmpty.exists()).toBe(true)
     expect(errEmpty.text()).toBe('Run not found')
+    wrapper.unmount()
+  })
+
+  it('redacts all sensitive credential categories in DOM and clipboard copy while preserving diagnostics', async () => {
+    const markers = {
+      authHeader: 'SYNTH_AUTH_HEADER_VAL',
+      proxyAuth: 'SYNTH_PROXY_AUTH_VAL',
+      cookieHdr: 'SYNTH_COOKIE_HEADER_VAL',
+      setCookieHdr: 'SYNTH_SET_COOKIE_VAL',
+      xApiKey: 'SYNTH_X_API_KEY_VAL',
+      xAuthToken: 'SYNTH_X_AUTH_TOK_VAL',
+      password: 'SYNTH_PASSWORD_VAL',
+      passwd: 'SYNTH_PASSWD_VAL',
+      pwd: 'SYNTH_PWD_VAL',
+      secret: 'SYNTH_SECRET_VAL',
+      token: 'SYNTH_TOKEN_VAL',
+      accessToken: 'SYNTH_ACCESS_TOK_VAL',
+      refreshToken: 'SYNTH_REFRESH_TOK_VAL',
+      idToken: 'SYNTH_ID_TOK_VAL',
+      apiKey: 'SYNTH_API_KEY_VAL',
+      apikey: 'SYNTH_APIKEY_VAL',
+      credential: 'SYNTH_CREDENTIAL_VAL',
+      privateKey: 'SYNTH_PRIVATE_KEY_VAL',
+      sessionId: 'SYNTH_SESSION_ID_VAL',
+      bearerInline: 'SYNTH_BEARER_INLINE_VAL',
+      basicInline: 'SYNTH_BASIC_INLINE_VAL',
+      jwtInline: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJTWU5USF9KV1RfUEFZTE9BRCJ9.SYNTH_JWT_SIG_VAL',
+      nestedJsonBody: 'SYNTH_NESTED_JSON_SECRET',
+      runErrSecret: 'SYNTH_RUN_ERR_SECRET',
+      stepErrSecret: 'SYNTH_STEP_ERR_SECRET',
+      summarySecret: 'SYNTH_SUMMARY_SECRET',
+    }
+
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+
+    runGet.mockResolvedValueOnce({
+      id: 42,
+      case_id: 100,
+      case_type: 'api',
+      status: 'passed',
+      trace_id: 'trace-diag-123',
+      environment: 'staging',
+      duration_ms: 245,
+      created_at: '2026-07-11T01:00:00Z',
+      error_message: `run failure Authorization: Bearer ${markers.runErrSecret} password=${markers.pwd}`,
+      iteration_data: { username: 'qa_tester', password: markers.password },
+      result_summary: {
+        device_matrix_results: [
+          { run_id: 99, index: 0, serial: 'emu-1', status: 'failed', duration_ms: 88, error: `token=${markers.summarySecret}` },
+        ],
+      },
+      steps: [
+        {
+          step_index: 0,
+          name: 'POST /api/v1/auth/login',
+          status: 'passed',
+          duration_ms: 132,
+          error_message: `Set-Cookie: sid=${markers.stepErrSecret}; HttpOnly jwt=${markers.jwtInline}`,
+          screenshot_url: null,
+          request_data: {
+            url: 'https://example.com/api/v1/auth/login',
+            method: 'POST',
+            locator: "//input[@type='password']",
+            headers: {
+              Authorization: `Bearer ${markers.authHeader}`,
+              'Proxy-Authorization': `Basic ${markers.proxyAuth}`,
+              Cookie: `session=${markers.cookieHdr}`,
+              'X-Api-Key': markers.xApiKey,
+              'X-Auth-Token': markers.xAuthToken,
+            },
+            payload: {
+              password: markers.password,
+              passwd: markers.passwd,
+              pwd: markers.pwd,
+              secret: markers.secret,
+              credential: markers.credential,
+              private_key: markers.privateKey,
+              apiKey: markers.apiKey,
+              apikey: markers.apikey,
+            },
+            body: JSON.stringify({
+              access_token: markers.nestedJsonBody,
+              nested: [{ token: markers.token }],
+            }),
+          },
+          response_data: {
+            status_code: 200,
+            headers: [
+              ['Set-Cookie', `sid=${markers.setCookieHdr}; Path=/`],
+              ['Content-Type', 'application/json'],
+            ],
+            assertions: [{ expression: '$.status_code', expected: 200, actual: 200, passed: true }],
+            body: {
+              token: markers.token,
+              access_token: markers.accessToken,
+              refresh_token: markers.refreshToken,
+              id_token: markers.idToken,
+              session_id: markers.sessionId,
+              raw_log: `Bearer ${markers.bearerInline} Basic ${markers.basicInline} ${markers.jwtInline}`,
+            },
+          },
+        },
+      ],
+    })
+
+    const wrapper = mountRunDetail()
+    await flushPromises()
+
+    const domText = wrapper.text()
+    const domHtml = wrapper.html()
+    for (const marker of Object.values(markers)) {
+      expect(domText).not.toContain(marker)
+      expect(domHtml).not.toContain(marker)
+    }
+
+    // Normal diagnostic fields remain readable
+    expect(domText).toContain('POST /api/v1/auth/login')
+    expect(domText).toContain('132 ms')
+    expect(domText).toContain('200')
+    expect(domText).toContain('trace-diag-123')
+    expect(domText).toContain("//input[@type='password']")
+
+    // Clipboard copy of request, response, and full step detail must redact all markers
+    await wrapper.get('[data-testid="copy-step-request"]').trigger('click')
+    await wrapper.get('[data-testid="copy-step-response"]').trigger('click')
+    await wrapper.get('[data-testid="copy-step-detail"]').trigger('click')
+    await flushPromises()
+
+    expect(writeText).toHaveBeenCalledTimes(3)
+    for (const call of writeText.mock.calls) {
+      const copiedText = String(call[0])
+      for (const marker of Object.values(markers)) {
+        expect(copiedText).not.toContain(marker)
+      }
+      expect(copiedText).not.toBe('')
+    }
+    expect(String(writeText.mock.calls[1][0])).toContain('200')
+    expect(String(writeText.mock.calls[2][0])).toContain('POST /api/v1/auth/login')
+    wrapper.unmount()
+  })
+
+  it('guards linked bug_url to http/https only and adds noopener noreferrer', async () => {
+    runGet.mockResolvedValueOnce({
+      id: 42,
+      case_id: 100,
+      status: 'failed',
+      created_at: '2026-07-11T01:00:00Z',
+      result_summary: {
+        bug: { bug_id: 'ATP-9', bug_url: 'javascript:alert(1)', title: 'Bad URL' },
+      },
+      steps: [],
+    })
+    const unsafeWrapper = mountRunDetail()
+    await flushPromises()
+    expect(unsafeWrapper.find('a[href^="javascript:"]').exists()).toBe(false)
+    expect(unsafeWrapper.text()).toContain('ATP-9')
+    unsafeWrapper.unmount()
+
+    runGet.mockResolvedValueOnce({
+      id: 42,
+      case_id: 100,
+      status: 'failed',
+      created_at: '2026-07-11T01:00:00Z',
+      result_summary: {
+        bug: { bug_id: 'ATP-10', bug_url: 'https://jira.example.com/browse/ATP-10', title: 'Good URL' },
+      },
+      steps: [],
+    })
+    const safeWrapper = mountRunDetail()
+    await flushPromises()
+    const link = safeWrapper.find('a[href="https://jira.example.com/browse/ATP-10"]')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('rel')).toBe('noopener noreferrer')
+    safeWrapper.unmount()
+  })
+
+  it('blocks javascript/data/protocol-relative media URLs and redacts screen_recording_error', async () => {
+    runGet.mockResolvedValueOnce({
+      id: 42,
+      case_id: 100,
+      status: 'failed',
+      created_at: '2026-07-11T01:00:00Z',
+      result_summary: {
+        gif_url: 'javascript:alert(1)',
+        video_url: 'data:text/html,<script>alert(1)</script>',
+        android_artifacts: {
+          screen_recording_error: 'Authorization: Bearer SECRET_VIDEO_ERR_TOKEN',
+        },
+      },
+      steps: [
+        { step_index: 0, name: 'bad shot', status: 'failed', screenshot_url: '//evil.example.com/x.png' },
+      ],
+    })
+    const wrapper = mountRunDetail()
+    await flushPromises()
+
+    expect(wrapper.find('a[href^="javascript:"]').exists()).toBe(false)
+    expect(wrapper.find('img.gif-player-img').exists()).toBe(false)
+    expect(wrapper.find('video').exists()).toBe(false)
+    expect(wrapper.html()).not.toContain('//evil.example.com')
+    const alertText = wrapper.find('[role="alert"]').text()
+    expect(alertText).not.toContain('SECRET_VIDEO_ERR_TOKEN')
+    expect(alertText).toContain('Authorization=[REDACTED]')
+    expect(alertText).not.toContain('Authorization=[REDACTED]]')
+    wrapper.unmount()
+  })
+
+  it('falls back to execCommand copy on non-HTTPS clipboard failure and never dumps payload to message.info', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('insecure context')) },
+    })
+    const execCommand = vi.fn().mockReturnValue(true)
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: execCommand,
+    })
+
+    runGet.mockResolvedValueOnce({
+      id: 42,
+      case_id: 100,
+      status: 'passed',
+      created_at: '2026-07-11T01:00:00Z',
+      result_summary: {},
+      steps: [{ step_index: 0, name: 'step 1', status: 'passed', request_data: { url: '/ok', token: 'SECRET_CPY' } }],
+    })
+
+    const wrapper = mountRunDetail()
+    await flushPromises()
+    await wrapper.get('[data-testid="copy-step-request"]').trigger('click')
+    await flushPromises()
+
+    expect(execCommand).toHaveBeenCalledWith('copy')
+    expect(messageSuccess).toHaveBeenCalledWith('common.copied')
+    expect(messageInfo).not.toHaveBeenCalled()
+
+    execCommand.mockReturnValue(false)
+    await wrapper.get('[data-testid="copy-step-request"]').trigger('click')
+    await flushPromises()
+
+    expect(messageError).toHaveBeenCalledWith('common.action_failed')
+    expect(messageInfo).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 })

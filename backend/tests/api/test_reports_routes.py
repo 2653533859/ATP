@@ -55,6 +55,8 @@ def _admin():
 def test_quality_score_is_transparent_and_empty_runs_are_zero():
     assert reports._quality_score(80, 60, 1, 10, 4) == (76.5, 90.0)
     assert reports._quality_score(0, 0, 0, 10, 0) == (0.0, 100.0)
+    assert reports._quality_score(0, 0, 1, 10, 0) == (0.0, 90.0)
+    assert reports._quality_score(0, 0, 2, 0, 0) == (0.0, 0.0)
 
 
 def test_report_date_grouping_uses_sqlite_string_result():
@@ -67,6 +69,9 @@ def test_report_date_grouping_uses_sqlite_string_result():
 
 def test_safe_error_redacts_credentials():
     assert reports._safe_error("Authorization: Bearer secret-token") == "Authorization=[REDACTED]"
+    cookie_err = reports._safe_error("Cookie: a=1; session=real_secret")
+    assert cookie_err is not None
+    assert "real_secret" not in cookie_err
 
 
 def test_report_overview_returns_coverage_quality_trend_and_recent_runs(monkeypatch):

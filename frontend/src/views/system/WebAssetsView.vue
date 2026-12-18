@@ -1,141 +1,454 @@
 <template>
-  <div class="web-assets-page">
-    <div class="page-header">
-      <div>
-        <h2>{{ t('web_assets.title') }}</h2>
+  <div class="graphite-page web-assets-page">
+    <header class="view-heading">
+      <div class="web-assets-heading-main">
+        <div class="web-assets-title-row">
+          <h1>{{ t('web_assets.title') }}</h1>
+          <a-tag v-if="selectedProjectId && !canModify" class="readonly-badge" data-test="readonly-badge">
+            {{ readOnlyBadgeText }}
+          </a-tag>
+        </div>
+        <p class="view-subtitle">{{ t('web_assets.subtitle') }}</p>
       </div>
-      <a-space>
-        <a-select v-model:value="selectedProjectId" :options="projectOptions" :placeholder="t('web_assets.select_project')" style="width: 220px" @change="handleProjectChange" />
-        <a-button :loading="loading" @click="loadAll">{{ t('common.refresh') }}</a-button>
-      </a-space>
-    </div>
+      <div class="view-actions">
+        <a-select
+          v-model:value="selectedProjectId"
+          :options="projectOptions"
+          :loading="projectsLoading"
+          :aria-label="t('web_assets.select_project')"
+          :placeholder="t('web_assets.select_project')"
+          class="project-select-dropdown"
+          allow-clear
+          data-test="web-assets-project-select"
+          @change="handleProjectChange"
+        />
+        <a-button
+          :disabled="!selectedProjectId || projectsLoading"
+          :loading="loading"
+          data-test="web-assets-refresh-btn"
+          @click="loadAll"
+        >
+          <ReloadOutlined /> {{ t('common.refresh') }}
+        </a-button>
+      </div>
+    </header>
 
-    <a-alert v-if="!selectedProjectId" type="info" show-icon :message="t('web_assets.select_project_hint')" />
-    <template v-else>
-      <a-alert
-        v-if="!canModify"
-        type="info"
-        show-icon
-        :message="t('ui_workbench.readonly_title')"
-        :description="t('ui_workbench.readonly_description')"
-        style="margin-bottom: 12px"
-      />
-      <a-tabs v-model:active-key="activeTab">
-        <a-tab-pane key="elements" :tab="t('web_assets.elements_tab')">
-          <div class="toolbar">
-            <a-space>
-              <a-button type="primary" :disabled="!canModify" @click="openRecorder('elements')">{{ t('web_assets.record_elements') }}</a-button>
-              <a-button :disabled="!canModify" @click="openElementCreate">{{ t('web_assets.new_element') }}</a-button>
-            </a-space>
-            <span class="toolbar-hint">{{ t('web_assets.record_elements_hint') }}</span>
-          </div>
-          <a-table :data-source="elements" :columns="elementColumns" :loading="loading" row-key="id" :pagination="{ pageSize: 10 }">
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'locator'">
-                <span class="mono">{{ locatorLabel(record.locator) }}</span>
-                <a-tag v-if="record.fallback_locators?.length" color="blue">+{{ record.fallback_locators.length }}</a-tag>
-              </template>
-              <template v-else-if="column.key === 'status'">
-                <a-tag :color="record.last_failed_at ? 'orange' : 'green'">{{ record.last_failed_at ? t('web_assets.has_failure') : t('web_assets.healthy') }}</a-tag>
-              </template>
-              <template v-else-if="column.key === 'actions'">
-                <a-space>
-                  <a-button v-if="record.last_failed_at" type="link" size="small" :disabled="!canModify" @click="openRepair(asElement(record))">{{ t('web_assets.repair') }}</a-button>
-                  <a-button type="link" size="small" :disabled="!canModify" @click="openElementEdit(asElement(record))">{{ t('common.edit') }}</a-button>
-                  <a-popconfirm :title="t('common.confirm_delete')" :disabled="!canModify" @confirm="deleteElement(record.id)">
-                    <a-button type="link" danger size="small" :disabled="!canModify">{{ t('common.delete') }}</a-button>
-                  </a-popconfirm>
-                </a-space>
-              </template>
+    <section class="assets-content" aria-live="polite">
+      <div v-if="projectsLoading" class="assets-state-panel" data-test="projects-loading">
+        <a-spin :spinning="true" />
+        <p class="assets-state-desc">{{ loadingProjectsText }}</p>
+      </div>
+
+      <div v-else-if="projectLoadError" class="assets-state-panel is-error" role="alert" data-test="projects-error-state">
+        <strong class="assets-state-title">{{ t('web_assets.load_failed') }}</strong>
+        <p class="assets-state-desc">{{ projectLoadError }}</p>
+        <a-button type="primary" data-test="projects-retry-btn" @click="loadProjects">
+          {{ retryLabel }}
+        </a-button>
+      </div>
+
+      <div v-else-if="!selectedProjectId" class="assets-state-panel" data-test="unselected-project-state">
+        <a-empty :description="t('web_assets.select_project_hint')">
+          <a-button
+            v-if="projectOptions.length"
+            type="primary"
+            data-test="select-first-project-btn"
+            @click="selectFirstProject"
+          >
+            {{ enterFirstProjectLabel }}
+          </a-button>
+        </a-empty>
+      </div>
+
+      <template v-else>
+        <a-alert
+          v-if="!canModify"
+          class="readonly-alert"
+          type="info"
+          show-icon
+          :message="t('ui_workbench.readonly_title')"
+          :description="t('ui_workbench.readonly_description')"
+        />
+
+        <a-tabs v-model:active-key="activeTab" class="assets-tabs">
+          <a-tab-pane key="elements">
+            <template #tab>
+              <span class="tab-label">
+                {{ t('web_assets.elements_tab') }}
+                <span class="tab-count tabular-nums">{{ elements.length }}</span>
+              </span>
             </template>
-          </a-table>
-        </a-tab-pane>
-        <a-tab-pane key="page_objects" :tab="t('web_assets.page_objects_tab')">
-          <div class="toolbar">
-            <a-space>
-              <a-button type="primary" :disabled="!canModify" @click="openRecorder('page_object')">{{ t('web_assets.record_page_object') }}</a-button>
-              <a-button :disabled="!canModify" @click="openPageObjectCreate">{{ t('web_assets.new_page_object') }}</a-button>
-            </a-space>
-            <span class="toolbar-hint">{{ t('web_assets.record_page_object_hint') }}</span>
-          </div>
-          <a-table :data-source="pageObjects" :columns="pageObjectColumns" :loading="loading" row-key="id" :pagination="{ pageSize: 10 }">
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'counts'">
-                {{ t('web_assets.page_object_counts', { elements: record.element_refs?.length || 0, actions: record.actions?.length || 0 }) }}
-              </template>
-              <template v-else-if="column.key === 'actions'">
-                <a-space>
-                  <a-button type="link" size="small" :disabled="!canModify" @click="openPageObjectEdit(asPageObject(record))">{{ t('common.edit') }}</a-button>
-                  <a-popconfirm :title="t('common.confirm_delete')" :disabled="!canModify" @confirm="deletePageObject(record.id)">
-                    <a-button type="link" danger size="small" :disabled="!canModify">{{ t('common.delete') }}</a-button>
-                  </a-popconfirm>
-                </a-space>
-              </template>
-            </template>
-          </a-table>
-        </a-tab-pane>
-        <a-tab-pane key="visual_baselines" :tab="t('web_assets.visual_baselines_tab')">
-          <div class="toolbar">
-            <a-space>
-              <a-button type="primary" :disabled="!canModify" @click="openRecorder('visual_baseline')">{{ t('web_assets.capture_visual_baseline') }}</a-button>
-              <a-button :disabled="!canModify" @click="openVisualBaselineCreate">{{ t('web_assets.new_visual_baseline') }}</a-button>
-            </a-space>
-            <span class="toolbar-hint">{{ t('web_assets.capture_visual_baseline_hint') }}</span>
-          </div>
-          <a-table :data-source="visualBaselines" :columns="visualBaselineColumns" :loading="loading" row-key="id" :pagination="{ pageSize: 10 }">
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'preview'">
-                <a-image
-                  v-if="record.object_name"
-                  :src="visualMediaUrl(record.object_name)"
-                  :width="64"
-                  :preview="{ src: visualMediaUrl(record.object_name) }"
+            <div class="assets-toolbar">
+              <div class="assets-toolbar-actions">
+                <a-button type="primary" :disabled="!canModify" @click="openRecorder('elements')">{{ t('web_assets.record_elements') }}</a-button>
+                <a-button :disabled="!canModify" @click="openElementCreate">{{ t('web_assets.new_element') }}</a-button>
+                <a-input-search
+                  v-model:value="keyword"
+                  class="assets-search"
+                  allow-clear
+                  :placeholder="searchPlaceholderText"
                 />
-                <span v-else>-</span>
+              </div>
+              <span class="toolbar-hint">{{ t('web_assets.record_elements_hint') }}</span>
+            </div>
+            <div v-if="loading && elements.length === 0" class="assets-state-panel" data-test="tab-loading-elements">
+              <a-spin :spinning="true" />
+              <p class="assets-state-desc">{{ loadingAssetsText }}</p>
+            </div>
+            <div v-else-if="tabErrors.elements" class="assets-state-panel is-error" role="alert" data-test="tab-error-elements">
+              <strong class="assets-state-title">{{ t('web_assets.load_failed') }}</strong>
+              <p class="assets-state-desc">{{ tabErrors.elements }}</p>
+              <a-button type="primary" size="small" data-test="retry-elements-btn" @click="loadAll">{{ retryLabel }}</a-button>
+            </div>
+            <div v-else-if="filteredElements.length === 0" class="assets-state-panel" data-test="tab-empty-elements">
+              <a-empty :description="keyword.trim() ? emptySearchText : emptyElementsText">
+                <a-button v-if="keyword.trim()" size="small" @click="keyword = ''">{{ t('common.reset') }}</a-button>
+                <a-button v-else-if="canModify" type="primary" size="small" @click="openElementCreate">{{ t('web_assets.new_element') }}</a-button>
+              </a-empty>
+            </div>
+            <a-table
+              v-else
+              class="records-table assets-table"
+              :data-source="filteredElements"
+              :columns="elementColumns"
+              :loading="loading"
+              row-key="id"
+              size="small"
+              :pagination="{ pageSize: 10, showSizeChanger: false }"
+              :scroll="{ x: 860 }"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'name'">
+                  <a-tooltip v-if="asElement(record).description" :title="asElement(record).description || undefined">
+                    <span class="asset-name-text">{{ asElement(record).name }}</span>
+                  </a-tooltip>
+                  <span v-else class="asset-name-text">{{ asElement(record).name }}</span>
+                </template>
+                <template v-else-if="column.key === 'page_url'">
+                  <span class="muted-cell">{{ asElement(record).page_url || '-' }}</span>
+                </template>
+                <template v-else-if="column.key === 'locator'">
+                  <span class="mono">{{ locatorLabel(asElement(record).locator) }}</span>
+                  <a-tag v-if="asElement(record).fallback_locators?.length" color="blue">+{{ asElement(record).fallback_locators.length }}</a-tag>
+                </template>
+                <template v-else-if="column.key === 'version'">
+                  <span class="tabular-nums">v{{ asElement(record).version }}</span>
+                </template>
+                <template v-else-if="column.key === 'status'">
+                  <span class="record-state" :data-status="asElement(record).last_failed_at ? 'pending' : 'passed'">
+                    {{ asElement(record).last_failed_at ? t('web_assets.has_failure') : t('web_assets.healthy') }}
+                  </span>
+                </template>
+                <template v-else-if="column.key === 'updated_at'">
+                  <span class="tabular-nums muted-cell">{{ formatTime(asElement(record).updated_at) }}</span>
+                </template>
+                <template v-else-if="column.key === 'actions'">
+                  <div class="atp-row-actions">
+                    <a-button v-if="asElement(record).last_failed_at" type="link" size="small" :disabled="!canModify" @click="openRepair(asElement(record))">{{ t('web_assets.repair') }}</a-button>
+                    <a-button type="link" size="small" :disabled="!canModify" @click="openElementEdit(asElement(record))">{{ t('common.edit') }}</a-button>
+                    <a-popconfirm :title="t('common.confirm_delete')" :disabled="!canModify" @confirm="deleteElement(asElement(record).id)">
+                      <a-button type="link" danger size="small" :disabled="!canModify">{{ t('common.delete') }}</a-button>
+                    </a-popconfirm>
+                  </div>
+                </template>
               </template>
-              <template v-else-if="column.key === 'size'">{{ record.width || '-' }} × {{ record.height || '-' }}</template>
-              <template v-else-if="column.key === 'actions'">
-                <a-space>
-                  <a-button type="link" size="small" :disabled="!canModify" @click="openVisualBaselineEdit(asVisualBaseline(record))">{{ t('common.edit') }}</a-button>
-                  <a-popconfirm :title="t('common.confirm_delete')" :disabled="!canModify" @confirm="deleteVisualBaseline(record.id)">
-                    <a-button type="link" danger size="small" :disabled="!canModify">{{ t('common.delete') }}</a-button>
-                  </a-popconfirm>
-                </a-space>
-              </template>
+            </a-table>
+          </a-tab-pane>
+
+          <a-tab-pane key="page_objects">
+            <template #tab>
+              <span class="tab-label">
+                {{ t('web_assets.page_objects_tab') }}
+                <span class="tab-count tabular-nums">{{ pageObjects.length }}</span>
+              </span>
             </template>
-          </a-table>
-        </a-tab-pane>
-        <a-tab-pane key="storage_states" :tab="t('web_assets.storage_states_tab')">
-          <a-table :data-source="storageStates" :columns="storageStateColumns" :loading="loading" row-key="name" :pagination="{ pageSize: 10 }" :locale="{ emptyText: t('web_assets.empty_storage_states') }">
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'size'">{{ formatBytes(record.size) }}</template>
-              <template v-else-if="column.key === 'updated_at'">{{ record.updated_at ? formatTime(record.updated_at) : '-' }}</template>
-              <template v-else-if="column.key === 'actions'">
-                <a-popconfirm :title="t('common.confirm_delete')" :disabled="!canModify" @confirm="deleteStorageState(record.name)">
-                  <a-button type="link" danger size="small" :disabled="!canModify">{{ t('common.delete') }}</a-button>
-                </a-popconfirm>
+            <div class="assets-toolbar">
+              <div class="assets-toolbar-actions">
+                <a-button type="primary" :disabled="!canModify" @click="openRecorder('page_object')">{{ t('web_assets.record_page_object') }}</a-button>
+                <a-button :disabled="!canModify" @click="openPageObjectCreate">{{ t('web_assets.new_page_object') }}</a-button>
+                <a-input-search
+                  v-model:value="keyword"
+                  class="assets-search"
+                  allow-clear
+                  :placeholder="searchPlaceholderText"
+                />
+              </div>
+              <span class="toolbar-hint">{{ t('web_assets.record_page_object_hint') }}</span>
+            </div>
+            <div v-if="loading && pageObjects.length === 0" class="assets-state-panel" data-test="tab-loading-page_objects">
+              <a-spin :spinning="true" />
+              <p class="assets-state-desc">{{ loadingAssetsText }}</p>
+            </div>
+            <div v-else-if="tabErrors.page_objects" class="assets-state-panel is-error" role="alert" data-test="tab-error-page_objects">
+              <strong class="assets-state-title">{{ t('web_assets.load_failed') }}</strong>
+              <p class="assets-state-desc">{{ tabErrors.page_objects }}</p>
+              <a-button type="primary" size="small" data-test="retry-page_objects-btn" @click="loadAll">{{ retryLabel }}</a-button>
+            </div>
+            <div v-else-if="filteredPageObjects.length === 0" class="assets-state-panel" data-test="tab-empty-page_objects">
+              <a-empty :description="keyword.trim() ? emptySearchText : emptyPageObjectsText">
+                <a-button v-if="keyword.trim()" size="small" @click="keyword = ''">{{ t('common.reset') }}</a-button>
+                <a-button v-else-if="canModify" type="primary" size="small" @click="openPageObjectCreate">{{ t('web_assets.new_page_object') }}</a-button>
+              </a-empty>
+            </div>
+            <a-table
+              v-else
+              class="records-table assets-table"
+              :data-source="filteredPageObjects"
+              :columns="pageObjectColumns"
+              :loading="loading"
+              row-key="id"
+              size="small"
+              :pagination="{ pageSize: 10, showSizeChanger: false }"
+              :scroll="{ x: 820 }"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'name'">
+                  <a-tooltip v-if="asPageObject(record).description" :title="asPageObject(record).description || undefined">
+                    <span class="asset-name-text">{{ asPageObject(record).name }}</span>
+                  </a-tooltip>
+                  <span v-else class="asset-name-text">{{ asPageObject(record).name }}</span>
+                </template>
+                <template v-else-if="column.key === 'url_pattern'">
+                  <span class="muted-cell">{{ asPageObject(record).url_pattern || '-' }}</span>
+                </template>
+                <template v-else-if="column.key === 'counts'">
+                  <span class="tabular-nums">{{ t('web_assets.page_object_counts', { elements: asPageObject(record).element_refs?.length || 0, actions: asPageObject(record).actions?.length || 0 }) }}</span>
+                </template>
+                <template v-else-if="column.key === 'version'">
+                  <span class="tabular-nums">v{{ asPageObject(record).version }}</span>
+                </template>
+                <template v-else-if="column.key === 'updated_at'">
+                  <span class="tabular-nums muted-cell">{{ formatTime(asPageObject(record).updated_at) }}</span>
+                </template>
+                <template v-else-if="column.key === 'actions'">
+                  <div class="atp-row-actions">
+                    <a-button type="link" size="small" :disabled="!canModify" @click="openPageObjectEdit(asPageObject(record))">{{ t('common.edit') }}</a-button>
+                    <a-popconfirm :title="t('common.confirm_delete')" :disabled="!canModify" @confirm="deletePageObject(asPageObject(record).id)">
+                      <a-button type="link" danger size="small" :disabled="!canModify">{{ t('common.delete') }}</a-button>
+                    </a-popconfirm>
+                  </div>
+                </template>
               </template>
+            </a-table>
+          </a-tab-pane>
+
+          <a-tab-pane key="visual_baselines">
+            <template #tab>
+              <span class="tab-label">
+                {{ t('web_assets.visual_baselines_tab') }}
+                <span class="tab-count tabular-nums">{{ visualBaselines.length }}</span>
+              </span>
             </template>
-          </a-table>
-        </a-tab-pane>
-        <a-tab-pane key="uploaded_files" :tab="t('web_assets.uploaded_files_tab')">
-          <a-table :data-source="uploadedFiles" :columns="uploadedFileColumns" :loading="loading" row-key="object_name" :pagination="{ pageSize: 10 }" :locale="{ emptyText: t('web_assets.empty_uploaded_files') }">
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'size'">{{ formatBytes(record.size) }}</template>
-              <template v-else-if="column.key === 'last_modified'">{{ record.last_modified ? formatTime(record.last_modified) : '-' }}</template>
-              <template v-else-if="column.key === 'actions'">
-                <a-space>
-                  <a-button type="link" size="small" :disabled="!canModify" @click="openRenameFileModal(record as { object_name: string; filename: string })">{{ t('web_assets.rename') }}</a-button>
-                  <a-popconfirm :title="t('common.confirm_delete')" :disabled="!canModify" @confirm="deleteUploadedFile(record.object_name)">
-                    <a-button type="link" danger size="small" :disabled="!canModify">{{ t('common.delete') }}</a-button>
-                  </a-popconfirm>
-                </a-space>
+            <div class="assets-toolbar">
+              <div class="assets-toolbar-actions">
+                <a-button type="primary" :disabled="!canModify" @click="openRecorder('visual_baseline')">{{ t('web_assets.capture_visual_baseline') }}</a-button>
+                <a-button :disabled="!canModify" @click="openVisualBaselineCreate">{{ t('web_assets.new_visual_baseline') }}</a-button>
+                <a-input-search
+                  v-model:value="keyword"
+                  class="assets-search"
+                  allow-clear
+                  :placeholder="searchPlaceholderText"
+                />
+              </div>
+              <span class="toolbar-hint">{{ t('web_assets.capture_visual_baseline_hint') }}</span>
+            </div>
+            <div v-if="loading && visualBaselines.length === 0" class="assets-state-panel" data-test="tab-loading-visual_baselines">
+              <a-spin :spinning="true" />
+              <p class="assets-state-desc">{{ loadingAssetsText }}</p>
+            </div>
+            <div v-else-if="tabErrors.visual_baselines" class="assets-state-panel is-error" role="alert" data-test="tab-error-visual_baselines">
+              <strong class="assets-state-title">{{ t('web_assets.load_failed') }}</strong>
+              <p class="assets-state-desc">{{ tabErrors.visual_baselines }}</p>
+              <a-button type="primary" size="small" data-test="retry-visual_baselines-btn" @click="loadAll">{{ retryLabel }}</a-button>
+            </div>
+            <div v-else-if="filteredVisualBaselines.length === 0" class="assets-state-panel" data-test="tab-empty-visual_baselines">
+              <a-empty :description="keyword.trim() ? emptySearchText : emptyVisualBaselinesText">
+                <a-button v-if="keyword.trim()" size="small" @click="keyword = ''">{{ t('common.reset') }}</a-button>
+                <a-button v-else-if="canModify" type="primary" size="small" @click="openVisualBaselineCreate">{{ t('web_assets.new_visual_baseline') }}</a-button>
+              </a-empty>
+            </div>
+            <a-table
+              v-else
+              class="records-table assets-table"
+              :data-source="filteredVisualBaselines"
+              :columns="visualBaselineColumns"
+              :loading="loading"
+              row-key="id"
+              size="small"
+              :pagination="{ pageSize: 10, showSizeChanger: false }"
+              :scroll="{ x: 920 }"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'preview'">
+                  <a-image
+                    v-if="asVisualBaseline(record).object_name"
+                    :src="visualMediaUrl(asVisualBaseline(record).object_name)"
+                    :width="64"
+                    :preview="{ src: visualMediaUrl(asVisualBaseline(record).object_name) }"
+                  />
+                  <span v-else class="muted-cell">-</span>
+                </template>
+                <template v-else-if="column.key === 'page_url'">
+                  <span class="muted-cell">{{ asVisualBaseline(record).page_url || '-' }}</span>
+                </template>
+                <template v-else-if="column.key === 'size'">
+                  <span class="tabular-nums">{{ asVisualBaseline(record).width || '-' }} × {{ asVisualBaseline(record).height || '-' }}</span>
+                </template>
+                <template v-else-if="column.key === 'threshold'">
+                  <span class="tabular-nums">{{ asVisualBaseline(record).threshold }}</span>
+                </template>
+                <template v-else-if="column.key === 'version'">
+                  <span class="tabular-nums">v{{ asVisualBaseline(record).version }}</span>
+                </template>
+                <template v-else-if="column.key === 'updated_at'">
+                  <span class="tabular-nums muted-cell">{{ formatTime(asVisualBaseline(record).updated_at) }}</span>
+                </template>
+                <template v-else-if="column.key === 'actions'">
+                  <div class="atp-row-actions">
+                    <a-button type="link" size="small" :disabled="!canModify" @click="openVisualBaselineEdit(asVisualBaseline(record))">{{ t('common.edit') }}</a-button>
+                    <a-popconfirm :title="t('common.confirm_delete')" :disabled="!canModify" @confirm="deleteVisualBaseline(asVisualBaseline(record).id)">
+                      <a-button type="link" danger size="small" :disabled="!canModify">{{ t('common.delete') }}</a-button>
+                    </a-popconfirm>
+                  </div>
+                </template>
               </template>
+            </a-table>
+          </a-tab-pane>
+
+          <a-tab-pane key="storage_states">
+            <template #tab>
+              <span class="tab-label">
+                {{ t('web_assets.storage_states_tab') }}
+                <span class="tab-count tabular-nums">{{ storageStates.length }}</span>
+              </span>
             </template>
-          </a-table>
-        </a-tab-pane>
-      </a-tabs>
-    </template>
+            <div class="assets-toolbar">
+              <div class="assets-toolbar-actions">
+                <a-input-search
+                  v-model:value="keyword"
+                  class="assets-search"
+                  allow-clear
+                  :placeholder="searchPlaceholderText"
+                />
+              </div>
+              <span class="toolbar-hint">{{ storageStatesHintText }}</span>
+            </div>
+            <div v-if="loading && storageStates.length === 0" class="assets-state-panel" data-test="tab-loading-storage_states">
+              <a-spin :spinning="true" />
+              <p class="assets-state-desc">{{ loadingAssetsText }}</p>
+            </div>
+            <div v-else-if="tabErrors.storage_states" class="assets-state-panel is-error" role="alert" data-test="tab-error-storage_states">
+              <strong class="assets-state-title">{{ t('web_assets.load_failed') }}</strong>
+              <p class="assets-state-desc">{{ tabErrors.storage_states }}</p>
+              <a-button type="primary" size="small" data-test="retry-storage_states-btn" @click="loadAll">{{ retryLabel }}</a-button>
+            </div>
+            <div v-else-if="filteredStorageStates.length === 0" class="assets-state-panel" data-test="tab-empty-storage_states">
+              <a-empty :description="keyword.trim() ? emptySearchText : t('web_assets.empty_storage_states')">
+                <a-button v-if="keyword.trim()" size="small" @click="keyword = ''">{{ t('common.reset') }}</a-button>
+              </a-empty>
+            </div>
+            <a-table
+              v-else
+              class="records-table assets-table"
+              :data-source="filteredStorageStates"
+              :columns="storageStateColumns"
+              :loading="loading"
+              row-key="name"
+              size="small"
+              :pagination="{ pageSize: 10, showSizeChanger: false }"
+              :scroll="{ x: 640 }"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'name'">
+                  <a-tooltip v-if="asStorageState(record).object_name" :title="asStorageState(record).object_name">
+                    <span class="asset-name-text">{{ asStorageState(record).name }}</span>
+                  </a-tooltip>
+                  <span v-else class="asset-name-text">{{ asStorageState(record).name }}</span>
+                </template>
+                <template v-else-if="column.key === 'size'">
+                  <span class="tabular-nums">{{ formatBytes(asStorageState(record).size) }}</span>
+                </template>
+                <template v-else-if="column.key === 'updated_at'">
+                  <span class="tabular-nums muted-cell">{{ asStorageState(record).updated_at ? formatTime(asStorageState(record).updated_at) : '-' }}</span>
+                </template>
+                <template v-else-if="column.key === 'actions'">
+                  <div class="atp-row-actions">
+                    <a-popconfirm :title="t('common.confirm_delete')" :disabled="!canModify" @confirm="deleteStorageState(asStorageState(record).name)">
+                      <a-button type="link" danger size="small" :disabled="!canModify">{{ t('common.delete') }}</a-button>
+                    </a-popconfirm>
+                  </div>
+                </template>
+              </template>
+            </a-table>
+          </a-tab-pane>
+
+          <a-tab-pane key="uploaded_files">
+            <template #tab>
+              <span class="tab-label">
+                {{ t('web_assets.uploaded_files_tab') }}
+                <span class="tab-count tabular-nums">{{ uploadedFiles.length }}</span>
+              </span>
+            </template>
+            <div class="assets-toolbar">
+              <div class="assets-toolbar-actions">
+                <a-input-search
+                  v-model:value="keyword"
+                  class="assets-search"
+                  allow-clear
+                  :placeholder="searchPlaceholderText"
+                />
+              </div>
+              <span class="toolbar-hint">{{ uploadedFilesHintText }}</span>
+            </div>
+            <div v-if="loading && uploadedFiles.length === 0" class="assets-state-panel" data-test="tab-loading-uploaded_files">
+              <a-spin :spinning="true" />
+              <p class="assets-state-desc">{{ loadingAssetsText }}</p>
+            </div>
+            <div v-else-if="tabErrors.uploaded_files" class="assets-state-panel is-error" role="alert" data-test="tab-error-uploaded_files">
+              <strong class="assets-state-title">{{ t('web_assets.load_failed') }}</strong>
+              <p class="assets-state-desc">{{ tabErrors.uploaded_files }}</p>
+              <a-button type="primary" size="small" data-test="retry-uploaded_files-btn" @click="loadAll">{{ retryLabel }}</a-button>
+            </div>
+            <div v-else-if="filteredUploadedFiles.length === 0" class="assets-state-panel" data-test="tab-empty-uploaded_files">
+              <a-empty :description="keyword.trim() ? emptySearchText : t('web_assets.empty_uploaded_files')">
+                <a-button v-if="keyword.trim()" size="small" @click="keyword = ''">{{ t('common.reset') }}</a-button>
+              </a-empty>
+            </div>
+            <a-table
+              v-else
+              class="records-table assets-table"
+              :data-source="filteredUploadedFiles"
+              :columns="uploadedFileColumns"
+              :loading="loading"
+              row-key="object_name"
+              size="small"
+              :pagination="{ pageSize: 10, showSizeChanger: false }"
+              :scroll="{ x: 760 }"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'object_name'">
+                  <span class="mono muted-cell">{{ asUploadedFile(record).object_name }}</span>
+                </template>
+                <template v-else-if="column.key === 'size'">
+                  <span class="tabular-nums">{{ formatBytes(asUploadedFile(record).size) }}</span>
+                </template>
+                <template v-else-if="column.key === 'last_modified'">
+                  <span class="tabular-nums muted-cell">{{ asUploadedFile(record).last_modified ? formatTime(asUploadedFile(record).last_modified) : '-' }}</span>
+                </template>
+                <template v-else-if="column.key === 'actions'">
+                  <div class="atp-row-actions">
+                    <a-button type="link" size="small" :disabled="!canModify" @click="openRenameFileModal(asUploadedFile(record))">{{ t('web_assets.rename') }}</a-button>
+                    <a-popconfirm :title="t('common.confirm_delete')" :disabled="!canModify" @confirm="deleteUploadedFile(asUploadedFile(record).object_name)">
+                      <a-button type="link" danger size="small" :disabled="!canModify">{{ t('common.delete') }}</a-button>
+                    </a-popconfirm>
+                  </div>
+                </template>
+              </template>
+            </a-table>
+          </a-tab-pane>
+        </a-tabs>
+      </template>
+    </section>
 
     <a-modal
       v-model:open="renameFileModalOpen"
@@ -274,8 +587,14 @@
       @cancel="resetRepairModal"
     >
       <a-alert type="info" show-icon :message="t('web_assets.repair_hint')" />
-      <a-radio-group v-model:value="selectedRepairIndex" style="width: 100%; margin-top: 12px">
-        <a-space direction="vertical" style="width: 100%">
+      <div v-if="repairLoading" class="assets-state-panel is-compact">
+        <a-spin :spinning="true" />
+      </div>
+      <div v-else-if="!repairCandidates.length" class="assets-state-panel is-compact">
+        <a-empty :description="t('web_assets.no_repair_candidates')" />
+      </div>
+      <a-radio-group v-else v-model:value="selectedRepairIndex" class="repair-radio-group">
+        <a-space direction="vertical" class="repair-radio-list">
           <a-radio v-for="(candidate, index) in repairCandidates" :key="index" :value="index">
             <span class="mono">{{ JSON.stringify(candidate.locator) }}</span>
             <a-tag color="blue">{{ Math.round(candidate.confidence * 100) }}%</a-tag>
@@ -283,7 +602,6 @@
           </a-radio>
         </a-space>
       </a-radio-group>
-      <a-empty v-if="!repairCandidates.length" :description="t('web_assets.no_repair_candidates')" />
     </a-modal>
   </div>
 </template>
@@ -291,6 +609,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
+import { ReloadOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { projectApi, webAssetsApi, webFilesApi, webVisualApi, type ProjectItem, type WebElementAssetItem, type WebLocatorRepairCandidate, type WebPageObjectItem, type WebRecordingStep, type WebStorageStateItem, type WebVisualBaselineItem } from '@/api'
@@ -302,19 +621,32 @@ import { extractApiError } from '@/utils/apiError'
 import { canEditProjectByRole } from '@/utils/permissions'
 import { projectIdFromQuery, selectAvailableProjectId } from '@/utils/projectContext'
 
-const { t } = useI18n()
+type AssetTabKey = 'elements' | 'page_objects' | 'visual_baselines' | 'storage_states' | 'uploaded_files'
+type UploadedFileItem = { object_name: string; filename: string; size: number; last_modified?: string | null }
+
+const { locale, t } = useI18n()
 const route = useRoute()
 const auth = useAuthStore()
+const projectsLoading = ref(false)
+const projectLoadError = ref('')
 const loading = ref(false)
 const saving = ref(false)
-const activeTab = ref('elements')
+const activeTab = ref<AssetTabKey>('elements')
+const keyword = ref('')
 const projects = ref<ProjectItem[]>([])
 const selectedProjectId = ref<number | undefined>()
 const elements = ref<WebElementAssetItem[]>([])
 const pageObjects = ref<WebPageObjectItem[]>([])
 const visualBaselines = ref<WebVisualBaselineItem[]>([])
 const storageStates = ref<WebStorageStateItem[]>([])
-const uploadedFiles = ref<Array<{ object_name: string; filename: string; size: number; last_modified?: string | null }>>([])
+const uploadedFiles = ref<UploadedFileItem[]>([])
+const tabErrors = ref<Record<AssetTabKey, string>>({
+  elements: '',
+  page_objects: '',
+  visual_baselines: '',
+  storage_states: '',
+  uploaded_files: '',
+})
 const renameFileModalOpen = ref(false)
 const renameFileForm = ref({ object_name: '', filename: '' })
 const editingElement = ref<WebElementAssetItem | null>(null)
@@ -339,6 +671,67 @@ let repairSeq = 0
 const projectOptions = computed(() => projects.value.map((project) => ({ label: project.name, value: project.id })))
 const currentProject = computed(() => projects.value.find((project) => project.id === selectedProjectId.value))
 const canModify = computed(() => canEditProjectByRole(auth.user?.role, currentProject.value?.current_user_role))
+const isEnglishLocale = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
+const readOnlyBadgeText = computed(() => (isEnglishLocale.value ? 'Read-only' : '只读'))
+const loadingProjectsText = computed(() => (isEnglishLocale.value ? 'Loading projects...' : '正在加载项目...'))
+const loadingAssetsText = computed(() => (isEnglishLocale.value ? 'Loading Web assets...' : '正在加载 Web 资产...'))
+const retryLabel = computed(() => (isEnglishLocale.value ? 'Retry' : '重试'))
+const enterFirstProjectLabel = computed(() => {
+  const name = projectOptions.value[0]?.label || ''
+  return isEnglishLocale.value ? `Enter ${name}` : `进入 ${name}`
+})
+const searchPlaceholderText = computed(() => (isEnglishLocale.value ? 'Search by name, URL, or key' : '按名称、地址或键筛选'))
+const emptySearchText = computed(() => (isEnglishLocale.value ? 'No matching Web assets' : '未找到匹配的 Web 资产'))
+const emptyElementsText = computed(() => (isEnglishLocale.value ? 'No element assets in this project' : '当前项目暂无元素资产'))
+const emptyPageObjectsText = computed(() => (isEnglishLocale.value ? 'No page objects in this project' : '当前项目暂无页面对象'))
+const emptyVisualBaselinesText = computed(() => (isEnglishLocale.value ? 'No visual baselines in this project' : '当前项目暂无视觉基线'))
+const storageStatesHintText = computed(() => (
+  isEnglishLocale.value
+    ? 'Saved automatically from Web recording or login steps for reuse in authenticated runs.'
+    : '由 Web 录制或登录步骤自动保存，供后续用例复用已登录会话。'
+))
+const uploadedFilesHintText = computed(() => (
+  isEnglishLocale.value
+    ? 'Test files uploaded for Web upload steps; rename or remove unused files here.'
+    : '用于 Web 上传步骤的测试文件，可在此统一重命名或清理。'
+))
+
+const normalizedKeyword = computed(() => keyword.value.trim().toLowerCase())
+const filteredElements = computed(() => {
+  const q = normalizedKeyword.value
+  if (!q) return elements.value
+  return elements.value.filter((item) =>
+    `${item.name} ${item.page_url || ''} ${locatorLabel(item.locator)}`.toLowerCase().includes(q),
+  )
+})
+const filteredPageObjects = computed(() => {
+  const q = normalizedKeyword.value
+  if (!q) return pageObjects.value
+  return pageObjects.value.filter((item) =>
+    `${item.name} ${item.url_pattern || ''} ${item.description || ''}`.toLowerCase().includes(q),
+  )
+})
+const filteredVisualBaselines = computed(() => {
+  const q = normalizedKeyword.value
+  if (!q) return visualBaselines.value
+  return visualBaselines.value.filter((item) =>
+    `${item.name} ${item.page_url || ''} ${item.object_name || ''}`.toLowerCase().includes(q),
+  )
+})
+const filteredStorageStates = computed(() => {
+  const q = normalizedKeyword.value
+  if (!q) return storageStates.value
+  return storageStates.value.filter((item) =>
+    `${item.name} ${item.object_name || ''}`.toLowerCase().includes(q),
+  )
+})
+const filteredUploadedFiles = computed(() => {
+  const q = normalizedKeyword.value
+  if (!q) return uploadedFiles.value
+  return uploadedFiles.value.filter((item) =>
+    `${item.filename} ${item.object_name || ''}`.toLowerCase().includes(q),
+  )
+})
 const visualBaselineFileList = computed(() =>
   visualBaselineFile.value
     ? [{ uid: 'visual-baseline', name: visualBaselineFile.value.name, status: 'done' as const }]
@@ -349,15 +742,17 @@ const elementColumns = computed(() => [
   { title: t('web_assets.page_url'), key: 'page_url', dataIndex: 'page_url', ellipsis: true },
   { title: t('web_assets.locator'), key: 'locator' },
   { title: t('web_assets.version'), key: 'version', dataIndex: 'version', width: 80 },
-  { title: t('web_assets.status'), key: 'status', width: 100 },
-  { title: t('common.actions'), key: 'actions', width: 150 },
+  { title: t('web_assets.status'), key: 'status', width: 108 },
+  { title: t('common.updated_at'), key: 'updated_at', width: 168 },
+  { title: t('common.actions'), key: 'actions', width: 170, fixed: 'right' as const },
 ])
 const pageObjectColumns = computed(() => [
   { title: t('web_assets.name'), key: 'name', dataIndex: 'name' },
   { title: t('web_assets.url_pattern'), key: 'url_pattern', dataIndex: 'url_pattern', ellipsis: true },
   { title: t('web_assets.counts'), key: 'counts', width: 160 },
   { title: t('web_assets.version'), key: 'version', dataIndex: 'version', width: 80 },
-  { title: t('common.actions'), key: 'actions', width: 120 },
+  { title: t('common.updated_at'), key: 'updated_at', width: 168 },
+  { title: t('common.actions'), key: 'actions', width: 130, fixed: 'right' as const },
 ])
 const visualBaselineColumns = computed(() => [
   { title: t('web_assets.preview'), key: 'preview', width: 96 },
@@ -366,20 +761,21 @@ const visualBaselineColumns = computed(() => [
   { title: t('web_assets.size'), key: 'size', width: 120 },
   { title: t('web_assets.visual_threshold'), key: 'threshold', dataIndex: 'threshold', width: 100 },
   { title: t('web_assets.version'), key: 'version', dataIndex: 'version', width: 80 },
-  { title: t('common.actions'), key: 'actions', width: 130 },
+  { title: t('common.updated_at'), key: 'updated_at', width: 168 },
+  { title: t('common.actions'), key: 'actions', width: 130, fixed: 'right' as const },
 ])
 const storageStateColumns = computed(() => [
   { title: t('web_assets.name'), key: 'name', dataIndex: 'name' },
   { title: t('web_assets.size'), key: 'size', width: 110 },
-  { title: t('common.updated_at'), key: 'updated_at', width: 175 },
-  { title: t('common.actions'), key: 'actions', width: 95 },
+  { title: t('common.updated_at'), key: 'updated_at', width: 168 },
+  { title: t('common.actions'), key: 'actions', width: 100, fixed: 'right' as const },
 ])
 const uploadedFileColumns = computed(() => [
   { title: t('web_assets.filename'), key: 'filename', dataIndex: 'filename', ellipsis: true },
   { title: t('web_assets.object_key'), key: 'object_name', dataIndex: 'object_name', ellipsis: true },
   { title: t('web_assets.size'), key: 'size', width: 110 },
-  { title: t('common.updated_at'), key: 'last_modified', width: 175 },
-  { title: t('common.actions'), key: 'actions', width: 150 },
+  { title: t('common.updated_at'), key: 'last_modified', width: 168 },
+  { title: t('common.actions'), key: 'actions', width: 150, fixed: 'right' as const },
 ])
 
 const elementForm = ref({ name: '', page_url: '', locatorText: '{}', fallbackText: '[]', description: '' })
@@ -389,6 +785,8 @@ const visualBaselineForm = ref({ name: '', page_url: '', threshold: 0.01, pixel_
 const asElement = (record: unknown) => record as WebElementAssetItem
 const asPageObject = (record: unknown) => record as WebPageObjectItem
 const asVisualBaseline = (record: unknown) => record as WebVisualBaselineItem
+const asStorageState = (record: unknown) => record as WebStorageStateItem
+const asUploadedFile = (record: unknown) => record as UploadedFileItem
 
 function webAssetsLabel(key: 'name') {
   return t(`web_assets.${key}`)
@@ -421,17 +819,36 @@ function parseJson<T>(text: string, label: string): T | null {
   }
 }
 
+function clearTabErrors() {
+  tabErrors.value = {
+    elements: '',
+    page_objects: '',
+    visual_baselines: '',
+    storage_states: '',
+    uploaded_files: '',
+  }
+}
+
 function clearAssets() {
   elements.value = []
   pageObjects.value = []
   visualBaselines.value = []
   storageStates.value = []
   uploadedFiles.value = []
+  clearTabErrors()
+}
+
+function selectFirstProject() {
+  const firstId = projects.value[0]?.id
+  if (!firstId) return
+  selectedProjectId.value = firstId
+  void handleProjectChange()
 }
 
 async function handleProjectChange() {
   loadSeq += 1
   repairSeq += 1
+  keyword.value = ''
   clearAssets()
   resetElementModal()
   resetPageObjectModal()
@@ -449,23 +866,66 @@ async function loadAll() {
   }
   const seq = ++loadSeq
   loading.value = true
+  clearTabErrors()
   try {
-    const [elementItems, pageItems, baselineItems, storageItems, fileItems] = await Promise.all([
+    const [elementsRes, pageObjectsRes, baselinesRes, storageStatesRes, filesRes] = await Promise.allSettled([
       webAssetsApi.listElements(projectId),
       webAssetsApi.listPageObjects(projectId),
       webVisualApi.listBaselines(projectId),
-      webAssetsApi.listStorageStates ? webAssetsApi.listStorageStates(projectId).catch(() => []) : Promise.resolve([]),
-      webFilesApi?.list ? webFilesApi.list(projectId).catch(() => []) : Promise.resolve([]),
+      webAssetsApi.listStorageStates ? webAssetsApi.listStorageStates(projectId) : Promise.resolve([]),
+      webFilesApi?.list ? webFilesApi.list(projectId) : Promise.resolve([]),
     ])
     if (seq !== loadSeq || selectedProjectId.value !== projectId) return
-    elements.value = elementItems
-    pageObjects.value = pageItems
-    visualBaselines.value = baselineItems
-    storageStates.value = storageItems
-    uploadedFiles.value = fileItems
-  } catch (error: unknown) {
-    if (seq !== loadSeq || selectedProjectId.value !== projectId) return
-    message.error(extractApiError(error, t('web_assets.load_failed')))
+
+    let firstError = ''
+    if (elementsRes.status === 'fulfilled') {
+      elements.value = elementsRes.value
+    } else {
+      elements.value = []
+      const msg = extractApiError(elementsRes.reason, t('web_assets.load_failed'))
+      tabErrors.value.elements = msg
+      firstError ||= msg
+    }
+
+    if (pageObjectsRes.status === 'fulfilled') {
+      pageObjects.value = pageObjectsRes.value
+    } else {
+      pageObjects.value = []
+      const msg = extractApiError(pageObjectsRes.reason, t('web_assets.load_failed'))
+      tabErrors.value.page_objects = msg
+      firstError ||= msg
+    }
+
+    if (baselinesRes.status === 'fulfilled') {
+      visualBaselines.value = baselinesRes.value
+    } else {
+      visualBaselines.value = []
+      const msg = extractApiError(baselinesRes.reason, t('web_assets.load_failed'))
+      tabErrors.value.visual_baselines = msg
+      firstError ||= msg
+    }
+
+    if (storageStatesRes.status === 'fulfilled') {
+      storageStates.value = storageStatesRes.value
+    } else {
+      storageStates.value = []
+      const msg = extractApiError(storageStatesRes.reason, t('web_assets.load_failed'))
+      tabErrors.value.storage_states = msg
+      firstError ||= msg
+    }
+
+    if (filesRes.status === 'fulfilled') {
+      uploadedFiles.value = filesRes.value
+    } else {
+      uploadedFiles.value = []
+      const msg = extractApiError(filesRes.reason, t('web_assets.load_failed'))
+      tabErrors.value.uploaded_files = msg
+      firstError ||= msg
+    }
+
+    if (firstError) {
+      message.error(firstError)
+    }
   } finally {
     if (seq === loadSeq) {
       loading.value = false
@@ -914,26 +1374,173 @@ async function deletePageObject(id: number) {
   }
 }
 
-onMounted(async () => {
+async function loadProjects() {
+  projectsLoading.value = true
+  projectLoadError.value = ''
   try {
     projects.value = await projectApi.list()
     selectedProjectId.value = selectAvailableProjectId(projectIdFromQuery(route.query.project_id), projects.value)
     applyRequestedTab(route.query.tab)
     await loadAll()
   } catch (error: unknown) {
-    message.error(extractApiError(error, t('web_assets.load_failed')))
+    const msg = extractApiError(error, t('web_assets.load_failed'))
+    projectLoadError.value = msg
+    message.error(msg)
+  } finally {
+    projectsLoading.value = false
   }
+}
+
+onMounted(() => {
+  void loadProjects()
 })
 
 watch(() => route.query.tab, applyRequestedTab)
 </script>
 
 <style scoped>
-.page-header, .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.page-header { margin-bottom: 18px; }
-.page-header h2 { margin: 0; }
-.subtitle { color: var(--c-text-secondary); margin-top: 4px; }
-.toolbar { margin-bottom: 12px; }
-.toolbar-hint { color: var(--c-text-secondary); font-size: 12px; text-align: right; }
-.mono { font-family: var(--font-mono, monospace); }
+.web-assets-heading-main {
+  min-width: 0;
+}
+.web-assets-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.view-subtitle {
+  margin: var(--space-1) 0 0;
+  color: var(--c-text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  max-width: 68ch;
+  overflow-wrap: anywhere;
+}
+.readonly-badge {
+  margin-inline-end: 0;
+}
+.project-select-dropdown {
+  width: 220px;
+}
+.readonly-alert {
+  margin-bottom: var(--space-3);
+}
+.assets-content {
+  min-width: 0;
+}
+.tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding-inline: 6px;
+  border-radius: var(--radius-full);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  color: var(--c-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+.assets-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--c-bg-elevated);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+}
+.assets-toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.assets-search {
+  width: clamp(190px, 24cqi, 260px);
+}
+.toolbar-hint {
+  color: var(--c-text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  margin-left: auto;
+  overflow-wrap: anywhere;
+}
+.assets-state-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-4);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  background: var(--c-bg-elevated);
+  text-align: center;
+}
+.assets-state-panel.is-compact {
+  margin-top: var(--space-3);
+  padding: var(--space-4) var(--space-3);
+}
+.assets-state-panel.is-error {
+  border-color: var(--c-error);
+  background: var(--c-error-soft);
+}
+.assets-state-title {
+  color: var(--c-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.assets-state-desc {
+  margin: 0;
+  color: var(--c-text-secondary);
+  font-size: 13px;
+  max-width: 56ch;
+  overflow-wrap: anywhere;
+}
+.assets-table {
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  background: var(--c-bg-elevated);
+  overflow: hidden;
+}
+.asset-name-text {
+  font-weight: 500;
+  color: var(--c-text);
+}
+.muted-cell {
+  color: var(--c-text-secondary);
+}
+.mono {
+  font-family: var(--font-mono);
+}
+.repair-radio-group,
+.repair-radio-list {
+  width: 100%;
+  margin-top: var(--space-3);
+}
+.repair-reason {
+  color: var(--c-text-secondary);
+  font-size: 12px;
+}
+@container business (max-width: 680px) {
+  .project-select-dropdown,
+  .assets-search {
+    width: 100%;
+  }
+  .toolbar-hint {
+    margin-left: 0;
+    width: 100%;
+  }
+}
 </style>

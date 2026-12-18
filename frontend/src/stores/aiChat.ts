@@ -81,6 +81,11 @@ export const useAiChatStore = defineStore('aiChat', () => {
           )
           for (const session of sessions.value) {
             if (!session.messages.length && session.title === '新对话') session.title = ''
+            for (const msg of session.messages) {
+              if (msg.actionProposal?.status === 'executing') {
+                msg.actionProposal.status = 'failed'
+              }
+            }
           }
         }
       }
@@ -108,7 +113,15 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const keys = storageKeys()
     if (!keys) return
     try {
-      localStorage.setItem(keys.sessions, JSON.stringify(sessions.value))
+      const serializableSessions = sessions.value.map((session) => ({
+        ...session,
+        messages: session.messages.map((msg) =>
+          msg.actionProposal?.status === 'executing'
+            ? { ...msg, actionProposal: { ...msg.actionProposal, status: 'failed' as const } }
+            : msg,
+        ),
+      }))
+      localStorage.setItem(keys.sessions, JSON.stringify(serializableSessions))
       localStorage.setItem(keys.active, currentSessionId.value)
     } catch {
       // 容错处理

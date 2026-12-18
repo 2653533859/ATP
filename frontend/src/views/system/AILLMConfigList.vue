@@ -14,11 +14,36 @@
         :columns="columns"
         :locale="{ emptyText: t('common.no_data') }"
         :pagination="{ pageSize: 20 }"
+        :scroll="{ x: 1020 }"
         row-key="id"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'provider'">
             <a-tag :color="providerColor(record.provider)">{{ providerLabel(record.provider) }}</a-tag>
+          </template>
+          <template v-else-if="column.key === 'model_name'">
+            <div class="llm-model-cell-wrap">
+              <a-tooltip :title="record.model_name">
+                <span class="llm-model-cell" data-test="model-name-cell">{{ record.model_name }}</span>
+              </a-tooltip>
+              <a-button
+                type="text"
+                size="small"
+                class="llm-copy-btn"
+                :aria-label="copyModelLabel"
+                :title="copyModelLabel"
+                data-test="copy-model-btn"
+                @click="copyModelName(asConfig(record))"
+              >
+                <CopyOutlined />
+              </a-button>
+            </div>
+          </template>
+          <template v-else-if="column.key === 'endpoint'">
+            <a-tooltip v-if="record.endpoint" :title="record.endpoint">
+              <span class="llm-endpoint-cell" data-test="endpoint-cell">{{ record.endpoint }}</span>
+            </a-tooltip>
+            <span v-else class="llm-muted-cell">—</span>
           </template>
           <template v-else-if="column.key === 'enabled'">
             <a-tag :color="record.enabled ? 'green' : 'default'">
@@ -26,8 +51,8 @@
             </a-tag>
           </template>
           <template v-else-if="column.key === 'has_api_key'">
-            <a-tag :color="record.has_api_key ? 'blue' : 'red'">
-              {{ record.has_api_key ? t('system_pages.ai_llm.has_key') : t('system_pages.ai_llm.no_key') }}
+            <a-tag :color="record.has_api_key ? 'blue' : 'red'" data-test="api-key-status">
+              {{ record.has_api_key ? maskedKeyRecordedLabel : t('system_pages.ai_llm.no_key') }}
             </a-tag>
           </template>
           <template v-else-if="column.key === 'supports_vision'">
@@ -94,7 +119,7 @@
             <a-col :xs="24" :sm="12">
               <a-form-item
                 :label="editing ? t('system_pages.ai_llm.api_key_new') : t('system_pages.ai_llm.api_key_label')"
-                :required="!editing && form.provider !== 'ollama'"
+                :required="!editing"
               >
                 <a-input-password
                   v-model:value="form.api_key"
@@ -205,8 +230,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { message } from 'ant-design-vue'
+import { CopyOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { LLM_PARAMS_TEMPLATES } from '@/utils/smartJson'
 import SmartJsonEditor from '@/components/common/SmartJsonEditor.vue'
@@ -220,7 +246,13 @@ import {
 // a-table #bodyCell 的 record 是 Record<string, any>；数据源类型在此断言收窄
 const asConfig = (record: unknown) => record as AILLMConfigItem
 
-const { t } = useI18n()
+const i18n = useI18n()
+const { t } = i18n
+const isEn = computed(() => (i18n as { locale?: { value?: string } }).locale?.value === 'en-US')
+
+const baseUrlColumnTitle = computed(() => (isEn.value ? 'Base URL' : '基础地址'))
+const maskedKeyRecordedLabel = computed(() => (isEn.value ? 'Key Recorded' : '密钥已录入'))
+const copyModelLabel = computed(() => (isEn.value ? 'Copy model name' : '复制模型名称'))
 
 interface FormState {
   name: string
@@ -249,6 +281,26 @@ const thinkingModeDirty = ref(false)
 const modelOptions = ref<AILLMModelOption[]>([])
 const discoveringModels = ref(false)
 const testingConnection = ref(false)
+let discoverSeq = 0
+let syncingDefaultParams = false
+
+function setDefaultParamsTextProgrammatically(nextText: string) {
+  syncingDefaultParams = true
+  try {
+    defaultParamsText.value = nextText
+  } finally {
+    syncingDefaultParams = false
+  }
+}
+
+watch(
+  defaultParamsText,
+  () => {
+    if (syncingDefaultParams) return
+    thinkingModeDirty.value = false
+  },
+  { flush: 'sync' },
+)
 
 const form = ref<FormState>({
   name: '',
@@ -335,7 +387,6 @@ const reasoningCapabilityHint = computed(() => {
 
 const currentApiKeyPlaceholder = computed(() => {
   if (editing.value) return t('system_pages.ai_llm.api_key_keep_placeholder')
-  if (form.value.provider === 'ollama') return t('system_pages.ai_llm.api_key_ollama_placeholder')
   return t('system_pages.ai_llm.api_key_placeholder')
 })
 
@@ -370,15 +421,27 @@ const providerLabel = (p: LLMProvider) => providerLabelMap.value[p] ?? p
 const providerColor = (p: LLMProvider) => providerColorMap[p] ?? 'default'
 
 const columns = computed(() => [
-  { title: t('system_pages.ai_llm.columns.name'), dataIndex: 'name', key: 'name' },
-  { title: t('system_pages.ai_llm.columns.provider'), key: 'provider' },
-  { title: t('system_pages.ai_llm.columns.model'), dataIndex: 'model_name', key: 'model_name' },
-  { title: t('system_pages.ai_llm.base_url_label'), dataIndex: 'endpoint', key: 'endpoint', ellipsis: true },
-  { title: t('system_pages.ai_llm.columns.api_key'), key: 'has_api_key', width: 100 },
-  { title: t('system_pages.ai_llm.columns.vision'), dataIndex: 'supports_vision', key: 'supports_vision', width: 90 },
+  { title: t('system_pages.ai_llm.columns.name'), dataIndex: 'name', key: 'name', width: 140, ellipsis: true },
+  { title: t('system_pages.ai_llm.columns.provider'), key: 'provider', width: 120 },
+  {
+    title: t('system_pages.ai_llm.columns.model'),
+    dataIndex: 'model_name',
+    key: 'model_name',
+    width: 240,
+    ellipsis: { showTitle: false },
+  },
+  {
+    title: baseUrlColumnTitle.value,
+    dataIndex: 'endpoint',
+    key: 'endpoint',
+    width: 180,
+    ellipsis: { showTitle: false },
+  },
+  { title: t('system_pages.ai_llm.columns.api_key'), key: 'has_api_key', width: 115 },
+  { title: t('system_pages.ai_llm.columns.vision'), dataIndex: 'supports_vision', key: 'supports_vision', width: 88 },
   { title: t('system_pages.ai_llm.columns.status'), key: 'enabled', width: 80 },
   { title: t('system_pages.ai_llm.columns.description'), dataIndex: 'description', key: 'description', ellipsis: true },
-  { title: t('system_pages.ai_llm.columns.action'), key: 'action', width: 140 },
+  { title: t('system_pages.ai_llm.columns.action'), key: 'action', width: 130 },
 ])
 
 type ErrorLike = {
@@ -389,14 +452,46 @@ type ErrorLike = {
   }
 }
 
+function sanitizeSecretText(text: string): string {
+  let sanitized = text
+  const currentApiKey = form.value.api_key.trim()
+  if (currentApiKey.length >= 4) {
+    sanitized = sanitized.split(currentApiKey).join('***')
+  }
+  sanitized = sanitized.replace(/\bBearer\s+[A-Za-z0-9._-]{4,}/gi, 'Bearer ***')
+  sanitized = sanitized.replace(/\bsk-[A-Za-z0-9_-]{4,}/gi, '***')
+  sanitized = sanitized.replace(/((?:api[_-]?key|x-api-key|secret|token)\s*[:=]\s*['"]?)([^\s,'"&;]+)/gi, '$1***')
+  return sanitized
+}
+
 function errorMessage(error: unknown, fallback: string) {
+  let raw = fallback
   if (typeof error === 'object' && error !== null) {
     const typed = error as ErrorLike
-    if (typeof typed.response?.data?.detail === 'string') return typed.response.data.detail
+    if (typeof typed.response?.data?.detail === 'string' && typed.response.data.detail) {
+      raw = typed.response.data.detail
+    } else if (error instanceof Error && error.message) {
+      raw = error.message
+    }
+  } else if (typeof error === 'string' && error) {
+    raw = error
   }
-  if (error instanceof Error) return error.message
-  if (typeof error === 'string') return error
-  return fallback
+  return sanitizeSecretText(raw)
+}
+
+async function copyModelName(record: AILLMConfigItem) {
+  const modelName = record.model_name?.trim()
+  if (!modelName) return
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+    message.error(isEn.value ? 'Clipboard unavailable, please copy manually' : '当前环境不支持自动复制，请手动复制模型名')
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(modelName)
+    message.success(isEn.value ? `Copied model: ${modelName}` : `已复制模型名：${modelName}`)
+  } catch (e: unknown) {
+    message.error(errorMessage(e, isEn.value ? 'Failed to copy model name' : '复制模型名失败'))
+  }
 }
 
 async function loadConfigs() {
@@ -419,8 +514,10 @@ const LEGACY_PROVIDER_DEFAULTS: Partial<Record<LLMProvider, { provider: LLMProvi
 }
 
 function resetForm() {
+  discoverSeq += 1
+  discoveringModels.value = false
   editing.value = null
-  defaultParamsText.value = '{}'
+  setDefaultParamsTextProgrammatically('{}')
   defaultParamsError.value = ''
   thinkingMode.value = ''
   thinkingModeDirty.value = false
@@ -443,8 +540,10 @@ function openCreate() {
 }
 
 function openEdit(record: AILLMConfigItem) {
+  discoverSeq += 1
+  discoveringModels.value = false
   editing.value = record
-  defaultParamsText.value = JSON.stringify(record.default_params ?? {}, null, 2)
+  setDefaultParamsTextProgrammatically(JSON.stringify(record.default_params ?? {}, null, 2))
   defaultParamsError.value = ''
   thinkingMode.value = inferThinkingMode(record.default_params ?? {})
   thinkingModeDirty.value = false
@@ -464,6 +563,8 @@ function openEdit(record: AILLMConfigItem) {
 }
 
 function handleProviderChange() {
+  discoverSeq += 1
+  discoveringModels.value = false
   modelOptions.value = []
   form.value.model_name = ''
   form.value.supports_vision = false
@@ -521,24 +622,27 @@ function handleThinkingModeChange(value: unknown) {
   const params = parseDefaultParamsText()
   if (params === null) return
   applyThinkingMode(params)
-  defaultParamsText.value = JSON.stringify(params, null, 2)
+  setDefaultParamsTextProgrammatically(JSON.stringify(params, null, 2))
 }
 
 async function handleDiscoverModels() {
   const apiKey = form.value.api_key.trim()
-  if (!editing.value && form.value.provider !== 'ollama' && !apiKey) {
+  if (!editing.value && !apiKey) {
     message.warning(t('system_pages.ai_llm.msg.api_key_required'))
     return
   }
 
+  const seq = ++discoverSeq
+  const requestProvider = form.value.provider
   discoveringModels.value = true
   try {
     const result = await aiLLMConfigApi.discoverModels({
       config_id: editing.value?.id,
-      provider: form.value.provider,
+      provider: requestProvider,
       api_key: apiKey || undefined,
       endpoint: form.value.endpoint.trim() || null,
     })
+    if (seq !== discoverSeq || form.value.provider !== requestProvider) return
     modelOptions.value = result.models
     if (!result.models.length) {
       message.warning(t('system_pages.ai_llm.msg.no_models'))
@@ -546,9 +650,12 @@ async function handleDiscoverModels() {
       message.success(t('system_pages.ai_llm.msg.models_loaded', { count: result.models.length }))
     }
   } catch (error: unknown) {
+    if (seq !== discoverSeq || form.value.provider !== requestProvider) return
     message.error(errorMessage(error, t('system_pages.ai_llm.msg.models_load_failed')))
   } finally {
-    discoveringModels.value = false
+    if (seq === discoverSeq) {
+      discoveringModels.value = false
+    }
   }
 }
 
@@ -558,7 +665,7 @@ async function handleTestConnection() {
     return
   }
   const apiKey = form.value.api_key.trim()
-  if (!editing.value && form.value.provider !== 'ollama' && !apiKey) {
+  if (!editing.value && !apiKey) {
     message.warning(t('system_pages.ai_llm.msg.api_key_required'))
     return
   }
@@ -594,7 +701,7 @@ async function handleSave() {
     message.warning(t('system_pages.ai_llm.msg.required'))
     return
   }
-  if (!editing.value && form.value.provider !== 'ollama' && !form.value.api_key.trim()) {
+  if (!editing.value && !form.value.api_key.trim()) {
     message.warning(t('system_pages.ai_llm.msg.api_key_required'))
     return
   }
@@ -661,6 +768,39 @@ onMounted(loadConfigs)
 </script>
 
 <style scoped>
+.llm-model-cell-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.llm-model-cell,
+.llm-endpoint-cell {
+  display: block;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.llm-copy-btn {
+  flex: 0 0 auto;
+  color: var(--c-text-tertiary);
+  padding: 0 var(--space-1);
+}
+
+.llm-copy-btn:hover {
+  color: var(--c-primary);
+}
+
+.llm-muted-cell {
+  color: var(--c-text-tertiary);
+}
+
 .llm-modal-body {
   max-height: 70vh;
   overflow-y: auto;
@@ -669,19 +809,12 @@ onMounted(loadConfigs)
 }
 
 .llm-config-form :deep(.ant-form-item) {
-  margin-bottom: 14px;
+  margin-bottom: var(--space-3);
 }
 
 .llm-config-form :deep(.ant-form-item-label > label) {
   width: 100%;
   font-weight: 500;
-}
-
-.label-with-action {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
 }
 
 .provider-option-item {
@@ -694,29 +827,29 @@ onMounted(loadConfigs)
 .provider-option-title {
   font-size: 13px;
   font-weight: 500;
-  color: var(--c-text, #1e293b);
+  color: var(--c-text);
   line-height: 1.3;
 }
 
 .provider-option-desc {
   font-size: 11px;
-  color: #64748b;
+  color: var(--c-text-secondary);
   line-height: 1.3;
 }
 
 .endpoint-hint-banner {
-  margin: -6px 0 14px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--c-bg-subtle, #f8fafc);
-  color: #64748b;
+  margin: -6px 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
+  color: var(--c-text-secondary);
   font-size: 12px;
   line-height: 1.5;
 }
 
 .model-picker {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .model-picker-input {
@@ -726,41 +859,36 @@ onMounted(loadConfigs)
 
 .model-picker-hint,
 .field-sub-hint {
-  color: #64748b;
+  color: var(--c-text-secondary);
   font-size: 12px;
-  margin-top: 6px;
+  margin-top: var(--space-1);
   line-height: 1.5;
 }
 
 .switch-panel {
-  padding: 10px 12px;
-  border: 1px solid var(--c-border, #e2e8f0);
-  border-radius: 8px;
-  background: var(--c-bg-subtle, #f8fafc);
+  padding: var(--space-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  background: var(--c-bg-subtle);
 }
 
 .switch-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 0;
+  padding: var(--space-1) 0;
 }
 
 .switch-label {
   font-size: 13px;
   font-weight: 500;
-  color: var(--c-text, #1e293b);
+  color: var(--c-text);
 }
 
 .capability-warning-line {
-  margin-top: 6px;
-  color: var(--c-warning, #d48806);
+  margin-top: var(--space-1);
+  color: var(--c-warning);
   font-size: 12px;
   line-height: 1.5;
-}
-
-.json-textarea {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
 }
 </style>

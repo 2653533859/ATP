@@ -1,10 +1,11 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import BugTrackerList from './BugTrackerList.vue'
 
 const {
+  authState,
   projectList,
   trackerList,
   trackerCreate,
@@ -14,7 +15,10 @@ const {
   messageError,
   messageSuccess,
   messageWarning,
+  routerPush,
+  routerReplace,
 } = vi.hoisted(() => ({
+  authState: { user: { role: 'admin' as string } },
   projectList: vi.fn(),
   trackerList: vi.fn(),
   trackerCreate: vi.fn(),
@@ -24,11 +28,17 @@ const {
   messageError: vi.fn(),
   messageSuccess: vi.fn(),
   messageWarning: vi.fn(),
+  routerPush: vi.fn(),
+  routerReplace: vi.fn(),
 }))
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-const { routeQuery } = vi.hoisted(() => ({ routeQuery: { value: {} as Record<string, unknown> } }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: routeQuery.value }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => authState }))
+const reactiveRoute = reactive({ query: {} as Record<string, unknown> })
+vi.mock('vue-router', () => ({
+  useRoute: () => reactiveRoute,
+  useRouter: () => ({ push: routerPush, replace: routerReplace }),
+}))
 vi.mock('ant-design-vue', () => ({
   message: { error: messageError, success: messageSuccess, warning: messageWarning },
 }))
@@ -91,6 +101,8 @@ const TRACKER = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  authState.user = { role: 'admin' }
+  reactiveRoute.query = {}
   projectList.mockResolvedValue(PROJECTS)
   trackerList.mockResolvedValue([TRACKER])
   trackerCreate.mockResolvedValue({ id: 6 })
@@ -209,7 +221,7 @@ describe('BugTrackerList mount', () => {
   })
 
   it('auto-selects project from route query project_id and loads trackers immediately', async () => {
-    routeQuery.value = { project_id: '2' }
+    reactiveRoute.query = { project_id: '2' }
     projectList.mockResolvedValueOnce([
       { id: 1, name: 'Other' },
       { id: 2, name: 'Target' },
@@ -221,6 +233,86 @@ describe('BugTrackerList mount', () => {
 
     expect((wrapper.vm as any).projectId).toBe(2)
     expect(trackerList).toHaveBeenCalledWith({ project_id: 2 })
-    routeQuery.value = {}
+    reactiveRoute.query = {}
+  })
+
+  it('clearly separates internal defects from external defect platform integration and links to /bugs', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="bug-tracker-scope-boundary"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('system_pages.bug_tracker.scope_internal_label')
+    expect(wrapper.text()).toContain('system_pages.bug_tracker.scope_external_label')
+
+    await wrapper.find('[data-test="bug-tracker-go-internal"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({ path: '/bugs', query: { project_id: '10' } })
+    wrapper.unmount()
+  })
+
+  it('watches route.query.project_id, guards stale tracker responses, enforces role permissions, and trims inputs', async () => {
+    authState.user = { role: 'viewer' }
+    projectList.mockResolvedValue([
+      { id: 10, name: 'Core', current_user_role: 'viewer' },
+      { id: 20, name: 'Editable', current_user_role: 'editor' },
+    ])
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.canEditCurrentProject).toBe(false)
+    vm.openCreate()
+    expect(vm.formOpen).toBe(false)
+
+    // Watch route query project_id switches project & allows editor role
+    let resolveT1!: (val: unknown) => void
+    let resolveT2!: (val: unknown) => void
+    trackerList
+      .mockImplementationOnce(() => new Promise((r) => { resolveT1 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveT2 = r }))
+    reactiveRoute.query = { project_id: '20' }
+    await flushPromises()
+    const pStale = vm.loadTrackers()
+    resolveT2([{ ...TRACKER, id: 22, project_id: 20 }])
+    await pStale
+    resolveT1([{ ...TRACKER, id: 11, project_id: 10 }])
+    await flushPromises()
+    expect(vm.projectId).toBe(20)
+    expect(vm.canEditCurrentProject).toBe(true)
+    expect(vm.trackers.map((t: { id: number }) => t.id)).toEqual([22])
+
+    // Whitespace-only name and credentials are rejected; valid inputs are trimmed
+    vm.openCreate()
+    vm.form.name = '   '
+    await vm.handleSave()
+    expect(messageWarning).toHaveBeenCalledWith('system_pages.bug_tracker.msg.name_required')
+
+    vm.form.name = '  Jira Trimmed  '
+    vm.jiraBaseUrl = '   '
+    vm.jiraEmail = 'qa@example.com'
+    vm.jiraProjectKey = 'ATP'
+    vm.jiraToken = 'token'
+    await vm.handleSave()
+    expect(messageError).toHaveBeenCalledWith('system_pages.bug_tracker.msg.jira_required')
+
+    vm.jiraBaseUrl = '  https://jira.example  '
+    vm.jiraEmail = '  qa@example.com  '
+    vm.jiraProjectKey = '  ATP  '
+    vm.jiraToken = '  token  '
+    await vm.handleSave()
+    expect(trackerCreate).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Jira Trimmed',
+      config: {
+        base_url: 'https://jira.example',
+        email: 'qa@example.com',
+        api_token: 'token',
+        project_key: 'ATP',
+      },
+    }))
+
+    reactiveRoute.query = {}
+    await flushPromises()
+    expect(vm.projectId).toBeUndefined()
+    expect(vm.trackers).toEqual([])
+    wrapper.unmount()
   })
 })

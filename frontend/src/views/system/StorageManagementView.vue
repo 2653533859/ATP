@@ -13,26 +13,57 @@
           style="width: 180px"
         />
         <a-button :loading="statsLoading" @click="loadStats">{{ t('system_pages.storage.refresh_stats') }}</a-button>
-        <a-button type="primary" :loading="previewLoading" @click="loadPreview">{{ t('system_pages.storage.generate_preview') }}</a-button>
+        <a-button type="primary" :loading="previewLoading" @click="() => loadPreview()">{{ t('system_pages.storage.generate_preview') }}</a-button>
       </a-space>
     </div>
 
-    <section class="storage-alert-status" :class="{ triggered: storageAlert }" aria-live="polite">
-      <div class="storage-alert-marker" aria-hidden="true" />
-      <div class="storage-alert-copy">
-        <div class="storage-alert-title">
-          {{ storageAlert ? t('system_pages.storage.alert_triggered') : t('system_pages.storage.alert_clear') }}
+    <section class="storage-top-overview" data-test="storage-capacity-alert-section">
+      <section class="storage-alert-status" :class="{ triggered: storageAlert }" aria-live="polite" data-test="storage-alert-card">
+        <div class="storage-alert-marker" aria-hidden="true" />
+        <div class="storage-alert-copy">
+          <div class="storage-alert-title">
+            {{ storageAlert ? t('system_pages.storage.alert_triggered') : t('system_pages.storage.alert_clear') }}
+          </div>
+          <div v-if="storageAlert" class="storage-alert-summary">
+            {{ t('system_pages.storage.alert_summary', { total: storageAlert.total_gb.toFixed(2), threshold: storageAlert.threshold_gb.toFixed(2) }) }}
+            · {{ formatDate(storageAlert.triggered_at) }}
+          </div>
+          <div v-else class="storage-alert-summary">{{ t('system_pages.storage.alert_no_current') }}</div>
         </div>
-        <div v-if="storageAlert" class="storage-alert-summary">
-          {{ t('system_pages.storage.alert_summary', { total: storageAlert.total_gb.toFixed(2), threshold: storageAlert.threshold_gb.toFixed(2) }) }}
-          · {{ formatDate(storageAlert.triggered_at) }}
-        </div>
-        <div v-else class="storage-alert-summary">{{ t('system_pages.storage.alert_no_current') }}</div>
-      </div>
-      <a-button size="small" :loading="alertLoading" @click="loadAlert">{{ t('system_pages.storage.refresh_alert') }}</a-button>
+        <a-button size="small" :loading="alertLoading" @click="loadAlert">{{ t('system_pages.storage.refresh_alert') }}</a-button>
+      </section>
+
+      <a-row :gutter="16" data-test="storage-capacity-cards">
+        <a-col :xs="24" :md="8">
+          <a-card class="page-panel" :loading="statsLoading" :title="t('system_pages.storage.bucket_overview')">
+            <a-descriptions :column="1" size="small">
+              <a-descriptions-item label="Bucket">{{ stats?.bucket || '-' }}</a-descriptions-item>
+              <a-descriptions-item :label="t('system_pages.storage.total_objects')">{{ stats?.total_object_count ?? 0 }}</a-descriptions-item>
+              <a-descriptions-item :label="t('system_pages.storage.total_size')">{{ formatBytes(stats?.total_bytes ?? 0) }}</a-descriptions-item>
+            </a-descriptions>
+          </a-card>
+        </a-col>
+        <a-col :xs="24" :md="16">
+          <a-card class="page-panel" :title="t('system_pages.storage.prefix_stats')" :loading="statsLoading">
+            <a-table
+              :data-source="stats?.prefixes || []"
+              :pagination="false"
+              :columns="prefixColumns"
+              row-key="prefix"
+              size="small"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'total_bytes'">
+                  {{ formatBytes(record.total_bytes) }}
+                </template>
+              </template>
+            </a-table>
+          </a-card>
+        </a-col>
+      </a-row>
     </section>
 
-    <a-card class="page-panel" :title="t('system_pages.storage.policy_title')" :loading="policiesLoading">
+    <a-card class="page-panel" :title="t('system_pages.storage.policy_title')" :loading="policiesLoading" data-test="storage-policy-card">
       <template #extra>
         <a-button type="primary" size="small" @click="openCreatePolicy">{{ t('system_pages.storage.new_policy') }}</a-button>
       </template>
@@ -42,6 +73,7 @@
         :columns="policyColumns"
         row-key="id"
         size="small"
+        :scroll="{ x: 760 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'enabled'">
@@ -61,35 +93,6 @@
       </a-table>
     </a-card>
 
-    <a-row :gutter="16">
-      <a-col :xs="24" :md="8">
-        <a-card class="page-panel" :loading="statsLoading" :title="t('system_pages.storage.bucket_overview')">
-          <a-descriptions :column="1" size="small">
-            <a-descriptions-item label="Bucket">{{ stats?.bucket || '-' }}</a-descriptions-item>
-            <a-descriptions-item :label="t('system_pages.storage.total_objects')">{{ stats?.total_object_count ?? 0 }}</a-descriptions-item>
-            <a-descriptions-item :label="t('system_pages.storage.total_size')">{{ formatBytes(stats?.total_bytes ?? 0) }}</a-descriptions-item>
-          </a-descriptions>
-        </a-card>
-      </a-col>
-      <a-col :xs="24" :md="16">
-        <a-card class="page-panel" :title="t('system_pages.storage.prefix_stats')" :loading="statsLoading">
-          <a-table
-            :data-source="stats?.prefixes || []"
-            :pagination="false"
-            :columns="prefixColumns"
-            row-key="prefix"
-            size="small"
-          >
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'total_bytes'">
-                {{ formatBytes(record.total_bytes) }}
-              </template>
-            </template>
-          </a-table>
-        </a-card>
-      </a-col>
-    </a-row>
-
     <a-card class="page-panel storage-reconcile-panel" :loading="datasetLoading || projectsLoading">
       <template #title>
         <div class="storage-section-title">
@@ -107,7 +110,7 @@
           :placeholder="t('system_pages.storage.select_project')"
           allow-clear
           style="min-width: 260px"
-          @change="datasetReconcile = null"
+          @change="onDatasetProjectChange"
         />
         <a-button type="primary" :disabled="!datasetProjectId" :loading="datasetLoading" @click="runDatasetReconcile()">
           {{ t('system_pages.storage.dataset_reconcile_scan') }}
@@ -175,7 +178,8 @@
               <a-button
                 danger
                 type="primary"
-                :disabled="!preview?.deletable_objects.length && !preview?.orphan_reference_count"
+                data-test="storage-execute-btn"
+                :disabled="!preview?.deletable_objects.length && !(repairOrphans && preview?.orphan_reference_count)"
                 :loading="executeLoading"
                 @click="handleExecute"
               >
@@ -285,7 +289,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -350,6 +354,9 @@ function errorMessage(error: unknown, fallback: string) {
 const retentionDays = ref(30)
 const repairOrphans = ref(false)
 const selectedPrefixes = ref<string[]>([...defaultPrefixes])
+const previewedPrefixes = ref<string[]>([])
+let previewSeq = 0
+let datasetReconcileSeq = 0
 
 const policyDrawerVisible = ref(false)
 const policyForm = reactive<{
@@ -438,9 +445,10 @@ async function loadPolicies() {
   policiesLoading.value = true
   try {
     policies.value = await storageApi.listPolicies()
-    const enabledPrefixes = policies.value.filter((item) => item.enabled).map((item) => item.prefix)
-    if (enabledPrefixes.length) {
-      selectedPrefixes.value = enabledPrefixes
+    if (policies.value.length) {
+      selectedPrefixes.value = policies.value.filter((item) => item.enabled).map((item) => item.prefix)
+    } else {
+      selectedPrefixes.value = [...defaultPrefixes]
     }
   } catch (e: unknown) {
     message.error(errorMessage(e, t('system_pages.storage.msg.load_policies_failed')))
@@ -478,6 +486,13 @@ function projectName(projectId: number) {
   return projects.value.find((project) => project.id === projectId)?.name || `#${projectId}`
 }
 
+function onDatasetProjectChange() {
+  datasetReconcileSeq += 1
+  datasetReconcile.value = null
+  datasetLoading.value = false
+  datasetPurgeLoading.value = false
+}
+
 function runDatasetReconcile(purge = false) {
   if (!datasetProjectId.value) {
     message.warning(t('system_pages.storage.msg.select_project'))
@@ -490,16 +505,22 @@ function runDatasetReconcile(purge = false) {
 
   const projectId = datasetProjectId.value
   const execute = async () => {
+    const seq = ++datasetReconcileSeq
     if (purge) datasetPurgeLoading.value = true
     else datasetLoading.value = true
     try {
-      datasetReconcile.value = await storageApi.reconcileDatasetStorage(projectId, purge)
+      const res = await storageApi.reconcileDatasetStorage(projectId, purge)
+      if (seq !== datasetReconcileSeq || datasetProjectId.value !== projectId) return
+      datasetReconcile.value = res
       message.success(t(purge ? 'system_pages.storage.msg.dataset_purge_success' : 'system_pages.storage.msg.dataset_scan_success'))
     } catch (e: unknown) {
+      if (seq !== datasetReconcileSeq || datasetProjectId.value !== projectId) return
       message.error(errorMessage(e, t(purge ? 'system_pages.storage.msg.dataset_purge_failed' : 'system_pages.storage.msg.dataset_scan_failed')))
     } finally {
-      if (purge) datasetPurgeLoading.value = false
-      else datasetLoading.value = false
+      if (seq === datasetReconcileSeq) {
+        if (purge) datasetPurgeLoading.value = false
+        else datasetLoading.value = false
+      }
     }
   }
 
@@ -517,28 +538,52 @@ function runDatasetReconcile(purge = false) {
   })
 }
 
-async function loadPreview() {
+watch(
+  [() => [...selectedPrefixes.value], retentionDays],
+  () => {
+    previewSeq += 1
+    preview.value = null
+    previewedPrefixes.value = []
+  },
+  { flush: 'sync' },
+)
+
+async function loadPreview(options: { keepResult?: boolean } = {}) {
+  const seq = ++previewSeq
+  const targetPrefixes = [...selectedPrefixes.value]
+  const targetRetentionDays = retentionDays.value
   previewLoading.value = true
-  result.value = null
+  if (!options.keepResult) {
+    result.value = null
+  }
   try {
-    preview.value = await storageApi.previewCleanup({
-      prefixes: selectedPrefixes.value,
-      retention_days: retentionDays.value,
+    const nextPreview = await storageApi.previewCleanup({
+      prefixes: targetPrefixes,
+      retention_days: targetRetentionDays,
     })
+    if (seq !== previewSeq) return
+    preview.value = nextPreview
+    previewedPrefixes.value = targetPrefixes
   } catch (e: unknown) {
+    if (seq !== previewSeq) return
     message.error(errorMessage(e, t('system_pages.storage.msg.load_preview_failed')))
   } finally {
-    previewLoading.value = false
+    if (seq === previewSeq) {
+      previewLoading.value = false
+    }
   }
 }
 
 function handleExecute() {
   const objectNames = preview.value?.deletable_objects.map((item) => item.object_name) || []
   const orphanCount = preview.value?.orphan_reference_count || 0
+  if (!objectNames.length && !(repairOrphans.value && orphanCount)) return
+  const prefixes = previewedPrefixes.value.length ? [...previewedPrefixes.value] : [...selectedPrefixes.value]
+  const repair = repairOrphans.value
   Modal.confirm({
     title: t('system_pages.storage.confirm_execute_title'),
     content: t(
-      repairOrphans.value ? 'system_pages.storage.confirm_execute_with_orphans' : 'system_pages.storage.confirm_execute_content',
+      repair ? 'system_pages.storage.confirm_execute_with_orphans' : 'system_pages.storage.confirm_execute_content',
       { count: objectNames.length, orphanCount },
     ),
     okText: t('system_pages.storage.confirm_execute'),
@@ -548,11 +593,11 @@ function handleExecute() {
       try {
         result.value = await storageApi.executeCleanup({
           object_names: objectNames,
-          prefixes: selectedPrefixes.value,
-          repair_orphan_references: repairOrphans.value,
+          prefixes,
+          repair_orphan_references: repair,
         })
         message.success(t('system_pages.storage.msg.execute_success'))
-        await Promise.all([loadStats(), loadPreview()])
+        await Promise.all([loadStats(), loadPreview({ keepResult: true })])
       } catch (e: unknown) {
         message.error(errorMessage(e, t('system_pages.storage.msg.execute_failed')))
       } finally {
@@ -643,11 +688,17 @@ function formatDate(value?: string | null) {
 </script>
 
 <style scoped>
+.storage-top-overview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
 .storage-alert-status {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-md);
@@ -655,8 +706,8 @@ function formatDate(value?: string | null) {
 }
 
 .storage-alert-status.triggered {
-  background: var(--c-danger-bg, #fff1f0);
-  border-color: var(--c-danger-border, #ffa39e);
+  background: var(--c-error-soft);
+  border-color: var(--c-error);
 }
 
 .storage-alert-marker {
@@ -691,7 +742,7 @@ function formatDate(value?: string | null) {
 .storage-section-title {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
 }
 
 .storage-section-hint {
@@ -703,35 +754,35 @@ function formatDate(value?: string | null) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: var(--space-3);
 }
 
 .storage-reconcile-summary {
-  margin-top: 18px;
+  margin-top: var(--space-4);
 }
 
 .storage-reconcile-table {
-  margin-top: 12px;
+  margin-top: var(--space-3);
 }
 
 .storage-reconcile-warning,
 .storage-reconcile-errors {
-  margin-top: 12px;
-  padding: 10px 12px;
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   font-size: 12px;
 }
 
 .storage-reconcile-warning {
-  color: var(--c-warning-text, #8a5a00);
-  background: var(--c-warning-bg, #fff7e6);
-  border: 1px solid var(--c-warning-border, #ffd591);
+  color: var(--c-warning);
+  background: var(--c-warning-soft);
+  border: 1px solid var(--c-warning);
 }
 
 .storage-reconcile-errors {
-  color: var(--c-danger-text, #a61d24);
-  background: var(--c-danger-bg, #fff1f0);
-  border: 1px solid var(--c-danger-border, #ffa39e);
+  color: var(--c-error);
+  background: var(--c-error-soft);
+  border: 1px solid var(--c-error);
 }
 
 @media (max-width: 720px) {

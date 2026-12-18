@@ -13,8 +13,14 @@
           style="width: 200px"
           allow-clear
           :options="projectOptions"
-          @change="loadPlans"
+          @change="handleProjectChange"
         />
+        <a-radio-group v-model:value="statusFilter" size="small" button-style="solid" @change="handleStatusFilterChange">
+          <a-radio-button value="all">{{ t('plan.status.all') }}</a-radio-button>
+          <a-radio-button value="scheduled">{{ t('plan.status.scheduled') }}</a-radio-button>
+          <a-radio-button value="unscheduled">{{ t('plan.status.unscheduled') }}</a-radio-button>
+          <a-radio-button value="paused">{{ t('plan.status.paused') }}</a-radio-button>
+        </a-radio-group>
         <a-button type="primary" size="small" @click="openCreate" :disabled="!projectId || !canEditProject(projectId)">
           <PlusOutlined /> {{ t('plan.new') }}
         </a-button>
@@ -22,24 +28,40 @@
     </header>
     <div class="plan-bento-grid">
       <div class="kpi-card">
-        <div class="kpi-label">计划总数</div>
-        <div class="kpi-num">{{ plans.length }}</div>
-        <div class="kpi-sub">当前项目调度计划</div>
+        <div class="kpi-label-row">
+          <span class="kpi-label">{{ t('plan.kpi.total') }}</span>
+          <a-tooltip :title="t('plan.kpi.total_tip')">
+            <QuestionCircleOutlined class="kpi-help-icon" />
+          </a-tooltip>
+        </div>
+        <div class="kpi-num tabular-nums">{{ plans.length }}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">已激活调度</div>
-        <div class="kpi-num" style="color: var(--c-success)">{{ enabledPlanCount }}</div>
-        <div class="kpi-sub">自动触发激活</div>
+        <div class="kpi-label-row">
+          <span class="kpi-label">{{ t('plan.kpi.enabled') }}</span>
+          <a-tooltip :title="t('plan.kpi.enabled_tip')">
+            <QuestionCircleOutlined class="kpi-help-icon" />
+          </a-tooltip>
+        </div>
+        <div class="kpi-num tabular-nums" style="color: var(--c-success)">{{ enabledPlanCount }}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Cron 周期任务</div>
-        <div class="kpi-num" style="color: var(--c-primary)">{{ cronPlanCount }}</div>
-        <div class="kpi-sub">定时表达式执行</div>
+        <div class="kpi-label-row">
+          <span class="kpi-label">{{ t('plan.kpi.cron') }}</span>
+          <a-tooltip :title="t('plan.kpi.cron_tip')">
+            <QuestionCircleOutlined class="kpi-help-icon" />
+          </a-tooltip>
+        </div>
+        <div class="kpi-num tabular-nums" style="color: var(--c-primary)">{{ cronPlanCount }}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">聚合套件总数</div>
-        <div class="kpi-num">{{ totalLinkedSuiteCount }}</div>
-        <div class="kpi-sub">跨计划去重统计</div>
+        <div class="kpi-label-row">
+          <span class="kpi-label">{{ t('plan.kpi.linked_suites') }}</span>
+          <a-tooltip :title="t('plan.kpi.linked_suites_tip')">
+            <QuestionCircleOutlined class="kpi-help-icon" />
+          </a-tooltip>
+        </div>
+        <div class="kpi-num tabular-nums">{{ totalLinkedSuiteCount }}</div>
       </div>
     </div>
 
@@ -52,7 +74,7 @@
     <div class="table-panel">
       <a-table
       :columns="columns"
-      :data-source="plans"
+      :data-source="filteredPlans"
       :loading="loading"
       row-key="id"
       size="middle"
@@ -62,22 +84,32 @@
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'schedule_type'">
           <a-tag :color="scheduleColor(record.schedule_type)">{{ scheduleLabel(record.schedule_type) }}</a-tag>
-          <span v-if="record.schedule_type === 'cron'" style="font-size: 12px; color: var(--c-text-tertiary); margin-left: 4px">
+          <span v-if="record.schedule_type === 'cron'" class="plan-cron-expr tabular-nums">
             {{ record.cron_expression }}
           </span>
         </template>
 
         <template v-if="column.key === 'is_enabled'">
-          <a-tag :color="record.is_enabled ? 'green' : 'default'">{{ record.is_enabled ? t('common.enabled') : t('common.disabled') }}</a-tag>
+          <a-tag :color="planStatusColor(asPlan(record))" data-test="plan-status-tag">
+            {{ planStatusLabel(asPlan(record)) }}
+          </a-tag>
         </template>
 
         <template v-if="column.key === 'suites'">
-          <span>{{ t('plan.suite_count', { count: (record.suite_ids || []).length }) }}</span>
+          <span class="tabular-nums">{{ t('plan.suite_count', { count: (record.suite_ids || []).length }) }}</span>
         </template>
 
         <template v-if="column.key === 'next_run_at'">
-          <span v-if="record.next_run_at">{{ formatTime(record.next_run_at) }}</span>
-          <span v-else style="color: var(--c-text-tertiary)">-</span>
+          <span
+            v-if="record.is_enabled && record.schedule_type === 'cron' && record.next_run_at"
+            class="plan-next-run-active tabular-nums"
+            data-test="plan-next-run"
+          >
+            {{ formatTime(record.next_run_at) }}
+          </span>
+          <span v-else class="plan-next-run-muted" data-test="plan-next-run">
+            {{ nextRunFallbackLabel(asPlan(record)) }}
+          </span>
         </template>
 
         <template v-if="column.key === 'action'">
@@ -428,7 +460,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
-import { CalendarOutlined, PlusOutlined } from '@ant-design/icons-vue'
+import { CalendarOutlined, PlusOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { useRoute, useRouter } from 'vue-router'
@@ -472,7 +504,9 @@ import {
 // a-table #bodyCell 的 record 是 Record<string, any>；数据源类型在此断言收窄
 const asPlan = (record: unknown) => record as PlanItem
 
-const { t } = useI18n()
+const i18n = useI18n()
+const { t } = i18n
+const isEn = computed(() => (i18n as { locale?: { value?: string } }).locale?.value === 'en-US')
 const router = useRouter()
 const auth = useAuthStore()
 
@@ -544,6 +578,41 @@ function validateCronExpression(expression: string) {
 }
 
 const plans = ref<PlanItem[]>([])
+type PlanStatusFilter = 'all' | 'scheduled' | 'unscheduled' | 'paused'
+function parseStatusFilter(value: unknown): PlanStatusFilter {
+  const raw = Array.isArray(value) ? value[0] : value
+  return raw === 'scheduled' || raw === 'unscheduled' || raw === 'paused' ? raw : 'all'
+}
+const statusFilter = ref<PlanStatusFilter>('all')
+
+function resolvePlanStatusKind(plan: PlanItem): 'scheduled' | 'unscheduled' | 'paused' {
+  if (!plan.is_enabled) return 'paused'
+  return plan.schedule_type === 'cron' ? 'scheduled' : 'unscheduled'
+}
+
+function planStatusColor(plan: PlanItem) {
+  return {
+    scheduled: 'green',
+    unscheduled: 'blue',
+    paused: 'default',
+  }[resolvePlanStatusKind(plan)]
+}
+
+function planStatusLabel(plan: PlanItem) {
+  return t(`plan.status.${resolvePlanStatusKind(plan)}`)
+}
+
+function nextRunFallbackLabel(plan: PlanItem) {
+  if (!plan.is_enabled) return t('plan.next_run.paused')
+  if (plan.schedule_type !== 'cron') return t('plan.next_run.unscheduled')
+  return t('plan.next_run.pending')
+}
+
+const filteredPlans = computed(() => {
+  if (statusFilter.value === 'all') return plans.value
+  return plans.value.filter((plan) => resolvePlanStatusKind(plan) === statusFilter.value)
+})
+
 const enabledPlanCount = computed(() => plans.value.filter((p) => p.is_enabled).length)
 const cronPlanCount = computed(() => plans.value.filter((p) => p.schedule_type === 'cron').length)
 const totalLinkedSuiteCount = computed(() => {
@@ -562,6 +631,7 @@ const loading = ref(false)
 const selectedRowKeys = ref<number[]>([])
 const projectId = ref<number | undefined>(undefined)
 const route = useRoute()
+statusFilter.value = parseStatusFilter(route.query?.status)
 const projects = ref<ProjectItem[]>([])
 const projectOptions = ref<SelectOption[]>([])
 const canEditSelectedPlans = computed(() =>
@@ -575,6 +645,58 @@ const canEditSelectedPlans = computed(() =>
 watch(projectId, () => {
   selectedRowKeys.value = []
 })
+
+function syncPlanQuery(nextProjectId = projectId.value, nextStatus = statusFilter.value) {
+  const nextQuery: Record<string, string> = {}
+  for (const [k, v] of Object.entries(route.query || {})) {
+    if (typeof v === 'string' && k !== 'project_id' && k !== 'status') {
+      nextQuery[k] = v
+    }
+  }
+  if (nextProjectId) nextQuery.project_id = String(nextProjectId)
+  if (nextStatus !== 'all') nextQuery.status = nextStatus
+  router.replace?.({ query: nextQuery })
+}
+
+function handleProjectChange() {
+  syncPlanQuery(projectId.value, statusFilter.value)
+  void loadPlans()
+}
+
+function handleStatusFilterChange() {
+  selectedRowKeys.value = []
+  syncPlanQuery(projectId.value, statusFilter.value)
+}
+
+watch(
+  () => route.query?.project_id,
+  (raw) => {
+    if (!projects.value.length) return
+    const nextPid = projectIdFromQuery(raw)
+    if (nextPid === undefined) {
+      if (projectId.value !== undefined) {
+        projectId.value = undefined
+        void loadPlans()
+      }
+      return
+    }
+    if (projects.value.some((p) => p.id === nextPid) && nextPid !== projectId.value) {
+      projectId.value = nextPid
+      void loadPlans()
+    }
+  },
+)
+
+watch(
+  () => route.query?.status,
+  (raw) => {
+    const nextStatus = parseStatusFilter(raw)
+    if (nextStatus !== statusFilter.value) {
+      statusFilter.value = nextStatus
+      selectedRowKeys.value = []
+    }
+  },
+)
 
 const formOpen = ref(false)
 const hermesDraftLoaded = ref(false)
@@ -827,6 +949,7 @@ async function loadPlans() {
   selectedRowKeys.value = []
   if (!targetProjectId) {
     plans.value = []
+    loading.value = false
     return
   }
   loading.value = true
@@ -905,36 +1028,61 @@ async function handleBatchToggle(isEnabled: boolean) {
   }
 }
 
+let suitesLoadSeq = 0
+let envsLoadSeq = 0
+
 async function loadSuites() {
-  if (!projectId.value) return
+  const seq = ++suitesLoadSeq
+  const targetProjectId = projectId.value
+  if (!targetProjectId) {
+    suiteOptions.value = []
+    suitesLoading.value = false
+    return
+  }
   suitesLoading.value = true
   try {
-    const list = await suiteApi.list({ project_id: projectId.value })
+    const list = await suiteApi.list({ project_id: targetProjectId })
+    if (seq !== suitesLoadSeq || projectId.value !== targetProjectId) return
     suiteOptions.value = list.map((s: SuiteItem) => ({ label: s.name, value: s.id }))
   } catch (error: unknown) {
+    if (seq !== suitesLoadSeq || projectId.value !== targetProjectId) return
     suiteOptions.value = []
     message.error(extractApiError(error, t('plan.msg.load_suites_failed')))
   } finally {
-    suitesLoading.value = false
+    if (seq === suitesLoadSeq) {
+      suitesLoading.value = false
+    }
   }
 }
 
 async function loadEnvs() {
-  if (!projectId.value) return
+  const seq = ++envsLoadSeq
+  const targetProjectId = projectId.value
+  if (!targetProjectId) {
+    envOptions.value = []
+    envLoading.value = false
+    return
+  }
   envLoading.value = true
   try {
-    const list = await environmentApi.list(projectId.value)
+    const list = await environmentApi.list(targetProjectId)
+    if (seq !== envsLoadSeq || projectId.value !== targetProjectId) return
     envOptions.value = list.map((e: EnvironmentItem) => ({ label: e.name, value: e.id }))
   } catch (error: unknown) {
+    if (seq !== envsLoadSeq || projectId.value !== targetProjectId) return
     envOptions.value = []
     message.error(extractApiError(error, t('plan.msg.load_envs_failed')))
   } finally {
-    envLoading.value = false
+    if (seq === envsLoadSeq) {
+      envLoading.value = false
+    }
   }
 }
 
 function openCreate() {
   if (!canEditProject(projectId.value)) return
+  hermesDraftLoaded.value = false
+  hermesDraftScope.value = { modules: 0, cases: 0, regressions: 0 }
   isEdit.value = false
   editingPlan.value = null
   form.value = {
@@ -956,6 +1104,8 @@ function openCreate() {
 
 function openEdit(record: PlanItem) {
   if (!canEditProject(record.project_id)) return
+  hermesDraftLoaded.value = false
+  hermesDraftScope.value = { modules: 0, cases: 0, regressions: 0 }
   isEdit.value = true
   editingPlan.value = record
   form.value = {
@@ -1043,18 +1193,27 @@ async function handleDelete(id: number, targetProjectId?: number) {
   }
 }
 
+let runsLoadSeq = 0
+
 async function viewRuns(record: PlanItem) {
+  const seq = ++runsLoadSeq
   activeRunPlanId.value = record.id
   runsOpen.value = true
   runsLoading.value = true
   expandedRunKeys.value = []
+  planRuns.value = []
   try {
-    planRuns.value = await planApi.listRuns({ plan_id: record.id })
+    const runs = await planApi.listRuns({ plan_id: record.id })
+    if (seq !== runsLoadSeq || activeRunPlanId.value !== record.id) return
+    planRuns.value = runs
   } catch (error: unknown) {
+    if (seq !== runsLoadSeq || activeRunPlanId.value !== record.id) return
     planRuns.value = []
     message.error(extractApiError(error, t('plan.msg.load_runs_failed')))
   } finally {
-    runsLoading.value = false
+    if (seq === runsLoadSeq) {
+      runsLoading.value = false
+    }
   }
 }
 
@@ -1116,17 +1275,49 @@ async function handleExportPlanRunJunit(runId: number) {
   }
 }
 
-function copySecret() {
-  if (editingPlan.value?.webhook_secret) {
-    navigator.clipboard.writeText(editingPlan.value.webhook_secret)
-    message.success(t('plan.msg.secret_copied'))
+async function copySecret() {
+  const secret = editingPlan.value?.webhook_secret
+  if (!secret) return
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(secret)
+      message.success(t('plan.msg.secret_copied'))
+      return
+    }
+    throw new Error('Clipboard API unavailable')
+  } catch (error: unknown) {
+    try {
+      if (typeof document !== 'undefined') {
+        const textarea = document.createElement('textarea')
+        textarea.value = secret
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.appendChild(textarea)
+        textarea.select()
+        const copied = typeof document.execCommand === 'function' && document.execCommand('copy')
+        textarea.remove()
+        if (copied) {
+          message.success(t('plan.msg.secret_copied'))
+          return
+        }
+      }
+      message.error(extractApiError(error, isEn.value ? 'Copy failed, please copy manually' : '复制失败，请手动复制'))
+    } catch (fallbackError: unknown) {
+      message.error(extractApiError(fallbackError, isEn.value ? 'Copy failed, please copy manually' : '复制失败，请手动复制'))
+    }
   }
 }
 
 async function refreshPlanRecovery() {
+  const targetPlanId = activeRunPlanId.value
+  if (!targetPlanId) return
+  const seq = ++runsLoadSeq
   try {
-    if (activeRunPlanId.value) planRuns.value = await planApi.listRuns({ plan_id: activeRunPlanId.value })
+    const runs = await planApi.listRuns({ plan_id: targetPlanId })
+    if (seq !== runsLoadSeq || activeRunPlanId.value !== targetPlanId) return
+    planRuns.value = runs
   } catch (error: unknown) {
+    if (seq !== runsLoadSeq || activeRunPlanId.value !== targetPlanId) return
     message.error(error instanceof Error ? error.message : String(error))
   }
 }
@@ -1136,20 +1327,21 @@ async function refreshPlanRecovery() {
 .plan-page {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-4);
 }
 
 .plan-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  height: 48px;
-  padding: 0 16px;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
-  border-radius: 8px;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
 }
 .toolbar-left {
   display: flex;
@@ -1183,14 +1375,40 @@ async function refreshPlanRecovery() {
 .toolbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: var(--space-2);
   flex-shrink: 0;
 }
 .plan-bento-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 14px;
-  margin-bottom: 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+.kpi-label-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.kpi-help-icon {
+  color: var(--c-text-tertiary);
+  font-size: 12px;
+  cursor: help;
+}
+.plan-cron-expr {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--c-text-tertiary);
+  margin-left: var(--space-1);
+}
+.plan-next-run-active {
+  color: var(--c-primary);
+  font-weight: 600;
+  font-size: 13px;
+}
+.plan-next-run-muted {
+  color: var(--c-text-tertiary);
+  font-size: 12px;
 }
 @media (max-width: 900px) {
   .plan-bento-grid {

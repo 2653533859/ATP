@@ -1,26 +1,50 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { defineComponent, h, reactive, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import CaseList from './CaseList.vue'
+import TabbedHubLayout from '@/layouts/TabbedHubLayout.vue'
 
-const { caseList, getModules, messageError, modalConfirm, projectList, routerPush, routerReplace } = vi.hoisted(() => ({
+const {
+  caseList,
+  getModules,
+  messageError,
+  mockRole,
+  mockRoute,
+  modalConfirm,
+  projectList,
+  routerPush,
+  routerReplace,
+  runList,
+} = vi.hoisted(() => ({
   caseList: vi.fn(),
   getModules: vi.fn(),
   messageError: vi.fn(),
+  mockRole: { value: 'admin' },
+  mockRoute: {
+    path: '/cases',
+    query: {} as Record<string, string>,
+    params: {} as Record<string, string>,
+    matched: [] as Array<{ meta?: Record<string, unknown> }>,
+  },
   modalConfirm: vi.fn(),
   projectList: vi.fn(),
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
+  runList: vi.fn(),
 }))
 
+const reactiveRoute = reactive(mockRoute)
+const reactiveRole = ref(mockRole.value)
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {}, params: {} }),
+  useRoute: () => reactiveRoute,
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('ant-design-vue', () => ({ message: { error: messageError, success: vi.fn() }, Modal: { confirm: modalConfirm } }))
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { role: 'admin' } }) }))
+vi.mock('ant-design-vue', () => ({ message: { error: messageError, success: vi.fn(), warning: vi.fn() }, Modal: { confirm: modalConfirm } }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { role: reactiveRole.value } }) }))
+vi.mock('@/runtimeMode', () => ({ supportsFeature: () => true }))
 vi.mock('@/components/common/ModuleTree.vue', () => ({ default: defineComponent({ name: 'ModuleTree', emits: ['select'], setup: (_p, { emit }) => () => h('button', { 'data-test': 'module-tree', onClick: () => emit('select', 5) }, 'module') }) }))
 vi.mock('@/components/common/CaseFormDrawer.vue', () => ({ default: defineComponent({ name: 'CaseFormDrawer', setup: () => () => h('div') }) }))
 vi.mock('@/views/case/WebCaseDrawer.vue', () => ({ default: defineComponent({ name: 'WebCaseDrawer', setup: () => () => h('div') }) }))
@@ -34,6 +58,7 @@ vi.mock('@/api', () => ({
   caseApi: { list: caseList, batchDelete: vi.fn().mockResolvedValue({ processed: 1, requested: 1 }), run: vi.fn(), copy: vi.fn(), workflow: vi.fn() },
   environmentApi: { list: vi.fn().mockResolvedValue([]) },
   projectApi: { getModules, list: projectList },
+  runApi: { list: runList },
 }))
 
 const passthrough = (name: string) =>
@@ -41,8 +66,29 @@ const passthrough = (name: string) =>
 
 const buttonStub = defineComponent({
   name: 'AButton',
+  props: ['disabled', 'type', 'size'],
   emits: ['click'],
-  setup: (_p, { slots, emit }) => () => h('button', { onClick: () => emit('click') }, slots.default?.()),
+  setup: (props, { slots, emit, attrs }) => () =>
+    h(
+      'button',
+      {
+        ...attrs,
+        disabled: props.disabled,
+        onClick: () => emit('click'),
+      },
+      slots.default?.(),
+    ),
+})
+
+const resultStub = defineComponent({
+  name: 'AResult',
+  props: ['title', 'subTitle', 'status'],
+  setup: (props, { slots, attrs }) => () =>
+    h('div', { ...attrs, class: 'result-stub' }, [
+      h('div', { class: 'result-title' }, props.title),
+      h('div', { class: 'result-subtitle' }, props.subTitle),
+      slots.extra?.(),
+    ]),
 })
 
 const tagStub = defineComponent({
@@ -51,39 +97,62 @@ const tagStub = defineComponent({
   setup: (props, { slots }) => () => h('span', { 'data-tag-color': props.color || 'default' }, slots.default?.()),
 })
 
+const dropdownStub = defineComponent({
+  name: 'ADropdown',
+  setup: (_p, { slots }) => () =>
+    h('div', { class: 'dropdown-stub' }, [
+      slots.default?.(),
+      h('div', { class: 'dropdown-overlay-stub' }, slots.overlay?.()),
+    ]),
+})
+
 const tableStub = defineComponent({
   name: 'ATable',
-  props: ['dataSource'],
+  props: ['dataSource', 'columns', 'scroll'],
   setup(props, { slots }) {
     return () =>
       h(
         'div',
-        (props.dataSource || []).map((record: Record<string, unknown>) =>
-          h('div', { class: 'case-row' }, [
-            slots.bodyCell?.({ column: { key: 'name' }, record }),
-            slots.bodyCell?.({ column: { key: 'case_type' }, record }),
-            slots.bodyCell?.({ column: { key: 'stability' }, record }),
-            slots.bodyCell?.({ column: { key: 'action' }, record }),
-          ]),
-        ),
+        {
+          'data-test': 'case-table',
+          'data-scroll-x': props.scroll?.x ? String(props.scroll.x) : '',
+        },
+        (props.dataSource || []).length
+          ? (props.dataSource || []).map((record: Record<string, unknown>) =>
+              h('div', { class: 'case-row' }, [
+                slots.bodyCell?.({ column: { key: 'name' }, record }),
+                slots.bodyCell?.({ column: { key: 'case_type' }, record }),
+                slots.bodyCell?.({ column: { key: 'stability' }, record }),
+                slots.bodyCell?.({ column: { key: 'action' }, record }),
+              ]),
+            )
+          : [slots.emptyText?.()],
       )
   },
 })
 
+const mountedWrappers: Array<VueWrapper<any>> = []
+
 function mountCaseList() {
-  return mount(CaseList, {
+  const wrapper = mount(CaseList, {
     global: {
       stubs: {
+        AAlert: passthrough('AAlert'),
         AButton: buttonStub,
         ACard: passthrough('ACard'),
         ACol: passthrough('ACol'),
-        ADropdown: passthrough('ADropdown'),
+        ADropdown: dropdownStub,
+        AEmpty: passthrough('AEmpty'),
         AInputSearch: passthrough('AInputSearch'),
         AMenu: passthrough('AMenu'),
+        AMenuDivider: true,
         AMenuItem: passthrough('AMenuItem'),
         AModal: passthrough('AModal'),
         APopconfirm: passthrough('APopconfirm'),
         APopover: passthrough('APopover'),
+        ARadioButton: passthrough('ARadioButton'),
+        ARadioGroup: passthrough('ARadioGroup'),
+        AResult: resultStub,
         ARow: passthrough('ARow'),
         ASelect: passthrough('ASelect'),
         ASelectOption: passthrough('ASelectOption'),
@@ -103,12 +172,26 @@ function mountCaseList() {
       },
     },
   })
+  mountedWrappers.push(wrapper)
+  return wrapper
 }
+
+afterEach(() => {
+  while (mountedWrappers.length) {
+    mountedWrappers.pop()?.unmount()
+  }
+})
 
 beforeEach(() => {
   vi.clearAllMocks()
+  reactiveRole.value = 'admin'
+  reactiveRoute.path = '/cases'
+  reactiveRoute.query = {}
+  reactiveRoute.params = {}
+  reactiveRoute.matched = []
   projectList.mockResolvedValue([{ id: 10, name: 'Core' }])
   getModules.mockResolvedValue([{ id: 5, name: 'Auth', children: [] }])
+  runList.mockResolvedValue({ items: [] })
   caseList.mockResolvedValue([
     {
       id: 100,
@@ -243,6 +326,294 @@ describe('CaseList mount', () => {
 
     await modalConfirm.mock.calls[0][0].onOk()
     expect(apiMod.caseApi.batchDelete).toHaveBeenCalledWith([1, 2])
+    wrapper.unmount()
+  })
+
+  it('consolidates module metadata into the name cell and collapses import tools into the dropdown menu', async () => {
+    const wrapper = mountCaseList()
+    await flushPromises()
+
+    expect(wrapper.find('.case-module-chip').text()).toBe('Auth')
+    const headerButtons = wrapper.findAll('.integrated-table-header .view-actions > button, .integrated-table-header .view-actions > .dropdown-stub > button')
+    expect(headerButtons.some((btn) => btn.text().includes('case.import_zip'))).toBe(false)
+    expect(wrapper.find('[data-test="case-tools-menu-btn"]').exists()).toBe(true)
+    const overlayText = wrapper.findAll('.dropdown-overlay-stub').map((node) => node.text()).join(' ')
+    expect(overlayText).toContain('case.import_zip')
+    expect(overlayText).toContain('case.import_template')
+    wrapper.unmount()
+  })
+
+  it('disables horizontal scroll when empty and reserves non-overlapping stability/action widths when populated', async () => {
+    caseList.mockResolvedValueOnce([])
+    const emptyWrapper = mountCaseList()
+    await flushPromises()
+
+    const emptyTable = emptyWrapper.findComponent({ name: 'ATable' })
+    expect(emptyTable.props('scroll')).toBeUndefined()
+    const emptyCols = emptyTable.props('columns') as Array<{ key: string; fixed?: string }>
+    expect(emptyCols.find((col) => col.key === 'action')?.fixed).toBeUndefined()
+    emptyWrapper.unmount()
+
+    const populatedWrapper = mountCaseList()
+    await flushPromises()
+    const populatedTable = populatedWrapper.findComponent({ name: 'ATable' })
+    expect(populatedTable.props('scroll')).toEqual({ x: 778 })
+    const cols = populatedTable.props('columns') as Array<{ key: string; width?: number; fixed?: string }>
+    expect(cols.find((col) => col.key === 'module')).toBeUndefined()
+    expect(cols.find((col) => col.key === 'stability')?.width).toBeGreaterThanOrEqual(100)
+    expect(cols.find((col) => col.key === 'action')).toMatchObject({ width: 148, fixed: 'right' })
+    populatedWrapper.unmount()
+  })
+
+  it('shows inline loadError with Retry recovery instead of empty-data state when caseApi.list fails', async () => {
+    caseList.mockRejectedValueOnce(new Error('network timeout'))
+    const wrapper = mountCaseList()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="case-load-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="case-load-error"]').text()).toContain('network timeout')
+    expect(wrapper.find('[data-test="case-empty-first-use"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="case-empty-filtered"]').exists()).toBe(false)
+
+    await wrapper.find('[data-test="case-retry-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(caseList).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-test="case-load-error"]').exists()).toBe(false)
+    expect(wrapper.findAll('.case-row')).toHaveLength(1)
+    expect(wrapper.text()).toContain('Login')
+    wrapper.unmount()
+  })
+
+  it('separates loading placeholder, filtered empty state, and first-use empty state with permission-aware CTA', async () => {
+    let resolvePending!: (rows: unknown[]) => void
+    caseList.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePending = resolve
+        }),
+    )
+
+    const loadingWrapper = mountCaseList()
+    await flushPromises()
+    expect(loadingWrapper.find('.table-loading-placeholder').exists()).toBe(true)
+    expect(loadingWrapper.find('[data-test="case-empty-first-use"]').exists()).toBe(false)
+    expect(loadingWrapper.find('[data-test="case-empty-filtered"]').exists()).toBe(false)
+
+    resolvePending([])
+    await flushPromises()
+    expect(loadingWrapper.find('[data-test="case-empty-first-use"]').exists()).toBe(true)
+    expect(loadingWrapper.find('[data-test="case-empty-create-btn"]').exists()).toBe(true)
+
+    const vm = loadingWrapper.vm as any
+    vm.keyword = 'missing-keyword'
+    await flushPromises()
+    expect(loadingWrapper.find('[data-test="case-empty-filtered"]').exists()).toBe(true)
+    expect(loadingWrapper.find('[data-test="case-empty-first-use"]').exists()).toBe(false)
+
+    caseList.mockResolvedValueOnce([])
+    await loadingWrapper.find('[data-test="case-clear-filters-btn"]').trigger('click')
+    await flushPromises()
+    expect(vm.keyword).toBe('')
+    expect(loadingWrapper.find('[data-test="case-empty-first-use"]').exists()).toBe(true)
+    loadingWrapper.unmount()
+
+    reactiveRole.value = 'viewer'
+    caseList.mockResolvedValueOnce([])
+    const viewerWrapper = mountCaseList()
+    await flushPromises()
+    expect(viewerWrapper.find('[data-test="case-empty-first-use"]').exists()).toBe(true)
+    expect(viewerWrapper.find('[data-test="case-empty-create-btn"]').exists()).toBe(false)
+    viewerWrapper.unmount()
+  })
+
+  it('clears stale state immediately on fast project switch and drops stale responses from previous project', async () => {
+    projectList.mockResolvedValue([
+      { id: 10, name: 'Project A' },
+      { id: 20, name: 'Project B' },
+    ])
+    runList.mockResolvedValueOnce({
+      items: [{ id: 901, case_id: 100, status: 'passed', created_at: '2026-11-27T07:11:29' }],
+    })
+
+    const wrapper = mountCaseList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.selectedRowKeys = [100]
+    expect(vm.cases).toHaveLength(1)
+    expect(vm.latestRunMap[100]?.id).toBe(901)
+
+    let resolveCasesA!: (rows: unknown[]) => void
+    let resolveModulesA!: (mods: unknown[]) => void
+    let resolveCasesB!: (rows: unknown[]) => void
+    let resolveModulesB!: (mods: unknown[]) => void
+    let resolveRunsB!: (res: { items: unknown[] }) => void
+
+    getModules
+      .mockImplementationOnce(() => new Promise((r) => { resolveModulesA = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveModulesB = r }))
+    caseList
+      .mockImplementationOnce(() => new Promise((r) => { resolveCasesA = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveCasesB = r }))
+    runList
+      .mockImplementationOnce(() => new Promise((r) => { resolveRunsB = r }))
+
+    const switchA = vm.handleProjectChange(10)
+    // Immediately cleared before project A/B resolves
+    expect(vm.cases).toEqual([])
+    expect(vm.latestRunMap).toEqual({})
+    expect(vm.selectedRowKeys).toEqual([])
+    expect(vm.loadError).toBeNull()
+
+    const switchB = vm.handleProjectChange(20)
+    expect(vm.selectedProjectId).toBe(20)
+
+    // Project B resolves first
+    resolveModulesB([{ id: 55, name: 'Billing', children: [] }])
+    resolveCasesB([
+      {
+        id: 200,
+        name: 'Checkout B',
+        case_code: 'API-200',
+        module_id: 55,
+        case_type: 'api',
+        priority: 'P0',
+        case_level: 'core',
+        status: 'active',
+        review_status: 'approved',
+        automation_status: 'auto',
+      },
+    ])
+    await flushPromises()
+    resolveRunsB({ items: [{ id: 902, case_id: 200, status: 'failed', created_at: '2026-11-28T07:11:29' }] })
+    await switchB
+    await flushPromises()
+
+    // Stale responses from Project A resolve late — must be ignored (never triggers A's runList)
+    resolveModulesA([{ id: 5, name: 'Stale Auth', children: [] }])
+    resolveCasesA([
+      {
+        id: 100,
+        name: 'Stale Login A',
+        case_code: 'API-100',
+        module_id: 5,
+        case_type: 'api',
+        priority: 'P1',
+        case_level: 'smoke',
+        status: 'active',
+        review_status: 'approved',
+        automation_status: 'auto',
+      },
+    ])
+    await switchA
+    await flushPromises()
+    expect(runList).toHaveBeenCalledTimes(2)
+
+    expect(vm.selectedProjectId).toBe(20)
+    expect(vm.cases).toHaveLength(1)
+    expect(vm.cases[0].name).toBe('Checkout B')
+    expect(vm.moduleNameMap[55]).toBe('Billing')
+    expect(vm.moduleNameMap[5]).toBeUndefined()
+    expect(vm.latestRunMap[200]?.id).toBe(902)
+
+    // Unselecting project renders clean guidance without stale data
+    await vm.handleProjectChange(undefined)
+    await flushPromises()
+    expect(vm.cases).toEqual([])
+    expect(vm.latestRunMap).toEqual({})
+    expect(wrapper.find('[data-test="unselected-project-result"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('renders TabbedHubLayout graphite underline tabs with deep-link matching and keyboard navigation', async () => {
+    reactiveRoute.path = '/projects/12/cases'
+    reactiveRoute.query = { project_id: '12' }
+    reactiveRoute.matched = [{ meta: { hubId: 'cases' } }]
+
+    const hubWrapper = mount(TabbedHubLayout, {
+      attachTo: document.body,
+      global: {
+        stubs: {
+          RouterView: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const nav = hubWrapper.find('nav.hub-tabbar')
+    expect(nav.exists()).toBe(true)
+    expect(nav.classes()).toContain('is-graphite')
+
+    const tabs = hubWrapper.findAll('button[role="tab"]')
+    expect(tabs).toHaveLength(2)
+    expect(tabs[0].classes()).toContain('is-active')
+    expect(tabs[0].attributes('aria-selected')).toBe('true')
+    expect(tabs[0].attributes('tabindex')).toBe('0')
+    expect(tabs[1].attributes('aria-selected')).toBe('false')
+    expect(tabs[1].attributes('tabindex')).toBe('-1')
+
+    await tabs[0].trigger('keydown', { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(tabs[1].element)
+
+    await tabs[1].trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({
+      path: '/case-reviews',
+      query: { project_id: '12' },
+    })
+    hubWrapper.unmount()
+  })
+
+  it('adds aria-labels on filter selects, filters level client-side without refetching, and skips duplicate fetch on default project route sync', async () => {
+    routerReplace.mockImplementationOnce((loc: { query?: Record<string, string> }) => {
+      reactiveRoute.query = { ...(loc.query || {}) }
+    })
+    caseList.mockResolvedValue([
+      {
+        id: 100,
+        name: 'Smoke Case',
+        case_code: 'API-100',
+        module_id: 5,
+        case_type: 'api',
+        priority: 'P1',
+        case_level: 'smoke',
+        status: 'active',
+        review_status: 'approved',
+        automation_status: 'auto',
+        tags: [],
+        summary: '',
+      },
+      {
+        id: 101,
+        name: 'Core Case',
+        case_code: 'API-101',
+        module_id: 5,
+        case_type: 'api',
+        priority: 'P1',
+        case_level: 'core',
+        status: 'active',
+        review_status: 'approved',
+        automation_status: 'auto',
+        tags: [],
+        summary: '',
+      },
+    ])
+
+    const wrapper = mountCaseList()
+    await flushPromises()
+
+    expect(caseList).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[aria-label="case.select_project"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="case.filters.priority"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="case.filters.level"]').exists()).toBe(true)
+
+    const vm = wrapper.vm as any
+    vm.quickFilterLevel('smoke')
+    await flushPromises()
+
+    expect(caseList).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('.case-row')).toHaveLength(1)
+    expect(wrapper.text()).toContain('Smoke Case')
+    expect(wrapper.text()).not.toContain('Core Case')
     wrapper.unmount()
   })
 })

@@ -23,24 +23,40 @@
     </header>
     <div class="suite-bento-grid">
       <div class="kpi-card">
-        <div class="kpi-label">套件总数</div>
-        <div class="kpi-num">{{ suites.length }}</div>
-        <div class="kpi-sub">当前工程测试套件</div>
+        <div class="kpi-label-row">
+          <span class="kpi-label">{{ t('suite.kpi.total') }}</span>
+          <a-tooltip :title="t('suite.kpi.total_tip')">
+            <QuestionCircleOutlined class="kpi-help-icon" />
+          </a-tooltip>
+        </div>
+        <div class="kpi-num tabular-nums">{{ suites.length }}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">串行执行套件</div>
-        <div class="kpi-num">{{ serialSuiteCount }}</div>
-        <div class="kpi-sub">按序稳定执行</div>
+        <div class="kpi-label-row">
+          <span class="kpi-label">{{ t('suite.kpi.serial') }}</span>
+          <a-tooltip :title="t('suite.kpi.serial_tip')">
+            <QuestionCircleOutlined class="kpi-help-icon" />
+          </a-tooltip>
+        </div>
+        <div class="kpi-num tabular-nums">{{ serialSuiteCount }}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">并行加速套件</div>
-        <div class="kpi-num" style="color: var(--c-primary)">{{ parallelSuiteCount }}</div>
-        <div class="kpi-sub">多 Worker 并发</div>
+        <div class="kpi-label-row">
+          <span class="kpi-label">{{ t('suite.kpi.parallel') }}</span>
+          <a-tooltip :title="t('suite.kpi.parallel_tip')">
+            <QuestionCircleOutlined class="kpi-help-icon" />
+          </a-tooltip>
+        </div>
+        <div class="kpi-num tabular-nums" style="color: var(--c-primary)">{{ parallelSuiteCount }}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">覆盖用例总数</div>
-        <div class="kpi-num" style="color: var(--c-success)">{{ totalCoveredCaseCount }}</div>
-        <div class="kpi-sub">跨套件去重统计</div>
+        <div class="kpi-label-row">
+          <span class="kpi-label">{{ t('suite.kpi.covered_cases') }}</span>
+          <a-tooltip :title="t('suite.kpi.covered_cases_tip')">
+            <QuestionCircleOutlined class="kpi-help-icon" />
+          </a-tooltip>
+        </div>
+        <div class="kpi-num tabular-nums" style="color: var(--c-success)">{{ totalCoveredCaseCount }}</div>
       </div>
     </div>
 
@@ -61,7 +77,13 @@
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'case_count'">
-          <a-tag color="blue">{{ t('suite.case_count_tag', { count: (record.case_ids || []).length }) }}</a-tag>
+          <a-tag
+            :color="(record.case_ids || []).length ? 'blue' : 'warning'"
+            class="suite-case-count-tag tabular-nums"
+            data-test="suite-case-count"
+          >
+            {{ (record.case_ids || []).length ? t('suite.case_count_tag', { count: (record.case_ids || []).length }) : t('suite.empty_cases_tag') }}
+          </a-tag>
         </template>
 
         <template v-if="column.key === 'project'">
@@ -69,15 +91,19 @@
         </template>
 
         <template v-if="column.key === 'strategy'">
-          <a-space wrap :size="[4, 4]">
-            <a-tag :color="suiteExecutionModeColor(record.config?.execution_mode)">
+          <a-space wrap :size="[6, 4]">
+            <a-tag
+              :color="suiteExecutionModeColor(record.config?.execution_mode)"
+              class="suite-mode-tag"
+              data-test="suite-execution-mode"
+            >
               {{ suiteExecutionModeLabel(record.config?.execution_mode) }}
+              <template v-if="normalizeSuiteConfig(record.config).execution_mode === 'parallel'">
+                · {{ t('suite.parallel_workers_tag', { n: normalizeSuiteConfig(record.config).max_workers }) }}
+              </template>
             </a-tag>
             <a-tag :color="suiteFailStrategyColor(record.config?.fail_strategy)">
               {{ suiteFailStrategyLabel(record.config?.fail_strategy) }}
-            </a-tag>
-            <a-tag v-if="normalizeSuiteConfig(record.config).execution_mode === 'parallel'" color="blue">
-              {{ t('suite.parallel_workers_tag', { n: normalizeSuiteConfig(record.config).max_workers }) }}
             </a-tag>
           </a-space>
         </template>
@@ -138,8 +164,8 @@
               </a-form-item>
             </a-col>
           </a-row>
-          <a-row v-if="form.config.execution_mode === 'parallel'" :gutter="16">
-            <a-col :span="12">
+          <a-row v-if="form.config.execution_mode === 'parallel' || form.config.fail_strategy === 'require-minimum-pass-rate'" :gutter="16">
+            <a-col v-if="form.config.execution_mode === 'parallel'" :span="12">
               <a-form-item :label="t('suite.form.max_workers_label')">
                 <a-input-number
                   v-model:value="form.config.max_workers"
@@ -150,8 +176,8 @@
                 />
               </a-form-item>
             </a-col>
-            <a-col :span="12">
-              <a-form-item v-if="form.config.fail_strategy === 'require-minimum-pass-rate'" :label="t('suite.form.min_pass_rate_label')">
+            <a-col v-if="form.config.fail_strategy === 'require-minimum-pass-rate'" :span="12">
+              <a-form-item :label="t('suite.form.min_pass_rate_label')">
                 <a-input-number
                   v-model:value="form.config.min_pass_rate"
                   :min="0"
@@ -542,12 +568,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
-import { FolderOpenOutlined, HolderOutlined, PlusOutlined } from '@ant-design/icons-vue'
+import { FolderOpenOutlined, HolderOutlined, PlusOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import draggable from 'vuedraggable'
 import type {
   CasePriority,
@@ -664,6 +690,7 @@ const totalCoveredCaseCount = computed(() => {
   return ids.size
 })
 const route = useRoute()
+const router = useRouter()
 // a-table #bodyCell 的 record 是 Record<string, any>；三张表的数据源类型在此断言收窄
 const asSuite = (record: unknown) => record as SuiteItem
 const asCaseRow = (record: unknown) => record as CaseSummaryItem
@@ -717,9 +744,9 @@ const suiteRunsPolling = useVisiblePolling(() => loadSuiteRuns(activeRunsSuiteId
 
 const columns = computed(() => [
   { title: t('suite.columns.name'), dataIndex: 'name', key: 'name', ellipsis: true },
+  { title: t('suite.columns.execution_mode'), key: 'strategy', width: 250 },
+  { title: t('suite.columns.case_count'), key: 'case_count', width: 116 },
   { title: t('suite.columns.project'), key: 'project', width: 150 },
-  { title: t('suite.columns.strategy'), key: 'strategy', width: 260 },
-  { title: t('suite.columns.case_count'), key: 'case_count', width: 100 },
   { title: t('suite.columns.created'), key: 'created', width: 170 },
   { title: t('suite.columns.action'), key: 'action', width: 220, fixed: 'right' as const },
 ])
@@ -1014,10 +1041,44 @@ async function loadProjects() {
 
 let suitesLoadSeq = 0
 
+function syncSuiteQuery(nextProjectId = projectFilter.value) {
+  if (typeof router?.replace !== 'function') return
+  const nextQuery: Record<string, string> = {}
+  for (const [k, v] of Object.entries(route.query || {})) {
+    if (typeof v === 'string' && k !== 'project_id') {
+      nextQuery[k] = v
+    }
+  }
+  if (nextProjectId) nextQuery.project_id = String(nextProjectId)
+  router.replace({ query: nextQuery })
+}
+
 function handleProjectChange() {
   selectedRowKeys.value = []
+  syncSuiteQuery(projectFilter.value)
   void loadSuites()
 }
+
+watch(
+  () => route.query?.project_id,
+  (raw) => {
+    if (!projects.value.length) return
+    const nextPid = projectIdFromQuery(raw)
+    if (nextPid === undefined) {
+      if (projectFilter.value !== undefined) {
+        projectFilter.value = undefined
+        selectedRowKeys.value = []
+        void loadSuites()
+      }
+      return
+    }
+    if (projects.value.some((p) => p.id === nextPid) && nextPid !== projectFilter.value) {
+      projectFilter.value = nextPid
+      selectedRowKeys.value = []
+      void loadSuites()
+    }
+  },
+)
 
 async function loadSuites() {
   const seq = ++suitesLoadSeq
@@ -1116,11 +1177,15 @@ async function handleBatchCopy() {
   }
 }
 
+let casesLoadSeq = 0
+
 async function loadCases(projectId = formProjectId.value) {
+  const seq = ++casesLoadSeq
   if (!projectId) {
     availableCases.value = []
     moduleTree.value = []
     moduleNameMap.value = {}
+    casesLoading.value = false
     return
   }
   casesLoading.value = true
@@ -1129,16 +1194,20 @@ async function loadCases(projectId = formProjectId.value) {
       caseApi.list({ project_id: projectId }),
       projectApi.getModules(projectId),
     ])
+    if (seq !== casesLoadSeq || formProjectId.value !== projectId) return
     availableCases.value = cases
     moduleTree.value = moduleTreeData
     moduleNameMap.value = flattenModules(moduleTreeData)
   } catch (error: unknown) {
+    if (seq !== casesLoadSeq || formProjectId.value !== projectId) return
     availableCases.value = []
     moduleTree.value = []
     moduleNameMap.value = {}
     message.error(extractApiError(error, t('suite.msg.load_cases_failed')))
   } finally {
-    casesLoading.value = false
+    if (seq === casesLoadSeq) {
+      casesLoading.value = false
+    }
   }
 }
 
@@ -1276,20 +1345,28 @@ function removeSelectedCase(caseId: number) {
   selectedCaseIds.value = selectedCaseIds.value.filter((id) => id !== caseId)
 }
 
+let runEnvLoadSeq = 0
+
 async function handleRun(record: SuiteItem) {
   if (!canEditProject(record.project_id)) return
+  const seq = ++runEnvLoadSeq
   pendingRunSuite.value = record
   runEnvId.value = null
+  runEnvOptions.value = []
   runModalOpen.value = true
   runEnvLoading.value = true
   try {
     const envs = await environmentApi.list(record.project_id)
+    if (seq !== runEnvLoadSeq || pendingRunSuite.value?.id !== record.id) return
     runEnvOptions.value = envs.map((e: EnvironmentItem) => ({ label: e.name, value: e.id }))
   } catch (error: unknown) {
+    if (seq !== runEnvLoadSeq || pendingRunSuite.value?.id !== record.id) return
     runEnvOptions.value = []
     message.error(extractApiError(error, t('suite.msg.load_environments_failed')))
   } finally {
-    runEnvLoading.value = false
+    if (seq === runEnvLoadSeq) {
+      runEnvLoading.value = false
+    }
   }
 }
 
@@ -1369,7 +1446,7 @@ function onSuiteRunExpand(expanded: boolean, record: SuiteRunItem) {
 }
 
 function goToRunDetail(runId: number) {
-  window.open(`/runs/${runId}`, '_blank')
+  window.open(`/runs/${runId}`, '_blank', 'noopener,noreferrer')
 }
 
 async function handleExportSuiteRunHtml(runId: number) {
@@ -1436,19 +1513,20 @@ onUnmounted(() => {
 .suite-page {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-4);
 }
 .suite-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  height: 48px;
-  padding: 0 16px;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
-  border-radius: 8px;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
 }
 .toolbar-left {
   display: flex;
@@ -1481,9 +1559,23 @@ onUnmounted(() => {
 }
 .suite-bento-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 14px;
-  margin-bottom: 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+.kpi-label-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.kpi-help-icon {
+  color: var(--c-text-tertiary);
+  font-size: 12px;
+  cursor: help;
+}
+.suite-mode-tag,
+.suite-case-count-tag {
+  font-weight: 600;
 }
 @media (max-width: 900px) {
   .suite-bento-grid {

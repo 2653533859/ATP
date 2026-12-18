@@ -1,10 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h, nextTick, ref } from 'vue'
+import { defineComponent, h, nextTick, reactive, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ReportCenterView from './ReportCenterView.vue'
 
-const { projectList, reportOverview, reportCompare, exportCsv, routerReplace, routerPush, messageError, messageSuccess, routeQuery } = vi.hoisted(() => ({
+const { projectList, reportOverview, reportCompare, exportCsv, routerReplace, routerPush, messageError, messageSuccess } = vi.hoisted(() => ({
   projectList: vi.fn(),
   reportOverview: vi.fn(),
   reportCompare: vi.fn(),
@@ -13,14 +13,14 @@ const { projectList, reportOverview, reportCompare, exportCsv, routerReplace, ro
   routerPush: vi.fn(),
   messageError: vi.fn(),
   messageSuccess: vi.fn(),
-  routeQuery: { value: {} as Record<string, unknown> },
 }))
+const reactiveRoute = reactive({ query: {} as Record<string, unknown> })
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string, params?: Record<string, unknown>) => params ? `${key}:${JSON.stringify(params)}` : key }),
 }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: routeQuery.value }),
+  useRoute: () => reactiveRoute,
   useRouter: () => ({ replace: routerReplace, push: routerPush }),
 }))
 vi.mock('ant-design-vue', () => ({
@@ -43,9 +43,24 @@ const buttonStub = defineComponent({
   name: 'AButton',
   props: { disabled: Boolean },
   emits: ['click'],
-  setup: (props, { slots, emit }) => () => h(
+  setup: (props, { attrs, slots, emit }) => () => h(
     'button',
-    { disabled: props.disabled, onClick: () => emit('click') },
+    { ...attrs, disabled: props.disabled, onClick: () => emit('click') },
+    slots.default?.(),
+  ),
+})
+
+const dropdownStub = defineComponent({
+  name: 'ADropdown',
+  setup: (_props, { slots }) => () => h('div', [slots.default?.(), slots.overlay?.()]),
+})
+
+const menuItemStub = defineComponent({
+  name: 'AMenuItem',
+  emits: ['click'],
+  setup: (_props, { attrs, slots, emit }) => () => h(
+    'button',
+    { ...attrs, onClick: () => emit('click') },
     slots.default?.(),
   ),
 })
@@ -73,9 +88,33 @@ const OVERVIEW = {
   ],
 }
 
+const stubs = {
+  AAlert: defineComponent({
+    name: 'AAlert',
+    props: ['message', 'description', 'type'],
+    setup: (props, { slots }) => () => h('div', [props.message, props.description, slots.action?.(), slots.default?.()]),
+  }),
+  AButton: buttonStub,
+  ACard: passthrough('ACard'),
+  ADropdown: dropdownStub,
+  AEmpty: defineComponent({
+    name: 'AEmpty',
+    props: ['description'],
+    setup: (props, { slots }) => () => h('div', [props.description, slots.default?.()]),
+  }),
+  AMenu: passthrough('AMenu'),
+  AMenuItem: menuItemStub,
+  ASelect: passthrough('ASelect'),
+  ASpin: passthrough('ASpin'),
+  ATable: passthrough('ATable'),
+  ATag: passthrough('ATag'),
+  DownOutlined: true,
+  VChart: passthrough('VChart'),
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
-  routeQuery.value = {}
+  reactiveRoute.query = {}
   projectList.mockResolvedValue([{ id: 1, name: '核心项目' }])
   reportOverview.mockResolvedValue(OVERVIEW)
   reportCompare.mockResolvedValue({
@@ -102,22 +141,9 @@ beforeEach(() => {
 
 describe('ReportCenterView', () => {
   it('restores project and period from the report deep link', async () => {
-    routeQuery.value = { project_id: '3', days: '90' }
-    const wrapper = mount(ReportCenterView, {
-      global: {
-        stubs: {
-          AAlert: passthrough('AAlert'),
-          AButton: buttonStub,
-          ACard: passthrough('ACard'),
-          AEmpty: passthrough('AEmpty'),
-          ASelect: passthrough('ASelect'),
-          ASpin: passthrough('ASpin'),
-          ATable: passthrough('ATable'),
-          ATag: passthrough('ATag'),
-          VChart: passthrough('VChart'),
-        },
-      },
-    })
+    projectList.mockResolvedValueOnce([{ id: 1, name: '核心项目' }, { id: 3, name: '深度链接项目' }])
+    reactiveRoute.query = { project_id: '3', days: '90' }
+    const wrapper = mount(ReportCenterView, { global: { stubs } })
     await flushPromises()
 
     expect(reportOverview).toHaveBeenCalledWith({ project_id: 3, days: 90, recent_limit: 20 })
@@ -127,21 +153,7 @@ describe('ReportCenterView', () => {
   })
 
   it('loads the project-scoped report and prepares two recent runs for comparison', async () => {
-    const wrapper = mount(ReportCenterView, {
-      global: {
-        stubs: {
-          AAlert: passthrough('AAlert'),
-          AButton: buttonStub,
-          ACard: passthrough('ACard'),
-          AEmpty: passthrough('AEmpty'),
-          ASelect: passthrough('ASelect'),
-          ASpin: passthrough('ASpin'),
-          ATable: passthrough('ATable'),
-          ATag: passthrough('ATag'),
-          VChart: passthrough('VChart'),
-        },
-      },
-    })
+    const wrapper = mount(ReportCenterView, { global: { stubs } })
     await flushPromises()
 
     expect(projectList).toHaveBeenCalledOnce()
@@ -159,21 +171,7 @@ describe('ReportCenterView', () => {
   })
 
   it('compares selected runs and reports export failures', async () => {
-    const wrapper = mount(ReportCenterView, {
-      global: {
-        stubs: {
-          AAlert: passthrough('AAlert'),
-          AButton: buttonStub,
-          ACard: passthrough('ACard'),
-          AEmpty: passthrough('AEmpty'),
-          ASelect: passthrough('ASelect'),
-          ASpin: passthrough('ASpin'),
-          ATable: passthrough('ATable'),
-          ATag: passthrough('ATag'),
-          VChart: passthrough('VChart'),
-        },
-      },
-    })
+    const wrapper = mount(ReportCenterView, { global: { stubs } })
     await flushPromises()
     const vm = wrapper.vm as any
     await vm.compareRuns()
@@ -202,21 +200,7 @@ describe('ReportCenterView', () => {
         { ...OVERVIEW.recent_runs[1], id: 58, case_id: 9 },
       ],
     })
-    const wrapper = mount(ReportCenterView, {
-      global: {
-        stubs: {
-          AAlert: passthrough('AAlert'),
-          AButton: buttonStub,
-          ACard: passthrough('ACard'),
-          AEmpty: passthrough('AEmpty'),
-          ASelect: passthrough('ASelect'),
-          ASpin: passthrough('ASpin'),
-          ATable: passthrough('ATable'),
-          ATag: passthrough('ATag'),
-          VChart: passthrough('VChart'),
-        },
-      },
-    })
+    const wrapper = mount(ReportCenterView, { global: { stubs } })
     await flushPromises()
 
     const vm = wrapper.vm as any
@@ -244,6 +228,263 @@ describe('ReportCenterView', () => {
     vm.comparison = { has_regression: true }
     vm.syncCurrentRun()
     expect(vm.comparison).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('shows neutral loading placeholders without risk verdicts while fetching', async () => {
+    let resolveOverview!: (val: typeof OVERVIEW) => void
+    reportOverview.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveOverview = resolve
+    }))
+
+    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    await nextTick()
+    const vm = wrapper.vm as any
+    expect(vm.reportState).toBe('loading')
+    expect(wrapper.find('[data-test="metric-quality-score"]').text()).toContain('—')
+    expect(wrapper.find('[data-test="metric-pass-rate"]').text()).toContain('—')
+    expect(wrapper.find('[data-test="metric-coverage"]').text()).toContain('—')
+    expect(wrapper.text()).not.toContain('report_center.score.risk')
+
+    await flushPromises()
+    expect(reportOverview).toHaveBeenCalledTimes(1)
+    expect(vm.reportState).toBe('loading')
+
+    resolveOverview(OVERVIEW)
+    await flushPromises()
+    expect(vm.reportState).toBe('valid_value')
+    wrapper.unmount()
+  })
+
+  it('displays em-dash for pass rate, coverage, and quality score when there are 0 cases and 0 runs', async () => {
+    reportOverview.mockResolvedValueOnce({
+      ...OVERVIEW,
+      total_cases: 0,
+      executed_cases: 0,
+      coverage_rate: 0,
+      total_runs: 0,
+      passed_runs: 0,
+      failed_runs: 0,
+      error_runs: 0,
+      pass_rate: 0,
+      avg_duration_ms: null,
+      open_defects: 0,
+      defect_health_rate: 100,
+      quality_score: 0,
+      trend: [],
+      case_type_stats: [],
+      recent_runs: [],
+    })
+
+    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.reportState).toBe('empty_sample')
+    expect(wrapper.find('[data-test="report-empty-sample-banner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="metric-quality-score"]').text()).toContain('—')
+    expect(wrapper.find('[data-test="metric-quality-score"]').text()).not.toContain('/ 100')
+    expect(wrapper.find('[data-test="quality-label"]').text()).toContain('待执行')
+    expect(wrapper.text()).not.toContain('report_center.score.risk')
+    expect(wrapper.text()).not.toContain('存在风险')
+    expect(wrapper.find('[data-test="metric-coverage"]').text()).toContain('—')
+    expect(wrapper.find('[data-test="metric-pass-rate"]').text()).toContain('—')
+    expect(wrapper.find('[data-test="metric-pass-rate"] .has-errors').exists()).toBe(false)
+    expect(wrapper.find('[data-test="trend-empty"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('displays 0.0% coverage and em-dash pass rate/score when N cases exist with 0 runs', async () => {
+    reportOverview.mockResolvedValueOnce({
+      ...OVERVIEW,
+      total_cases: 12,
+      executed_cases: 0,
+      coverage_rate: 0,
+      total_runs: 0,
+      passed_runs: 0,
+      failed_runs: 0,
+      error_runs: 0,
+      pass_rate: 0,
+      avg_duration_ms: null,
+      open_defects: 0,
+      defect_health_rate: 100,
+      quality_score: 0,
+      trend: [{ date: '2026-08-24', total: 0, passed: 0, failed: 0, error: 0, pass_rate: 0, avg_duration_ms: null }],
+      case_type_stats: [],
+      recent_runs: [],
+    })
+
+    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.reportState).toBe('empty_sample')
+    expect(wrapper.find('[data-test="metric-quality-score"]').text()).toContain('—')
+    expect(wrapper.find('[data-test="quality-label"]').text()).toContain('待执行')
+    expect(wrapper.text()).not.toContain('report_center.score.risk')
+    expect(wrapper.find('[data-test="metric-coverage"]').text()).toContain('0.0%')
+    expect(wrapper.find('[data-test="metric-coverage"]').text()).toContain('0 / 12')
+    expect(wrapper.find('[data-test="metric-pass-rate"]').text()).toContain('—')
+    expect(wrapper.find('[data-test="trend-empty"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('displays true 0.0% pass rate and risk assessment when completed runs all failed', async () => {
+    reportOverview.mockResolvedValueOnce({
+      ...OVERVIEW,
+      total_cases: 10,
+      executed_cases: 2,
+      coverage_rate: 20,
+      total_runs: 5,
+      passed_runs: 0,
+      failed_runs: 4,
+      error_runs: 1,
+      pass_rate: 0,
+      avg_duration_ms: 950,
+      open_defects: 0,
+      defect_health_rate: 100,
+      quality_score: 20,
+      trend: [{ date: '2026-08-24', total: 5, passed: 0, failed: 4, error: 1, pass_rate: 0, avg_duration_ms: 950 }],
+      case_type_stats: [{ case_type: 'api', total_runs: 5, passed_runs: 0, failed_runs: 4, error_runs: 1, pass_rate: 0 }],
+    })
+
+    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.reportState).toBe('valid_value')
+    expect(wrapper.find('[data-test="metric-pass-rate"]').text()).toContain('0.0%')
+    expect(wrapper.find('[data-test="metric-pass-rate"]').text()).not.toContain('—')
+    expect(wrapper.find('[data-test="metric-pass-rate"] .has-errors').text()).toContain('5')
+    expect(wrapper.find('[data-test="metric-coverage"]').text()).toContain('20.0%')
+    expect(wrapper.find('[data-test="metric-quality-score"]').text()).toContain('20.0')
+    expect(wrapper.find('[data-test="quality-label"]').text()).toBe('report_center.score.risk')
+    wrapper.unmount()
+  })
+
+  it('renders mixed run metrics accurately and omits pass rate line points on zero-run trend days', async () => {
+    reportOverview.mockResolvedValueOnce({
+      ...OVERVIEW,
+      trend: [
+        { date: '2026-08-23', total: 0, passed: 0, failed: 0, error: 0, pass_rate: 0, avg_duration_ms: null },
+        { date: '2026-08-24', total: 8, passed: 6, failed: 1, error: 1, pass_rate: 75, avg_duration_ms: 1250 },
+      ],
+    })
+
+    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.reportState).toBe('valid_value')
+    expect(wrapper.find('[data-test="metric-quality-score"]').text()).toContain('76.0')
+    expect(wrapper.find('[data-test="quality-label"]').text()).toBe('report_center.score.good')
+    expect(wrapper.find('[data-test="metric-coverage"]').text()).toContain('70.0%')
+    expect(wrapper.find('[data-test="metric-pass-rate"]').text()).toContain('75.0%')
+    expect(vm.trendOption.series[1].data).toEqual([null, 75])
+    wrapper.unmount()
+  })
+
+  it('shows error state without fake zeros on load failure and recovers via retry', async () => {
+    reportOverview.mockRejectedValueOnce(new Error('network timeout'))
+
+    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.reportState).toBe('error')
+    expect(wrapper.find('[data-test="report-error-alert"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-test="report-error-state"]')).toHaveLength(1)
+    expect(wrapper.find('.metric-strip').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('report_center.score.risk')
+
+    reportOverview.mockResolvedValueOnce(OVERVIEW)
+    await wrapper.find('[data-test="report-error-retry-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(reportOverview).toHaveBeenCalledTimes(2)
+    expect(vm.reportState).toBe('valid_value')
+    expect(wrapper.find('[data-test="report-error-state"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="metric-pass-rate"]').text()).toContain('75.0%')
+    wrapper.unmount()
+  })
+
+  it('discards stale in-flight compareRuns results when loadReport runs on project switch', async () => {
+    let resolveCompare!: (val: unknown) => void
+    reportCompare.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveCompare = resolve
+    }))
+
+    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    const comparePromise = vm.compareRuns()
+    expect(vm.compareLoading).toBe(true)
+
+    reportOverview.mockResolvedValueOnce({ ...OVERVIEW, project_id: 2, recent_runs: [] })
+    vm.projectId = 2
+    await flushPromises()
+
+    expect(vm.compareLoading).toBe(false)
+    resolveCompare({
+      project_id: 1,
+      baseline: OVERVIEW.recent_runs[1],
+      current: OVERVIEW.recent_runs[0],
+      metrics: [],
+      has_regression: true,
+    })
+    await comparePromise
+    await flushPromises()
+
+    expect(vm.comparison).toBeNull()
+    expect(vm.compareError).toBe('')
+    expect(vm.compareLoading).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('streamlines cross-page quick links into a compact dropdown preserving project_id', async () => {
+    projectList.mockResolvedValueOnce([{ id: 1, name: '核心项目' }, { id: 7, name: '关联项目' }])
+    reactiveRoute.query = { project_id: '7' }
+    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="report-quick-links-btn"]').text()).toContain('report_center.quick_links')
+    await wrapper.find('[data-test="quick-link-cases"]').trigger('click')
+    await wrapper.find('[data-test="quick-link-suites"]').trigger('click')
+    await wrapper.find('[data-test="quick-link-plans"]').trigger('click')
+
+    expect(routerPush).toHaveBeenNthCalledWith(1, { path: '/cases', query: { project_id: '7' } })
+    expect(routerPush).toHaveBeenNthCalledWith(2, { path: '/suites', query: { project_id: '7' } })
+    expect(routerPush).toHaveBeenNthCalledWith(3, { path: '/plans', query: { project_id: '7' } })
+    wrapper.unmount()
+  })
+
+  it('validates URL project_id against projects.value, watches route project_id, and avoids undefined vs null reload mismatch', async () => {
+    projectList.mockResolvedValueOnce([{ id: 1, name: '核心项目' }, { id: 2, name: '二号项目' }])
+    reactiveRoute.query = { project_id: '999' }
+    reportOverview.mockResolvedValue({ ...OVERVIEW, project_id: null })
+
+    const wrapper = mount(ReportCenterView, { global: { stubs } })
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.projectId).toBeUndefined()
+    expect(reportOverview).toHaveBeenCalledTimes(1)
+    expect(reportOverview).toHaveBeenCalledWith({ project_id: undefined, days: 30, recent_limit: 20 })
+
+    // Switching project via route query reloads report
+    reportOverview.mockResolvedValueOnce({ ...OVERVIEW, project_id: 2 })
+    reactiveRoute.query = { project_id: '2' }
+    await flushPromises()
+    expect(vm.projectId).toBe(2)
+    expect(reportOverview).toHaveBeenCalledWith({ project_id: 2, days: 30, recent_limit: 20 })
+
+    // Clearing project_id back to undefined matches overview.project_id === null without extra reload when overview already has null
+    reportOverview.mockClear()
+    vm.overview.project_id = null
+    vm.projectId = undefined
+    await flushPromises()
+    expect(reportOverview).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 })

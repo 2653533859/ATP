@@ -22,7 +22,7 @@ const {
   userDelete: vi.fn(),
   initialPassword: vi.fn(),
   updateInitialPassword: vi.fn(),
-  authUserState: { value: { id: 99, username: 'current-admin', role: 'admin' } },
+  authUserState: { value: { id: 99, username: 'current-admin', role: 'admin' } as { id: number; username: string; role: string } | null },
   messageError: vi.fn(),
   messageSuccess: vi.fn(),
   messageWarning: vi.fn(),
@@ -62,11 +62,23 @@ const USERS = [
 
 function mountPage() {
   const names = [
-    'AAlert', 'AButton', 'ACard', 'AForm', 'AFormItem', 'AInput', 'AInputSearch', 'AInputPassword', 'AModal',
+    'AAlert', 'ACard', 'AForm', 'AFormItem', 'AInput', 'AInputSearch', 'AInputPassword', 'AModal',
     'APopconfirm', 'ASelect', 'ASelectOption', 'ASpace', 'ASwitch', 'ATable', 'ATag', 'ATooltip',
   ]
+  const AButton = defineComponent({
+    name: 'AButton',
+    props: { disabled: Boolean },
+    emits: ['click'],
+    setup: (props, { slots, attrs, emit }) => () =>
+      h('button', { ...attrs, disabled: props.disabled, onClick: (e: MouseEvent) => emit('click', e) }, slots.default?.()),
+  })
   return mount(UserManagementView, {
-    global: { stubs: Object.fromEntries(names.map((name) => [name, passthrough])) },
+    global: {
+      stubs: {
+        ...Object.fromEntries(names.map((name) => [name, passthrough])),
+        AButton,
+      },
+    },
   })
 }
 
@@ -88,7 +100,7 @@ describe('UserManagementView', () => {
     const vm = wrapper.vm as any
     await vm.openDefaultPassword()
     expect(vm.defaultPassword).toBe('example-default')
-    expect(vm.defaultPasswordVisible).toBe(true)
+    expect(vm.defaultPasswordVisible).toBe(false)
     vm.defaultPassword = 'short'
     await vm.saveDefaultPassword()
     expect(updateInitialPassword).not.toHaveBeenCalled()
@@ -269,12 +281,18 @@ describe('UserManagementView', () => {
     await flushPromises()
     const vm = wrapper.vm as any
 
-    userDelete.mockRejectedValueOnce('该用户仍关联历史业务资产（项目 1 个），无法直接删除，请通过禁用账号保留审计完整')
+    userDelete.mockRejectedValueOnce({
+      status: 409,
+      response: {
+        status: 409,
+        data: { detail: 'User still owns historical project assets (1 project)' },
+      },
+    })
     await vm.handleDelete(activeEngineer)
 
     expect(vm.deleteConflictOpen).toBe(true)
     expect(vm.conflictUser).toEqual(activeEngineer)
-    expect(vm.conflictDetail).toContain('项目 1 个')
+    expect(vm.conflictDetail).toContain('1 project')
 
     await vm.disableConflictUser()
     expect(userUpdate).toHaveBeenCalledWith(3, { is_active: false })
@@ -298,11 +316,105 @@ describe('UserManagementView', () => {
     wrapper.unmount()
   })
 
-  it('skips loading user list when mounted by a non-admin user', async () => {
+  it('skips loading user list and disables management controls when mounted by a non-admin user', async () => {
     authUserState.value = { id: 2, username: 'tester', role: 'tester' }
     const wrapper = mountPage()
     await flushPromises()
+    const vm = wrapper.vm as any
+
     expect(userList).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="user-permission-alert"]').exists()).toBe(true)
+    expect((wrapper.find('[data-test="user-create-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect((wrapper.find('[data-test="user-default-password-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await vm.openCreate()
+    expect(vm.modalOpen).toBe(false)
+    await vm.openDefaultPassword()
+    expect(vm.defaultPasswordOpen).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('filters users by role/status and resets filters cleanly', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.filteredUsers).toHaveLength(2)
+    vm.roleFilter = 'tester'
+    expect(vm.filteredUsers).toEqual([USERS[1]])
+
+    vm.roleFilter = undefined
+    vm.statusFilter = 'active'
+    expect(vm.filteredUsers).toEqual([USERS[0]])
+
+    vm.keyword = 'admin'
+    await vm.resetFilters()
+    expect(vm.keyword).toBe('')
+    expect(vm.roleFilter).toBeUndefined()
+    expect(vm.statusFilter).toBeUndefined()
+    expect(userList).toHaveBeenLastCalledWith(undefined)
+    wrapper.unmount()
+  })
+
+  it('blocks admin controls and API calls when auth.user is null or non-admin', async () => {
+    for (const nextUser of [null, { id: 8, username: 'viewer', role: 'viewer' }]) {
+      vi.clearAllMocks()
+      authUserState.value = nextUser
+      const wrapper = mountPage()
+      await flushPromises()
+      const vm = wrapper.vm as any
+
+      expect(vm.hasAdminAccess).toBe(false)
+      expect(userList).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-test="user-permission-alert"]').exists()).toBe(true)
+      expect((wrapper.find('[data-test="user-create-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+      expect((wrapper.find('[data-test="user-default-password-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+      expect((wrapper.find('[data-test="user-query-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+      expect((wrapper.find('[data-test="user-refresh-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+      await vm.loadUsers()
+      await vm.openCreate()
+      await vm.openDefaultPassword()
+      vm.defaultPassword = 'password-123'
+      await vm.saveDefaultPassword()
+      vm.form.username = 'x'
+      vm.form.email = 'x@example.com'
+      vm.form.password = 'password-123'
+      await vm.handleSave()
+      vm.conflictUser = USERS[0]
+      await vm.disableConflictUser()
+
+      expect(userList).not.toHaveBeenCalled()
+      expect(initialPassword).not.toHaveBeenCalled()
+      expect(updateInitialPassword).not.toHaveBeenCalled()
+      expect(userCreate).not.toHaveBeenCalled()
+      expect(userUpdate).not.toHaveBeenCalled()
+      wrapper.unmount()
+    }
+  })
+
+  it('discards stale loadUsers responses and avoids false isLastActiveAdmin when filtered by keyword', async () => {
+    let resolveSlow!: (rows: typeof USERS) => void
+    userList.mockReturnValueOnce(new Promise((resolve) => { resolveSlow = resolve }))
+    const wrapper = mountPage()
+    const vm = wrapper.vm as any
+
+    userList.mockResolvedValueOnce([USERS[0]])
+    vm.keyword = 'admin'
+    await vm.loadUsers()
+    expect(vm.users).toEqual([USERS[0]])
+    expect(vm.isLastActiveAdmin(USERS[0])).toBe(false)
+    expect(vm.deleteDisabledReason(USERS[0])).toBe('')
+
+    resolveSlow(USERS)
+    await flushPromises()
+    expect(vm.users).toEqual([USERS[0]])
+
+    userList.mockResolvedValueOnce([USERS[0]])
+    vm.keyword = ''
+    await vm.loadUsers()
+    expect(vm.isLastActiveAdmin(USERS[0])).toBe(true)
+    expect(vm.deleteDisabledReason(USERS[0])).toBe('user_management.cannot_delete_last_admin')
     wrapper.unmount()
   })
 })

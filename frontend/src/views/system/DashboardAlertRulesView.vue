@@ -1,102 +1,195 @@
 <template>
   <div class="page-shell system-page dashboard-alert-page">
-    <div class="page-hero">
+    <div class="page-hero alert-hero">
       <div>
         <h2 class="page-title">{{ t('system_pages.dashboard_alert.title') }}</h2>
+        <p class="page-subtitle">{{ t('system_pages.dashboard_alert.subtitle') }}</p>
       </div>
-      <a-button type="primary" :disabled="!projectId" @click="openCreate">
+      <a-button
+        type="primary"
+        :disabled="!projectId || !canManageAlerts"
+        data-test="alert-create-btn"
+        @click="openCreate"
+      >
         <PlusOutlined /> {{ t('system_pages.dashboard_alert.create') }}
       </a-button>
     </div>
 
-    <div class="page-toolbar">
-      <a-space>
+    <div class="page-toolbar alert-toolbar">
+      <div class="page-toolbar-main alert-toolbar-controls">
         <a-select
           v-model:value="projectId"
           :placeholder="t('system_pages.dashboard_alert.select_project')"
-          style="width: 220px"
+          :loading="projectsLoading"
+          class="alert-project-select"
+          allow-clear
+          data-test="alert-project-select"
+          :options="projectOptions"
+          @change="handleProjectChange"
+        />
+        <a-button
+          :disabled="!projectId"
+          :loading="loading || eventLoading"
+          data-test="alert-refresh-btn"
+          @click="loadData"
+        >
+          <ReloadOutlined /> {{ t('common.refresh') }}
+        </a-button>
+      </div>
+      <div v-if="projectId" class="alert-scope-meta">
+        <a-tag color="blue">{{ currentProject?.name || `#${projectId}` }}</a-tag>
+        <a-tag v-if="!canManageAlerts" color="default">
+          {{ isEn ? 'Read-only' : '只读权限' }}
+        </a-tag>
+      </div>
+    </div>
+
+    <a-card v-if="projectLoadError" class="page-panel alert-state-card" :bordered="false">
+      <a-alert
+        type="error"
+        show-icon
+        :message="t('system_pages.dashboard_alert.msg.load_projects_failed')"
+      >
+        <template #action>
+          <a-button size="small" type="primary" @click="loadProjects">
+            {{ isEn ? 'Retry' : '重试' }}
+          </a-button>
+        </template>
+      </a-alert>
+    </a-card>
+
+    <a-card
+      v-else-if="!projectId"
+      class="page-panel alert-state-card"
+      :bordered="false"
+      data-test="alert-no-project-state"
+    >
+      <a-alert
+        :type="invalidQueryProjectId ? 'warning' : 'info'"
+        show-icon
+        class="alert-state-notice"
+        :message="noProjectTitle"
+        :description="noProjectDescription"
+      />
+      <div class="alert-state-selector">
+        <a-select
+          v-model:value="projectId"
+          :placeholder="t('system_pages.dashboard_alert.select_project')"
+          :loading="projectsLoading"
+          class="alert-project-select"
           allow-clear
           :options="projectOptions"
           @change="handleProjectChange"
         />
-        <a-button :disabled="!projectId" :loading="loading" @click="loadData">
-          <ReloadOutlined /> {{ t('common.refresh') }}
+        <a-button
+          v-if="projectOptions.length"
+          type="primary"
+          @click="selectFirstProject"
+        >
+          {{ isEn ? `Select ${projectOptions[0].label}` : `进入「${projectOptions[0].label}」` }}
         </a-button>
-      </a-space>
-    </div>
-
-    <a-card class="table-panel" :bordered="false">
-      <a-table
-        :columns="columns"
-        :data-source="rules"
-        :loading="loading"
-        row-key="id"
-        size="middle"
-        :pagination="{ pageSize: 20 }"
-        :locale="{ emptyText: t('system_pages.dashboard_alert.empty_rules') }"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'metric'">
-            <a-tag color="blue">{{ metricLabel(record.metric) }}</a-tag>
-          </template>
-          <template v-if="column.key === 'condition'">
-            {{ operatorLabel(record.op) }} {{ record.threshold }}
-          </template>
-          <template v-if="column.key === 'window'">
-            {{ record.window_minutes }} / {{ record.suppress_minutes }}
-          </template>
-          <template v-if="column.key === 'notification'">
-            {{ notificationName(record.notification_config_id) }}
-          </template>
-          <template v-if="column.key === 'enabled'">
-            <a-tag :color="record.enabled ? 'green' : 'default'">
-              {{ record.enabled ? t('common.enabled') : t('common.disabled') }}
-            </a-tag>
-          </template>
-          <template v-if="column.key === 'action'">
-            <a-space>
-              <a-button type="link" size="small" @click="openEdit(asRule(record))">{{ t('common.edit') }}</a-button>
-              <a-popconfirm :title="t('common.confirm_delete')" @confirm="handleDelete(record.id)">
-                <a-button type="link" size="small" danger>{{ t('common.delete') }}</a-button>
-              </a-popconfirm>
-            </a-space>
-          </template>
-        </template>
-      </a-table>
+      </div>
     </a-card>
 
-    <a-card
-      class="page-panel"
-      :title="t('system_pages.dashboard_alert.recent_events')"
-      :bordered="false"
-    >
-      <a-table
-        :columns="eventColumns"
-        :data-source="events"
-        :loading="eventLoading"
-        row-key="id"
-        size="small"
-        :pagination="false"
-        :locale="{ emptyText: t('system_pages.dashboard_alert.empty_events') }"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'action'">
-            <a-space>
-              <a-button
-                type="link"
-                size="small"
-                @click="toggleEventSnooze(asEvent(record))"
-              >
-                {{ isEventSnoozed(asEvent(record)) ? t('system_pages.dashboard_alert.unsnooze_event') : t('system_pages.dashboard_alert.snooze_event_1h') }}
-              </a-button>
-              <a-popconfirm :title="t('common.confirm_delete')" @confirm="handleDeleteEvent(record.id)">
-                <a-button type="link" size="small" danger>{{ t('common.delete') }}</a-button>
-              </a-popconfirm>
-            </a-space>
+    <template v-else>
+      <a-alert
+        v-if="!canManageAlerts"
+        type="info"
+        show-icon
+        data-test="alert-readonly-notice"
+        :message="isEn ? 'Read-only access: only administrators or project owners can modify alert rules and events.' : '当前账号对该项目为只读权限：仅平台管理员或项目负责人可新建、编辑、删除告警规则或静音告警事件。'"
+      />
+
+      <a-card class="table-panel" :bordered="false">
+        <a-table
+          :columns="columns"
+          :data-source="rules"
+          :loading="loading"
+          row-key="id"
+          size="middle"
+          :scroll="{ x: 860 }"
+          :pagination="{ pageSize: 20 }"
+          :locale="{ emptyText: t('system_pages.dashboard_alert.empty_rules') }"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'metric'">
+              <a-tag color="blue">{{ metricLabel(record.metric) }}</a-tag>
+            </template>
+            <template v-if="column.key === 'condition'">
+              {{ operatorLabel(record.op) }} {{ record.threshold }}
+            </template>
+            <template v-if="column.key === 'window'">
+              {{ record.window_minutes }} / {{ record.suppress_minutes }}
+            </template>
+            <template v-if="column.key === 'notification'">
+              {{ notificationName(record.notification_config_id) }}
+            </template>
+            <template v-if="column.key === 'enabled'">
+              <a-tag :color="record.enabled ? 'green' : 'default'">
+                {{ record.enabled ? t('common.enabled') : t('common.disabled') }}
+              </a-tag>
+            </template>
+            <template v-if="column.key === 'action'">
+              <a-space size="small">
+                <a-button type="link" size="small" :disabled="!canManageAlerts" @click="openEdit(asRule(record))">
+                  {{ t('common.edit') }}
+                </a-button>
+                <a-popconfirm
+                  :title="t('common.confirm_delete')"
+                  :disabled="!canManageAlerts"
+                  @confirm="handleDelete(record.id)"
+                >
+                  <a-button type="link" size="small" danger :disabled="!canManageAlerts">
+                    {{ t('common.delete') }}
+                  </a-button>
+                </a-popconfirm>
+              </a-space>
+            </template>
           </template>
-        </template>
-      </a-table>
-    </a-card>
+        </a-table>
+      </a-card>
+
+      <a-card
+        class="page-panel"
+        :title="t('system_pages.dashboard_alert.recent_events')"
+        :bordered="false"
+      >
+        <a-table
+          :columns="eventColumns"
+          :data-source="events"
+          :loading="eventLoading"
+          row-key="id"
+          size="small"
+          :scroll="{ x: 640 }"
+          :pagination="false"
+          :locale="{ emptyText: t('system_pages.dashboard_alert.empty_events') }"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'action'">
+              <a-space size="small">
+                <a-button
+                  type="link"
+                  size="small"
+                  :disabled="!canManageAlerts"
+                  @click="toggleEventSnooze(asEvent(record))"
+                >
+                  {{ isEventSnoozed(asEvent(record)) ? t('system_pages.dashboard_alert.unsnooze_event') : t('system_pages.dashboard_alert.snooze_event_1h') }}
+                </a-button>
+                <a-popconfirm
+                  :title="t('common.confirm_delete')"
+                  :disabled="!canManageAlerts"
+                  @confirm="handleDeleteEvent(record.id)"
+                >
+                  <a-button type="link" size="small" danger :disabled="!canManageAlerts">
+                    {{ t('common.delete') }}
+                  </a-button>
+                </a-popconfirm>
+              </a-space>
+            </template>
+          </template>
+        </a-table>
+      </a-card>
+    </template>
 
     <a-modal
       v-model:open="formOpen"
@@ -147,11 +240,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 import { formatLocalDateTime } from '@/utils/dateTime'
+import { canManageProject } from '@/utils/permissions'
+import { projectIdFromQuery } from '@/utils/projectContext'
 import {
   dashboardAlertApi,
   notificationApi,
@@ -161,6 +258,7 @@ import {
   type DashboardAlertOperator,
   type DashboardAlertRuleItem,
   type DashboardAlertRulePayload,
+  type ProjectItem,
 } from '@/api'
 
 // a-table #bodyCell 的 record 是 Record<string, any>；数据源类型在此断言收窄
@@ -183,10 +281,24 @@ type RuleForm = {
   enabled: boolean
 }
 
-const { t } = useI18n()
+const i18n = useI18n()
+const { t } = i18n
+const isEn = computed(() => (i18n as { locale?: { value?: string } }).locale?.value === 'en-US')
+const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
 
+const projects = ref<ProjectItem[]>([])
 const projectId = ref<number | undefined>(undefined)
-const projectOptions = ref<Array<{ label: string; value: number }>>([])
+const projectsLoading = ref(false)
+const projectLoadError = ref(false)
+const invalidQueryProjectId = ref<number | undefined>(undefined)
+const projectOptions = computed(() => projects.value.map((project) => ({ label: project.name, value: project.id })))
+const currentProject = computed(() => projects.value.find((project) => project.id === projectId.value))
+const canManageAlerts = computed(() =>
+  Boolean(projectId.value) &&
+  canManageProject(auth.user?.role, currentProject.value?.current_user_role),
+)
 const notifications = ref<NotificationOption[]>([])
 const rules = ref<DashboardAlertRuleItem[]>([])
 const events = ref<DashboardAlertEventItem[]>([])
@@ -196,6 +308,27 @@ const formOpen = ref(false)
 const saving = ref(false)
 const isEdit = ref(false)
 const editingId = ref<number | null>(null)
+let loadSeq = 0
+
+const noProjectTitle = computed(() => {
+  if (invalidQueryProjectId.value) {
+    return isEn.value
+      ? `Project #${invalidQueryProjectId.value} from URL was not found or is inaccessible`
+      : `链接中的项目 #${invalidQueryProjectId.value} 不存在或无访问权限`
+  }
+  return isEn.value ? 'Select a project to manage dashboard alert rules' : '请先选择项目以管理看板告警规则'
+})
+
+const noProjectDescription = computed(() => {
+  if (!projects.value.length && !projectsLoading.value) {
+    return isEn.value
+      ? 'No accessible projects were found. Create or join a project first.'
+      : '当前账号下暂无可访问的项目，请先在项目中心创建或加入项目。'
+  }
+  return isEn.value
+    ? 'Alert rules, notification channels, and triggered events are scoped per project. Choose a project below or from the top bar.'
+    : '看板告警规则、通知渠道与触发事件均按项目隔离统计。请在下方选择目标项目，或在顶部项目栏切换有效项目。'
+})
 
 const form = reactive<RuleForm>({
   name: '',
@@ -285,66 +418,151 @@ function resetForm() {
 }
 
 async function loadProjects() {
+  projectsLoading.value = true
+  projectLoadError.value = false
   try {
-    const projects = await projectApi.list()
-    projectOptions.value = projects.map(project => ({ label: project.name, value: project.id }))
+    projects.value = await projectApi.list()
+    await syncProjectFromRouteQuery()
   } catch {
+    projectLoadError.value = true
     message.error(t('system_pages.dashboard_alert.msg.load_projects_failed'))
+  } finally {
+    projectsLoading.value = false
   }
 }
 
-async function loadNotifications() {
-  if (!projectId.value) {
-    notifications.value = []
+async function syncProjectFromRouteQuery() {
+  const requestedId = projectIdFromQuery(route?.query?.project_id)
+  if (!requestedId) {
+    invalidQueryProjectId.value = undefined
+    if (projectId.value !== undefined) {
+      projectId.value = undefined
+      clearProjectData()
+    }
     return
   }
+  const matched = projects.value.some((project) => project.id === requestedId)
+  if (matched) {
+    invalidQueryProjectId.value = undefined
+    if (projectId.value !== requestedId) {
+      projectId.value = requestedId
+      await loadData()
+    }
+    return
+  }
+  invalidQueryProjectId.value = requestedId
+  projectId.value = undefined
+  clearProjectData()
+}
+
+function clearProjectData() {
+  loadSeq += 1
+  formOpen.value = false
+  notifications.value = []
+  rules.value = []
+  events.value = []
+  loading.value = false
+  eventLoading.value = false
+}
+
+async function loadNotifications(targetProjectId: number, seq: number) {
   try {
-    const list = await notificationApi.list({ project_id: projectId.value })
-    notifications.value = list.map(item => ({ id: item.id, name: item.name }))
+    const list = await notificationApi.list({ project_id: targetProjectId })
+    if (seq !== loadSeq || projectId.value !== targetProjectId) return
+    notifications.value = list.map((item) => ({ id: item.id, name: item.name }))
   } catch {
+    if (seq !== loadSeq || projectId.value !== targetProjectId) return
     notifications.value = []
   }
 }
 
-async function loadRules() {
-  if (!projectId.value) {
-    rules.value = []
-    return
-  }
+async function loadRules(targetProjectId: number, seq: number) {
   loading.value = true
   try {
-    rules.value = await dashboardAlertApi.listRules({ project_id: projectId.value })
+    const list = await dashboardAlertApi.listRules({ project_id: targetProjectId })
+    if (seq !== loadSeq || projectId.value !== targetProjectId) return
+    rules.value = list
   } catch {
+    if (seq !== loadSeq || projectId.value !== targetProjectId) return
     message.error(t('system_pages.dashboard_alert.msg.load_rules_failed'))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
-async function loadEvents() {
-  if (!projectId.value) {
-    events.value = []
-    return
-  }
+async function loadEvents(targetProjectId: number, seq: number) {
   eventLoading.value = true
   try {
-    events.value = await dashboardAlertApi.listEvents({ project_id: projectId.value, limit: 20 })
+    const list = await dashboardAlertApi.listEvents({ project_id: targetProjectId, limit: 20 })
+    if (seq !== loadSeq || projectId.value !== targetProjectId) return
+    events.value = list
   } catch {
+    if (seq !== loadSeq || projectId.value !== targetProjectId) return
     events.value = []
   } finally {
-    eventLoading.value = false
+    if (seq === loadSeq) {
+      eventLoading.value = false
+    }
   }
 }
 
 async function loadData() {
-  await Promise.all([loadNotifications(), loadRules(), loadEvents()])
+  const targetProjectId = projectId.value
+  if (!targetProjectId) {
+    clearProjectData()
+    return
+  }
+  const seq = ++loadSeq
+  await Promise.all([
+    loadNotifications(targetProjectId, seq),
+    loadRules(targetProjectId, seq),
+    loadEvents(targetProjectId, seq),
+  ])
 }
 
-async function handleProjectChange() {
+async function handleProjectChange(nextValue?: unknown) {
+  formOpen.value = false
+  const nextId = typeof nextValue === 'number' && Number.isInteger(nextValue) && nextValue > 0 ? nextValue : undefined
+  invalidQueryProjectId.value = undefined
+  if (router && route) {
+    const nextQuery = { ...route.query }
+    if (nextId) {
+      nextQuery.project_id = String(nextId)
+    } else {
+      delete nextQuery.project_id
+    }
+    await router.replace({ path: route.path, query: nextQuery }).catch(() => undefined)
+  }
   await loadData()
 }
 
+async function selectFirstProject() {
+  const firstId = projectOptions.value[0]?.value
+  if (!firstId) return
+  projectId.value = firstId
+  await handleProjectChange(firstId)
+}
+
+function warnUnauthorized(): false {
+  message.warning(
+    isEn.value
+      ? 'Administrator or project owner permission is required for this action.'
+      : '仅平台管理员或项目负责人可执行此操作',
+  )
+  return false
+}
+
 function openCreate() {
+  if (!projectId.value) {
+    message.warning(t('system_pages.dashboard_alert.msg.select_project'))
+    return
+  }
+  if (!canManageAlerts.value) {
+    warnUnauthorized()
+    return
+  }
   resetForm()
   isEdit.value = false
   editingId.value = null
@@ -352,6 +570,10 @@ function openCreate() {
 }
 
 function openEdit(record: DashboardAlertRuleItem) {
+  if (!canManageAlerts.value) {
+    warnUnauthorized()
+    return
+  }
   Object.assign(form, {
     name: record.name,
     metric: record.metric,
@@ -380,6 +602,10 @@ function validateForm(): boolean {
 }
 
 async function handleSave() {
+  if (!canManageAlerts.value) {
+    warnUnauthorized()
+    return
+  }
   if (!validateForm()) return
   saving.value = true
   try {
@@ -409,6 +635,10 @@ async function handleSave() {
 }
 
 async function handleDelete(id: number) {
+  if (!canManageAlerts.value) {
+    warnUnauthorized()
+    return
+  }
   try {
     await dashboardAlertApi.deleteRule(id)
     message.success(t('system_pages.dashboard_alert.msg.delete_success'))
@@ -425,6 +655,10 @@ function isEventSnoozed(event: DashboardAlertEventItem): boolean {
 }
 
 async function toggleEventSnooze(event: DashboardAlertEventItem) {
+  if (!canManageAlerts.value) {
+    warnUnauthorized()
+    return
+  }
   const nextSnooze = isEventSnoozed(event)
     ? null
     : new Date(Date.now() + 60 * 60 * 1000).toISOString()
@@ -435,23 +669,85 @@ async function toggleEventSnooze(event: DashboardAlertEventItem) {
         ? t('system_pages.dashboard_alert.msg.event_snoozed')
         : t('system_pages.dashboard_alert.msg.event_unsnoozed'),
     )
-    await loadEvents()
+    if (projectId.value) {
+      await loadEvents(projectId.value, loadSeq)
+    }
   } catch {
     message.error(t('system_pages.dashboard_alert.msg.save_failed'))
   }
 }
 
 async function handleDeleteEvent(id: number) {
+  if (!canManageAlerts.value) {
+    warnUnauthorized()
+    return
+  }
   try {
     await dashboardAlertApi.deleteEvent(id)
     message.success(t('system_pages.dashboard_alert.msg.event_deleted'))
-    await loadEvents()
+    if (projectId.value) {
+      await loadEvents(projectId.value, loadSeq)
+    }
   } catch {
     message.error(t('system_pages.dashboard_alert.msg.delete_failed'))
   }
 }
 
+watch(projectId, () => {
+  formOpen.value = false
+})
+
+watch(
+  () => route?.query?.project_id,
+  () => {
+    if (!projects.value.length && projectsLoading.value) return
+    void syncProjectFromRouteQuery()
+  },
+)
+
 onMounted(async () => {
   await loadProjects()
 })
 </script>
+
+<style scoped>
+.alert-hero {
+  flex-wrap: wrap;
+}
+
+.alert-toolbar {
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+
+.alert-toolbar-controls {
+  flex: 1 1 280px;
+}
+
+.alert-project-select {
+  width: 240px;
+  max-width: 100%;
+}
+
+.alert-scope-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.alert-state-card {
+  padding: var(--space-2);
+}
+
+.alert-state-notice {
+  margin-bottom: var(--space-4);
+}
+
+.alert-state-selector {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+</style>

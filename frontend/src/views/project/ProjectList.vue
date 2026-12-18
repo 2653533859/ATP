@@ -42,59 +42,103 @@
     <a-spin :spinning="loading">
       <a-row :gutter="[16, 16]">
         <a-col v-for="p in filteredProjects" :key="p.id" :xs="24" :sm="12" :md="8">
-          <a-card hoverable class="project-bento-card" @click="router.push({ name: 'project-overview', params: { projectId: p.id } })">
+          <a-card hoverable class="project-bento-card" @click="openProjectOverview(p)">
             <template #title>
-              <a-space wrap>
-                <span class="project-card-name">{{ p.name }}</span>
-                <a-tag :color="p.status === 'active' ? 'green' : 'default'">
+              <div class="project-card-head">
+                <span class="project-card-name" :title="p.name">{{ p.name }}</span>
+                <a-tag class="project-status-tag" :color="p.status === 'active' ? 'green' : 'default'">
                   {{ p.status === 'active' ? t('project.status.active') : t('project.status.archived') }}
                 </a-tag>
-              </a-space>
+              </div>
             </template>
-            <p>{{ p.description || t('project.no_description') }}</p>
-            <p style="color: var(--c-text-tertiary); font-size: 12px">
+            <p class="project-card-desc" :title="p.description || t('project.no_description')">
+              {{ p.description || t('project.no_description') }}
+            </p>
+            <p class="project-card-meta">
               {{ t('project.ai_model_label', { model: llmConfigLabel(p.ai_llm_config_id) }) }}
             </p>
             <div class="project-card-actions" @click.stop>
-              <a-button v-if="canManage(p)" type="link" @click.stop="openMembers(p)">{{ t('project.members') }}</a-button>
               <a-button
-                v-if="canManage(p)"
-                type="link"
-                :disabled="p.status === 'archived'"
-                :title="p.status === 'archived' ? t('project.archived_action_hint') : undefined"
-                @click.stop="openEdit(p)"
+                type="primary"
+                size="small"
+                class="project-enter-btn"
+                data-test="project-enter-btn"
+                @click.stop="openProjectOverview(p)"
               >
-                {{ t('common.edit') }}
+                {{ t('project.overview.title') }} <ArrowRightOutlined />
               </a-button>
-              <a-button
-                v-if="canManage(p)"
-                type="link"
-                :disabled="p.status === 'archived'"
-                :title="p.status === 'archived' ? t('project.archived_action_hint') : undefined"
-                @click.stop="openCopy(p)"
-              >
-                {{ t('project.copy') }}
-              </a-button>
-              <a-button type="link" @click.stop="handleExport(p)">{{ t('project.export') }}</a-button>
-              <a-popconfirm
-                v-if="canManage(p) && p.status === 'active'"
-                :title="t('project.archive_confirm')"
-                :ok-text="t('project.archive')"
-                :cancel-text="t('common.cancel')"
-                @confirm="handleArchive(p.id)"
-              >
-                <a-button type="link" @click.stop>{{ t('project.archive') }}</a-button>
-              </a-popconfirm>
-              <a-button v-else-if="canManage(p)" type="link" @click.stop="handleRestore(p.id)">{{ t('project.restore') }}</a-button>
-              <a-button
-                v-if="canManage(p)"
-                type="link"
-                danger
-                data-test="project-delete-btn"
-                @click.stop="openDeleteConfirm(p)"
-              >
-                {{ t('common.delete') }}
-              </a-button>
+              <div class="project-card-secondary" @click.stop>
+                <a-button
+                  v-if="canManage(p)"
+                  size="small"
+                  data-test="project-members-btn"
+                  @click.stop="openMembers(p)"
+                >
+                  {{ t('project.members') }}
+                </a-button>
+                <a-button
+                  v-if="canManage(p)"
+                  size="small"
+                  :disabled="p.status === 'archived'"
+                  :title="p.status === 'archived' ? t('project.archived_action_hint') : undefined"
+                  @click.stop="openEdit(p)"
+                >
+                  {{ t('common.edit') }}
+                </a-button>
+                <span class="project-more-wrap" @click.stop>
+                  <a-dropdown :trigger="['click']" overlay-class-name="atp-compact-dropdown">
+                    <a-button size="small" data-test="project-more-btn" @click.stop>
+                      {{ t('common.more') }} <DownOutlined />
+                    </a-button>
+                    <template #overlay>
+                      <a-menu @click.stop>
+                        <a-menu-item
+                          v-if="canManage(p)"
+                          key="copy"
+                          :disabled="p.status === 'archived'"
+                          data-test="project-copy-btn"
+                          @click="openCopy(p)"
+                        >
+                          {{ t('project.copy') }}
+                        </a-menu-item>
+                        <a-menu-item
+                          key="export"
+                          data-test="project-export-btn"
+                          @click="handleExport(p)"
+                        >
+                          {{ t('project.export') }}
+                        </a-menu-item>
+                        <a-menu-item
+                          v-if="canManage(p) && p.status === 'active'"
+                          key="archive"
+                          data-test="project-archive-btn"
+                          @click="confirmArchive(p)"
+                        >
+                          {{ t('project.archive') }}
+                        </a-menu-item>
+                        <a-menu-item
+                          v-else-if="canManage(p)"
+                          key="restore"
+                          data-test="project-restore-btn"
+                          @click="handleRestore(p.id)"
+                        >
+                          {{ t('project.restore') }}
+                        </a-menu-item>
+                        <a-menu-divider v-if="canManage(p)" />
+                        <a-menu-item
+                          v-if="canManage(p)"
+                          key="delete"
+                          danger
+                          data-test="project-delete-btn"
+                          @click="openDeleteConfirm(p)"
+                        >
+                          {{ t('common.delete') }}
+                        </a-menu-item>
+                      </a-menu>
+                    </template>
+                  </a-dropdown>
+                </span>
+              </div>
             </div>
           </a-card>
         </a-col>
@@ -158,7 +202,7 @@
       v-model:open="importModalOpen"
       :title="t('project.import_title')"
       :confirm-loading="importing"
-      :ok-button-props="{ disabled: !importPreview?.valid }"
+      :ok-button-props="{ disabled: previewLoading || !importPreview?.valid }"
       @ok="handleImport"
       @cancel="resetImport"
     >
@@ -218,9 +262,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, reactive, computed } from 'vue'
-import { useRouter } from 'vue-router'
-import { message } from 'ant-design-vue'
+import { ref, onMounted, reactive, computed, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { message, Modal } from 'ant-design-vue'
+import { ArrowRightOutlined, DownOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import {
   aiLLMConfigApi,
@@ -238,6 +283,7 @@ import { downloadBlob } from '@/utils/download'
 import { canEditProjectAssets, canManageProject } from '@/utils/permissions'
 import { notifyProjectsChanged } from '@/utils/projectContext'
 
+const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
 const auth = useAuthStore()
@@ -266,6 +312,8 @@ const copySource = ref<ProjectItem | null>(null)
 const copyName = ref('')
 const importModalOpen = ref(false)
 const importing = ref(false)
+const previewLoading = ref(false)
+let previewSeq = 0
 const importPayload = ref<ProjectExportPayload | null>(null)
 const importPreview = ref<ProjectImportPreview | null>(null)
 const importPolicy = ref<'fail' | 'rename'>('fail')
@@ -273,8 +321,43 @@ const importFileName = ref('')
 const deleteModalOpen = ref(false)
 const deleting = ref(false)
 const deleteTarget = ref<ProjectItem | null>(null)
+function initialKeyword(): string {
+  const raw = route?.query?.keyword ?? route?.query?.q
+  const first = Array.isArray(raw) ? raw[0] : raw
+  return typeof first === 'string' ? first : ''
+}
+
 const editingId = ref<number | null>(null)
-const keyword = ref('')
+const keyword = ref(initialKeyword())
+
+function syncKeywordToRoute(value: string) {
+  if (typeof router.replace !== 'function') return
+  const currentQuery = route?.query ?? {}
+  const nextQuery: Record<string, string | string[]> = {}
+  for (const [key, val] of Object.entries(currentQuery)) {
+    if (key !== 'keyword' && key !== 'q' && val != null) {
+      nextQuery[key] = val as string | string[]
+    }
+  }
+  const trimmed = value.trim()
+  if (trimmed) nextQuery.keyword = trimmed
+  if (JSON.stringify(currentQuery) !== JSON.stringify(nextQuery)) {
+    void router.replace({ query: nextQuery })
+  }
+}
+
+watch(keyword, (value) => {
+  syncKeywordToRoute(value)
+})
+
+function openProjectOverview(project: ProjectItem) {
+  const needle = keyword.value.trim()
+  void router.push({
+    name: 'project-overview',
+    params: { projectId: project.id },
+    ...(needle ? { query: { keyword: needle } } : {}),
+  })
+}
 const form = reactive<{
   name: string
   description: string
@@ -357,6 +440,7 @@ function openCreate() {
 }
 
 function openEdit(project: ProjectItem) {
+  if (project.status === 'archived') return
   editingId.value = project.id
   form.name = project.name
   form.description = project.description ?? ''
@@ -365,6 +449,7 @@ function openEdit(project: ProjectItem) {
 }
 
 function openCopy(project: ProjectItem) {
+  if (project.status === 'archived') return
   copySource.value = project
   copyName.value = `${project.name} ${t('project.copy_suffix')}`
   copyModalOpen.value = true
@@ -459,19 +544,30 @@ async function handleImportFile(file: File) {
 
 async function refreshImportPreview() {
   if (!importPayload.value) return
+  const seq = ++previewSeq
+  const payload = importPayload.value
+  const policy = importPolicy.value
+  previewLoading.value = true
   try {
-    importPreview.value = await projectApi.previewImport({
-      payload: importPayload.value,
-      conflict_policy: importPolicy.value,
+    const preview = await projectApi.previewImport({
+      payload,
+      conflict_policy: policy,
     })
+    if (seq !== previewSeq || importPayload.value !== payload || importPolicy.value !== policy) return
+    importPreview.value = preview
   } catch (error) {
+    if (seq !== previewSeq) return
     importPreview.value = null
     message.error(getProjectErrorMessage(error, t('project.msg.import_failed')))
+  } finally {
+    if (seq === previewSeq) previewLoading.value = false
   }
 }
 
 function resetImport() {
   if (importing.value) return
+  previewSeq += 1
+  previewLoading.value = false
   importModalOpen.value = false
   importPayload.value = null
   importPreview.value = null
@@ -480,7 +576,7 @@ function resetImport() {
 }
 
 async function handleImport() {
-  if (importing.value || !importPayload.value || !importPreview.value?.valid) return
+  if (importing.value || previewLoading.value || !importPayload.value || !importPreview.value?.valid) return
   importing.value = true
   try {
     await projectApi.importProject({
@@ -528,6 +624,15 @@ async function confirmDelete() {
   }
 }
 
+function confirmArchive(project: ProjectItem) {
+  Modal.confirm({
+    title: t('project.archive_confirm'),
+    okText: t('project.archive'),
+    cancelText: t('common.cancel'),
+    onOk: () => handleArchive(project.id),
+  })
+}
+
 async function handleArchive(id: number) {
   try {
     await projectApi.archive(id)
@@ -564,23 +669,71 @@ onMounted(() => {
   margin-bottom: 16px;
 }
 .project-bento-card {
+  display: flex;
+  flex-direction: column;
   border-radius: var(--radius-lg);
   border: 1px solid var(--c-border);
   box-shadow: var(--shadow-sm);
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease;
+  transition: transform var(--duration-base) var(--ease-spring), box-shadow var(--duration-base) var(--ease-spring), border-color var(--duration-fast) var(--ease-standard);
   height: 100%;
+}
+.project-bento-card :deep(.ant-card-body) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
 }
 .project-bento-card :deep(.ant-card-head-title) {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.project-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.project-card-name {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--c-text);
+  overflow-wrap: anywhere;
+}
+.project-status-tag {
+  flex-shrink: 0;
+  margin-inline-end: 0;
+}
+.project-card-desc {
+  margin: 0 0 var(--space-2);
+  color: var(--c-text-secondary);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.project-card-meta {
+  margin: 0;
+  color: var(--c-text-tertiary);
+  font-size: 12px;
+}
 .project-card-actions {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 16px;
-  padding-top: 8px;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding-top: var(--space-3);
   border-top: 1px solid var(--c-border);
+}
+.project-card-secondary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.project-more-wrap {
+  display: inline-flex;
 }
 .project-bento-card:hover {
   border-color: var(--c-border-strong);

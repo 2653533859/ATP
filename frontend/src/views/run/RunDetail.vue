@@ -17,15 +17,24 @@
             <StopOutlined /> {{ t('run.stop_run') }}
           </a-button>
         </a-popconfirm>
-        <a-button :loading="exportingHtml" @click="handleExportHtml">
-          <FileTextOutlined /> {{ exportingHtml ? t('run.generating') : t('run.export_html') }}
-        </a-button>
-        <a-button :loading="exportingPdf" @click="handleExportPdf">
-          <FilePdfOutlined /> {{ exportingPdf ? t('run.generating_pdf') : t('run.export_pdf') }}
-        </a-button>
-        <a-button :loading="exportingJunit" @click="handleExportJunit">
-          <FileTextOutlined /> {{ exportingJunit ? t('run.generating_junit') : t('run.export_junit') }}
-        </a-button>
+        <a-dropdown overlay-class-name="atp-compact-dropdown">
+          <a-button :loading="isExporting" data-testid="run-export-dropdown">
+            <DownloadOutlined /> {{ t('common.export') }} <DownOutlined />
+          </a-button>
+          <template #overlay>
+            <a-menu>
+              <a-menu-item key="html" :disabled="exportingHtml" data-testid="export-html-item" @click="handleExportHtml">
+                <FileTextOutlined /> {{ exportingHtml ? t('run.generating') : t('run.export_html') }}
+              </a-menu-item>
+              <a-menu-item key="pdf" :disabled="exportingPdf" data-testid="export-pdf-item" @click="handleExportPdf">
+                <FilePdfOutlined /> {{ exportingPdf ? t('run.generating_pdf') : t('run.export_pdf') }}
+              </a-menu-item>
+              <a-menu-item key="junit" :disabled="exportingJunit" data-testid="export-junit-item" @click="handleExportJunit">
+                <FileTextOutlined /> {{ exportingJunit ? t('run.generating_junit') : t('run.export_junit') }}
+              </a-menu-item>
+            </a-menu>
+          </template>
+        </a-dropdown>
         <a-button
           v-if="canCreateBug && run && (run.status === 'failed' || run.status === 'error')"
           type="primary"
@@ -100,7 +109,7 @@
             <a-tag color="blue">#{{ run.iteration_index }}</a-tag>
           </a-descriptions-item>
           <a-descriptions-item v-if="run.iteration_data" :label="t('run.labels.iteration_data')" :span="2">
-            <code style="font-size:12px">{{ JSON.stringify(run.iteration_data) }}</code>
+            <code style="font-size:12px">{{ formatInlineJson(run.iteration_data) }}</code>
           </a-descriptions-item>
           <a-descriptions-item v-if="isParameterizedParent" :label="t('run.labels.iteration_summary')" :span="2">
             <a-tag color="green">{{ t('run.iteration.passed') }}: {{ iterationStats.passed }}</a-tag>
@@ -108,22 +117,25 @@
             <a-tag v-if="iterationStats.error > 0" color="orange">{{ t('run.iteration.error') }}: {{ iterationStats.error }}</a-tag>
             <a-tag>{{ t('run.iteration.total') }}: {{ iterationStats.total }}</a-tag>
           </a-descriptions-item>
-          <a-descriptions-item v-if="run.error_message" :label="t('run.labels.error_message')" :span="2">
+          <a-descriptions-item v-if="safeRunError" :label="t('run.labels.error_message')" :span="2">
             <span style="color: var(--c-error)">
-              <template v-if="run.error_message.length > 500 && !expandedErrors.has('run')">
-                {{ run.error_message.slice(0, 500) }}...
+              <template v-if="safeRunError.length > 500 && !expandedErrors.has('run')">
+                {{ safeRunError.slice(0, 500) }}...
                 <a-button type="link" size="small" @click="expandedErrors.add('run')">{{ t('run.expand_all') }}</a-button>
               </template>
               <template v-else>
-                {{ run.error_message }}
-                <a-button v-if="run.error_message.length > 500" type="link" size="small" @click="expandedErrors.delete('run')">{{ t('run.collapse') }}</a-button>
+                {{ safeRunError }}
+                <a-button v-if="safeRunError.length > 500" type="link" size="small" @click="expandedErrors.delete('run')">{{ t('run.collapse') }}</a-button>
               </template>
             </span>
           </a-descriptions-item>
           <a-descriptions-item v-if="bugInfo" :label="t('run.labels.linked_bug')" :span="2">
-            <a :href="bugInfo.bug_url" target="_blank">
+            <a v-if="safeBugUrl" :href="safeBugUrl" target="_blank" rel="noopener noreferrer">
               <LinkOutlined /> {{ bugInfo.bug_id }}
             </a>
+            <span v-else>
+              <LinkOutlined /> {{ bugInfo.bug_id }}
+            </span>
             <span style="margin-left: 8px; color: var(--c-text-secondary)">{{ bugInfo.title }}</span>
             <a-tag v-if="bugInfo.status" style="margin-left: 8px">{{ bugInfo.status }}</a-tag>
             <a-button size="small" type="link" :loading="bugStatusRefreshing" @click="refreshBugStatus">{{ t('run.msg.refresh_status') }}</a-button>
@@ -201,13 +213,62 @@
           </div>
         </section>
 
-        <section class="investigation-panel">
+        <section
+          v-if="isCleanPassedRun && !investigationExpanded"
+          class="investigation-compact-bar"
+          data-testid="investigation-compact-summary"
+        >
+          <div class="investigation-compact-main">
+            <span class="section-title">{{ t('run.investigation.title') }}</span>
+            <span class="record-state" data-status="passed">{{ t('run.statuses.passed') }}</span>
+            <span class="investigation-compact-meta">
+              {{ t('run.summary.total_steps', { count: steps.length }) }}
+              <template v-if="screenshotCount > 0">
+                ·
+                <button type="button" class="compact-link-btn" @click="focusFirstScreenshotStep">
+                  {{ t('run.investigation.screenshots') }}: {{ screenshotCount }}
+                </button>
+              </template>
+              <template v-if="run.trace_id">
+                ·
+                <button type="button" class="compact-link-btn" @click="openTraceDrawer">
+                  {{ t('run.view_trace') }}
+                </button>
+              </template>
+              <template v-if="jaegerSearchUrl">
+                ·
+                <a :href="jaegerSearchUrl" target="_blank" rel="noopener noreferrer">
+                  <LinkOutlined /> {{ t('run.open_in_jaeger') }}
+                </a>
+              </template>
+            </span>
+          </div>
+          <a-button
+            size="small"
+            type="link"
+            data-testid="toggle-investigation-btn"
+            @click="investigationExpanded = true"
+          >
+            {{ t('run.expand_all') }}
+          </a-button>
+        </section>
+
+        <section v-else class="investigation-panel" data-testid="investigation-panel">
           <div class="investigation-header">
             <div>
               <div class="section-title">{{ t('run.investigation.title') }}</div>
               <div class="section-subtitle">{{ t('run.investigation.subtitle') }}</div>
             </div>
             <a-space wrap>
+              <a-button
+                v-if="isCleanPassedRun"
+                size="small"
+                type="link"
+                data-testid="toggle-investigation-btn"
+                @click="investigationExpanded = false"
+              >
+                {{ t('run.collapse') }}
+              </a-button>
               <a-button
                 v-if="canGenerateFailureDiagnosis"
                 size="small"
@@ -216,7 +277,7 @@
               >
                 <BulbOutlined /> {{ failureDiagnosis ? t('run.investigation.regenerate_failure_diagnosis') : t('run.investigation.generate_failure_diagnosis') }}
               </a-button>
-              <a-button v-if="jaegerSearchUrl" size="small" :href="jaegerSearchUrl" target="_blank">
+              <a-button v-if="jaegerSearchUrl" size="small" :href="jaegerSearchUrl" target="_blank" rel="noopener noreferrer">
                 <LinkOutlined /> {{ t('run.open_in_jaeger') }}
               </a-button>
               <a-button
@@ -388,22 +449,28 @@
 
         <!-- 步骤统计 -->
         <div class="steps-header">
-          <strong>{{ t('run.labels.steps') }}</strong>
-          <span class="steps-summary">
-            {{ t('run.summary.total_steps', { count: steps.length }) }}
-            <template v-if="stepStats.passed > 0">
-              <span class="stat-passed">{{ t('run.summary.passed', { count: stepStats.passed }) }}</span>
-            </template>
-            <template v-if="stepStats.failed > 0">
-              <span class="stat-failed">{{ t('run.summary.failed', { count: stepStats.failed }) }}</span>
-            </template>
-            <template v-if="stepStats.error > 0">
-              <span class="stat-error">{{ t('run.summary.error', { count: stepStats.error }) }}</span>
-            </template>
-            <template v-if="stepStats.skipped > 0">
-              <span class="stat-skipped">{{ t('run.summary.skipped', { count: stepStats.skipped }) }}</span>
-            </template>
-          </span>
+          <div class="steps-header-main">
+            <strong>{{ t('run.labels.steps') }}</strong>
+            <span class="steps-summary">
+              {{ t('run.summary.total_steps', { count: steps.length }) }}
+              <template v-if="stepStats.passed > 0">
+                <span class="stat-passed">{{ t('run.summary.passed', { count: stepStats.passed }) }}</span>
+              </template>
+              <template v-if="stepStats.failed > 0">
+                <span class="stat-failed">{{ t('run.summary.failed', { count: stepStats.failed }) }}</span>
+              </template>
+              <template v-if="stepStats.error > 0">
+                <span class="stat-error">{{ t('run.summary.error', { count: stepStats.error }) }}</span>
+              </template>
+              <template v-if="stepStats.skipped > 0">
+                <span class="stat-skipped">{{ t('run.summary.skipped', { count: stepStats.skipped }) }}</span>
+              </template>
+            </span>
+          </div>
+          <a-space v-if="steps.length > 1" size="small">
+            <a-button size="small" type="link" @click="expandAllSteps">{{ t('run.expand_all') }}</a-button>
+            <a-button size="small" type="link" @click="collapseAllSteps">{{ t('run.collapse') }}</a-button>
+          </a-space>
         </div>
 
         <!-- 步骤进度条 -->
@@ -568,23 +635,31 @@
                 <span v-if="step.duration_ms != null" class="step-duration">
                   {{ step.duration_ms }} ms
                 </span>
+                <a-button
+                  size="small"
+                  type="text"
+                  data-testid="copy-step-detail"
+                  @click.stop="copyStepPayload(step, 'all')"
+                >
+                  <CopyOutlined /> {{ t('common.copy') }}
+                </a-button>
               </a-space>
             </template>
             <!-- 错误信息优先展示 -->
             <a-alert
-              v-if="step.error_message"
+              v-if="safeStepError(step)"
               type="error"
               style="margin-bottom: 12px"
               show-icon
             >
               <template #message>
-                <template v-if="step.error_message.length > 500 && !expandedErrors.has(`step-${step.step_index}`)">
-                  {{ step.error_message.slice(0, 500) }}...
+                <template v-if="safeStepError(step).length > 500 && !expandedErrors.has(`step-${step.step_index}`)">
+                  {{ safeStepError(step).slice(0, 500) }}...
                 <a-button type="link" size="small" @click="expandedErrors.add(`step-${step.step_index}`)">{{ t('run.expand_all') }}</a-button>
                 </template>
                 <template v-else>
-                  {{ step.error_message }}
-                  <a-button v-if="step.error_message.length > 500" type="link" size="small" @click="expandedErrors.delete(`step-${step.step_index}`)">{{ t('run.collapse') }}</a-button>
+                  {{ safeStepError(step) }}
+                  <a-button v-if="safeStepError(step).length > 500" type="link" size="small" @click="expandedErrors.delete(`step-${step.step_index}`)">{{ t('run.collapse') }}</a-button>
                 </template>
               </template>
             </a-alert>
@@ -619,9 +694,9 @@
                   <LoadingOutlined /> <span style="margin-left: 6px">{{ t('run.healing.diagnosing') }}</span>
                 </div>
                 <div
-                  v-else-if="step.healing_status === 'done' && step.healing_suggestion"
+                  v-else-if="step.healing_status === 'done' && safeStepHealingSuggestion(step)"
                   class="healing-text markdown-body"
-                  v-html="renderMarkdown(step.healing_suggestion)"
+                  v-html="renderMarkdown(safeStepHealingSuggestion(step))"
                 />
                 <!-- iter3 反馈按钮：仅 done 态显示 -->
                 <div
@@ -715,13 +790,35 @@
             <a-row :gutter="16" style="margin-top: 12px">
               <!-- 请求 -->
               <a-col :span="12">
-                <div class="panel-label">{{ t('run.labels.request') }}</div>
-                <pre class="code-block">{{ formatJson(step.request_data) }}</pre>
+                <div class="panel-label-row">
+                  <div class="panel-label">{{ t('run.labels.request') }}</div>
+                  <a-button
+                    v-if="step.request_data != null"
+                    size="small"
+                    type="text"
+                    data-testid="copy-step-request"
+                    @click="copyStepPayload(step, 'request')"
+                  >
+                    <CopyOutlined /> {{ t('common.copy') }}
+                  </a-button>
+                </div>
+                <pre class="code-block" data-testid="step-request-json">{{ formatJson(step.request_data) }}</pre>
               </a-col>
               <!-- 响应 -->
               <a-col :span="12">
-                <div class="panel-label">{{ t('run.labels.response') }}</div>
-                <pre class="code-block">{{ formatJson(step.response_data) }}</pre>
+                <div class="panel-label-row">
+                  <div class="panel-label">{{ t('run.labels.response') }}</div>
+                  <a-button
+                    v-if="step.response_data != null"
+                    size="small"
+                    type="text"
+                    data-testid="copy-step-response"
+                    @click="copyStepPayload(step, 'response')"
+                  >
+                    <CopyOutlined /> {{ t('common.copy') }}
+                  </a-button>
+                </div>
+                <pre class="code-block" data-testid="step-response-json">{{ formatJson(step.response_data) }}</pre>
               </a-col>
             </a-row>
           </a-collapse-panel>
@@ -1046,7 +1143,7 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { Empty, message } from 'ant-design-vue'
-import { ArrowLeftOutlined, AuditOutlined, VideoCameraOutlined, CameraOutlined, FileTextOutlined, FilePdfOutlined, BugOutlined, LinkOutlined, BulbOutlined, LoadingOutlined, PlayCircleOutlined, StopOutlined, PictureOutlined, CopyOutlined, FullscreenOutlined } from '@ant-design/icons-vue'
+import { ArrowLeftOutlined, AuditOutlined, VideoCameraOutlined, CameraOutlined, FileTextOutlined, FilePdfOutlined, BugOutlined, LinkOutlined, BulbOutlined, LoadingOutlined, PlayCircleOutlined, StopOutlined, PictureOutlined, CopyOutlined, FullscreenOutlined, DownloadOutlined, DownOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { runApi, caseApi, projectApi, bugTrackerApi, defectApi, tracingApi, aiHealingExampleApi, aiHealingPatchApi, type BugLinkInfo, type BugTrackerItem, type CaseSummaryItem, type DefectItem, type DistributedSpanItem, type FailureDiagnosisResult, type HealingPatchPreviewResult, type RunDetailItem, type RunStepItem, type RunTriageCategory, type RunTriageInfo, type TraceDetailItem } from '@/api'
 import WebCaseDrawer from '@/views/case/WebCaseDrawer.vue'
@@ -1058,15 +1155,19 @@ import { createRunWebSocket, type WsMessage } from '@/utils/websocket'
 import { downloadBlob } from '@/utils/download'
 import { renderMarkdown } from '@/utils/markdown'
 import {
+  buildRedactedStepClipboardText,
   computeExpandedKeys as computeExpandedStepKeys,
   countScreenshotSteps,
   failedOrErrorSteps as pickFailedOrErrorSteps,
+  formatRedactedJson,
   healingTagColor as computeHealingTagColor,
   isParameterizedParent as computeIsParameterizedParent,
   normalizeFailureDiagnosis,
   normalizeRunHealing,
   primaryErrorText,
   readIterationStats,
+  redactSensitiveText,
+  safeExternalHttpUrl,
   summarizeStepStatuses,
   truncateText,
   type RunHealingPayload,
@@ -1102,10 +1203,12 @@ const jaegerSearchUrl = computed(() => {
   const base = jaegerUiUrl.value
   if (!tid || !base) return ''
   const tags = encodeURIComponent(JSON.stringify({ 'app.trace_id': tid }))
-  return `${base.replace(/\/$/, '')}/search?tags=${tags}`
+  return safeExternalHttpUrl(`${base.replace(/\/$/, '')}/search?tags=${tags}`)
 })
 const exportingPdf = ref(false)
 const exportingJunit = ref(false)
+const isExporting = computed(() => exportingHtml.value || exportingPdf.value || exportingJunit.value)
+const investigationExpanded = ref(false)
 const bugModalOpen = ref(false)
 const bugMode = ref<'create' | 'link'>('create')
 const bugTrackerId = ref<number | undefined>(undefined)
@@ -1139,15 +1242,17 @@ const canStopRun = computed(() => canEditProject.value && isRunning.value && ['w
 const stoppingRun = ref(false)
 const canApplyHealingPatch = computed(() => canEditProject.value)
 
-async function loadProjectRole(runData: RunDetailItem) {
+async function loadProjectRole(runData: RunDetailItem, seq = loadRunSeq) {
   try {
     if (typeof projectApi?.list !== 'function') return
     let targetProjectId = (runData as { project_id?: number | null }).project_id ?? null
     if (!targetProjectId && typeof caseApi?.get === 'function') {
       const caseDetail = await caseApi.get(runData.case_id).catch(() => null)
+      if (runDetailUnmounted || seq !== loadRunSeq) return
       targetProjectId = (caseDetail as { project_id?: number | null } | null)?.project_id ?? null
     }
     const projects = await projectApi.list()
+    if (runDetailUnmounted || seq !== loadRunSeq) return
     const matched = targetProjectId
       ? projects.find((item) => item.id === targetProjectId)
       : projects.length === 1
@@ -1156,7 +1261,9 @@ async function loadProjectRole(runData: RunDetailItem) {
     const role = matched?.current_user_role
     projectRole.value = role === 'owner' || role === 'editor' || role === 'viewer' ? role : undefined
   } catch {
-    projectRole.value = undefined
+    if (!runDetailUnmounted && seq === loadRunSeq) {
+      projectRole.value = undefined
+    }
   }
 }
 
@@ -1211,7 +1318,7 @@ const androidMatrixSummary = computed(() => {
       serial: typeof item.serial === 'string' ? item.serial : '',
       status: typeof item.status === 'string' ? item.status : 'pending',
       duration_ms: typeof item.duration_ms === 'number' ? item.duration_ms : null,
-      error: typeof item.error === 'string' ? item.error : null,
+      error: typeof item.error === 'string' ? redactSensitiveText(item.error) : null,
     }
   })
   const count = (key: 'passed' | 'failed' | 'error', fallback: number) =>
@@ -1424,9 +1531,66 @@ async function confirmApplyHealingPatch() {
   }
 }
 
-function formatJson(data: Record<string, unknown> | null | undefined) {
-  if (data == null) return '-'
-  return JSON.stringify(data, null, 2)
+const safeRunError = computed(() => redactSensitiveText(run.value?.error_message))
+
+function safeStepError(step: RunStepItem | null | undefined): string {
+  return redactSensitiveText(step?.error_message)
+}
+
+function safeStepHealingSuggestion(step: RunStepItem | null | undefined): string {
+  return redactSensitiveText(step?.healing_suggestion)
+}
+
+function formatJson(data: unknown) {
+  return formatRedactedJson(data, true)
+}
+
+function formatInlineJson(data: unknown) {
+  return formatRedactedJson(data, false)
+}
+
+function fallbackCopyToClipboard(text: string): boolean {
+  if (typeof document === 'undefined' || !document.body) return false
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.top = '-9999px'
+  textarea.style.left = '-9999px'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  try {
+    textarea.focus()
+    textarea.select()
+    return typeof document.execCommand === 'function' && document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    document.body.removeChild(textarea)
+  }
+}
+
+async function copyTextToClipboard(text: string, successMessage: string) {
+  const safeText = redactSensitiveText(text)
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(safeText)
+      message.success(successMessage)
+      return
+    } catch {
+      // Fall back to execCommand on non-HTTPS or restricted clipboard contexts
+    }
+  }
+  if (fallbackCopyToClipboard(safeText)) {
+    message.success(successMessage)
+    return
+  }
+  message.error(t('common.action_failed'))
+}
+
+async function copyStepPayload(step: RunStepItem, section: 'request' | 'response' | 'all') {
+  const payload = buildRedactedStepClipboardText(step, section)
+  await copyTextToClipboard(payload, t('common.copied'))
 }
 
 function computeExpandedKeys(stepList: RunStepItem[]) {
@@ -1450,13 +1614,13 @@ function openInternalDefect() {
   defectForm.severity = 'major'
   defectForm.priority = 'P1'
   const stepErrs = failedOrErrorSteps.value
-    .map((s) => `• 步骤 ${Number(s.step_index) + 1} (${s.name}): ${s.error_message || '执行异常'}`)
+    .map((s) => `• 步骤 ${Number(s.step_index) + 1} (${s.name}): ${safeStepError(s) || '执行异常'}`)
     .join('\n')
   defectForm.description = [
     `【关联用例】: ${caseDisplayName.value || '-'} (ID: ${run.value.case_id})`,
     `【执行记录】: Case Run #${currentRunId}`,
     `【触发环境】: ${run.value.environment || '默认'}`,
-    `【错误信息】: ${run.value.error_message || failedOrErrorSteps.value[0]?.error_message || '未捕获显式错误'}`,
+    `【错误信息】: ${safeRunError.value || safeStepError(failedOrErrorSteps.value[0]) || '未捕获显式错误'}`,
     `【失败步骤明细】:\n${stepErrs || '-'}`,
   ].join('\n')
   defectModalVisible.value = true
@@ -1572,6 +1736,14 @@ function onCollapseChange(keys: string | number | (string | number)[]) {
   expandedKeys.value = (Array.isArray(keys) ? keys : [keys]).map(Number)
 }
 
+function expandAllSteps() {
+  expandedKeys.value = steps.value.map((step) => step.step_index)
+}
+
+function collapseAllSteps() {
+  expandedKeys.value = []
+}
+
 function focusStep(stepIndex: number) {
   if (!expandedKeys.value.includes(stepIndex)) {
     expandedKeys.value = [...expandedKeys.value, stepIndex]
@@ -1671,14 +1843,20 @@ const bugInfo = computed<BugLinkInfo | null>(() => {
   return info && typeof info === 'object' ? info as BugLinkInfo : null
 })
 
+const safeBugUrl = computed(() => safeExternalHttpUrl(bugInfo.value?.bug_url))
+
 function resolveMediaUrl(rawUrl: string | null | undefined): string {
   if (!rawUrl) return ''
   const trimmed = rawUrl.trim()
+  if (!trimmed) return ''
   const match = trimmed.match(/^https?:\/\/(?:127\.0\.0\.1|localhost):29000\/atp\/([^?]+)/)
   if (match) {
     return `/api/v1/storage/media/${match[1]}`
   }
-  return trimmed
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+    return trimmed
+  }
+  return safeExternalHttpUrl(trimmed)
 }
 
 const videoUrl = computed(() => {
@@ -1698,7 +1876,7 @@ const videoError = computed(() => {
   const artifacts = run.value?.result_summary?.android_artifacts
   if (!artifacts || typeof artifacts !== 'object' || Array.isArray(artifacts)) return ''
   const error = (artifacts as Record<string, unknown>).screen_recording_error
-  return typeof error === 'string' ? error : ''
+  return typeof error === 'string' ? redactSensitiveText(error) : ''
 })
 
 const gifUrl = computed(() => {
@@ -1737,19 +1915,22 @@ async function handleGenerateGif() {
 
 function copyGifUrl() {
   if (!gifUrl.value) return
-  if (navigator?.clipboard?.writeText) {
-    navigator.clipboard.writeText(gifUrl.value).then(() => {
-      message.success(t('run.labels.gif_copied'))
-    }).catch(() => {
-      message.info(gifUrl.value)
-    })
-  } else {
-    message.info(gifUrl.value)
-  }
+  void copyTextToClipboard(gifUrl.value, t('run.labels.gif_copied'))
 }
 
 const runHealing = computed<RunHealingPayload | null>(() =>
   normalizeRunHealing(run.value?.result_summary?.healing),
+)
+
+const isCleanPassedRun = computed(() =>
+  Boolean(
+    run.value
+    && run.value.status === 'passed'
+    && failedOrErrorSteps.value.length === 0
+    && !safeRunError.value
+    && !failureDiagnosis.value
+    && !runHealing.value,
+  ),
 )
 
 const diagnosisStatusText = computed(() => {
@@ -1783,12 +1964,13 @@ const bugPreviewDesc = computed(() => {
     const step = steps.value.find((s) => s.step_index === bugStepIndex.value)
     if (step) {
       lines.push(t('run.bug.desc_failed_step', { index: step.step_index + 1, name: step.name }))
-      if (step.error_message) {
-        lines.push(`\n${t('run.bug.desc_error')}\n${truncateText(step.error_message, 500)}`)
+      const safeErr = safeStepError(step)
+      if (safeErr) {
+        lines.push(`\n${t('run.bug.desc_error')}\n${truncateText(safeErr, 500)}`)
       }
     }
-  } else if (run.value.error_message) {
-    lines.push(`\n${t('run.bug.desc_error')}\n${truncateText(run.value.error_message, 500)}`)
+  } else if (safeRunError.value) {
+    lines.push(`\n${t('run.bug.desc_error')}\n${truncateText(safeRunError.value, 500)}`)
   }
   return lines.join('\n')
 })
@@ -1858,7 +2040,10 @@ async function confirmCreateBug() {
       message.success(t('run.msg.bug_created', { id: result.bug_id }))
     }
     bugModalOpen.value = false
-    window.open(result.bug_url, '_blank')
+    const safeBugTarget = safeExternalHttpUrl(result.bug_url)
+    if (safeBugTarget) {
+      window.open(safeBugTarget, '_blank', 'noopener,noreferrer')
+    }
   } catch (e: unknown) {
     const msg = errorMessage(e)
     // 双语 fallback：兼容后端返回中文/英文错误消息；待后端切到 error_code 后可清理
@@ -2030,6 +2215,7 @@ async function loadCurrentRun() {
   internalDefects.value = []
   projectRole.value = undefined
   expandedKeys.value = []
+  investigationExpanded.value = false
 
   if (!Number.isFinite(targetId) || targetId <= 0) {
     loadError.value = t('run.load_failed')
@@ -2045,7 +2231,7 @@ async function loadCurrentRun() {
     run.value = data
     steps.value = data.steps ?? []
     expandedKeys.value = computeExpandedKeys(steps.value)
-    await loadProjectRole(data)
+    await loadProjectRole(data, seq)
     if (runDetailUnmounted || seq !== loadRunSeq) return
     await loadInternalDefects()
   } catch (err: unknown) {
@@ -2246,7 +2432,7 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
 }
 .trace-span-dur {
   color: var(--c-text-secondary);
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
 }
 .trace-span-track {
   position: relative;
@@ -2264,6 +2450,40 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
 }
 .trace-span-bar.is-error {
   background: var(--c-error);
+}
+.investigation-compact-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-bg-subtle);
+}
+.investigation-compact-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.investigation-compact-meta {
+  color: var(--c-text-secondary);
+  font-size: 12px;
+}
+.compact-link-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--c-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.compact-link-btn:hover {
+  text-decoration: underline;
 }
 .investigation-panel { margin-bottom: 24px; }
 .investigation-header {
@@ -2463,7 +2683,15 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
 .steps-header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
   margin-bottom: 12px;
+}
+.steps-header-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
 }
 .steps-summary {
   color: var(--c-text-tertiary);
@@ -2562,9 +2790,15 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
   border-radius: var(--radius-sm);
 }
 
+.panel-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: 6px;
+}
 .panel-label {
   font-weight: 600;
-  margin-bottom: 6px;
   color: var(--c-text-secondary);
 }
 .code-block {
@@ -2573,7 +2807,7 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
   border-radius: 6px;
   overflow-x: auto;
   font-size: 12px;
-  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-family: var(--font-mono);
   max-height: 320px;
   overflow-y: auto;
   white-space: pre-wrap;
@@ -2597,7 +2831,7 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
   color: var(--c-text);
 }
 .bug-preview-desc {
-  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   white-space: pre-wrap;
   word-break: break-all;
@@ -2641,10 +2875,10 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
   margin-bottom: 0;
 }
 .healing-text :deep(code) {
-  background: rgba(0, 0, 0, 0.06);
+  background: var(--c-bg-muted);
   padding: 2px 5px;
   border-radius: 4px;
-  font-family: monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
 }
 .healing-text :deep(strong) {
@@ -2661,7 +2895,7 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
 }
 
 .feedback-thanks {
-  color: #999;
+  color: var(--c-text-tertiary);
   font-size: 12px;
 }
 
@@ -2711,7 +2945,7 @@ function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
 .gif-image-container {
   display: flex;
   justify-content: center;
-  background: #000;
+  background: var(--c-bezel);
   border-radius: var(--radius-sm, 4px);
   overflow: hidden;
   max-height: 520px;

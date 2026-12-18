@@ -1,4 +1,5 @@
 import { mount } from '@vue/test-utils'
+import { defineComponent, h } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import StartupConfigView from './StartupConfigView.vue'
@@ -27,8 +28,55 @@ vi.mock('ant-design-vue', () => ({
   message: { success: messageSuccess, warning: messageWarning, error: messageError },
 }))
 
+const passthrough = (name: string) =>
+  defineComponent({ name, setup: (_props, { slots }) => () => h('div', slots.default?.()) })
+
+const buttonStub = defineComponent({
+  name: 'AButton',
+  emits: ['click'],
+  setup: (_props, { attrs, slots, emit }) => () => h(
+    'button',
+    { ...attrs, type: 'button', onClick: () => emit('click') },
+    slots.default?.(),
+  ),
+})
+
+const selectStub = defineComponent({
+  name: 'ASelect',
+  props: ['value', 'options'],
+  emits: ['update:value'],
+  setup: (props, { attrs, emit }) => () => h(
+    'select',
+    {
+      ...attrs,
+      value: props.value,
+      onChange: (event: Event) => emit('update:value', (event.target as HTMLSelectElement).value),
+    },
+    (props.options || []).map((opt: { label: string; value: string }) =>
+      h('option', { value: opt.value }, opt.label)),
+  ),
+})
+
 function mountPage() {
-  return mount(StartupConfigView)
+  return mount(StartupConfigView, {
+    global: {
+      stubs: {
+        AAlert: passthrough('AAlert'),
+        AButton: buttonStub,
+        AFormItem: passthrough('AFormItem'),
+        AInput: passthrough('AInput'),
+        AInputNumber: passthrough('AInputNumber'),
+        AInputPassword: passthrough('AInputPassword'),
+        ASelect: selectStub,
+        ASpace: passthrough('ASpace'),
+        ASwitch: passthrough('ASwitch'),
+        ATabPane: passthrough('ATabPane'),
+        ATabs: passthrough('ATabs'),
+        ATag: passthrough('ATag'),
+        ATextarea: passthrough('ATextarea'),
+      },
+    },
+  })
 }
 
 describe('StartupConfigView', () => {
@@ -208,5 +256,43 @@ describe('StartupConfigView', () => {
     expect(wrapper.text()).toContain('system_pages.startup_config.dependency_codes.unreachable')
     expect(wrapper.text()).toContain('system_pages.startup_config.dependency_codes.timeout')
     expect(messageWarning).toHaveBeenCalled()
+  })
+
+  it('splits the page header from the multi-row toolbar and preserves keyboard control order', async () => {
+    const wrapper = mountPage()
+    const header = wrapper.find('header.config-header')
+    const toolbar = wrapper.find('section.config-toolbar')
+    const readiness = wrapper.find('section.readiness-strip')
+
+    expect(header.exists()).toBe(true)
+    expect(header.classes()).not.toContain('config-toolbar')
+    expect(toolbar.exists()).toBe(true)
+    expect(toolbar.find('.toolbar-groups').exists()).toBe(true)
+    expect(toolbar.find('.toolbar-actions').exists()).toBe(true)
+    expect(readiness.exists()).toBe(true)
+
+    const controls = toolbar.findAll('select, button').map((node) => node.attributes('aria-label') || node.text().trim())
+    expect(controls).toEqual([
+      'system_pages.startup_config.profile_title',
+      'system_pages.startup_config.preset_docker',
+      'system_pages.startup_config.preset_remote',
+      'system_pages.startup_config.preset_reset',
+      'system_pages.startup_config.action.save',
+      'system_pages.startup_config.action.copy',
+      'system_pages.startup_config.action.download',
+    ])
+
+    await toolbar.find('select').setValue('performance-agent')
+    expect((wrapper.vm as any).selectedProfile).toBe('performance-agent')
+    expect((wrapper.vm as any).config.PERFORMANCE_NODE_ENABLED).toBe(true)
+
+    await toolbar.findAll('button').find((b) => b.text().includes('preset_remote'))!.trigger('click')
+    expect((wrapper.vm as any).config.POSTGRES_HOST).toBe('<server-host>')
+    expect((wrapper.vm as any).isDirty).toBe(true)
+    expect(readiness.text()).toContain('system_pages.startup_config.required_missing')
+
+    await toolbar.findAll('button').find((b) => b.text().includes('action.save'))!.trigger('click')
+    expect((wrapper.vm as any).isDirty).toBe(false)
+    expect(header.text()).toContain('system_pages.startup_config.draft_saved')
   })
 })

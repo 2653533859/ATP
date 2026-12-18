@@ -1,40 +1,83 @@
 <template>
   <div class="page-shell system-page security-governance-page">
-    <div class="page-hero">
-      <div>
-        <h2 class="page-title">{{ t('system_pages.security.title') }}</h2>
-        <p class="page-subtitle">{{ t('system_pages.security.subtitle') }}</p>
+    <div class="page-hero security-hero">
+      <div class="security-hero-title">
+        <div class="security-title-row">
+          <h2 class="page-title">{{ t('system_pages.security.title') }}</h2>
+          <a-tooltip :title="t('system_pages.security.subtitle')">
+            <span class="security-subtitle-chip" data-test="security-compact-subtitle">
+              {{ isEn ? 'API Keys · DR Drill · PII Gateway' : '密钥审计 · 灾备演练 · 脱敏网关' }}
+            </span>
+          </a-tooltip>
+        </div>
+      </div>
+      <div class="security-hero-controls" data-test="security-governance-controls">
+        <div class="security-status-pills" data-test="security-status-pills">
+          <a-tag color="green">{{ isEn ? `Active Keys: ${activeKeyCount}` : `有效密钥 ${activeKeyCount}` }}</a-tag>
+          <a-tag :color="inactiveKeyCount > 0 ? 'orange' : 'default'">
+            {{ isEn ? `Inactive: ${inactiveKeyCount}` : `已失效 ${inactiveKeyCount}` }}
+          </a-tag>
+          <a-tag :color="drillResult ? (drillResult.status === 'passed' ? 'green' : 'red') : 'default'">
+            {{ drillStatusLabel }}
+          </a-tag>
+        </div>
+        <div class="security-hero-actions">
+          <a-button size="small" :loading="keysLoading" @click="loadAuditReport">
+            <ReloadOutlined /> {{ t('common.refresh') }}
+          </a-button>
+          <a-button
+            size="small"
+            data-test="security-export-report-btn"
+            @click="exportGovernanceReport"
+          >
+            <DownloadOutlined /> {{ isEn ? 'Export Report' : '导出审计报告' }}
+          </a-button>
+        </div>
       </div>
     </div>
 
     <a-tabs v-model:active-key="activeTab">
       <a-tab-pane key="api_keys" :tab="t('system_pages.security.tabs.api_keys')">
-        <div class="page-toolbar">
-          <a-space>
+        <div class="page-toolbar security-toolbar">
+          <div class="page-toolbar-main security-filter-controls">
             <a-select
               v-model:value="projectId"
               allow-clear
               :options="projectOptions"
               :placeholder="t('system_pages.security.all_projects')"
-              style="width: 220px"
+              class="security-project-select"
               @change="loadAuditReport"
             />
+            <a-select
+              v-model:value="keyStatusFilter"
+              allow-clear
+              :options="keyStatusOptions"
+              :placeholder="t('common.status')"
+              class="security-status-select"
+              data-test="security-key-status-filter"
+            />
+          </div>
+          <div class="security-toolbar-actions">
             <a-button :loading="keysLoading" @click="loadAuditReport">
               <ReloadOutlined /> {{ t('common.refresh') }}
             </a-button>
-          </a-space>
-          <a-button type="primary" @click="openCreateKey">
-            <PlusOutlined /> {{ t('system_pages.security.create_key') }}
-          </a-button>
+            <a-button data-test="security-export-keys-btn" @click="exportGovernanceReport">
+              <DownloadOutlined /> {{ isEn ? 'Export' : '导出' }}
+            </a-button>
+            <a-button type="primary" @click="openCreateKey">
+              <PlusOutlined /> {{ t('system_pages.security.create_key') }}
+            </a-button>
+          </div>
         </div>
 
         <a-card class="table-panel" :bordered="false">
           <a-table
             :columns="keyColumns"
-            :data-source="apiKeys"
+            :data-source="filteredApiKeys"
             :loading="keysLoading"
             row-key="key_id"
             size="middle"
+            :scroll="{ x: 960 }"
             :pagination="{ pageSize: 15 }"
             :locale="{ emptyText: t('system_pages.security.empty_keys') }"
           >
@@ -80,13 +123,20 @@
             <a-input
               v-model:value="snapshotTag"
               :placeholder="t('system_pages.security.snapshot_tag_placeholder')"
-              style="width: 240px"
+              class="dr-tag-input"
             />
             <a-button type="primary" :loading="snapshotLoading" @click="handleCreateSnapshot">
               {{ t('system_pages.security.create_snapshot') }}
             </a-button>
             <a-button :loading="drillLoading" @click="handlePerformDrill">
               {{ t('system_pages.security.perform_drill') }}
+            </a-button>
+            <a-button
+              :disabled="!snapshotResult && !drillResult"
+              data-test="security-export-dr-btn"
+              @click="exportDrReport"
+            >
+              <DownloadOutlined /> {{ isEn ? 'Export DR Report' : '导出灾备报告' }}
             </a-button>
           </div>
 
@@ -210,7 +260,7 @@
       :title="t('system_pages.security.raw_key_title')"
       :footer="null"
     >
-      <a-alert type="warning" show-icon :message="t('system_pages.security.raw_key_warning')" style="margin-bottom: 12px" />
+      <a-alert type="warning" show-icon :message="t('system_pages.security.raw_key_warning')" class="raw-key-warning" />
       <div class="raw-key-box">
         <code>{{ createdRawKey }}</code>
         <a-button size="small" type="primary" @click="copyRawKey">{{ t('common.copy') }}</a-button>
@@ -220,11 +270,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { DownloadOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
+import { downloadBlob } from '@/utils/download'
 import { extractApiError } from '@/utils/apiError'
 import {
   projectApi,
@@ -235,12 +286,15 @@ import {
   type SecurityDrSnapshotManifest,
 } from '@/api'
 
-const { t } = useI18n()
+const i18n = useI18n()
+const { t } = i18n
+const isEn = computed(() => (i18n as { locale?: { value?: string } }).locale?.value === 'en-US')
 const asKey = (record: unknown) => record as SecurityApiKeyAuditItem
 
 const activeTab = ref('api_keys')
 const projects = ref<ProjectItem[]>([])
 const projectId = ref<number | undefined>(undefined)
+const keyStatusFilter = ref<'active' | 'expired' | 'revoked' | undefined>(undefined)
 const apiKeys = ref<SecurityApiKeyAuditItem[]>([])
 const keysLoading = ref(false)
 const revokingKeyId = ref<number | null>(null)
@@ -248,6 +302,7 @@ const createModalOpen = ref(false)
 const creatingKey = ref(false)
 const rawKeyModalOpen = ref(false)
 const createdRawKey = ref('')
+let auditSeq = 0
 
 const keyForm = reactive({
   name: '',
@@ -269,6 +324,29 @@ const piiRedactedText = ref('')
 const piiMasking = ref(false)
 
 const projectOptions = computed(() => projects.value.map((p) => ({ label: p.name, value: p.id })))
+const keyStatusOptions = computed(() => [
+  { label: t('system_pages.security.status_active'), value: 'active' },
+  { label: t('system_pages.security.status_expired'), value: 'expired' },
+  { label: t('system_pages.security.status_revoked'), value: 'revoked' },
+])
+
+const filteredApiKeys = computed(() =>
+  apiKeys.value.filter((item) => {
+    if (!keyStatusFilter.value) return true
+    if (keyStatusFilter.value === 'revoked') return !item.is_active
+    if (keyStatusFilter.value === 'expired') return item.is_active && item.is_expired
+    return item.is_active && !item.is_expired
+  }),
+)
+
+const activeKeyCount = computed(() => apiKeys.value.filter((item) => item.is_active && !item.is_expired).length)
+const inactiveKeyCount = computed(() => apiKeys.value.length - activeKeyCount.value)
+const drillStatusLabel = computed(() => {
+  if (!drillResult.value) return isEn.value ? 'DR Drill: Not run' : '灾备演练：未执行'
+  return drillResult.value.status === 'passed'
+    ? (isEn.value ? 'DR Drill: Passed' : '灾备演练：通过')
+    : (isEn.value ? 'DR Drill: Failed' : '灾备演练：失败')
+})
 const roleOptions = [
   { label: 'viewer', value: 'viewer' },
   { label: 'tester', value: 'tester' },
@@ -313,13 +391,20 @@ async function loadProjects() {
 }
 
 async function loadAuditReport() {
+  const seq = ++auditSeq
+  const targetProjectId = projectId.value
   keysLoading.value = true
   try {
-    apiKeys.value = await securityApi.getApiKeyAuditReport(projectId.value)
+    const nextKeys = await securityApi.getApiKeyAuditReport(targetProjectId)
+    if (seq !== auditSeq || projectId.value !== targetProjectId) return
+    apiKeys.value = nextKeys
   } catch (error: unknown) {
+    if (seq !== auditSeq || projectId.value !== targetProjectId) return
     message.error(extractApiError(error, t('system_pages.security.msg.load_keys_failed')))
   } finally {
-    keysLoading.value = false
+    if (seq === auditSeq) {
+      keysLoading.value = false
+    }
   }
 }
 
@@ -378,12 +463,25 @@ async function handleRevokeKey(keyId: number) {
 
 async function copyRawKey() {
   try {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      throw new Error('clipboard_unavailable')
+    }
     await navigator.clipboard.writeText(createdRawKey.value)
     message.success(t('common.copied'))
   } catch {
-    message.info(createdRawKey.value)
+    message.warning(
+      isEn.value
+        ? 'Clipboard copy failed; please copy the key manually from the box above.'
+        : '自动复制失败，请手动复制上方显示的密钥。',
+    )
   }
 }
+
+watch(rawKeyModalOpen, (open) => {
+  if (!open) {
+    createdRawKey.value = ''
+  }
+})
 
 async function handleCreateSnapshot() {
   snapshotLoading.value = true
@@ -436,39 +534,168 @@ async function handleMaskPii() {
   }
 }
 
+function exportGovernanceReport() {
+  const exportedKeys = filteredApiKeys.value
+  const exportedActiveCount = exportedKeys.filter((item) => item.is_active && !item.is_expired).length
+  const exportedInactiveCount = exportedKeys.length - exportedActiveCount
+  const payload = {
+    exported_at: new Date().toISOString(),
+    project_id: projectId.value ?? null,
+    status_filter: keyStatusFilter.value ?? null,
+    summary: {
+      total_keys: exportedKeys.length,
+      active_keys: exportedActiveCount,
+      inactive_keys: exportedInactiveCount,
+      all_keys_total: apiKeys.value.length,
+      latest_snapshot_id: snapshotResult.value?.snapshot_id ?? null,
+      latest_drill_status: drillResult.value?.status ?? null,
+    },
+    api_keys: exportedKeys.map((item) => ({
+      key_id: item.key_id,
+      name: item.name,
+      key_prefix: item.key_prefix,
+      project_id: item.project_id ?? null,
+      role: item.role,
+      is_active: item.is_active,
+      is_expired: item.is_expired,
+      total_calls: item.total_calls,
+      last_used_at: item.last_used_at ?? null,
+      expires_at: item.expires_at ?? null,
+    })),
+  }
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
+  downloadBlob(blob, `security-governance-report-${new Date().toISOString().slice(0, 10)}.json`)
+  message.success(isEn.value ? 'Governance report exported' : '安全治理审计报告已导出')
+}
+
+function exportDrReport() {
+  if (!snapshotResult.value && !drillResult.value) return
+  const payload = {
+    exported_at: new Date().toISOString(),
+    snapshot: snapshotResult.value,
+    drill: drillResult.value,
+  }
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
+  downloadBlob(blob, `security-dr-report-${new Date().toISOString().slice(0, 10)}.json`)
+  message.success(isEn.value ? 'DR report exported' : '灾备快照与演练报告已导出')
+}
+
 onMounted(async () => {
   await Promise.all([loadProjects(), loadAuditReport()])
 })
 </script>
 
 <style scoped>
+.security-hero {
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.security-hero-title {
+  min-width: 0;
+}
+
+.security-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.security-subtitle-chip {
+  font-size: 12px;
+  color: var(--c-text-tertiary);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-full);
+  padding: 2px var(--space-2);
+  cursor: default;
+}
+
+.security-hero-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+
+.security-status-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.security-hero-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.security-toolbar {
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+
+.security-filter-controls {
+  flex: 1 1 320px;
+}
+
+.security-project-select {
+  width: 220px;
+  max-width: 100%;
+}
+
+.security-status-select {
+  width: 140px;
+  max-width: 100%;
+}
+
+.security-toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 .dr-toolbar {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 16px;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
 }
+
+.dr-tag-input {
+  width: 240px;
+  max-width: 100%;
+}
+
 .json-block {
   margin: 0;
   max-height: 220px;
   overflow: auto;
+  font-family: var(--font-mono);
   font-size: 12px;
   white-space: pre-wrap;
 }
+
+.raw-key-warning {
+  margin-bottom: var(--space-3);
+}
+
 .raw-key-box {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--c-border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--c-bg-subtle);
 }
+
 .raw-key-box code {
   word-break: break-all;
-}
-.muted-text {
-  color: var(--c-text-tertiary);
 }
 </style>

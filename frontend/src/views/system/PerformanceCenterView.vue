@@ -36,31 +36,14 @@
       @delete="deleteNode"
     />
 
-    <PerformanceTestsTable
-      :tests="tests"
-      :loading="loading"
-      :can-modify="canModify"
-      :deleting-test-id="deletingTestId"
-      @run="openRun"
-      @edit="openEdit"
-      @schedule="openSchedule"
-      @clear-baseline="clearBaseline"
-      @delete="deleteTest"
-    />
-
-    <PerformanceTrendSection
-      v-model:trend-days="trendDays"
-      :trend="trend"
-      :trend-loading="trendLoading"
-      :compare-rows="compareRows"
-      @change-days="loadTrend"
-    />
-
     <div class="section-toolbar">
       <h2 class="section-title">{{ t('performance.runs_title') }}</h2>
-      <a-button size="small" :disabled="selectedRunIds.length === 0 || !projectId" @click="capacityOpen = true">
-        {{ t('performance.capacity_analyze') }} ({{ selectedRunIds.length }})
-      </a-button>
+      <a-space>
+        <span class="muted compare-hint">{{ t('performance.compare_hint') }}</span>
+        <a-button size="small" :disabled="selectedRunIds.length === 0 || !projectId" @click="capacityOpen = true">
+          {{ t('performance.capacity_analyze') }} ({{ selectedRunIds.length }})
+        </a-button>
+      </a-space>
     </div>
 
     <a-table
@@ -187,6 +170,26 @@
         </template>
       </template>
     </a-table>
+
+    <PerformanceTestsTable
+      :tests="tests"
+      :loading="loading"
+      :can-modify="canModify"
+      :deleting-test-id="deletingTestId"
+      @run="openRun"
+      @edit="openEdit"
+      @schedule="openSchedule"
+      @clear-baseline="clearBaseline"
+      @delete="deleteTest"
+    />
+
+    <PerformanceTrendSection
+      v-model:trend-days="trendDays"
+      :trend="trend"
+      :trend-loading="trendLoading"
+      :compare-rows="compareRows"
+      @change-days="loadTrend"
+    />
 
     <PerformanceTestEditorDrawer
       v-model:open="editorOpen"
@@ -587,20 +590,24 @@ function baselineComparisonSummary(comparison: PerformanceBaselineComparisonItem
 }
 
 async function loadProjects() {
-  const items = await projectApi.list()
-  projects.value = items
-  projectOptions.value = items.map((project: ProjectItem) => ({ label: project.name, value: project.id }))
-  const queryValue = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('project_id') : null
-  const queryProjectId = Number(queryValue)
-  const hasQueryProject = Number.isInteger(queryProjectId) && queryProjectId > 0
-    && projectOptions.value.some((option) => option.value === queryProjectId)
-  if (hasQueryProject) {
-    projectId.value = queryProjectId
-  } else if ((!projectId.value || !projectOptions.value.some((option) => option.value === projectId.value)) && projectOptions.value.length) {
-    projectId.value = projectOptions.value[0].value
-  }
-  if (projectId.value) {
-    await refreshAll()
+  try {
+    const items = await projectApi.list()
+    projects.value = items
+    projectOptions.value = items.map((project: ProjectItem) => ({ label: project.name, value: project.id }))
+    const queryValue = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('project_id') : null
+    const queryProjectId = Number(queryValue)
+    const hasQueryProject = Number.isInteger(queryProjectId) && queryProjectId > 0
+      && projectOptions.value.some((option) => option.value === queryProjectId)
+    if (hasQueryProject) {
+      projectId.value = queryProjectId
+    } else if ((!projectId.value || !projectOptions.value.some((option) => option.value === projectId.value)) && projectOptions.value.length) {
+      projectId.value = projectOptions.value[0].value
+    }
+    if (projectId.value) {
+      await refreshAll()
+    }
+  } catch (error) {
+    message.error(extractPerformanceErrorMessage(error, t('workbench.projects_load_failed')))
   }
 }
 
@@ -1186,6 +1193,7 @@ async function openRunDetail(record: PerformanceRunItem) {
   selectedRun.value = record
   internalDefects.value = []
   await Promise.all([loadBaselineComparison(record), loadResourceMetrics(record), loadInternalDefects(record)])
+  if (projectId.value !== record.project_id || selectedRun.value?.id !== record.id) return
   detailOpen.value = true
 }
 
@@ -1394,6 +1402,10 @@ onBeforeUnmount(stopRunPolling)
 
 .muted {
   color: var(--c-text-tertiary);
+}
+
+.compare-hint {
+  font-size: 12px;
 }
 
 .mono {

@@ -147,6 +147,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   authUserRole.value = 'admin'
   delete routeQuery.run_id
+  delete routeQuery.test_id
   projectList.mockResolvedValue([{ id: 1, name: '核心项目', owner_id: 1, current_user_role: 'owner' }])
   testList.mockResolvedValue([testItem])
   runList.mockResolvedValue([runItem])
@@ -366,6 +367,31 @@ describe('PerformanceWorkbenchView', () => {
     createObjectURLSpy.mockRestore()
     revokeObjectURLSpy.mockRestore()
     clickSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('shows a creation guide instead of a disabled parameter form when zero scenarios exist', async () => {
+    testList.mockResolvedValueOnce([])
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.tests).toHaveLength(0)
+    expect(wrapper.find('.empty-scenarios-guide').exists()).toBe(true)
+    expect(wrapper.find('.launch-form').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('selects a performance test requested by route query test_id before syncRoute clears it', async () => {
+    routeQuery.test_id = '102'
+    testList.mockResolvedValueOnce([testItem, { ...testItem, id: 102, name: '下单压测' }])
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    expect((wrapper.vm as any).selectedTestId).toBe(102)
+    expect(routerReplace).toHaveBeenCalledWith({ query: { project_id: '1' } })
     wrapper.unmount()
   })
 })

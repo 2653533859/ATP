@@ -17,19 +17,12 @@
             :placeholder="t('ai_workbench.project_placeholder')"
             @change="handleProjectChange"
           />
-          <span class="model-status">
-            <span class="status-dot" :class="`state-${modelState}`" />
-            <span>{{ modelStatusLabel }}</span>
-          </span>
         </div>
       </div>
 
       <div class="toolbar-right">
         <a-button size="small" :loading="loading" @click="refreshWorkbench">
           <ReloadOutlined /> {{ t('common.refresh') }}
-        </a-button>
-        <a-button v-if="isAdmin" size="small" @click="openModelConfig">
-          <SettingOutlined /> {{ t('ai_workbench.model_config') }}
         </a-button>
       </div>
     </header>
@@ -52,6 +45,65 @@
     />
     <a-empty v-if="!selectedProjectId" class="project-empty" :description="t('ai_workbench.select_project_hint')" />
     <template v-else>
+      <section class="panel generation-panel primary-generation-panel">
+        <div class="panel-head">
+          <div class="panel-title-row">
+            <h2>{{ t('ai_workbench.generation_title') }}</h2>
+            <span class="scope-chip scope-project">{{ scopeProjectLabel }}</span>
+          </div>
+          <span class="period-note">{{ t('ai_workbench.draft_note') }}</span>
+        </div>
+        <div class="generation-list">
+          <button
+            type="button"
+            class="generation-card"
+            data-test="generate-cases-btn"
+            :disabled="!canGenerate || !firstModuleId"
+            @click="openCaseGeneration"
+          >
+            <span class="generation-top">
+              <span class="generation-icon"><FileSearchOutlined /></span>
+              <ArrowRightOutlined class="generation-arrow" />
+            </span>
+            <strong>{{ t('ai_workbench.generate_cases') }}</strong>
+            <small>{{ !firstModuleId ? t('ai_workbench.no_module_hint') : t('ai_workbench.generate_cases_hint') }}</small>
+          </button>
+          <button
+            type="button"
+            class="generation-card"
+            data-test="generate-dataset-btn"
+            :disabled="!canGenerate"
+            @click="openDatasetGeneration"
+          >
+            <span class="generation-top">
+              <span class="generation-icon"><DatabaseOutlined /></span>
+              <ArrowRightOutlined class="generation-arrow" />
+            </span>
+            <strong>{{ t('ai_workbench.generate_dataset') }}</strong>
+            <small>{{ t('ai_workbench.generate_dataset_hint') }}</small>
+          </button>
+          <button
+            type="button"
+            class="generation-card"
+            data-test="generate-mock-btn"
+            :disabled="!canGenerate"
+            @click="openMockGeneration"
+          >
+            <span class="generation-top">
+              <span class="generation-icon"><BranchesOutlined /></span>
+              <ArrowRightOutlined class="generation-arrow" />
+            </span>
+            <strong>{{ t('ai_workbench.generate_mock') }}</strong>
+            <small>{{ t('ai_workbench.generate_mock_hint') }}</small>
+          </button>
+        </div>
+        <div class="context-meta">
+          <span>{{ t('ai_workbench.dataset_chip', { count: datasets.length }) }}</span>
+          <span>{{ t('ai_workbench.mock_chip', { count: mockRules.length }) }}</span>
+          <span>{{ t('ai_workbench.module_chip', { count: flatModules.length }) }}</span>
+        </div>
+      </section>
+
       <section class="stat-strip" :aria-label="t('ai_workbench.summary_aria')">
         <div class="stat-card">
           <span class="stat-label">{{ t('ai_workbench.signals.context_assets') }}</span>
@@ -70,56 +122,19 @@
         </div>
         <div class="stat-card">
           <span class="stat-label">{{ t('ai_workbench.signals.run_quality') }}</span>
-          <strong class="stat-value">{{ passRate }}%</strong>
+          <strong class="stat-value">{{ passRateDisplay }}</strong>
           <span class="stat-note">{{ t('ai_workbench.signals.run_quality_note', { count: overview?.total_runs ?? 0 }) }}</span>
         </div>
       </section>
 
       <section class="workbench-grid">
         <div class="workbench-main">
-          <section class="panel generation-panel">
-            <div class="panel-head">
-              <h2>{{ t('ai_workbench.generation_title') }}</h2>
-            </div>
-            <div class="generation-list">
-              <button
-                type="button"
-                class="generation-card"
-                :disabled="!canGenerate || !firstModuleId"
-                @click="openCaseGeneration"
-              >
-                <span class="generation-top">
-                  <span class="generation-icon"><FileSearchOutlined /></span>
-                  <ArrowRightOutlined class="generation-arrow" />
-                </span>
-                <strong>{{ t('ai_workbench.generate_cases') }}</strong>
-                <small v-if="!firstModuleId">{{ t('ai_workbench.no_module_hint') }}</small>
-              </button>
-              <button type="button" class="generation-card" :disabled="!canGenerate" @click="openDatasetGeneration">
-                <span class="generation-top">
-                  <span class="generation-icon"><DatabaseOutlined /></span>
-                  <ArrowRightOutlined class="generation-arrow" />
-                </span>
-                <strong>{{ t('ai_workbench.generate_dataset') }}</strong>
-              </button>
-              <button type="button" class="generation-card" :disabled="!canGenerate" @click="openMockGeneration">
-                <span class="generation-top">
-                  <span class="generation-icon"><BranchesOutlined /></span>
-                  <ArrowRightOutlined class="generation-arrow" />
-                </span>
-                <strong>{{ t('ai_workbench.generate_mock') }}</strong>
-              </button>
-            </div>
-            <div class="context-meta">
-              <span>{{ t('ai_workbench.dataset_chip', { count: datasets.length }) }}</span>
-              <span>{{ t('ai_workbench.mock_chip', { count: mockRules.length }) }}</span>
-              <span>{{ t('ai_workbench.module_chip', { count: flatModules.length }) }}</span>
-            </div>
-          </section>
-
           <section class="panel failure-panel">
             <div class="panel-head">
-              <h2>{{ t('ai_workbench.diagnosis_title') }}</h2>
+              <div class="panel-title-row">
+                <h2>{{ t('ai_workbench.diagnosis_title') }}</h2>
+                <span class="scope-chip scope-project">{{ scopeProjectLabel }}</span>
+              </div>
               <a-button type="link" size="small" class="panel-link" @click="openRuns">{{ t('ai_workbench.open_task_center') }} →</a-button>
             </div>
             <div v-if="failedTasks.length" class="failure-list">
@@ -140,21 +155,27 @@
         <aside class="workbench-side">
           <section class="panel model-panel">
             <div class="panel-head">
-              <h2>{{ t('ai_workbench.model_title') }}</h2>
-              <span class="status-dot" :class="`state-${modelState}`" />
+              <div class="panel-title-row">
+                <h2>{{ t('ai_workbench.model_title') }}</h2>
+                <span class="model-status">
+                  <span class="status-dot" :class="`state-${modelState}`" />
+                  <span>{{ modelStatusLabel }}</span>
+                </span>
+              </div>
+              <a-button v-if="isAdmin" type="link" size="small" class="panel-link" @click="openModelConfig">{{ t('ai_workbench.model_config') }} →</a-button>
             </div>
             <div class="model-card">
-              <span class="model-label">{{ t('ai_workbench.project_model') }}</span>
               <strong>{{ modelName }}</strong>
-              <small>{{ modelDescription }}</small>
+              <small>{{ mergedModelSummary }}</small>
             </div>
-            <a-button v-if="isAdmin" type="link" size="small" class="panel-link" @click="openModelConfig">{{ t('ai_workbench.manage_model') }} →</a-button>
-            <p class="panel-footnote">{{ t('ai_workbench.model_scope_note') }}</p>
           </section>
 
           <section class="panel signal-panel">
             <div class="panel-head">
-              <h2>{{ t('ai_workbench.signal_title') }}</h2>
+              <div class="panel-title-row">
+                <h2>{{ t('ai_workbench.signal_title') }}</h2>
+                <span class="scope-chip scope-project">{{ scopeProjectLabel }}</span>
+              </div>
               <span class="period-note">{{ t('ai_workbench.last_30_days') }}</span>
             </div>
             <div v-if="funnel" class="funnel-grid">
@@ -183,11 +204,14 @@
 
           <section class="panel healing-panel">
             <div class="panel-head">
-              <h2>{{ t('ai_workbench.healing_title') }}</h2>
+              <div class="panel-title-row">
+                <h2>{{ t('ai_workbench.healing_title') }}</h2>
+                <span class="scope-chip scope-platform">{{ scopePlatformLabel }}</span>
+              </div>
             </div>
             <template v-if="healingStats">
-              <div class="healing-rate"><strong>{{ healingStats.adopted_rate }}%</strong><span>{{ t('ai_workbench.adopted_rate') }}</span></div>
-              <div class="healing-meter"><span :style="{ width: `${Math.min(100, Math.max(0, healingStats.adopted_rate))}%` }" /></div>
+              <div class="healing-rate"><strong>{{ healingAdoptedRateDisplay }}</strong><span>{{ t('ai_workbench.adopted_rate') }}</span></div>
+              <div class="healing-meter"><span :style="{ width: `${healingStats.total_feedback_count > 0 ? Math.min(100, Math.max(0, healingStats.adopted_rate)) : 0}%` }" /></div>
               <div class="healing-counts">
                 <span>{{ t('ai_workbench.adopted_count', { count: healingStats.adopted_count }) }}</span>
                 <span>{{ t('ai_workbench.example_count', { count: healingStats.high_quality_example_count }) }}</span>
@@ -209,7 +233,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import {
   ArrowRightOutlined,
@@ -219,7 +243,6 @@ import {
   LockOutlined,
   ReloadOutlined,
   RobotOutlined,
-  SettingOutlined,
   WarningOutlined,
 } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
@@ -257,10 +280,13 @@ type FailureHotspot = {
 }
 type ErrorLike = { response?: { data?: { detail?: unknown } }; message?: unknown }
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const isEn = computed(() => locale.value === 'en-US')
+const scopeProjectLabel = computed(() => (isEn.value ? 'Project' : '项目级'))
+const scopePlatformLabel = computed(() => (isEn.value ? 'Platform' : '全平台'))
 
 const projects = ref<ProjectItem[]>([])
 const selectedProjectId = ref<number | null>(positiveInt(route.query.project_id))
@@ -293,6 +319,12 @@ const firstModuleId = computed(() => flatModules.value[0]?.id ?? null)
 const contextAssetCount = computed(() => datasets.value.length + mockRules.value.length)
 const coverageGapCount = computed(() => cases.value.filter((item) => item.automation_status !== 'auto').length)
 const passRate = computed(() => Math.round(Number(overview.value?.pass_rate ?? 0)))
+const passRateDisplay = computed(() => ((overview.value?.total_runs ?? 0) > 0 ? `${passRate.value}%` : '—'))
+const healingAdoptedRateDisplay = computed(() => {
+  const hs = healingStats.value
+  if (!hs || hs.total_feedback_count <= 0) return '—'
+  return `${Number(hs.adopted_rate ?? 0).toFixed(1)}%`
+})
 const generatedDraftLabel = computed(() => funnel.value ? String(funnel.value.generated_drafts) : '—')
 const generationNote = computed(() => funnel.value
   ? t('ai_workbench.signals.generated_note', { saved: funnel.value.saved_drafts })
@@ -315,6 +347,7 @@ const modelDescription = computed(() => {
   if (linkedModel.value) return `${linkedModel.value.provider} / ${linkedModel.value.model_name}`
   return modelState.value === 'unconfigured' ? t('ai_workbench.model_unconfigured_hint') : t('ai_workbench.model_visibility_hint')
 })
+const mergedModelSummary = computed(() => `${modelDescription.value} · ${t('ai_workbench.model_scope_note')}`)
 const funnelItems = computed(() => [
   { key: 'sessions', label: t('ai_workbench.funnel_sessions'), value: funnel.value?.generated_sessions ?? 0 },
   { key: 'drafts', label: t('ai_workbench.funnel_drafts'), value: funnel.value?.generated_drafts ?? 0 },
@@ -429,6 +462,7 @@ async function loadProjectData() {
 async function loadProjects() {
   const sequence = ++projectsLoadSequence
   loading.value = true
+  let delegated = false
   try {
     const nextProjects = await projectApi.list()
     if (sequence !== projectsLoadSequence) return
@@ -437,6 +471,7 @@ async function loadProjects() {
       selectedProjectId.value = projects.value[0]?.id ?? null
     }
     syncRoute()
+    delegated = true
     await loadProjectData()
   } catch (error: unknown) {
     if (sequence !== projectsLoadSequence) return
@@ -444,7 +479,7 @@ async function loadProjects() {
     clearProjectData()
     message.error(errorMessage(error, t('ai_workbench.load_projects_failed')))
   } finally {
-    if (sequence === projectsLoadSequence && !selectedProjectId.value) loading.value = false
+    if (sequence === projectsLoadSequence && !delegated) loading.value = false
   }
 }
 
@@ -497,6 +532,19 @@ function openHealingStats() {
 function openHealingExamples() {
   void router.push('/system/healing-examples')
 }
+
+watch(
+  () => route.query.project_id,
+  (raw) => {
+    if (!projects.value.length) return
+    const nextPid = positiveInt(raw)
+    const validPid = nextPid && projects.value.some((project) => project.id === nextPid) ? nextPid : null
+    if (validPid !== selectedProjectId.value) {
+      selectedProjectId.value = validPid
+      void loadProjectData()
+    }
+  },
+)
 
 onMounted(() => { void loadProjects() })
 </script>
@@ -651,12 +699,48 @@ onMounted(() => { void loadProjects() })
 .stat-value {
   display: block;
   margin-top: 8px;
-  font-family: 'JetBrains Mono', monospace, sans-serif;
+  font-family: var(--font-mono);
   font-size: 26px;
   font-weight: 600;
   line-height: 1.1;
   letter-spacing: -0.02em;
   color: var(--c-text);
+}
+
+.primary-generation-panel {
+  margin-bottom: var(--space-3);
+}
+
+.panel-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.scope-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-subtle);
+  color: var(--c-text-secondary);
+}
+
+.scope-chip.scope-project {
+  background: var(--c-primary-soft);
+  border-color: var(--c-primary-border-hover);
+  color: var(--c-primary);
+}
+
+.scope-chip.scope-platform {
+  background: var(--c-ai-soft);
+  border-color: var(--c-border);
+  color: var(--c-ai);
 }
 
 .stat-note {
@@ -839,7 +923,7 @@ onMounted(() => { void loadProjects() })
 }
 
 .funnel-item-head strong {
-  font-family: 'JetBrains Mono', monospace, sans-serif;
+  font-family: var(--font-mono);
   font-weight: 600;
   color: var(--c-text);
 }
@@ -849,7 +933,7 @@ onMounted(() => { void loadProjects() })
   margin-top: 6px;
   overflow: hidden;
   background: var(--c-bg-muted);
-  border-radius: 999px;
+  border-radius: var(--radius-full);
 }
 
 .funnel-track span {
@@ -920,7 +1004,7 @@ onMounted(() => { void loadProjects() })
 .hotspot-rank {
   flex: none;
   min-width: 20px;
-  font-family: 'JetBrains Mono', monospace, sans-serif;
+  font-family: var(--font-mono);
   font-size: 13px;
   font-weight: 600;
   text-align: center;
@@ -1062,7 +1146,7 @@ onMounted(() => { void loadProjects() })
 }
 
 .healing-rate strong {
-  font-family: 'JetBrains Mono', monospace, sans-serif;
+  font-family: var(--font-mono);
   font-size: 28px;
   font-weight: 600;
   letter-spacing: -0.02em;
@@ -1079,7 +1163,7 @@ onMounted(() => { void loadProjects() })
   margin-top: 10px;
   overflow: hidden;
   background: var(--c-bg-muted);
-  border-radius: 999px;
+  border-radius: var(--radius-full);
 }
 
 .healing-meter span {

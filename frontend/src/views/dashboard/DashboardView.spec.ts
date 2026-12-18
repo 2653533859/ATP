@@ -8,7 +8,9 @@ const {
   caseList,
   dashboardAlertEvents,
   projectList,
+  routeQuery,
   routerPush,
+  routerReplace,
   runList,
   statisticsOverview,
   statisticsPassRateTrend,
@@ -21,7 +23,9 @@ const {
   caseList: vi.fn(),
   dashboardAlertEvents: vi.fn(),
   projectList: vi.fn(),
+  routeQuery: { value: {} as Record<string, string> },
   routerPush: vi.fn(),
+  routerReplace: vi.fn(),
   runList: vi.fn(),
   statisticsOverview: vi.fn(),
   statisticsPassRateTrend: vi.fn(),
@@ -32,7 +36,10 @@ const {
   userSettingUpdate: vi.fn(),
 }))
 
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: routerPush }) }))
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ query: routeQuery.value }),
+  useRouter: () => ({ push: routerPush, replace: routerReplace }),
+}))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: ref('zh-CN'), t: (key: string) => key }) }))
 // 该视图只读取当前用户角色来决定是否展示服务状态卡，按本文件既有风格直接替掉 store，
 // 而不是为一个字段引入 Pinia。
@@ -90,6 +97,7 @@ function mountDashboard() {
         ASpin: passthrough('ASpin'),
         ATag: passthrough('ATag'),
         AlertOutlined: true,
+        ArrowRightOutlined: true,
         CheckCircleOutlined: true,
         ClockCircleOutlined: true,
         DashboardOutlined: true,
@@ -98,6 +106,7 @@ function mountDashboard() {
         FileSearchOutlined: true,
         PlayCircleOutlined: true,
         ProfileOutlined: true,
+        RightOutlined: true,
         SettingOutlined: true,
         ThunderboltOutlined: true,
       },
@@ -107,6 +116,8 @@ function mountDashboard() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
+  routeQuery.value = {}
   userRole.value = 'admin'
   projectList.mockResolvedValue([{ id: 10, name: 'Core' }])
   statisticsOverview.mockResolvedValue({ total_cases: 4, pending_reviews: 12, total_runs: 8, pass_rate: 75, recent_runs_7d: 3 })
@@ -326,5 +337,136 @@ describe('DashboardView service status', () => {
     await flushPromises()
 
     expect(userSettingUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('DashboardView W01 improvements', () => {
+  it('labels the selected time period on the pass rate card and chart title', async () => {
+    const wrapper = mountDashboard()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="pass-rate-period"]').text()).toBe('dashboard.last_30_days')
+    const vm = wrapper.vm as any
+    expect(vm.chartDefinitions.pass_rate_trend.title).toContain('dashboard.last_30_days')
+
+    vm.days = 7
+    await flushPromises()
+    expect(wrapper.find('[data-testid="pass-rate-period"]').text()).toBe('dashboard.last_7_days')
+    expect(vm.chartDefinitions.pass_rate_trend.title).toContain('dashboard.last_7_days')
+  })
+
+  it('prefers case_name over case_code and falls back to case_code then case_id', async () => {
+    runList.mockResolvedValue({
+      items: [
+        { id: 201, case_id: 11, case_name: 'Login Smoke', case_code: 'API-011', status: 'passed', duration_ms: 120 },
+        { id: 202, case_id: 12, case_code: 'API-012', status: 'failed', duration_ms: 240 },
+        { id: 203, case_id: 13, status: 'passed', duration_ms: 80 },
+      ],
+    })
+    const wrapper = mountDashboard()
+    await flushPromises()
+
+    const links = wrapper.findAll('.runs-table tbody .run-link').map((node) => node.text())
+    expect(links).toEqual(['Login Smoke', 'API-012', '#13'])
+  })
+
+  it('maps zero-run dates to null instead of 0% pass rate while preserving real 0% failures', async () => {
+    const today = new Date().toISOString().slice(0, 10)
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10)
+    statisticsPassRateTrend.mockResolvedValue([
+      { date: yesterday, total: 0, passed: 0, rate: 0 },
+      { date: today, total: 3, passed: 0, rate: 0 },
+    ])
+
+    const wrapper = mountDashboard()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    const option = vm.passRateOption
+    const lineSeries = option.series[0]
+    const barSeries = option.series[1]
+    const yIdx = option.xAxis.data.indexOf(yesterday)
+    const tIdx = option.xAxis.data.indexOf(today)
+
+    expect(lineSeries.connectNulls).toBe(false)
+    expect(lineSeries.data[yIdx]).toBeNull()
+    expect(barSeries.data[yIdx]).toBe(0)
+    expect(lineSeries.data[tIdx]).toBe(0)
+    expect(barSeries.data[tIdx]).toBe(3)
+    // Gap-filled dates with zero runs must also map to null
+    expect(lineSeries.data.filter((val: number | null) => val === null).length).toBeGreaterThan(1)
+  })
+
+  it('opens run detail on Enter/Space on table rows and preserves filters across navigation', async () => {
+    routeQuery.value = { days: '7', case_type: 'web', scope: 'project', project_id: '10', aggregate: 'weekly' }
+    runList.mockResolvedValue({
+      items: [
+        { id: 301, case_id: 31, case_name: 'Checkout flow', status: 'passed', duration_ms: 450 },
+        { id: 302, case_id: 32, case_code: 'WEB-032', status: 'failed', duration_ms: 880 },
+      ],
+    })
+    const wrapper = mountDashboard()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    expect(vm.days).toBe(7)
+    expect(vm.caseType).toBe('web')
+    expect(vm.dashboardScope).toBe('project')
+    expect(vm.projectId).toBe(10)
+    expect(vm.aggregate).toBe('weekly')
+    expect(statisticsOverview).toHaveBeenCalledWith({ project_id: 10, days: 7, case_type: 'web' })
+
+    const rows = wrapper.findAll('.runs-table tbody tr')
+    await rows[0].trigger('keydown.enter')
+    expect(routerPush).toHaveBeenCalledWith({ name: 'run-detail', params: { runId: '301' } })
+
+    routerPush.mockClear()
+    await rows[1].trigger('keydown.space')
+    expect(routerPush).toHaveBeenCalledWith({ name: 'run-detail', params: { runId: '302' } })
+
+    vm.days = 90
+    await flushPromises()
+    expect(routerReplace).toHaveBeenCalledWith({
+      query: expect.objectContaining({
+        days: '90',
+        case_type: 'web',
+        scope: 'project',
+        project_id: '10',
+        aggregate: 'weekly',
+      }),
+    })
+  })
+
+  it('uses effectiveProjectId in empty CTA and refreshes all dashboard panels from empty Refresh button', async () => {
+    statisticsOverview.mockResolvedValue({ total_cases: 0, pending_reviews: 0, total_runs: 0, pass_rate: 0, recent_runs_7d: 0 })
+
+    const wrapper = mountDashboard()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    vm.projectId = 10
+    await flushPromises()
+    expect(vm.dashboardScope).toBe('global')
+    expect(vm.projectId).toBe(10)
+    expect(vm.effectiveProjectId).toBeUndefined()
+
+    const goCasesBtn = wrapper.findAll('.empty-state button').find((btn) => btn.text() === 'dashboard.go_cases')
+    expect(goCasesBtn).toBeDefined()
+    await goCasesBtn!.trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({ name: 'cases' })
+
+    // Simulate a loaded chart so refreshDashboard also refreshes loaded charts
+    vm.loadedCharts.add('passRate')
+    statisticsOverview.mockClear()
+    statisticsPassRateTrend.mockClear()
+    runList.mockClear()
+
+    const refreshBtn = wrapper.findAll('.empty-state button').find((btn) => btn.text() === 'common.refresh')
+    expect(refreshBtn).toBeDefined()
+    await refreshBtn!.trigger('click')
+    await flushPromises()
+
+    expect(statisticsOverview).toHaveBeenCalledTimes(1)
+    expect(statisticsPassRateTrend).toHaveBeenCalled()
+    expect(runList).toHaveBeenCalledTimes(1)
   })
 })

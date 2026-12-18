@@ -139,6 +139,26 @@ def test_export_run_junit_renders_android_matrix_children():
     assert cases[1].find("failure").get("message") == "断言失败"
 
 
+def test_export_run_junit_sanitizes_control_chars_in_step_name_and_matrix_serial():
+    step_run = _Obj(id=10, status=RunStatus.passed, duration_ms=100, error_message=None)
+    db_step = _FakeDB({("TestRun", 10): step_run}, step_rows=[_step(0, RunStatus.passed, name="登录\x07步骤\x1b")])
+    step_xml = asyncio.run(exports_mod.export_run_junit(10, db=db_step)).body
+    step_root = ET.fromstring(step_xml)
+    assert step_root.find("testsuite/testcase").get("name") == "登录步骤"
+
+    matrix_run = _Obj(
+        id=11,
+        status=RunStatus.passed,
+        duration_ms=100,
+        error_message=None,
+        result_summary={"device_matrix_results": [{"serial": "emu-\x071", "status": "passed", "duration_ms": 50}]},
+    )
+    db_matrix = _FakeDB({("TestRun", 11): matrix_run}, step_rows=[])
+    matrix_xml = asyncio.run(exports_mod.export_run_junit(11, db=db_matrix)).body
+    matrix_root = ET.fromstring(matrix_xml)
+    assert matrix_root.find("testsuite/testcase").get("name") == "emu-1"
+
+
 @pytest.mark.parametrize(
     ("run_status", "element"),
     [

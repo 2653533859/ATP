@@ -58,16 +58,22 @@
         </a-col>
       </a-row>
 
-      <a-row :gutter="[16, 16]" align="top">
-        <a-col :xs="24" :xl="15">
+      <div class="contract-workspace-grid" data-test="contract-workspace-grid">
+        <div class="registry-pane">
           <a-card class="registry-card" :bordered="false">
             <template #title>
               <div class="card-heading">
-                <div>
+                <div class="card-heading-title">
                   <span class="card-kicker">{{ t('api_contract_assets.registry_kicker') }}</span>
                   <strong>{{ t('api_contract_assets.registry_title') }}</strong>
                 </div>
-                <a-radio-group v-model:value="roleFilter" button-style="solid" size="small">
+                <a-radio-group
+                  v-model:value="roleFilter"
+                  button-style="solid"
+                  size="small"
+                  class="role-filter-group"
+                  data-test="contract-role-filter"
+                >
                   <a-radio-button value="all">{{ t('api_contract_assets.all_roles') }}</a-radio-button>
                   <a-radio-button value="provider">{{ t('api_contract_assets.provider') }}</a-radio-button>
                   <a-radio-button value="consumer">{{ t('api_contract_assets.consumer') }}</a-radio-button>
@@ -111,14 +117,14 @@
               </template>
             </a-table>
           </a-card>
-        </a-col>
+        </div>
 
-        <a-col :xs="24" :xl="9">
+        <div class="compare-pane" data-test="contract-compare-pane">
           <a-card class="compare-card" :bordered="false">
             <template #title>
               <div class="compare-heading">
                 <span class="delta-mark">Δ</span>
-                <div>
+                <div class="compare-heading-title">
                   <span class="card-kicker">{{ t('api_contract_assets.compare_kicker') }}</span>
                   <strong>{{ t('api_contract_assets.compare_title') }}</strong>
                 </div>
@@ -223,8 +229,8 @@
               <span>{{ t('api_contract_assets.compare_empty_hint') }}</span>
             </div>
           </a-card>
-        </a-col>
-      </a-row>
+        </div>
+      </div>
     </template>
 
     <a-drawer v-model:open="editorOpen" :mask-closable="false" :title="editing ? t('api_contract_assets.edit_title') : t('api_contract_assets.create_title')" :width="720">
@@ -322,7 +328,14 @@ const roleFilter = ref<'all' | 'provider' | 'consumer'>('all')
 const baselineAssetId = ref<number | undefined>()
 const currentAssetId = ref<number | undefined>()
 const comparison = ref<ApiContractCompareResult | null>(null)
+let loadAssetsSeq = 0
+let compareAssetsSeq = 0
+let previewImpactSeq = 0
 watch([baselineAssetId, currentAssetId], () => {
+  compareAssetsSeq += 1
+  previewImpactSeq += 1
+  comparing.value = false
+  impactLoading.value = false
   comparison.value = null
   impactPreview.value = null
 })
@@ -392,21 +405,31 @@ async function loadProjects() {
 }
 
 async function loadAssets() {
-  if (!projectId.value) {
+  const currentProjectId = projectId.value
+  const seq = ++loadAssetsSeq
+  compareAssetsSeq += 1
+  previewImpactSeq += 1
+  comparing.value = false
+  impactLoading.value = false
+  comparison.value = null
+  impactPreview.value = null
+  if (!currentProjectId) {
     assets.value = []
+    loading.value = false
     return
   }
   loading.value = true
-  comparison.value = null
-  impactPreview.value = null
   try {
-    assets.value = await apiContractAssetApi.list(projectId.value)
+    const result = await apiContractAssetApi.list(currentProjectId)
+    if (seq !== loadAssetsSeq || projectId.value !== currentProjectId) return
+    assets.value = result
     syncCompareSelection()
   } catch (error) {
+    if (seq !== loadAssetsSeq || projectId.value !== currentProjectId) return
     assets.value = []
     message.error(errorMessage(error, t('api_contract_assets.load_failed')))
   } finally {
-    loading.value = false
+    if (seq === loadAssetsSeq) loading.value = false
   }
 }
 
@@ -493,30 +516,64 @@ async function deleteAsset(id: number) {
 }
 
 async function compareAssets() {
-  if (!projectId.value || !baselineAssetId.value || !currentAssetId.value) return
+  const currentProjectId = projectId.value
+  const baselineId = baselineAssetId.value
+  const currentId = currentAssetId.value
+  if (!currentProjectId || !baselineId || !currentId) return
+  const seq = ++compareAssetsSeq
   comparing.value = true
   try {
-    comparison.value = await apiContractApi.compareAssets(projectId.value, baselineAssetId.value, currentAssetId.value)
+    const result = await apiContractApi.compareAssets(currentProjectId, baselineId, currentId)
+    if (
+      seq !== compareAssetsSeq
+      || projectId.value !== currentProjectId
+      || baselineAssetId.value !== baselineId
+      || currentAssetId.value !== currentId
+    ) return
+    comparison.value = result
   } catch (error) {
+    if (
+      seq !== compareAssetsSeq
+      || projectId.value !== currentProjectId
+      || baselineAssetId.value !== baselineId
+      || currentAssetId.value !== currentId
+    ) return
     message.error(errorMessage(error, t('api_contract_assets.compare_failed')))
   } finally {
-    comparing.value = false
+    if (seq === compareAssetsSeq) comparing.value = false
   }
 }
 
 async function previewImpact() {
-  if (!projectId.value || !currentAssetId.value) return
-  const current = assets.value.find((asset) => asset.id === currentAssetId.value)
+  const currentProjectId = projectId.value
+  const baselineId = baselineAssetId.value
+  const currentId = currentAssetId.value
+  if (!currentProjectId || !currentId) return
+  const current = assets.value.find((asset) => asset.id === currentId)
   if (!current) return
-  const baseline = assets.value.find((asset) => asset.id === baselineAssetId.value)
+  const baseline = assets.value.find((asset) => asset.id === baselineId)
+  const seq = ++previewImpactSeq
   impactLoading.value = true
   impactPreview.value = null
   try {
-    impactPreview.value = await apiContractApi.previewImpact(projectId.value, current.definition, baseline?.definition)
+    const result = await apiContractApi.previewImpact(currentProjectId, current.definition, baseline?.definition)
+    if (
+      seq !== previewImpactSeq
+      || projectId.value !== currentProjectId
+      || baselineAssetId.value !== baselineId
+      || currentAssetId.value !== currentId
+    ) return
+    impactPreview.value = result
   } catch (error) {
+    if (
+      seq !== previewImpactSeq
+      || projectId.value !== currentProjectId
+      || baselineAssetId.value !== baselineId
+      || currentAssetId.value !== currentId
+    ) return
     message.error(errorMessage(error, t('api_contract_assets.impact_failed')))
   } finally {
-    impactLoading.value = false
+    if (seq === previewImpactSeq) impactLoading.value = false
   }
 }
 
@@ -534,74 +591,110 @@ onMounted(loadProjects)
 </script>
 
 <style scoped>
-.contract-page { padding: 0; }
+.contract-page {
+  container: contract / inline-size;
+  padding: 0;
+  min-width: 0;
+}
 .contract-toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
-  height: 48px;
-  padding: 0 16px;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
   background: var(--c-bg-elevated);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xs);
-  margin-bottom: 16px;
+  margin-bottom: var(--space-4);
 }
-.toolbar-left { display: flex; align-items: center; gap: 8px; }
+.toolbar-left { display: flex; align-items: center; gap: var(--space-2); }
 .toolbar-icon { color: var(--c-primary); font-size: 16px; }
 .toolbar-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--c-text); }
-.toolbar-right { display: flex; align-items: center; gap: 8px; }
-.card-kicker { font-size: 11px; font-weight: 600; color: #8a96a6; }
-.page-notice { margin: 16px 0; }
-.summary-row { margin: 16px 0; }
-.summary-card { min-height: 100px; padding: 16px 18px; border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-bg-elevated); box-shadow: var(--shadow-xs); display: flex; flex-direction: column; }
-.summary-card strong { margin: 4px 0; color: var(--c-text); font-size: 26px; line-height: 1; font-variant-numeric: tabular-nums; }
+.toolbar-right { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.card-kicker { font-size: 11px; font-weight: 600; color: var(--c-text-tertiary); }
+.page-notice { margin: var(--space-4) 0; }
+.summary-row { margin: var(--space-4) 0; }
+.summary-card { min-height: 100px; padding: var(--space-4) 18px; border: 1px solid var(--c-border); border-radius: var(--radius-md); background: var(--c-bg-elevated); box-shadow: var(--shadow-xs); display: flex; flex-direction: column; }
+.summary-card strong { margin: var(--space-1) 0; color: var(--c-text); font-size: 26px; line-height: 1; font-variant-numeric: tabular-nums; }
 .summary-label { color: var(--c-text-secondary); font-size: 12px; font-weight: 500; }
 .summary-foot { color: var(--c-text-tertiary); font-size: 11px; }
 .provider-summary { border-top: 2px solid var(--c-primary); }
 .consumer-summary { border-top: 2px solid var(--c-border-strong); }
 .neutral-summary { border-top: 2px solid var(--c-text-tertiary); }
+.contract-workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(360px, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+.registry-pane, .compare-pane { min-width: 0; }
 .registry-card, .compare-card { border-radius: var(--radius-lg); box-shadow: var(--shadow-xs); }
-.card-heading, .compare-heading { display: flex; justify-content: space-between; gap: 16px; align-items: center; }
-.card-heading > div, .compare-heading > div { display: flex; flex-direction: column; gap: 3px; }
-.card-kicker { color: var(--c-text-tertiary); }
-.compare-heading { justify-content: flex-start; }
-.delta-mark { width: 40px; height: 40px; display: grid; place-items: center; color: var(--c-primary); background: var(--c-primary-soft); border-radius: var(--radius-md); font-size: 22px; font-weight: 600; }
+.card-heading, .compare-heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+.card-heading-title, .compare-heading-title { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.role-filter-group {
+  display: inline-flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.compare-heading { justify-content: flex-start; flex-wrap: nowrap; }
+.delta-mark { width: 40px; height: 40px; flex-shrink: 0; display: grid; place-items: center; color: var(--c-primary); background: var(--c-primary-soft); border-radius: var(--radius-md); font-size: 22px; font-weight: 600; }
 .asset-name-cell { display: flex; flex-direction: column; gap: 2px; }
 .asset-name-cell span { color: var(--c-text-secondary); font-size: 12px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.format-mark { color: var(--c-text-secondary); font-family: var(--font-mono, Consolas, monospace); font-size: 12px; }
-.compare-flow { display: grid; grid-template-columns: 1fr 26px 1fr; gap: 8px; align-items: end; margin-bottom: 14px; }
-.compare-side { padding: 12px; border-radius: var(--radius-md); border: 1px solid var(--c-border); }
+.format-mark { color: var(--c-text-secondary); font-family: var(--font-mono); font-size: 12px; }
+.compare-flow { display: grid; grid-template-columns: minmax(0, 1fr) 26px minmax(0, 1fr); gap: var(--space-2); align-items: end; margin-bottom: 14px; }
+.compare-side { min-width: 0; padding: var(--space-3); border-radius: var(--radius-md); border: 1px solid var(--c-border); }
 .baseline-side { background: var(--c-bg-subtle); }
 .current-side { background: var(--c-primary-soft); }
 .compare-step { display: block; margin-bottom: 6px; color: var(--c-text-secondary); font-size: 11px; font-weight: 600; }
-.compare-connector { display: grid; place-items: center; height: 38px; color: #7991aa; font-size: 20px; }
-.compare-button { height: 40px; margin-bottom: 18px; }
-.comparison-result { border-top: 1px solid #edf0f3; padding-top: 16px; }
-.compatibility-banner { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border-radius: 10px; }
-.compatibility-banner.compatible { color: #166534; background: #edf9f0; }
-.compatibility-banner.breaking { color: #a32929; background: #fff1f0; }
+.compare-connector { display: grid; place-items: center; height: 38px; color: var(--c-text-tertiary); font-size: 20px; }
+.compare-button { height: 40px; margin-bottom: var(--space-3); }
+.comparison-result { border-top: 1px solid var(--c-border-subtle); padding-top: var(--space-4); margin-top: var(--space-3); }
+.compatibility-banner { display: flex; gap: 10px; align-items: flex-start; padding: var(--space-3); border-radius: var(--radius-md); }
+.compatibility-banner.compatible { color: var(--c-success); background: var(--c-success-soft); }
+.compatibility-banner.breaking { color: var(--c-error); background: var(--c-error-soft); }
 .compatibility-banner strong, .compatibility-banner span { display: block; }
-.compatibility-banner span { margin-top: 3px; font-size: 12px; opacity: 0.82; }
-.compatibility-dot { width: 9px; height: 9px; margin-top: 5px; border-radius: 50%; background: currentColor; }
+.compatibility-banner span { margin-top: 3px; font-size: 12px; opacity: 0.88; }
+.compatibility-dot { width: 9px; height: 9px; flex-shrink: 0; margin-top: 5px; border-radius: 50%; background: currentColor; }
 .change-list { margin: 0; padding-left: 18px; font-size: 12px; }
-.change-list li { margin-bottom: 8px; }
-.change-list code { display: block; color: #536b89; }
-.change-list span { display: block; margin-top: 2px; color: #6e7887; }
-.no-diff, .compare-empty { color: #8a96a6; font-size: 12px; text-align: center; }
+.change-list li { margin-bottom: var(--space-2); }
+.change-list code { display: block; color: var(--c-primary); font-family: var(--font-mono); overflow-wrap: anywhere; }
+.change-list span { display: block; margin-top: 2px; color: var(--c-text-secondary); }
+.no-diff, .compare-empty { color: var(--c-text-tertiary); font-size: 12px; text-align: center; }
 .compare-empty { display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 34px 16px 22px; }
-.empty-glyph { color: #8ed8d4; font-size: 34px; line-height: 1; }
+.empty-glyph { color: var(--c-primary); font-size: 34px; line-height: 1; }
 .editor-notice { margin-bottom: 18px; }
-.json-editor { font-family: var(--font-mono, Consolas, monospace); font-size: 12px; line-height: 1.55; }
-.form-hint { color: #8a96a6; font-size: 12px; margin-top: 5px; }
-.input-error { color: #d4380d; font-size: 12px; margin-top: 5px; }
-.drawer-footer { display: flex; justify-content: flex-end; gap: 8px; }
+.json-editor { font-family: var(--font-mono); font-size: 12px; line-height: 1.55; }
+.form-hint { color: var(--c-text-tertiary); font-size: 12px; margin-top: 5px; }
+.input-error { color: var(--c-error); font-size: 12px; margin-top: 5px; }
+.drawer-footer { display: flex; justify-content: flex-end; gap: var(--space-2); }
+@container contract (max-width: 960px) {
+  .contract-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 1120px) {
+  .contract-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 @media (max-width: 900px) {
-  .contract-hero { align-items: stretch; flex-direction: column; padding: 22px; }
-  .hero-actions { justify-content: flex-start; }
+  .toolbar-right { justify-content: flex-start; }
   .project-select { flex: 1; }
-  .card-heading { align-items: flex-start; flex-direction: column; }
+}
+@media (max-width: 600px) {
+  .compare-flow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .compare-connector {
+    height: 22px;
+    transform: rotate(90deg);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .contract-page * { transition: none !important; animation: none !important; }

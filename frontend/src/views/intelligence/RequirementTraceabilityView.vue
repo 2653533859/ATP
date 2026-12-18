@@ -53,6 +53,29 @@
     />
     <a-empty v-if="!selectedProjectId" class="project-empty" :description="t('requirement_trace.select_project_hint')" />
 
+    <div v-else-if="loading && !requirements.length && !hasActiveFilters" class="detail-loading" data-test="requirements-loading">
+      <a-spin />
+    </div>
+
+    <section
+      v-else-if="!requirements.length && !hasActiveFilters && !loadError"
+      class="onboarding-card panel"
+      data-test="requirements-onboarding"
+    >
+      <div class="onboarding-icon"><FileSearchOutlined /></div>
+      <h2>{{ t('requirement_trace.empty_title') }}</h2>
+      <p>{{ t('requirement_trace.empty_description') }}</p>
+      <p class="onboarding-sub">{{ t('requirement_trace.parse_title') }} · {{ t('requirement_trace.parse_hint') }}</p>
+      <div v-if="canModify" class="onboarding-actions">
+        <a-button type="primary" data-test="onboarding-create-btn" @click="openCreate">
+          <PlusOutlined /> {{ t('requirement_trace.empty_action') }}
+        </a-button>
+        <a-button data-test="onboarding-import-btn" @click="openCreate">
+          <FileSearchOutlined /> {{ t('requirement_trace.parse_title') }}
+        </a-button>
+      </div>
+    </section>
+
     <template v-else>
       <section class="signal-grid" :aria-label="t('requirement_trace.summary_aria')">
         <div class="signal-card signal-card-coral">
@@ -77,7 +100,7 @@
         </div>
       </section>
 
-      <section class="trace-grid">
+      <section class="trace-grid" :class="{ 'trace-grid-list-only': !showDetailPanels }">
         <aside class="requirement-list-panel panel">
           <div class="panel-head">
             <div>
@@ -99,7 +122,8 @@
             <FileSearchOutlined />
             <strong>{{ t('requirement_trace.empty_title') }}</strong>
             <span>{{ t('requirement_trace.empty_description') }}</span>
-            <a-button v-if="canModify" type="link" @click="openCreate">{{ t('requirement_trace.empty_action') }} →</a-button>
+            <a-button v-if="hasActiveFilters" type="link" data-test="reset-requirement-filters" @click="resetFilters">{{ t('common.reset') }}</a-button>
+            <a-button v-else-if="canModify" type="link" @click="openCreate">{{ t('requirement_trace.empty_action') }} →</a-button>
           </div>
           <div v-else class="requirement-list">
             <button
@@ -125,10 +149,9 @@
           </div>
         </aside>
 
-        <main class="detail-panel panel">
+        <main v-if="showDetailPanels" class="detail-panel panel" data-test="requirement-detail-panel">
           <div v-if="loadingDetail" class="detail-loading"><a-spin /></div>
-          <a-empty v-else-if="!selectedRequirement" :description="t('requirement_trace.select_requirement_hint')" />
-          <template v-else>
+          <template v-else-if="selectedRequirement">
             <div class="detail-heading">
               <div>
                 <div class="detail-kicker">
@@ -214,7 +237,7 @@
           </template>
         </main>
 
-        <aside class="impact-panel panel">
+        <aside v-if="showDetailPanels" class="impact-panel panel" data-test="requirement-impact-panel">
           <div class="panel-head">
             <div>
               <span class="panel-kicker">IMPACT RADAR</span>
@@ -249,7 +272,7 @@
               <span v-else class="muted-note">{{ t('requirement_trace.no_candidates') }}</span>
             </div>
           </template>
-          <a-empty v-else :description="t('requirement_trace.impact_hint')" />
+          <div v-else-if="loadingDetail" class="detail-loading"><a-spin size="small" /></div>
         </aside>
       </section>
     </template>
@@ -308,7 +331,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
@@ -387,6 +410,8 @@ const projectSelectId = computed<number | undefined>({
 const selectedProject = computed(() => projects.value.find((project) => project.id === selectedProjectId.value))
 const selectedProjectName = computed(() => selectedProject.value?.name || '')
 const canModify = computed(() => canEditProjectByRole(auth.user?.role, selectedProject.value?.current_user_role))
+const hasActiveFilters = computed(() => Boolean(keyword.value.trim() || statusFilter.value))
+const showDetailPanels = computed(() => requirements.value.length > 0 && Boolean(selectedRequirement.value || loadingDetail.value))
 const coverageAverage = computed(() => requirements.value.length ? Math.round(requirements.value.reduce((sum, item) => sum + item.coverage_rate, 0) / requirements.value.length) : 0)
 const linkedCaseTotal = computed(() => requirements.value.reduce((sum, item) => sum + item.linked_case_count, 0))
 const uncoveredRequirementCount = computed(() => requirements.value.filter((item) => item.coverage_rate < 100).length)
@@ -424,6 +449,12 @@ function scheduleFilter() {
   filterTimer = setTimeout(() => { void loadRequirements() }, 250)
 }
 
+function resetFilters() {
+  keyword.value = ''
+  statusFilter.value = undefined
+  void loadRequirements()
+}
+
 async function loadProjects() {
   loading.value = true
   try {
@@ -450,8 +481,16 @@ async function loadProjects() {
 }
 
 async function loadProjectData() {
+  if (filterTimer) {
+    clearTimeout(filterTimer)
+    filterTimer = undefined
+  }
   const projectId = selectedProjectId.value
   const sequence = ++loadSequence
+  detailSequence += 1
+  requirementsSequence += 1
+  loadingRequirements.value = false
+  loadingDetail.value = false
   loadError.value = ''
   requirements.value = []
   cases.value = []
@@ -615,8 +654,12 @@ async function saveRequirement() {
   const criteria = draft.value.acceptance_criteria.filter((criterion) => criterion.text.trim()).map((criterion) => ({ ...criterion, text: criterion.text.trim() }))
   try {
     const body = { ...draft.value, title: draft.value.title.trim(), description: draft.value.description.trim() || null, acceptance_criteria: criteria }
-    if (editingId.value) await requirementsApi.update(editingId.value, body)
-    else await requirementsApi.create({ project_id: selectedProjectId.value, ...body })
+    if (editingId.value) {
+      await requirementsApi.update(editingId.value, body)
+    } else {
+      const created = await requirementsApi.create({ project_id: selectedProjectId.value, ...body })
+      if (created?.id) selectedRequirementId.value = created.id
+    }
     message.success(t('requirement_trace.save_success'))
     editorOpen.value = false
     await loadRequirements()
@@ -655,7 +698,7 @@ async function linkCase() {
     await requirementsApi.linkCase(selectedRequirement.value.id, { ...linkDraft.value, case_id: caseId })
     message.success(t('requirement_trace.link_success'))
     linkEditorOpen.value = false
-    await Promise.all([selectRequirement(selectedRequirement.value.id), loadRequirements()])
+    await loadRequirements()
   } catch (error) {
     message.error(errorMessage(error, t('requirement_trace.link_failed')))
   } finally {
@@ -668,7 +711,7 @@ async function unlinkCase(linkId: number) {
   try {
     await requirementsApi.unlinkCase(selectedRequirement.value.id, linkId)
     message.success(t('requirement_trace.unlink_success'))
-    await Promise.all([selectRequirement(selectedRequirement.value.id), loadRequirements()])
+    await loadRequirements()
   } catch (error) {
     message.error(errorMessage(error, t('requirement_trace.unlink_failed')))
   }
@@ -686,6 +729,19 @@ function priorityColor(value: CasePriority) {
   return value === 'P0' ? 'red' : value === 'P1' ? 'volcano' : value === 'P2' ? 'gold' : 'blue'
 }
 
+watch(
+  () => route.query.project_id,
+  (raw) => {
+    if (!projects.value.length) return
+    const nextPid = positiveInt(raw)
+    const validPid = nextPid && projects.value.some((project) => project.id === nextPid) ? nextPid : null
+    if (validPid !== selectedProjectId.value) {
+      selectedProjectId.value = validPid
+      void loadProjectData()
+    }
+  },
+)
+
 onMounted(() => { void loadProjects() })
 onBeforeUnmount(() => {
   if (filterTimer) clearTimeout(filterTimer)
@@ -699,14 +755,15 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
-  height: 48px;
-  padding: 0 16px;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
   background: var(--c-bg-elevated);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-  margin-bottom: 14px;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+  margin-bottom: var(--space-3);
 }
 
 .toolbar-left {
@@ -784,8 +841,14 @@ onBeforeUnmount(() => {
 .signal-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c-success); }
 .signal-dot.muted { background: var(--c-text-tertiary); }
 .readonly-alert, .load-alert { margin-top: 16px; } .project-empty { margin-top: 40px; padding: 72px 20px; background: var(--c-bg-elevated); border: 1px solid var(--line); border-radius: var(--radius-md); }
+.onboarding-card { margin-top: var(--space-4); padding: var(--space-6) var(--space-5); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-2); }
+.onboarding-icon { width: 44px; height: 44px; border-radius: var(--radius-lg); display: grid; place-items: center; background: var(--c-primary-soft); color: var(--c-primary); font-size: 20px; margin-bottom: var(--space-1); }
+.onboarding-card h2 { margin: 0; font-size: 18px; font-weight: 600; color: var(--ink); }
+.onboarding-card p { margin: 0; max-width: 52ch; font-size: 13px; color: var(--muted); }
+.onboarding-sub { font-size: 12px; color: var(--c-text-tertiary); }
+.onboarding-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); margin-top: var(--space-3); }
 .signal-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0; } .signal-card { position: relative; min-height: 104px; overflow: hidden; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--c-bg-elevated); box-shadow: var(--shadow-xs); } .signal-label { display: block; color: var(--muted); font-size: 12px; font-weight: 500; } .signal-card strong { display: block; margin: 8px 0 4px; font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; } .signal-note { color: var(--c-text-tertiary); font-size: 11px; }
-.trace-grid { display: grid; grid-template-columns: minmax(255px, .75fr) minmax(430px, 1.55fr) minmax(255px, .8fr); gap: 16px; align-items: start; } .panel { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--c-bg-elevated); box-shadow: var(--shadow-xs); } .requirement-list-panel, .impact-panel { min-height: 620px; padding: 20px; } .detail-panel { min-height: 620px; padding: 24px; }
+.trace-grid { display: grid; grid-template-columns: minmax(255px, .75fr) minmax(430px, 1.55fr) minmax(255px, .8fr); gap: 16px; align-items: start; } .trace-grid-list-only { grid-template-columns: minmax(280px, 1fr); } .panel { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--c-bg-elevated); box-shadow: var(--shadow-xs); } .requirement-list-panel, .impact-panel { min-height: 620px; padding: 20px; } .detail-panel { min-height: 620px; padding: 24px; }
 .panel-head, .section-heading, .detail-heading, .list-meta, .row-topline, .row-footer, .impact-stat-row, .block-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; } .panel-head h2, .section-heading h3, .detail-heading h2 { margin: 4px 0 0; font-weight: 600; } .panel-head h2 { font-size: 18px; } .panel-index { color: var(--c-text-tertiary); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; } .filter-row { display: grid; gap: 8px; margin: 20px 0 12px; } .list-meta { padding-bottom: 8px; color: var(--c-text-tertiary); font-size: 11px; border-bottom: 1px solid var(--line); } .list-loading, .detail-loading { display: grid; place-items: center; min-height: 260px; } .requirement-list { display: grid; gap: 8px; margin-top: 8px; } .requirement-row { width: 100%; padding: 12px; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: var(--ink); text-align: left; cursor: pointer; transition: border-color .15s ease, background-color .15s ease; } .requirement-row:hover { border-color: var(--c-border-strong); background: var(--c-bg-subtle); } .requirement-row.active { border-color: var(--c-primary); background: var(--c-primary-soft); box-shadow: inset 3px 0 0 var(--c-primary); } .row-topline { margin-bottom: 6px; } .requirement-code { color: var(--c-primary); font-family: var(--font-mono); font-size: 11px; font-weight: 600; } .requirement-row strong { display: block; overflow: hidden; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; } .row-description { display: block; overflow: hidden; margin-top: 4px; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; } .row-footer { margin-top: 10px; color: var(--c-text-tertiary); font-size: 11px; } .row-coverage { color: var(--c-success); font-weight: 600; font-variant-numeric: tabular-nums; } .list-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 72px 14px 24px; color: var(--muted); text-align: center; } .list-empty > :first-child { color: var(--c-text-tertiary); font-size: 24px; } .list-empty strong { color: var(--ink); }
 .detail-kicker { display: flex; gap: 8px; color: var(--c-primary); font-size: 11px; font-weight: 600; } .detail-heading h2 { font-size: 22px; letter-spacing: -0.02em; } .detail-heading p { max-width: 680px; margin: 8px 0 0; color: var(--muted); line-height: 1.65; white-space: pre-line; } .detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .coverage-band { display: grid; grid-template-columns: 1fr minmax(110px, 1.1fr); gap: 8px 24px; align-items: center; margin: 24px 0; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--c-bg-subtle); } .coverage-copy { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; } .coverage-copy .panel-kicker { flex-basis: 100%; color: var(--c-text-secondary); } .coverage-copy strong { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; } .coverage-copy > span:last-child { color: var(--muted); font-size: 11px; } .coverage-band .ant-progress { grid-column: 2; } .coverage-metrics { display: flex; gap: 20px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; } .coverage-metrics b { color: var(--ink); font-weight: 600; }
 .detail-section { margin-top: 24px; } .section-heading { align-items: flex-end; padding-bottom: 10px; border-bottom: 1px solid var(--line); } .section-heading h3 { font-size: 15px; } .section-note { color: var(--c-text-tertiary); font-size: 11px; } .criteria-list, .link-list { display: grid; gap: 8px; margin-top: 12px; } .criterion-row { display: grid; grid-template-columns: 52px 1fr auto; gap: 10px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--c-bg-subtle); } .criterion-row.covered { border-color: var(--c-success); background: var(--c-success-soft); } .criterion-id { color: var(--c-primary); font-family: var(--font-mono); font-size: 11px; font-weight: 600; } .criterion-text { color: var(--ink); font-size: 12px; line-height: 1.5; } .link-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); } .link-mark { color: var(--c-primary); } .link-copy { display: grid; flex: 1; min-width: 0; gap: 3px; } .link-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; } .link-copy span, .link-copy small { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; } .link-empty { display: flex; justify-content: center; gap: 8px; padding: 32px 0; color: var(--c-text-tertiary); font-size: 12px; }

@@ -15,6 +15,7 @@ from app.core.minio_client import read_bytes
 from app.core.object_refs import extract_object_name
 from app.models.case import StepResult, TestRun
 from app.services.group_reports import normalize_status
+from app.services.sensitive_data_redactor import redact_sensitive_text, redact_url_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,7 @@ h2{font-size:18px;margin:24px 0 12px}
 <table class="meta-table">
 <tr><th>执行 ID</th><td>{{ run.id }}</td><th>状态</th><td><span class="badge badge-{{ run_status }}">{{ run_status }}</span></td></tr>
 <tr><th>用例类型</th><td>{{ case_type or '-' }}</td><th>耗时</th><td>{{ '%.1fs' % ((run.duration_ms or 0) / 1000) }}</td></tr>
-<tr><th>生成时间</th><td>{{ now }}</td><th>错误信息</th><td>{% if run.error_message %}<span class="error-box">{{ run.error_message }}</span>{% else %}<span class="muted">-</span>{% endif %}</td></tr>
+<tr><th>生成时间</th><td>{{ now }}</td><th>错误信息</th><td>{% if run_error_message %}<span class="error-box">{{ run_error_message }}</span>{% else %}<span class="muted">-</span>{% endif %}</td></tr>
 </table>
 {% if device_matrix %}
 <h2>Android 设备矩阵结果</h2>
@@ -169,7 +170,7 @@ async def _build_report_steps_view(steps: list[StepResult], *, run_id: int | Non
             "name": step.name,
             "status": getattr(step.status, "value", step.status),
             "duration_ms": step.duration_ms,
-            "error_message": step.error_message,
+            "error_message": redact_sensitive_text(step.error_message),
             "screenshot_b64": screenshot_b64,
         }
 
@@ -197,7 +198,7 @@ def _build_device_matrix_report_view(summary: object) -> dict | None:
                 "serial": str(item.get("serial") or ""),
                 "status": normalize_status(item.get("status")),
                 "duration_ms": duration_ms if isinstance(duration_ms, (int, float)) else None,
-                "error": str(item.get("error") or ""),
+                "error": redact_sensitive_text(item.get("error")) or "",
             }
         )
 
@@ -257,11 +258,13 @@ async def build_report_html(
                 android_artifacts = summary.get("android_artifacts")
                 if isinstance(android_artifacts, dict):
                     candidate = android_artifacts.get("screen_recording")
-            video_url = _sanitize_report_url(candidate)
+            video_url = redact_url_credentials(_sanitize_report_url(candidate)) if candidate else None
     safe_cover_logo_url = _sanitize_cover_logo_url(cover_logo_url)
     device_matrix = _build_device_matrix_report_view(getattr(run, "result_summary", None))
+    run_error_message = redact_sensitive_text(getattr(run, "error_message", None))
     html = _REPORT_TEMPLATE.render(
         run=run,
+        run_error_message=run_error_message,
         run_status=run_status,
         steps=rendered_steps,
         case_name=case_name,

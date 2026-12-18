@@ -888,4 +888,192 @@ describe('AppWorkbenchView device status polling', () => {
       resetClientInfoState()
     }
   })
+
+  it('deduplicates Android case creation entry points across empty, populated, and non-case tabs', async () => {
+    caseList.mockResolvedValueOnce([])
+    const emptyWrapper = mountWorkbench()
+    await flushPromises()
+
+    expect(emptyWrapper.find('[data-testid="header-create-android-case"]').exists()).toBe(false)
+    expect(emptyWrapper.find('.case-empty-card').text()).toContain('app_workbench.create_first_case')
+    emptyWrapper.unmount()
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="header-create-android-case"]').exists()).toBe(true)
+    expect(wrapper.find('.case-empty-card').exists()).toBe(false)
+
+    const vm = wrapper.vm as unknown as { switchMainTab: (tab: string) => void }
+    vm.switchMainTab('special')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="header-create-android-case"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('prioritizes onboarding guidance without conflicting offline and connecting statuses when no device is online', async () => {
+    deviceList.mockResolvedValueOnce([])
+    const emptyWrapper = mountWorkbench()
+    await flushPromises()
+
+    expect(emptyWrapper.find('[data-testid="device-onboarding-banner"]').exists()).toBe(true)
+    expect(emptyWrapper.find('[data-testid="observe-device-onboarding"]').exists()).toBe(true)
+    expect(emptyWrapper.find('[data-testid="device-pool-onboarding"]').exists()).toBe(true)
+
+    const emptyVm = emptyWrapper.vm as unknown as { switchMainTab: (tab: string) => void }
+    emptyVm.switchMainTab('mirror')
+    await flushPromises()
+    expect(emptyWrapper.find('[data-testid="mirror-device-onboarding"]').exists()).toBe(true)
+    expect(emptyWrapper.findComponent({ name: 'DeviceMirrorStage' }).exists()).toBe(false)
+    expect(emptyWrapper.text()).not.toContain('连接中')
+    emptyWrapper.unmount()
+
+    deviceList.mockResolvedValueOnce([
+      { id: 11, serial: 'offline-01', name: '备用机', model: 'Mi 12', status: 'offline', created_at: '', updated_at: '' },
+    ])
+    const offlineWrapper = mountWorkbench()
+    await flushPromises()
+    const offlineVm = offlineWrapper.vm as unknown as { switchMainTab: (tab: string) => void }
+    offlineVm.switchMainTab('mirror')
+    await flushPromises()
+
+    expect(offlineWrapper.find('[data-testid="mirror-device-onboarding"]').exists()).toBe(true)
+    expect(offlineWrapper.findComponent({ name: 'DeviceMirrorStage' }).exists()).toBe(false)
+    expect(offlineWrapper.find('[data-testid="mirror-device-onboarding"]').text()).toContain('离线')
+    expect(offlineWrapper.text()).not.toContain('连接中')
+    offlineWrapper.unmount()
+  })
+
+  it('lets recent runs and APK asset cards grow naturally while preserving compact module rail', async () => {
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const recentCard = wrapper.find('[data-testid="recent-runs-section"]')
+    const apkCard = wrapper.find('[data-testid="apk-assets-section"]')
+    expect(recentCard.classes()).toContain('natural-deck-card')
+    expect(apkCard.classes()).toContain('natural-deck-card')
+    expect(recentCard.attributes('style') || '').not.toContain('height: 100%')
+    expect(apkCard.attributes('style') || '').not.toContain('height: 100%')
+    expect(wrapper.find('.app-module-rail').exists()).toBe(true)
+    expect(wrapper.find('.app-rail-links').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('preserves device-pool collapse preference across tab switches and remounts', async () => {
+    localStorage.setItem('atp.appWorkbench.devicePoolVisible', '0')
+    deviceList.mockResolvedValueOnce([])
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      devicePoolVisible: boolean
+      switchMainTab: (tab: 'case' | 'mirror' | 'special' | 'agent' | 'activity' | 'assets') => void
+    }
+    expect(vm.devicePoolVisible).toBe(false)
+
+    vm.switchMainTab('mirror')
+    await flushPromises()
+    expect(vm.devicePoolVisible).toBe(false)
+
+    vm.switchMainTab('agent')
+    await flushPromises()
+    expect(vm.devicePoolVisible).toBe(false)
+
+    await wrapper.find('[data-test="toggle-device-pool"]').trigger('click')
+    expect(vm.devicePoolVisible).toBe(true)
+    expect(localStorage.getItem('atp.appWorkbench.devicePoolVisible')).toBe('1')
+    wrapper.unmount()
+
+    const remounted = mountWorkbench()
+    await flushPromises()
+    expect((remounted.vm as unknown as { devicePoolVisible: boolean }).devicePoolVisible).toBe(true)
+    remounted.unmount()
+  })
+
+  it('allows manual case creation and editing without an online device', async () => {
+    deviceList.mockResolvedValueOnce([])
+    caseGet.mockResolvedValueOnce({ id: 101, name: '离线可编排用例', case_type: 'android' })
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      caseDrawerOpen: boolean
+      editingCase: { id: number } | null
+      openCreateCase: () => void
+      openEditCaseById: (id: number) => Promise<void>
+    }
+
+    vm.openCreateCase()
+    expect(vm.caseDrawerOpen).toBe(true)
+    expect(vm.editingCase).toBeNull()
+
+    vm.caseDrawerOpen = false
+    await vm.openEditCaseById(101)
+    expect(vm.caseDrawerOpen).toBe(true)
+    expect(vm.editingCase?.id).toBe(101)
+    wrapper.unmount()
+  })
+
+  it('validates the original selected device on save-and-run and never auto-switches devices', async () => {
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      selectedDeviceId: number | null
+      handleCaseSaved: (caseId?: number, runTarget?: { deviceId: number; projectId: number }) => Promise<void>
+    }
+
+    // Case 1: Original device (10) goes offline while another device (12) is online
+    deviceList.mockResolvedValueOnce([
+      { id: 10, serial: 'emulator-5554', name: 'Pixel 7', status: 'offline', created_at: '', updated_at: '' },
+      { id: 12, serial: 'emulator-5556', name: 'Pixel 8', status: 'online', created_at: '', updated_at: '' },
+    ])
+    casePrecheck.mockClear()
+    caseRun.mockClear()
+    await vm.handleCaseSaved(101, { deviceId: 10, projectId: 1 })
+    expect(casePrecheck).not.toHaveBeenCalled()
+    expect(caseRun).not.toHaveBeenCalled()
+    expect(vm.selectedDeviceId).toBe(10)
+
+    // Case 2: Original device (10) disappears while device (12) is online -> never auto-switch to 12
+    deviceList.mockResolvedValueOnce([
+      { id: 12, serial: 'emulator-5556', name: 'Pixel 8', status: 'online', created_at: '', updated_at: '' },
+    ])
+    await vm.handleCaseSaved(101, { deviceId: 10, projectId: 1 })
+    expect(casePrecheck).not.toHaveBeenCalled()
+    expect(caseRun).not.toHaveBeenCalled()
+    expect(vm.selectedDeviceId).not.toBe(12)
+
+    // Case 3: Original device (10) is online -> runs strictly on device 10
+    deviceList.mockResolvedValueOnce([
+      { id: 10, serial: 'emulator-5554', name: 'Pixel 7', status: 'online', created_at: '', updated_at: '' },
+      { id: 12, serial: 'emulator-5556', name: 'Pixel 8', status: 'online', created_at: '', updated_at: '' },
+    ])
+    caseGet.mockResolvedValueOnce({ ...androidCase, config: { steps: [{ action: 'tap', params: { x: 1, y: 1 } }] } })
+    await vm.handleCaseSaved(101, { deviceId: 10, projectId: 1 })
+    expect(casePrecheck).toHaveBeenCalledWith(101, { device_id: 10, device_serial: 'emulator-5554' })
+    expect(caseRun).toHaveBeenCalledWith(101, { extra_vars: { device_id: 10, device_serial: 'emulator-5554' } })
+    expect(vm.selectedDeviceId).toBe(10)
+    wrapper.unmount()
+  })
+
+  it('retains refreshed remote workers after loadProjectData increments projectDataSequence', async () => {
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      loadProjectData: () => Promise<void>
+      refreshWorkers: () => Promise<void>
+      workers: Array<{ worker_id: string }>
+    }
+
+    await vm.loadProjectData()
+    deviceWorkers.mockResolvedValueOnce([
+      { worker_id: 'win-android-01', status: 'online', queues: ['mobile_special'], capabilities: ['adb'], updated_at: 1, expires_at: 2 },
+      { worker_id: 'mac-ios-02', status: 'online', queues: ['mobile_special'], capabilities: ['adb'], updated_at: 2, expires_at: 3 },
+    ])
+    await vm.refreshWorkers()
+
+    expect(vm.workers.map((w) => w.worker_id)).toEqual(['win-android-01', 'mac-ios-02'])
+    wrapper.unmount()
+  })
 })

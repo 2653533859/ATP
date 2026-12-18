@@ -1,4 +1,4 @@
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h, reactive, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -20,6 +20,7 @@ const {
   taskList,
   authRole,
   iconStub,
+  routeQuery,
 } = vi.hoisted(() => ({
   aiFunnel: vi.fn(),
   aiHealing: vi.fn(),
@@ -36,10 +37,12 @@ const {
   taskList: vi.fn(),
   authRole: { value: 'admin' },
   iconStub: { setup: () => () => null },
+  routeQuery: { project_id: '1' } as Record<string, string | undefined>,
 }))
+const reactiveRouteQuery = reactive(routeQuery)
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: { project_id: '1' } }),
+  useRoute: () => ({ query: reactiveRouteQuery }),
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 vi.mock('vue-i18n', () => ({
@@ -89,6 +92,7 @@ const globalStubs = Object.fromEntries(
 
 beforeEach(() => {
   vi.clearAllMocks()
+  reactiveRouteQuery.project_id = '1'
   authRole.value = 'admin'
   projectList.mockResolvedValue([{ id: 1, name: '核心项目', owner_id: 1, current_user_role: 'owner', ai_llm_config_id: 9 }])
   moduleList.mockResolvedValue([{ id: 10, name: '登录', project_id: 1, parent_id: null, sort_order: 0, created_at: '', children: [] }])
@@ -190,6 +194,61 @@ describe('AIWorkbenchView', () => {
     expect(vm.canGenerate).toBe(false)
     vm.openMockGeneration()
     expect(routerPush).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('prioritizes generation entries, merges model descriptions, and guards zero denominators', async () => {
+    overview.mockResolvedValue({ total_cases: 12, total_runs: 0, pass_rate: 0, recent_runs_7d: 0 })
+    aiHealing.mockResolvedValue({
+      total_feedback_count: 0,
+      adopted_count: 0,
+      rejected_count: 0,
+      adopted_rate: 0,
+      high_quality_example_count: 0,
+      by_case_type: [],
+      top_error_fingerprints: [],
+      recent_trend: [],
+      production_feedback: {
+        regression_triggered_count: 0,
+        regression_success_count: 0,
+        regression_success_rate: 0,
+        latest_feedback_aggregated_at: null,
+      },
+    })
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const html = wrapper.html()
+    const genIndex = html.indexOf('primary-generation-panel')
+    const statIndex = html.indexOf('stat-strip')
+    expect(genIndex).toBeGreaterThan(-1)
+    expect(statIndex).toBeGreaterThan(genIndex)
+    expect(wrapper.findAll('.model-status')).toHaveLength(1)
+    expect(wrapper.find('.stat-strip').text()).toContain('—')
+    expect(wrapper.find('.healing-panel').text()).toContain('—')
+    expect(wrapper.find('.healing-panel').text()).toContain('全平台')
+    expect(wrapper.find('.primary-generation-panel').text()).toContain('项目级')
+    wrapper.unmount()
+  })
+
+  it('clears loading on projectList error when project_id is preset in URL and watches route.query.project_id', async () => {
+    projectList.mockRejectedValueOnce(new Error('network down'))
+    const errWrapper = mountWorkbench()
+    await flushPromises()
+    expect((errWrapper.vm as any).loading).toBe(false)
+    errWrapper.unmount()
+
+    projectList.mockResolvedValue([
+      { id: 1, name: '项目1', owner_id: 1, current_user_role: 'owner', ai_llm_config_id: 9 },
+      { id: 2, name: '项目2', owner_id: 1, current_user_role: 'owner', ai_llm_config_id: 9 },
+    ])
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    reactiveRouteQuery.project_id = '2'
+    await flushPromises()
+    expect((wrapper.vm as any).selectedProjectId).toBe(2)
+    expect(moduleList).toHaveBeenLastCalledWith(2)
     wrapper.unmount()
   })
 })

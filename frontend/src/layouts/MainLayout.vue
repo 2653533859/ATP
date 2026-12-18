@@ -132,18 +132,23 @@
           <a-breadcrumb class="header-breadcrumb">
             <a-breadcrumb-item v-for="key in breadcrumbKeys" :key="key">{{ t(key) }}</a-breadcrumb-item>
           </a-breadcrumb>
-          <a-dropdown @openChange="handleProjectDropdownOpenChange">
+          <a-dropdown v-if="routeProjectScope !== 'platform'" @openChange="handleProjectDropdownOpenChange">
             <button type="button" class="project-context cursor-pointer" :disabled="projectOptionsLoading">
               <span class="project-name">{{ globalProjectName }}</span>
               <DownOutlined class="project-context-arrow" />
             </button>
             <template #overlay>
-              <a-menu @click="handleGlobalProjectSelect">
+              <a-menu :selectedKeys="projectMenuSelectedKeys" @click="handleGlobalProjectSelect">
+                <a-menu-item v-if="routeProjectScope === 'cross'" key="__all__">
+                  {{ allProjectsMenuLabel }}
+                </a-menu-item>
+                <a-menu-divider v-if="routeProjectScope === 'cross' && projectOptions.length" />
                 <a-menu-item v-for="project in projectOptions" :key="project.id">{{ project.name }}</a-menu-item>
                 <a-menu-item v-if="!projectOptions.length" key="empty" disabled>{{ t('common.no_data') }}</a-menu-item>
               </a-menu>
             </template>
           </a-dropdown>
+          <span v-else class="project-scope-badge">{{ platformScopeLabel }}</span>
         </div>
 
         <!-- 顶部搜索与全局指令面板触发器 -->
@@ -193,6 +198,7 @@
             :value="currentLocale"
             size="small"
             style="width: 104px"
+            :aria-label="currentLocale === 'en-US' ? 'Language' : '界面语言'"
             :options="localeOptions"
             @change="onLocaleChange"
           />
@@ -374,7 +380,14 @@ import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { getLocale, setLocale, type SupportedLocale } from '@/locales'
 import { hasAnyRole, type UserRole } from '@/utils/permissions'
-import { PROJECTS_CHANGED_EVENT, projectContextRenderKey, projectSelectionLocation } from '@/utils/projectContext'
+import {
+  PROJECTS_CHANGED_EVENT,
+  clearProjectSelectionLocation,
+  projectContextRenderKey,
+  projectIdFromQuery,
+  projectSelectionLocation,
+  resolveRouteProjectScope,
+} from '@/utils/projectContext'
 import { projectApi, webRecordingApi, workbenchApi, type ProjectItem, type WebRecordingWorkersResponse } from '@/api'
 import { supportsFeature } from '@/runtimeMode'
 import {
@@ -528,10 +541,17 @@ function openQuickSearch() {
   })
 }
 
+function targetRouteLocation(targetPath: string) {
+  if (resolveRouteProjectScope(targetPath) === 'platform') {
+    return targetPath
+  }
+  const projectId = projectIdFromQuery(route.query.project_id ?? route.params.projectId)
+  return projectId ? { path: targetPath, query: { project_id: String(projectId) } } : targetPath
+}
+
 function navTo(path: string) {
   quickSearchOpen.value = false
-  const projectId = queryProjectId(route.query.project_id ?? route.params.projectId)
-  void router.push(projectId ? { path, query: { project_id: String(projectId) } } : path)
+  void router.push(targetRouteLocation(path))
 }
 
 function executeSearch() {
@@ -539,7 +559,7 @@ function executeSearch() {
   if (keyword) {
     quickSearchOpen.value = false
     const query: Record<string, string> = { keyword }
-    const projectId = queryProjectId(route.query.project_id ?? route.params.projectId)
+    const projectId = projectIdFromQuery(route.query.project_id ?? route.params.projectId)
     if (projectId) query.project_id = String(projectId)
     void router.push({ path: '/cases', query })
   }
@@ -607,15 +627,14 @@ watch(collapsed, (isCollapsed) => {
   openKeys.value = isCollapsed ? [] : getMenuOpenKeys(route.path)
 })
 
-function queryProjectId(value: unknown) {
-  const raw = Array.isArray(value) ? value[0] : value
-  const parsed = Number(raw)
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
-}
 async function refreshWorkbenchSummary() {
   try {
+    const projectId =
+      routeProjectScope.value === 'platform'
+        ? undefined
+        : projectIdFromQuery(route.query.project_id ?? route.params.projectId)
     const summary = await workbenchApi.overview({
-      project_id: queryProjectId(route.query.project_id),
+      ...(projectId ? { project_id: projectId } : {}),
       todo_limit: 1,
       task_limit: 1,
     })
@@ -638,10 +657,6 @@ async function refreshWorkerStatus() {
   }
 }
 
-watch(() => route.query.project_id, () => {
-  if (isStandaloneMirror.value) return
-  void refreshWorkbenchSummary()
-})
 onMounted(() => {
   if (isStandaloneMirror.value) {
     workerStatusLoading.value = false
@@ -686,22 +701,34 @@ const activeProjectId = computed(() => {
   const projectId = route.query.project_id ?? route.params.projectId
   return projectId ? String(projectId) : ''
 })
+const routeProjectScope = computed(() => resolveRouteProjectScope(route.path))
 const projectContextKey = computed(() => projectContextRenderKey(route))
 
 function routeTransitionKey(currentRoute: RouteLocationNormalizedLoaded): string {
   for (let i = currentRoute.matched.length - 1; i >= 0; i -= 1) {
     const hubId = currentRoute.matched[i]?.meta?.hubId
     if (typeof hubId === 'string' && hubId.length > 0) {
-      const rawProjectId = currentRoute.query.project_id ?? currentRoute.params.projectId
-      const projectId = Array.isArray(rawProjectId) ? rawProjectId[0] : rawProjectId
-      return `hub:${hubId}:${projectId || 'none'}`
+      return `hub:${hubId}`
     }
   }
   return projectContextRenderKey(currentRoute)
 }
 const globalProjectName = computed(() => {
   const selected = projectOptions.value.find((project) => String(project.id) === activeProjectId.value)
-  return selected?.name ?? (activeProjectId.value ? `项目 #${activeProjectId.value}` : t('layout.project_unselected'))
+  if (selected) return selected.name
+  if (activeProjectId.value) return `项目 #${activeProjectId.value}`
+  return routeProjectScope.value === 'cross' ? t('dashboard.all_projects') : t('layout.project_unselected')
+})
+const platformScopeLabel = computed(() => (currentLocale.value === 'en-US' ? 'Platform' : '平台范围'))
+const allProjectsMenuLabel = computed(() =>
+  currentLocale.value === 'en-US' ? 'All projects (Cross-project)' : '全部项目（跨项目）',
+)
+const projectMenuSelectedKeys = computed<Array<string | number>>(() => {
+  if (routeProjectScope.value === 'cross' && !activeProjectId.value) {
+    return ['__all__']
+  }
+  const numericId = Number(activeProjectId.value)
+  return Number.isInteger(numericId) && numericId > 0 ? [numericId] : []
 })
 
 let projectOptionsSeq = 0
@@ -751,7 +778,18 @@ watch(activeProjectId, (nextId) => {
   }
 })
 
+watch([activeProjectId, routeProjectScope], () => {
+  if (isStandaloneMirror.value) return
+  void refreshWorkbenchSummary()
+})
+
 async function handleGlobalProjectSelect(info: { key: string | number }) {
+  if (info.key === '__all__') {
+    if (!activeProjectId.value) return
+    await router.push(clearProjectSelectionLocation(route))
+    message.success(currentLocale.value === 'en-US' ? 'Switched to all projects' : '已切换至全部项目')
+    return
+  }
   const projectId = Number(info.key)
   const project = projectOptions.value.find((item) => item.id === projectId)
   if (!project || String(projectId) === activeProjectId.value) return
@@ -766,8 +804,7 @@ function onMenuClick({ key }: { key: string | number }) {
   } else if (targetPath === '/ai-workbench' && !supportsFeature('ai_generation') && canAccess(['admin'])) {
     targetPath = '/system/ai-healing-stats'
   }
-  const projectId = queryProjectId(route.query.project_id ?? route.params.projectId)
-  void router.push(projectId ? { path: targetPath, query: { project_id: String(projectId) } } : targetPath)
+  void router.push(targetRouteLocation(targetPath))
 }
 
 async function handleLogout() {
@@ -1123,6 +1160,21 @@ function onLocaleChange(value: unknown) {
   color: var(--c-text-tertiary);
   font-size: 10px;
 }
+.project-scope-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--c-text-tertiary);
+  background: transparent;
+  border: 1px dashed var(--c-border);
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+}
 .prototype-data-alert {
   margin: 12px 16px 0;
 }
@@ -1259,7 +1311,7 @@ function onLocaleChange(value: unknown) {
   display: flex;
   flex-direction: column;
   flex: 1;
-  min-height: calc(100dvh - 56px);
+  min-height: calc(100dvh - 48px);
 }
 .content-card {
   min-width: 0;
@@ -1471,6 +1523,7 @@ function onLocaleChange(value: unknown) {
 
   .app-content {
     padding: 12px;
+    min-height: calc(100dvh - 56px);
   }
 
   .content-card {
@@ -1483,6 +1536,9 @@ function onLocaleChange(value: unknown) {
   }
   .project-context {
     max-width: 36vw;
+  }
+  .project-scope-badge {
+    display: none;
   }
 }
 </style>
