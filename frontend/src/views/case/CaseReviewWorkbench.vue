@@ -159,10 +159,10 @@
               <span v-else class="muted" data-test="reviewer-empty">—</span>
             </template>
             <template v-else-if="column.key === 'actions'">
-              <a-space size="small" wrap>
+              <div class="review-row-actions">
                 <a-button type="link" size="small" @click="openDetail(record as CaseReviewQueueItem)">{{ t('case_reviews.actions.detail') }}</a-button>
                 <a-button type="link" size="small" @click="openHistory(record.id)">{{ t('case_reviews.actions.history') }}</a-button>
-              </a-space>
+              </div>
             </template>
           </template>
           <template #emptyText>
@@ -371,9 +371,9 @@ const columns = computed(() => [
   { title: t('case_reviews.columns.status'), key: 'status', width: 88 },
   { title: t('case_reviews.columns.submitted'), key: 'submitted', width: 118 },
   { title: t('case_reviews.columns.reviewer'), key: 'reviewer', width: 146 },
-  { title: t('case_reviews.columns.actions'), key: 'actions', width: 156 },
+  { title: t('case_reviews.columns.actions'), key: 'actions', width: isEnglish.value ? 228 : 176 },
 ])
-const tableScroll = computed(() => (queue.items.length > 0 ? { x: 960 } : undefined))
+const tableScroll = computed(() => (queue.items.length > 0 ? { x: isEnglish.value ? 1032 : 980 } : undefined))
 const rowSelection = computed(() => ({
   selectedRowKeys: selectedRowKeys.value,
   onChange: (keys: (string | number)[]) => { selectedRowKeys.value = keys.map(Number) },
@@ -857,15 +857,18 @@ onMounted(async () => {
   margin-bottom: var(--space-1);
 }
 .batch-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; padding: 10px 12px; border-left: 3px solid var(--c-primary); border-radius: var(--radius-sm); background: var(--c-primary-soft); color: var(--c-primary); font-size: 12px; font-weight: 600; }
+.review-table :deep(.ant-table.ant-table-middle .ant-table-thead > tr > th),
 .review-table :deep(.ant-table-thead > tr > th) {
   padding: 9px 12px;
 }
+.review-table.ant-table-wrapper :deep(.ant-table.ant-table-middle .ant-table-tbody > tr > td),
+.review-table :deep(.ant-table.ant-table-middle .ant-table-tbody > tr > td),
 .review-table :deep(.ant-table-tbody > tr > td) {
   padding: 8px 12px;
   vertical-align: middle;
 }
 .case-cell, .reviewer-cell { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
-.case-cell { gap: 4px; min-height: 44px; justify-content: center; }
+.case-cell { gap: 4px; min-height: 47px; justify-content: center; }
 .case-title-btn {
   display: block;
   width: 100%;
@@ -940,6 +943,15 @@ onMounted(async () => {
   white-space: nowrap;
 }
 .level-chip { color: var(--c-text-secondary); font-size: 12px; }
+.review-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+.review-row-actions :deep(.ant-btn) {
+  padding-inline: 4px;
+}
 .muted { color: var(--review-muted); }
 .case-title-btn:focus-visible, .status-pill-tab:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; border-radius: var(--radius-sm); }
 
