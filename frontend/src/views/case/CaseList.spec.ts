@@ -408,13 +408,23 @@ describe('CaseList mount', () => {
     const vm = loadingWrapper.vm as any
     vm.keyword = 'missing-keyword'
     await flushPromises()
+    // 未提交搜索前，当前筛选与空态不应提前变化
+    expect(loadingWrapper.find('[data-test="case-empty-first-use"]').exists()).toBe(true)
+    expect(loadingWrapper.find('[data-test="case-empty-filtered"]').exists()).toBe(false)
+    expect(vm.activeFilterTags).toEqual([])
+
+    caseList.mockResolvedValueOnce([])
+    vm.handleSearch()
+    await flushPromises()
     expect(loadingWrapper.find('[data-test="case-empty-filtered"]').exists()).toBe(true)
     expect(loadingWrapper.find('[data-test="case-empty-first-use"]').exists()).toBe(false)
+    expect(vm.activeFilterTags.map((tag: { key: string }) => tag.key)).toContain('keyword')
 
     caseList.mockResolvedValueOnce([])
     await loadingWrapper.find('[data-test="case-clear-filters-btn"]').trigger('click')
     await flushPromises()
     expect(vm.keyword).toBe('')
+    expect(vm.appliedKeyword).toBe('')
     expect(loadingWrapper.find('[data-test="case-empty-first-use"]').exists()).toBe(true)
     loadingWrapper.unmount()
 
@@ -630,6 +640,25 @@ describe('CaseList mount', () => {
     expect(wrapper.findAll('.case-row')).toHaveLength(1)
     expect(wrapper.text()).toContain('Smoke Case')
     expect(wrapper.text()).not.toContain('Core Case')
+    wrapper.unmount()
+  })
+
+  it('resets activeCategoryTab and apiSubFilter when resetting filters', async () => {
+    caseList.mockResolvedValueOnce([])
+    const wrapper = mountCaseList()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    vm.activeCategoryTab = 'api'
+    vm.apiSubFilter = 'scenario'
+    await flushPromises()
+
+    caseList.mockResolvedValueOnce([])
+    vm.handleResetFilters()
+    await flushPromises()
+
+    expect(vm.activeCategoryTab).toBe('all')
+    expect(vm.apiSubFilter).toBe('all')
     wrapper.unmount()
   })
 })

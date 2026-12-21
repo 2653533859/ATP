@@ -822,18 +822,89 @@ describe('WebCaseDrawer low-code flow', () => {
     const wrapper = mountDrawer({ id: 301 }, { moduleId: 7 })
     await flushPromises()
 
+    expect(projectGetModules).toHaveBeenCalledWith(11)
     expect(wrapper.find('[data-testid="web-case-module-select"]').exists()).toBe(true)
     const vm = wrapper.vm as unknown as {
       form: { moduleId: number | null }
+      moduleTreeSelectData: Array<{ value: number; title: string }>
       handleSave: () => Promise<void>
     }
     expect(vm.form.moduleId).toBe(10)
+    expect(vm.moduleTreeSelectData.map((node) => [node.value, node.title])).toEqual([
+      [10, '登录模块'],
+      [22, '订单模块'],
+    ])
 
     vm.form.moduleId = 22
     await vm.handleSave()
     await flushPromises()
 
     expect(caseUpdate).toHaveBeenCalledWith(301, expect.objectContaining({ module_id: 22 }))
+    wrapper.unmount()
+  })
+
+  it('includes general modules such as 广播机构 and excludes api/app modules when creating a web case', async () => {
+    const modules: ModuleTreeItem[] = [
+      { id: 129, name: '页面功能', module_type: 'web', project_id: 11, sort_order: 1, created_at: '', children: [] },
+      { id: 130, name: '广播机构', module_type: 'general', project_id: 11, sort_order: 2, created_at: '', children: [] },
+      { id: 131, name: '接口分组', module_type: 'api', project_id: 11, sort_order: 3, created_at: '', children: [] },
+      { id: 132, name: '移动端分组', module_type: 'app', project_id: 11, sort_order: 4, created_at: '', children: [] },
+    ]
+    projectGetModules.mockResolvedValueOnce(modules)
+
+    const wrapper = mountDrawer(null, { moduleId: null })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      moduleTreeSelectData: Array<{ value: number; title: string }>
+    }
+    expect(projectGetModules).toHaveBeenCalledWith(11)
+    expect(vm.moduleTreeSelectData.map((node) => [node.value, node.title])).toEqual([
+      [129, '页面功能'],
+      [130, '广播机构'],
+    ])
+    wrapper.unmount()
+  })
+
+  it('loads module options in edit mode so saved module_id maps to its name and stays populated after clearing', async () => {
+    const modules: ModuleTreeItem[] = [
+      { id: 129, name: '页面功能', module_type: 'web', project_id: 11, sort_order: 1, created_at: '', children: [] },
+      { id: 130, name: '广播机构', module_type: 'general', project_id: 11, sort_order: 2, created_at: '', children: [] },
+      { id: 131, name: '接口分组', module_type: 'api', project_id: 11, sort_order: 3, created_at: '', children: [] },
+    ]
+    projectGetModules.mockResolvedValueOnce(modules)
+    caseGet.mockResolvedValueOnce({
+      id: 401,
+      name: 'GM-01',
+      description: '',
+      module_id: 129,
+      tags: [],
+      priority: 'P1',
+      case_level: 'core',
+      steps: [],
+      config: {
+        browser: 'chromium',
+        headless: true,
+        steps: [{ action: 'goto', name: '打开首页', params: { url: 'https://example.test' } }],
+      },
+    })
+
+    const wrapper = mountDrawer({ id: 401 }, { moduleId: null })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      form: { moduleId: number | null }
+      moduleTreeSelectData: Array<{ value: number; title: string }>
+    }
+    expect(vm.form.moduleId).toBe(129)
+    expect(vm.moduleTreeSelectData.map((node) => [node.value, node.title])).toEqual([
+      [129, '页面功能'],
+      [130, '广播机构'],
+    ])
+
+    vm.form.moduleId = null
+    await flushPromises()
+    expect(vm.moduleTreeSelectData.map((node) => node.title)).toEqual(['页面功能', '广播机构'])
     wrapper.unmount()
   })
 })

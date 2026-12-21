@@ -442,7 +442,7 @@ import {
   type WebStorageStateItem,
 } from '@/api'
 import { extractApiError } from '@/utils/apiError'
-import { findModuleNode, flattenModuleIds, toModuleTreeSelectData } from '@/utils/moduleTree'
+import { filterCompatibleModuleTree, findModuleNode, flattenModuleIds, toModuleTreeSelectData } from '@/utils/moduleTree'
 import MonacoEditor from '@/components/common/MonacoEditor.vue'
 import LowcodeStepEditor from '@/components/common/LowcodeStepEditor.vue'
 import RecordingHistoryDrawer from '@/components/common/RecordingHistoryDrawer.vue'
@@ -533,8 +533,18 @@ const form = reactive({
   case_level: 'regression' as CaseLevel,
 })
 const drawerModules = ref<ModuleTreeItem[]>([])
+let lastDrawerFullTree: ModuleTreeItem[] = []
 
 const moduleTreeSelectData = computed(() => toModuleTreeSelectData(drawerModules.value))
+
+function ensureSelectedModuleInDrawer(moduleId: number | null) {
+  if (!moduleId || !lastDrawerFullTree.length) return
+  if (flattenModuleIds(drawerModules.value).includes(moduleId)) return
+  const legacyNode = findModuleNode(lastDrawerFullTree, moduleId)
+  if (legacyNode) {
+    drawerModules.value = [...drawerModules.value, { ...legacyNode, children: [] }]
+  }
+}
 
 function resolveInitialModuleId(tree: ModuleTreeItem[]): number | null {
   const validIds = new Set(flattenModuleIds(tree))
@@ -550,6 +560,7 @@ function resolveInitialModuleId(tree: ModuleTreeItem[]): number | null {
 
 async function loadDrawerModules(projectId: number | null, seq: number) {
   if (props.modules?.length) {
+    lastDrawerFullTree = props.modules
     drawerModules.value = props.modules
     if (!isEdit.value) {
       form.moduleId = resolveInitialModuleId(props.modules)
@@ -558,23 +569,15 @@ async function loadDrawerModules(projectId: number | null, seq: number) {
   }
   if (!projectId || typeof projectApi?.getModules !== 'function') return
   try {
-    const list = await projectApi.getModules(projectId, 'web')
+    const fullTree = await projectApi.getModules(projectId)
     if (seq !== initSeq.value || !props.open) return
-    let resolvedList = Array.isArray(list) ? list : []
-    if (isEdit.value && form.moduleId && !flattenModuleIds(resolvedList).includes(form.moduleId)) {
-      try {
-        const fullTree = await projectApi.getModules(projectId)
-        if (seq !== initSeq.value || !props.open) return
-        const legacyNode = findModuleNode(Array.isArray(fullTree) ? fullTree : [], form.moduleId)
-        if (legacyNode) {
-          resolvedList = [...resolvedList, { ...legacyNode, children: [] }]
-        }
-      } catch {
-        // ignore fallback lookup error
-      }
-    }
+    const normalizedFullTree = Array.isArray(fullTree) ? fullTree : []
+    lastDrawerFullTree = normalizedFullTree
+    const resolvedList = filterCompatibleModuleTree(normalizedFullTree, 'web')
     drawerModules.value = resolvedList
-    if (!isEdit.value) {
+    if (isEdit.value) {
+      ensureSelectedModuleInDrawer(form.moduleId)
+    } else {
       const validIds = flattenModuleIds(drawerModules.value)
       if (!form.moduleId || (validIds.length > 0 && !validIds.includes(form.moduleId))) {
         form.moduleId = resolveInitialModuleId(drawerModules.value)
@@ -681,6 +684,7 @@ function resetDrawerState() {
   form.moduleId = props.moduleId ?? null
   form.description = ''
   drawerModules.value = props.modules ? [...props.modules] : []
+  lastDrawerFullTree = props.modules ? [...props.modules] : []
   form.tags = []
   form.priority = 'P2'
   form.case_level = 'regression'
@@ -822,9 +826,7 @@ watch(() => props.open, async (open) => {
   draftUserId = pinia ? useAuthStore(pinia).user?.id ?? null : null
 
   if (props.projectId) void loadScriptAssets(props.projectId, seq)
-  if (!props.editCase) {
-    void loadDrawerModules(props.projectId, seq)
-  }
+  void loadDrawerModules(props.projectId, seq)
   applyInitialDraft()
   if (!props.editCase) recovery.begin()
 
@@ -844,6 +846,7 @@ watch(() => props.open, async (open) => {
       localCaseId.value = detail.id
       form.name = detail.name
       form.moduleId = detail.module_id ?? props.moduleId ?? null
+      ensureSelectedModuleInDrawer(form.moduleId)
       form.description = detail.description ?? ''
       form.tags = detail.tags ?? []
       form.priority = detail.priority ?? 'P2'

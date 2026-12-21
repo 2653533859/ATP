@@ -809,6 +809,7 @@ let routeApplySeq = 0
 let skipNextRouteApplyKey: string | null = null
 const selectedModuleId = ref<number | null>(null)
 const keyword = ref('')
+const appliedKeyword = ref('')
 type CaseCategory = 'all' | 'api' | 'web' | 'mobile'
 const activeCategoryTab = ref<CaseCategory>('all')
 const filterType = ref<CaseType | undefined>(undefined)
@@ -1073,7 +1074,7 @@ const filterTagLabelers: Record<FilterKey, (value: string) => string> = {
 const activeFilterTags = computed<FilterTag[]>(() =>
   collectActiveFilters({
     tags: filterTags.value.join(', '),
-    keyword: keyword.value,
+    keyword: appliedKeyword.value,
     type: filterType.value,
     priority: filterPriority.value,
     level: filterLevel.value,
@@ -1085,7 +1086,7 @@ const activeFilterTags = computed<FilterTag[]>(() =>
 
 const hasActiveFilters = computed(() =>
   activeFilterTags.value.length > 0
-  || Boolean(keyword.value.trim())
+  || Boolean(appliedKeyword.value.trim())
   || Boolean(selectedModuleId.value)
   || activeCategoryTab.value !== 'all'
   || apiSubFilter.value !== 'all',
@@ -1318,7 +1319,7 @@ async function loadCases() {
       status: filterStatus.value,
       review_status: filterReviewStatus.value,
       automation_status: filterAutomationStatus.value,
-      keyword: keyword.value.trim() || undefined,
+      keyword: appliedKeyword.value.trim() || undefined,
     }
     const result = await caseApi.list(params)
     if (sequence !== casesLoadSeq || selectedProjectId.value !== projectId) return
@@ -1400,7 +1401,7 @@ function syncRoute() {
   const query = buildCasesQuery({
     projectId: selectedProjectId.value,
     moduleId: selectedModuleId.value,
-    keyword: keyword.value,
+    keyword: appliedKeyword.value,
     reviewStatus: filterReviewStatus.value,
     aiGenerate: !!generationContext,
     aiDatasetId: generationContext?.datasetId,
@@ -1416,7 +1417,7 @@ function syncRoute() {
   if (
     currentProjectId === selectedProjectId.value
     && currentModuleId === selectedModuleId.value
-    && currentKeyword === (keyword.value.trim() || undefined)
+    && currentKeyword === (appliedKeyword.value.trim() || undefined)
     && currentReviewStatus === filterReviewStatus.value
   ) {
     return null
@@ -1430,7 +1431,7 @@ function replaceRouteWithoutAIGeneration() {
   const query = buildCasesQuery({
     projectId: selectedProjectId.value,
     moduleId: selectedModuleId.value,
-    keyword: keyword.value,
+    keyword: appliedKeyword.value,
     reviewStatus: filterReviewStatus.value,
   })
   void router.replace({ name: 'cases', query })
@@ -1499,6 +1500,7 @@ async function applyRouteSelection(useDefaultProject = false) {
   }
   selectedProjectId.value = nextProjectId
   keyword.value = routeKeyword ?? ''
+  appliedKeyword.value = routeKeyword ?? ''
   filterReviewStatus.value = routeReviewStatus
   filterType.value = caseTypeOptions.value.find(option => option.value === route.query.case_type)?.value
   pendingAiGeneration.value = routeAIGenerate
@@ -1583,6 +1585,7 @@ async function refreshCurrentProject() {
 }
 
 function handleSearch() {
+  appliedKeyword.value = keyword.value.trim()
   void loadCases()
   skipNextRouteApplyKey = syncRoute()
 }
@@ -1593,7 +1596,10 @@ function clearFilter(key: FilterKey) {
     return
   }
   if (key === 'tags') filterTags.value = []
-  if (key === 'keyword') keyword.value = ''
+  if (key === 'keyword') {
+    keyword.value = ''
+    appliedKeyword.value = ''
+  }
   if (key === 'type') filterType.value = undefined
   if (key === 'priority') filterPriority.value = undefined
   if (key === 'status') filterStatus.value = undefined
@@ -1607,6 +1613,9 @@ function handleResetFilters() {
   filterTags.value = []
   tagMatch.value = 'any'
   keyword.value = ''
+  appliedKeyword.value = ''
+  activeCategoryTab.value = 'all'
+  apiSubFilter.value = 'all'
   filterType.value = undefined
   filterPriority.value = undefined
   filterLevel.value = undefined

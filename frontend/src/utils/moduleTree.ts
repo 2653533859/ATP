@@ -203,6 +203,25 @@ export function findModuleNode(tree: ModuleTreeItem[], nodeId: number): ModuleTr
   return findNode(tree, nodeId)
 }
 
+export function filterCompatibleModuleTree(
+  tree: ModuleTreeItem[],
+  domain: ModuleDomainType,
+): ModuleTreeItem[] {
+  const result: ModuleTreeItem[] = []
+  for (const node of tree) {
+    const type = node.module_type || 'general'
+    const compatibleChildren = node.children?.length
+      ? filterCompatibleModuleTree(node.children, domain)
+      : []
+    if (type === domain || type === 'general') {
+      result.push({ ...node, children: compatibleChildren })
+    } else if (compatibleChildren.length) {
+      result.push(...compatibleChildren)
+    }
+  }
+  return result
+}
+
 export function toModuleTreeSelectData(tree: ModuleTreeItem[]): ModuleTreeSelectNode[] {
   return tree.map((node) => ({
     value: node.id,
