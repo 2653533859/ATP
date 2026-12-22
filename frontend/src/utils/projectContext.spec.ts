@@ -217,4 +217,18 @@ describe('business project scope persistence', () => {
       value: originalStorage,
     })
   })
+
+  it('sets scope=project when selecting a project on dashboard and clears it for all projects', () => {
+    const dashboardRoute = { name: 'dashboard', path: '/', params: {}, query: { days: '7' } }
+    expect(projectSelectionLocation(dashboardRoute, 123)).toEqual({
+      path: '/',
+      query: { days: '7', project_id: '123', scope: 'project' },
+    })
+
+    const scopedRoute = { name: 'dashboard', path: '/', params: {}, query: { days: '7', project_id: '123', scope: 'project' } }
+    expect(clearProjectSelectionLocation(scopedRoute)).toEqual({
+      path: '/',
+      query: { days: '7' },
+    })
+  })
 })

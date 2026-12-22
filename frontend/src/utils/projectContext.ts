@@ -19,7 +19,12 @@ export function projectSelectionLocation(
   route: Pick<RouteLocationNormalizedLoaded, 'name' | 'params' | 'path' | 'query'>,
   projectId: number,
 ): RouteLocationRaw {
-  const query = { ...route.query, project_id: String(projectId) }
+  const isDashboard = route.path === '/' || route.name === 'dashboard'
+  const query = {
+    ...route.query,
+    project_id: String(projectId),
+    ...(isDashboard ? { scope: 'project' } : {}),
+  }
   if (route.params.projectId && route.name) {
     return {
       name: route.name,
@@ -114,6 +119,9 @@ export function clearProjectSelectionLocation(
 ): RouteLocationRaw {
   const query = { ...route.query }
   delete query.project_id
+  if (route.path === '/' || route.name === 'dashboard') {
+    delete query.scope
+  }
   return { path: route.path, query }
 }
 

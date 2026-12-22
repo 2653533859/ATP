@@ -1540,6 +1540,22 @@ async function refreshDashboard() {
   await refreshLoadedCharts(generation)
 }
 
+watch(
+  () => [querySingleValue(route?.query?.scope), querySingleValue(route?.query?.project_id)] as const,
+  ([nextScope, rawProjectId]) => {
+    const parsedId = rawProjectId ? Number(rawProjectId) : undefined
+    const validId = parsedId && Number.isInteger(parsedId) && parsedId > 0 ? parsedId : undefined
+    if (nextScope === 'project' && validId) {
+      if (projectId.value !== validId) projectId.value = validId
+      if (dashboardScope.value !== 'project') dashboardScope.value = 'project'
+    } else if (nextScope === 'global' || (!nextScope && !validId)) {
+      if (dashboardScope.value !== 'global') dashboardScope.value = 'global'
+    } else if (!nextScope && validId && dashboardScope.value === 'project' && projectId.value !== validId) {
+      projectId.value = validId
+    }
+  },
+)
+
 watch([dashboardScope, projectId, days, caseType, aggregate], async () => {
   syncFiltersToRoute()
   await refreshDashboard()

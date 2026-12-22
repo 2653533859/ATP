@@ -594,6 +594,7 @@ import { generateAndroidPythonScript } from '@/utils/pythonScriptGenerator'
 import { clearLocalRecordingDraft, loadLocalRecordingDraft, saveLocalRecordingDraft } from '@/utils/recordingDraft'
 import { extractApiError } from '@/utils/apiError'
 import { downloadBlob } from '@/utils/download'
+import { filterCompatibleModuleTree } from '@/utils/moduleTree'
 import CaseDatasetBinding from '@/components/common/CaseDatasetBinding.vue'
 import {
   buildCaseDatasetConfig,
@@ -902,37 +903,47 @@ async function loadDevices() {
   }
 }
 
+let moduleLoadSeq = 0
+
 async function loadProjectModules() {
-  if (!resolvedProjectId.value) {
+  const projectId = resolvedProjectId.value
+  const seq = ++moduleLoadSeq
+  if (!projectId) {
     projectModules.value = []
     if (!targetModuleId.value && props.moduleId) {
       targetModuleId.value = props.moduleId
     }
+    modulesLoading.value = false
     return
   }
   modulesLoading.value = true
   try {
     const getModulesFn = projectApi?.getModules
     if (typeof getModulesFn !== 'function') {
+      if (seq !== moduleLoadSeq) return
       projectModules.value = []
       if (!targetModuleId.value && props.moduleId) {
         targetModuleId.value = props.moduleId
       }
       return
     }
-    const tree = await getModulesFn(resolvedProjectId.value, 'app')
-    projectModules.value = Array.isArray(tree) ? tree : []
+    const fullTree = await getModulesFn(projectId)
+    if (seq !== moduleLoadSeq || !props.open || resolvedProjectId.value !== projectId) return
+    projectModules.value = filterCompatibleModuleTree(Array.isArray(fullTree) ? fullTree : [], 'app')
     if (!targetModuleId.value) {
       targetModuleId.value = props.moduleId ?? moduleSelectOptions.value[0]?.value
       recovery.defaultModule(targetModuleId.value)
     }
   } catch {
+    if (seq !== moduleLoadSeq || !props.open || resolvedProjectId.value !== projectId) return
     projectModules.value = []
     if (!targetModuleId.value && props.moduleId) {
       targetModuleId.value = props.moduleId
     }
   } finally {
-    modulesLoading.value = false
+    if (seq === moduleLoadSeq) {
+      modulesLoading.value = false
+    }
   }
 }
 

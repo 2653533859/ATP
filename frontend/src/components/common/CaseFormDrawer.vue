@@ -738,7 +738,7 @@ import {
   type ApiSchemaAssetItem,
 } from '@/api'
 import type { CaseDetailItem, CaseLevel, CasePriority, CaseSavePayload, CaseSummaryItem, CaseType, ModuleDomainType, ModuleTreeItem } from '@/api'
-import { expectedModuleDomainForCaseType, findModuleNode, flattenModuleIds, toModuleTreeSelectData } from '@/utils/moduleTree'
+import { expectedModuleDomainForCaseType, filterCompatibleModuleTree, findModuleNode, flattenModuleIds, toModuleTreeSelectData } from '@/utils/moduleTree'
 import {
   getFirstStep,
   getProtocolConfigError,
@@ -1353,19 +1353,14 @@ async function loadDrawerModules() {
   const seq = ++moduleLoadSeq
   drawerModulesLoading.value = true
   try {
-    const list = await projectApi.getModules(projectId, domain)
+    const fullTree = await projectApi.getModules(projectId)
     if (seq !== moduleLoadSeq || !props.open) return
-    let resolved = Array.isArray(list) ? list : []
+    const normalizedFullTree = Array.isArray(fullTree) ? fullTree : []
+    let resolved = filterCompatibleModuleTree(normalizedFullTree, domain)
     if (isEdit.value && form.module_id && !flattenModuleIds(resolved).includes(form.module_id)) {
-      try {
-        const fullTree = await projectApi.getModules(projectId)
-        if (seq !== moduleLoadSeq || !props.open) return
-        const legacyNode = findModuleNode(Array.isArray(fullTree) ? fullTree : [], form.module_id)
-        if (legacyNode) {
-          resolved = [...resolved, { ...legacyNode, children: [] }]
-        }
-      } catch {
-        // ignore fallback lookup error
+      const legacyNode = findModuleNode(normalizedFullTree, form.module_id)
+      if (legacyNode) {
+        resolved = [...resolved, { ...legacyNode, children: [] }]
       }
     }
     drawerModules.value = resolved

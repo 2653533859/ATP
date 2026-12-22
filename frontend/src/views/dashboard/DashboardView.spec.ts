@@ -38,8 +38,21 @@ const {
   userSettingUpdate: vi.fn(),
 }))
 
+const reactiveRouteQuery = ref<Record<string, string>>({})
+Object.defineProperty(routeQuery, 'value', {
+  configurable: true,
+  get: () => reactiveRouteQuery.value,
+  set: (next: Record<string, string>) => {
+    reactiveRouteQuery.value = next
+  },
+})
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: routeQuery.value }),
+  useRoute: () => ({
+    get query() {
+      return reactiveRouteQuery.value
+    },
+  }),
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: ref('zh-CN'), t: (key: string) => key }) }))
@@ -568,5 +581,27 @@ describe('DashboardView W01 improvements', () => {
     expect(remountedVm.projectId).toBe(10)
     expect(remountedVm.days).toBe(7)
     expect(remountedVm.caseType).toBe('web')
+  })
+
+  it('syncs dashboard scope and data when header project switcher updates route query', async () => {
+    localStorage.clear()
+    reactiveRouteQuery.value = {}
+    const wrapper = mountDashboard()
+    await flushPromises()
+    expect(statisticsOverview).toHaveBeenLastCalledWith({ project_id: undefined, days: 30 })
+
+    reactiveRouteQuery.value = { scope: 'project', project_id: '10' }
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as { dashboardScope: string; projectId?: number }
+    expect(vm.dashboardScope).toBe('project')
+    expect(vm.projectId).toBe(10)
+    expect(statisticsOverview).toHaveBeenLastCalledWith({ project_id: 10, days: 30 })
+
+    reactiveRouteQuery.value = {}
+    await flushPromises()
+
+    expect(vm.dashboardScope).toBe('global')
+    expect(statisticsOverview).toHaveBeenLastCalledWith({ project_id: undefined, days: 30 })
   })
 })

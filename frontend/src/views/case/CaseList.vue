@@ -171,7 +171,7 @@
                 allow-clear
                 style="width: 96px"
                 :options="priorityOptions"
-                @change="loadCases"
+                @change="handleFilterChange"
               />
               <a-select
                 v-model:value="filterLevel"
@@ -251,7 +251,7 @@
                   allow-clear
                   style="width: 112px"
                   :options="statusOptions"
-                  @change="loadCases"
+                  @change="handleFilterChange"
                 />
                 <a-select
                   v-model:value="filterReviewStatus"
@@ -261,7 +261,7 @@
                   allow-clear
                   style="width: 120px"
                   :options="reviewStatusOptions"
-                  @change="loadCases"
+                  @change="handleFilterChange"
                 />
                 <a-select
                   v-model:value="filterAutomationStatus"
@@ -271,7 +271,7 @@
                   allow-clear
                   style="width: 120px"
                   :options="automationStatusOptions"
-                  @change="loadCases"
+                  @change="handleFilterChange"
                 />
               </div>
 
@@ -711,6 +711,7 @@ import {
 } from '@/utils/caseList'
 import {
   expectedModuleDomainForCaseType,
+  filterCompatibleModuleTree,
   flattenModuleMeta,
   moduleDomainLabel,
   type ModuleMetaInfo,
@@ -739,7 +740,8 @@ const AIGenerateDrawer = asyncDrawerComponent(() => import('@/views/case/AIGener
 
 type WorkflowAction = 'submitReview' | 'approve' | 'reject' | 'deprecate' | 'reactivate'
 type FilterKey = 'keyword' | 'type' | 'priority' | 'level' | 'status' | 'review_status' | 'automation_status' | 'tags'
-type FilterTag = { key: FilterKey; label: string }
+type DisplayFilterKey = FilterKey | 'category' | 'api_sub'
+type FilterTag = { key: DisplayFilterKey; label: string }
 type ImportPreview = {
   total: number
   valid_count: number
@@ -1071,8 +1073,8 @@ const filterTagLabelers: Record<FilterKey, (value: string) => string> = {
   automation_status: (value) => t('case.filter_tags.automation_status', { value: automationStatusLabel(value as AutomationStatus) }),
 }
 
-const activeFilterTags = computed<FilterTag[]>(() =>
-  collectActiveFilters({
+const activeFilterTags = computed<FilterTag[]>(() => {
+  const tags: FilterTag[] = collectActiveFilters({
     tags: filterTags.value.join(', '),
     keyword: appliedKeyword.value,
     type: filterType.value,
@@ -1081,8 +1083,20 @@ const activeFilterTags = computed<FilterTag[]>(() =>
     status: filterStatus.value,
     review_status: filterReviewStatus.value,
     automation_status: filterAutomationStatus.value,
-  }).map(({ key, value }) => ({ key, label: filterTagLabelers[key](value) })),
-)
+  }).map(({ key, value }) => ({ key, label: filterTagLabelers[key](value) }))
+  if (activeCategoryTab.value !== 'all') {
+    const categoryLabel =
+      activeCategoryTab.value === 'api' ? 'API' : activeCategoryTab.value === 'web' ? 'Web' : 'APP'
+    tags.unshift({ key: 'category', label: t('case.filter_tags.type', { value: categoryLabel }) })
+  }
+  if (activeCategoryTab.value === 'api' && apiSubFilter.value !== 'all') {
+    tags.splice(1, 0, {
+      key: 'api_sub',
+      label: apiSubFilter.value === 'scenario' ? '场景链路' : '单接口',
+    })
+  }
+  return tags
+})
 
 const hasActiveFilters = computed(() =>
   activeFilterTags.value.length > 0
@@ -1247,30 +1261,20 @@ async function loadModules(reloadIfCleared = false) {
 
   try {
     const domain = activeModuleDomain.value
-    const tree = domain ? await projectApi.getModules(projectId, domain) : await projectApi.getModules(projectId)
+    const fullTree = await projectApi.getModules(projectId)
     if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
-    const domainMap = flattenModules(tree)
-    const domainMetaMap = flattenModuleMeta(tree)
+    const normalizedFullTree = Array.isArray(fullTree) ? fullTree : []
+    allModuleNameMap.value = flattenModules(normalizedFullTree)
+    allModuleMetaMap.value = flattenModuleMeta(normalizedFullTree)
     if (!domain) {
-      allModuleNameMap.value = domainMap
-      moduleNameMap.value = domainMap
-      allModuleMetaMap.value = domainMetaMap
-      moduleMetaMap.value = domainMetaMap
+      moduleNameMap.value = allModuleNameMap.value
+      moduleMetaMap.value = allModuleMetaMap.value
     } else {
-      if (Object.keys(allModuleNameMap.value).length === 0) {
-        try {
-          const fullTree = await projectApi.getModules(projectId)
-          if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
-          allModuleNameMap.value = flattenModules(fullTree)
-          allModuleMetaMap.value = flattenModuleMeta(fullTree)
-        } catch {
-          // keep fallback domain map
-        }
-      }
-      moduleNameMap.value = { ...allModuleNameMap.value, ...domainMap }
-      moduleMetaMap.value = { ...allModuleMetaMap.value, ...domainMetaMap }
+      const compatibleTree = filterCompatibleModuleTree(normalizedFullTree, domain)
+      moduleNameMap.value = flattenModules(compatibleTree)
+      moduleMetaMap.value = flattenModuleMeta(compatibleTree)
     }
-    if (selectedModuleId.value && !domainMap[selectedModuleId.value]) {
+    if (selectedModuleId.value && !moduleNameMap.value[selectedModuleId.value]) {
       selectedModuleId.value = null
       if (reloadIfCleared) {
         syncRoute()
@@ -1584,13 +1588,27 @@ async function refreshCurrentProject() {
   await loadCases()
 }
 
+function handleFilterChange() {
+  void loadCases()
+  skipNextRouteApplyKey = syncRoute()
+}
+
 function handleSearch() {
   appliedKeyword.value = keyword.value.trim()
   void loadCases()
   skipNextRouteApplyKey = syncRoute()
 }
 
-function clearFilter(key: FilterKey) {
+function clearFilter(key: DisplayFilterKey) {
+  if (key === 'category') {
+    activeCategoryTab.value = 'all'
+    apiSubFilter.value = 'all'
+    return
+  }
+  if (key === 'api_sub') {
+    apiSubFilter.value = 'all'
+    return
+  }
   if (key === 'level') {
     filterLevel.value = undefined
     return
