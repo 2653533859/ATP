@@ -857,13 +857,10 @@ onMounted(async () => {
   margin-bottom: var(--space-1);
 }
 .batch-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; padding: 10px 12px; border-left: 3px solid var(--c-primary); border-radius: var(--radius-sm); background: var(--c-primary-soft); color: var(--c-primary); font-size: 12px; font-weight: 600; }
-.review-table :deep(.ant-table.ant-table-middle .ant-table-thead > tr > th),
-.review-table :deep(.ant-table-thead > tr > th) {
+.review-table :deep(.ant-table.ant-table-middle .ant-table-thead > tr > th) {
   padding: 9px 12px;
 }
-.review-table.ant-table-wrapper :deep(.ant-table.ant-table-middle .ant-table-tbody > tr > td),
-.review-table :deep(.ant-table.ant-table-middle .ant-table-tbody > tr > td),
-.review-table :deep(.ant-table-tbody > tr > td) {
+.review-table :deep(.ant-table.ant-table-middle .ant-table-tbody > tr > td) {
   padding: 8px 12px;
   vertical-align: middle;
 }

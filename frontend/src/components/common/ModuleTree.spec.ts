@@ -271,8 +271,13 @@ describe('ModuleTree', () => {
     wrapper.unmount()
   })
 
-  it('scopes getModules, create, and reorder calls to moduleType when specified', async () => {
+  it('loads compatible general+domain modules while scoping create and reorder calls to moduleType', async () => {
     createModule.mockResolvedValue({ id: 99 })
+    getModules.mockResolvedValue([
+      { id: 1, name: '登录模块', module_type: 'app', project_id: 1, parent_id: null, sort_order: 0, created_at: '', children: [{ id: 11, name: '验证码', module_type: 'app', project_id: 1, parent_id: 1, sort_order: 0, created_at: '', children: [] }] },
+      { id: 2, name: '订单模块', module_type: 'general', project_id: 1, parent_id: null, sort_order: 1, created_at: '', children: [] },
+      { id: 3, name: '仅API模块', module_type: 'api', project_id: 1, parent_id: null, sort_order: 2, created_at: '', children: [] },
+    ])
     const wrapper = mount(ModuleTree, {
       props: { projectId: 1, moduleType: 'app', editable: true },
       global: {
@@ -293,7 +298,10 @@ describe('ModuleTree', () => {
       },
     })
     await flushPromises()
-    expect(getModules).toHaveBeenCalledWith(1, 'app')
+    expect(getModules).toHaveBeenCalledWith(1)
+    expect(wrapper.text()).toContain('登录模块')
+    expect(wrapper.text()).toContain('订单模块')
+    expect(wrapper.text()).not.toContain('仅API模块')
 
     const vm = wrapper.vm as unknown as {
       newModuleName: string
@@ -322,12 +330,15 @@ describe('ModuleTree', () => {
 
     await wrapper.setProps({ moduleType: 'web' })
     await flushPromises()
-    expect(getModules).toHaveBeenCalledWith(1, 'web')
+    expect(getModules).toHaveBeenCalledWith(1)
+    expect(wrapper.text()).toContain('订单模块')
+    expect(wrapper.text()).not.toContain('登录模块')
 
     // Switching back to unscoped (undefined) must clear old domain tree before loading
     await wrapper.setProps({ moduleType: undefined, selectedModuleId: 1 })
     await flushPromises()
     expect(getModules).toHaveBeenCalledWith(1)
+    expect(wrapper.text()).toContain('仅API模块')
     wrapper.unmount()
   })
 })

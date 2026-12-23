@@ -319,8 +319,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { marked } from 'marked'
-import DOMPurify from 'dompurify'
+import { renderMarkdown } from '@/utils/markdown'
 import {
   CloseOutlined,
   DashboardOutlined,
@@ -402,11 +401,6 @@ const quickPrompts = computed(() =>
         t('hermes.idempotence'),
       ],
 )
-
-function renderMarkdown(text: string): string {
-  const html = marked.parse(text || '', { async: false }) as string
-  return DOMPurify.sanitize(html)
-}
 
 function actionTypeLabel(action: ChatActionType): string {
   const map: Record<ChatActionType, string> = {

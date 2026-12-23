@@ -1010,6 +1010,7 @@ import ModuleTree from '@/components/common/ModuleTree.vue'
 import RecordingHistoryDrawer from '@/components/common/RecordingHistoryDrawer.vue'
 import type { AndroidRecordedStepDraft } from '@/utils/androidRecording'
 import { subscribeMirrorSyncEvent } from '@/utils/mirrorSync'
+import { filterCompatibleModuleTree } from '@/utils/moduleTree'
 
 type LaunchMode = 'case' | 'special'
 const {
@@ -1725,9 +1726,9 @@ async function loadSpecialRuns(projectId: number, sequence: number) {
 }
 async function loadProjectModules(projectId: number, sequence: number) {
   try {
-    const tree = await projectApi.getModules(projectId, 'app')
+    const fullTree = await projectApi.getModules(projectId)
     if (isCurrentProjectData(sequence, projectId)) {
-      projectModules.value = tree
+      projectModules.value = filterCompatibleModuleTree(Array.isArray(fullTree) ? fullTree : [], 'app')
     }
   } catch {
     if (isCurrentProjectData(sequence, projectId)) {

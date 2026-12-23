@@ -447,6 +447,7 @@ import { canEditProjectByRole } from '@/utils/permissions'
 import { extractApiError } from '@/utils/apiError'
 import { normalizeHttpUrlInput } from '@/utils/urlNormalize'
 import { buildEnvironmentOptions, buildRunDetailLocation, buildRunPayload } from '@/utils/caseExecution'
+import { filterCompatibleModuleTree } from '@/utils/moduleTree'
 import { useAuthStore } from '@/stores/auth'
 import { useClientApp } from '@/composables/useClientApp'
 
@@ -869,15 +870,19 @@ async function loadWorkerStatus() {
   }
 }
 
+let modulesLoadSeq = 0
+
 async function loadModules(projectId: number) {
+  const seq = ++modulesLoadSeq
   try {
-    const tree = await projectApi.getModules(projectId, 'web')
-    if (selectedProjectId.value !== projectId) return
+    const fullTree = await projectApi.getModules(projectId)
+    if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
+    const tree = filterCompatibleModuleTree(Array.isArray(fullTree) ? fullTree : [], 'web')
     moduleTree.value = tree
     moduleNameMap.value = flattenModules(tree)
     if (selectedModuleId.value && !moduleNameMap.value[selectedModuleId.value]) selectedModuleId.value = null
   } catch {
-    if (selectedProjectId.value !== projectId) return
+    if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
     moduleTree.value = []
     moduleNameMap.value = {}
   }

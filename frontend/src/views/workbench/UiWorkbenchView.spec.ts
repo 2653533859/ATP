@@ -293,7 +293,7 @@ describe('UiWorkbenchView', () => {
     await flushPromises()
 
     expect(vm.selectedProjectId).toBe(2)
-    expect(moduleList).toHaveBeenCalledWith(2, 'web')
+    expect(moduleList).toHaveBeenCalledWith(2)
     expect(caseList).toHaveBeenCalledWith(expect.objectContaining({ project_id: 2, module_id: undefined, case_type: 'web' }))
 
     reactiveRouteQuery.project_id = ''

@@ -170,6 +170,7 @@ import {
   computeAlphabeticalSort,
   computeDropReorder,
   computeSiblingMove,
+  filterCompatibleModuleTree,
   findSiblingMeta,
   type ModuleReorderItem,
 } from '@/utils/moduleTree'
@@ -222,10 +223,12 @@ async function loadModules(clearBeforeLoad = false) {
   }
   loading.value = true
   try {
-    const modules = targetModuleType
-      ? await projectApi.getModules(targetProjectId, targetModuleType)
-      : await projectApi.getModules(targetProjectId)
+    const rawModules = await projectApi.getModules(targetProjectId)
     if (seq !== loadSeq || props.projectId !== targetProjectId || props.moduleType !== targetModuleType) return
+    const normalized = Array.isArray(rawModules) ? rawModules : []
+    const modules = targetModuleType
+      ? filterCompatibleModuleTree(normalized, targetModuleType)
+      : normalized
     treeData.value = modules
     if (props.selectedModuleId != null) {
       const hasSelected = (nodes: ModuleTreeItem[], id: number): boolean =>
