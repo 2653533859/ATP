@@ -113,6 +113,14 @@ netstat -ano | findstr :5037   # 期望 0.0.0.0:5037 LISTENING
 
 桌面端自带软件能跑 60FPS，是因为它运行在 `localhost` 安全上下文，或直接使用原生 scrcpy/FFmpeg 解码，不经过浏览器这一限制；与“Linux 后端 + Windows adb server”的拓扑无关——该拓扑下 H.264 帧已实测可送达（见 `docs/evidence/device-mirror-control-remote-adb-20261111.md`）。
 
+### 跨 Worker Scrcpy Redis 中继与投屏弹窗保护
+
+当部署启用 Worker/多节点模式（`ANDROID_MULTI_NODE_ENABLED=true` 或非本地模式下的 `ADB_SCAN_MODE=worker`）时，`backend/app/device_stream/router.py` 按 `device_id` 提供跨 Worker 视频与控制中继：
+
+- 实时流入口为 `WS /ws/scrcpy/devices/{device_id}`，重连入口为 `POST /api/v1/devices/by-id/{device_id}/stream/reconnect`。API 通过设备 `worker_id` 与在线代次 `instance_generation` 解析目标 Android Worker，并经 `backend/app/services/scrcpy_relay.py` 使用 Redis DB 2 频道（`atp:scrcpy:worker:{worker_id}:ctrl`、`atp:scrcpy:stream:{stream_id}`、`atp:scrcpy:ack:{request_id}`）与 Worker 内的 `ScrcpyWorkerRelayAgent` 转发 H.264 视频帧及触控/按键/文本控制（控制指令仍严格校验项目角色权限与有效设备租约）。
+- 多节点模式下未认领设备返回 `409 device_unclaimed`、节点离线返回 `503 worker_offline`；旧的按 `serial` 直连端点（`WS /ws/scrcpy/{serial}`、`POST /devices/{serial}/touch`、`POST /devices/{serial}/reconnect`）在 Worker/多节点模式下继续返回 `409 multi_node_feature_disabled` / `4009` 阻断，防止同名 `serial` 误串台。
+- 前端投屏弹窗 `DeviceMirrorModal.vue` 已禁用点击遮罩层与按 `ESC` 键关闭（`maskClosable=false`、`keyboard=false`），避免用户在投屏交互或输入按键时意外关闭连接。
+
 ---
 
 ## 四、平台内验证步骤
@@ -140,6 +148,11 @@ POST /api/v1/devices/scan
 - 服务器模式：Celery Beat 每 `ADB_SCAN_INTERVAL` 秒（默认 15）投递一次 `scan_adb_devices`，过期租约由 `reclaim_expired_device_leases` 定时回收。
 - Windows 本机 USB 接入使用 ATP-Desktop。由[桌面网关](../desktop/gateway/sync.py)扫描并上报设备。先检查本机 ADB 连接和网关状态，再检查设备所属客户端以及同步结果。旧单机巡检模块和 `LOCAL_DEVICE_MONITOR_ENABLED` 开关已[退役](legacy-tunnel-decommission.md)。
 - 设备页不会自动轮询，需要刷新页面或点“扫描”才能看到最新状态。
+
+设备属性采集与离线清理优化：
+
+- `backend/app/services/adb_service.py` 的 `get_device_props` 优先通过单次 `adb -s <serial> shell` 批量命令（1-RTT）同时获取 `ro.product.model`、`ro.product.brand`、`ro.build.version.release`、`ro.build.version.sdk` 与 `wm size` 分辨率，大幅降低无线/局域网 ADB 扫描延迟；返回异常或 mock 未匹配时自动降级为逐项查询。
+- 平台新增 `DELETE /api/v1/devices/offline/purge`（需工程师及以上权限），支持在 APP 工作台或设备管理中一键清理所有 `offline` 设备记录；处于 `busy` 占用状态的设备受保护禁止单条删除。
 
 状态判定规则（两种模式相同）：
 

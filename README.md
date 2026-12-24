@@ -10,11 +10,11 @@ Linux 生产现场记录包括 [10 月 16 日 v2.7.0 割接](docs/evidence/linux
 
 ## 已实现能力
 
-- **平台主线**：用户认证与角色权限、项目/模块/用例管理、套件与计划调度、执行记录、报告、统计、通知、缺陷跟踪和 Mock 服务。
-- **测试执行**：HTTP/REST、GraphQL、WebSocket、gRPC、Web UI、Android；脚本与低代码执行、截图/录像和报告展示。
-- **智能与设备**：Hermes MCP 工具、视觉断言与定位自愈、Android 真机池与矩阵执行、iOS 设备资产与 WDA 会话自愈。
+- **平台主线**：用户认证与统一项目角色权限（`ProjectRole.editor` / `viewer`）、项目/模块/用例管理、套件与计划调度、执行记录、动图 GIF 回放与报告、统计、通知、缺陷跟踪、对象文件资产管理、安全媒体代理和 Mock 服务。
+- **测试执行**：HTTP/REST、GraphQL、WebSocket、gRPC、Web UI、Android；脚本与低代码执行、云端内嵌虚拟浏览器与桌面可见 Web 录制、截图/录像/GIF 和报告展示。
+- **智能与设备**：Hermes 统一工作台与 MCP 工具、AI 用例生成与录制后 Web 断言建议、视觉断言与定位自愈、多节点 Android Worker 池（本机环回身份自动识别 + 跨 Worker Scrcpy Redis 中继）、Android Agent 与 iOS 设备资产及 WDA 会话自愈。
 - **编排与可观测性**：多协议 DAG 工作流、数据流校验与单步调试，TraceContext 注入、Jaeger 瀑布图及异常归因。
-- **治理与部署**：敏感数据脱敏、API Key 治理、灾备演练；Linux PostgreSQL/Redis/Celery/MinIO 服务器模式，以及通过 `ATP-Desktop` 桌面客户端接入的 Windows/macOS 本地 USB 真机模式（`connection_mode=client_owned`）。Windows SQLite 单机模式已于 2026-12-04 退役。
+- **治理与部署**：敏感数据脱敏、API Key 治理、灾备演练；Linux PostgreSQL/Redis/Celery/MinIO/K3s 服务器模式，以及通过 `ATP-Desktop` 桌面客户端接入的 Windows/macOS 本地 USB 真机模式（`connection_mode=client_owned`）。Windows SQLite 单机模式已于 2026-12-04 退役。
 
 ## 验收与后续工作
 
@@ -244,6 +244,9 @@ make test-frontend-build
 - Android 真机联调说明：`docs/android-device-debugging.md`
 - iOS 设备自动化与环境验收：`docs/ios-device-automation-plan.md`
 - 外部基础设施运行说明：`docs/external-infra-run.md`
+- Web 录制 Worker 与云端虚拟浏览器：`docs/web-recording-worker.md`
+- Windows Android Worker 与多节点改造：`docs/android-windows-worker.md`、`docs/multi-android-worker-plan.md`
+- Celery 队列与 AI 模型治理：`docs/celery-queues.md`、`docs/ai-governance.md`
 - 前端到后端再到 Worker 的调用链：`docs/backend-request-flow.md`
 
 ## 持续集成

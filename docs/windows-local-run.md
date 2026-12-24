@@ -26,7 +26,7 @@ Android 工具说明：Windows 启动脚本和 `android-network-doctor.ps1` 会�
 - 远端主机地址由 `.env` 或启动档案提供；文档不固化环境地址。当前根目录 `.env` 目标为 `192.168.3.196`，若该主机不可用，可临时使用已验收的 `remote-infra.env`，但必须明确记录实际运行数据源。
 - Android 真机通过 Windows 本机 `adb` 直连
 
-Web 录制默认使用 `WEB_RECORDER_MODE=local`，浏览器在 API 进程内启动。如果配置为 `WEB_RECORDER_MODE=worker`，`local-dev.cmd up` 会额外托管 `python -m app.web_recording_worker`；可通过 `local-dev.cmd status` 和 `local-dev.cmd logs` 检查录制 Worker。Windows 桌面模式不需要 `WEB_RECORDER_DISPLAY`。
+Web 录制默认使用 `WEB_RECORDER_MODE=local`，浏览器在 API 进程内启动。如果配置为 `WEB_RECORDER_MODE=worker`，`local-dev.cmd up` 会额外托管 `python -m app.web_recording_worker`；可通过 `local-dev.cmd status` 和 `local-dev.cmd logs` 检查录制 Worker。连接云端/远端部署并希望在 Windows 本机弹出可见浏览器交互录制时，可直接双击根目录 [`start-web-recorder.bat`](../start-web-recorder.bat)（或运行 [`scripts/windows-web-recorder.ps1`](../scripts/windows-web-recorder.ps1) / [`scripts/launch-local-web-recorder.ps1`](../scripts/launch-local-web-recorder.ps1)），具体见 [`web-recording-worker.md`](web-recording-worker.md)。Windows 桌面模式不需要 `WEB_RECORDER_DISPLAY`。
 
 `local-dev.cmd doctor` 会在启动前校验 `WEB_RECORDER_MODE`、Python Playwright 包和 Chromium 浏览器是否存在；Worker 模式还会校验 Worker 入口、Redis 队列前缀和正整数并发上限。缺少 Chromium 时按提示执行 `backend\.venv\Scripts\python.exe -m playwright install chromium`。本机真机接入与 ADB 状态诊断见 [`android-device-debugging.md`](android-device-debugging.md)。
 

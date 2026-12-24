@@ -47,7 +47,7 @@ Web 录制有两种运行方式：
 | `local` | Windows 日常开发、单进程联调 | 按现有方式启动后端 | 后端进程内存 |
 | `worker` | Windows 隔离进程、Linux、容器、多副本 API | Windows 执行 `local-dev.cmd up`；Linux/容器启动 `python -m app.web_recording_worker` | Redis 路由元数据，浏览器对象留在 Worker |
 
-## Windows 本地模式
+## Windows 本地模式与桌面可见录制
 
 保持 `.env` 中：
 
@@ -57,13 +57,29 @@ WEB_RECORDER_MODE=local
 
 不需要额外启动录制 Worker。浏览器在后端进程所在的 Windows 主机打开，适合录制本机可访问的测试页面。
 
-如果希望把浏览器会话从 API 进程中隔离，可改为：
+如果希望把浏览器会话从 API 进程中隔离，或让云端部署在用户本机弹出可见 Chromium 交互录制，可改为：
 
 ```dotenv
 WEB_RECORDER_MODE=worker
 ```
 
-然后执行 `local-dev.cmd up`。Windows 启动脚本会自动托管 Web Recording Worker，并在 `local-dev.cmd status`、`local-dev.cmd logs` 和 `local-dev.cmd down` 中统一显示、查看日志和停止它；Windows 桌面模式不需要 Xvfb，也不需要填写 `WEB_RECORDER_DISPLAY`。API 与 Worker 必须使用同一个 Redis 和 `WEB_RECORDER_WORKER_QUEUE_PREFIX`。
+然后执行 `local-dev.cmd up`（本地全栈）或通过专用桌面录制脚本连接云端 Redis 启动本机 Worker：
+
+- 一键桌面入口：双击根目录 [`start-web-recorder.bat`](../start-web-recorder.bat) 或运行 [`scripts/launch-local-web-recorder.ps1`](../scripts/launch-local-web-recorder.ps1)，自动检查/拉起远端 SSH 端口转发并启动带桌面显示能力的录制 Worker（`web-win-<COMPUTERNAME>`）。
+- 后台托管脚本：使用 [`scripts/windows-web-recorder.ps1`](../scripts/windows-web-recorder.ps1) 支持 `up` / `down` / `restart` / `status` / `logs` / `doctor`。
+- 节点调度优先级：`web_recording_transport.py` 注册心跳时标记 `is_desktop`（Windows/macOS 或非容器桌面 DISPLAY 环境为 `True`），API 选择空闲录制 Worker 时**优先派发给桌面节点**，其次才使用无桌面/容器节点。
+
+Windows 启动脚本会自动托管 Web Recording Worker，并在 `local-dev.cmd status`、`local-dev.cmd logs` 和 `local-dev.cmd down` 中统一显示、查看日志和停止它；Windows 桌面模式不需要 Xvfb，也不需要填写 `WEB_RECORDER_DISPLAY`。API 与 Worker 必须使用同一个 Redis 和 `WEB_RECORDER_WORKER_QUEUE_PREFIX`。
+
+## 云端内嵌虚拟浏览器与 AI 断言建议
+
+当页面无法或无需在本机弹出浏览器窗口时，`WebRecorderModal.vue` 内置了**云端虚拟浏览器视口**，可在浏览器内直接完成零配置交互录制：
+
+- 视口轮询 `POST /api/v1/web-recordings/{session_id}/screenshot` 获取实时页面画面，并通过 `POST /api/v1/web-recordings/{session_id}/interact` 转发鼠标点击（按展示尺寸与视口尺寸等比缩放坐标）、键盘与中文 IME 输入、滚轮滚动、地址栏跳转和刷新动作。
+- 初始页面加载完成后立即向主页面及子 Frame 注入录制采集脚本（不依赖二次跳转才开始采集）；针对较慢页面，`goto` 在 `domcontentloaded` 超时后会自动回退到 `commit` 导航并使用桌面 User-Agent，降低 30 秒超时失败概率。
+- 停止录制后，点击弹窗中的“AI 推荐断言”会调用 `POST /api/v1/ai/cases/suggest-web-assertions`（[`web_assertion_suggestion.py`](../backend/app/services/ai_case/web_assertion_suggestion.py)），结合录制步骤与脱敏后的页面标题/DOM 摘要生成 `assert_text` 与 `assert_visible` 建议（模型不可用时自动降级为启发式规则）。
+- 取消或销毁未完成会话可调用 `DELETE /api/v1/web-recordings/{session_id}`。
+- 执行侧与录制共享的浏览器池 `BrowserContextPool`（[`browser_pool.py`](../backend/app/services/browser_pool.py)）按 `(browser_name, headless)` 分桶加锁并维护 `active_contexts` 引用计数，避免并发创建阻塞及在途上下文未关闭时提前销毁浏览器实例。
 
 连接远端服务时，`scripts/windows-web-recorder.ps1` 优先读取 `-EnvFile` 指定的文件，其次使用环境变量 `ATP_WEB_RECORDER_ENV_FILE`。未指定时先找 `.local-run/web-recorder.env`，再回退到 `.local-run/android-worker-196.env`。相对路径以仓库根目录为准。
 

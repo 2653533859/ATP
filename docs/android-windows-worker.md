@@ -130,8 +130,12 @@ Set-Location backend
 `android.<worker_id>` 与 `mobile_special.<worker_id>`（代码见 `worker_queues_for`），此时
 `-Q` 要写这两个专属队列名，不要再用共享的 `android,mobile_special`，否则收不到任何任务。
 
-没有连接 Android 设备只影响设备可用性，不阻止 Worker 启动，方便先启动进程再插设备。不要启动 Celery Beat：整个 ATP 部署只保留一个 Beat，通常运行在公网后端主机。填写 `ANDROID_WORKER_ID` 后，Worker 启动时会注册节点、抢占实例代次并按 `ANDROID_WORKER_HEARTBEAT_SECONDS` 刷新 Redis TTL 心跳；旧的 `scripts/windows-android-worker.ps1` 启动器已在 2026-12-04 退役删除。
+没有连接 Android 设备只影响设备可用性，不阻止 Worker 启动，方便先启动进程再插设备。不要启动 Celery Beat：整个 ATP 部署只保留一个 Beat，通常运行在公网后端主机。填写 `ANDROID_WORKER_ID` 后，Worker 启动时会注册节点、抢占实例代次并通过独立后台线程按 `ANDROID_WORKER_HEARTBEAT_SECONDS` 刷新 Redis TTL 心跳；旧的 `scripts/windows-android-worker.ps1` 启动器已在 2026-12-04 退役删除。
 设备管理页的 Android Worker 状态来自 `GET /api/v1/devices/workers`；停止进程后记录会在 `ANDROID_WORKER_TTL_SECONDS` 内自动过期。普通 Linux Worker 不配置 `ANDROID_WORKER_ID`，不会出现在这里。
+
+- **本机环回身份自动发现**：Worker 在 `@worker_ready` 同时启动 `AndroidWorkerLocalIdentityServer`（[`android_worker_local_identity.py`](../backend/app/services/android_worker_local_identity.py)），仅监听 `127.0.0.1:${ANDROID_WORKER_LOCAL_IDENTITY_PORT}`（默认 `17321`，设为 `0` 关闭），向本机浏览器提供带 CORS 与 Private Network Access 响应头的只读 `GET /identity`（返回 `worker_id`、`hostname`、`adb_ok`、`instance_generation`、`queues`）。`DeviceList.vue` 通过 `localAndroidWorker.ts` 自动探测并默认选中本机节点。
+- **跨 Worker Scrcpy Redis 中继**：Worker 在 `@worker_ready` 同步拉起 `ScrcpyWorkerRelayAgent`（[`scrcpy_relay.py`](../backend/app/services/scrcpy_relay.py)），通过 Redis DB 2 中继该节点所连设备的 H.264 视频流与触控/按键/文本控制（前端按设备 ID 连接 `WS /ws/scrcpy/devices/{device_id}`，API 经所属节点中继）；发生注册表代次冲突或进程退出时会自动停止本地身份服务与中继线程。
+- **队列不匹配快速失败（`worker_queue_mismatch`）**：多节点模式下 Worker 需设置 `ANDROID_MULTI_NODE_ENABLED=true` 并消费专属队列 `android.<worker_id>` 与 `<ANDROID_WORKER_QUEUE>.<worker_id>`（默认 `mobile_special.<worker_id>`）。`POST /api/v1/devices/scan` 派发前会核对节点心跳上报的 `queues`；若未监听目标专属队列，接口直接返回 `503 worker_queue_mismatch`（聚合扫描则把该节点标为失败），提示在 Worker 端开启多节点开关并重启。
 
 当后端配置 `ADB_SCAN_MODE=worker` 时，设备管理页面的“扫描设备”会把扫描任务投递到
 `android` 控制队列，接口先返回 `queued` 和扫描任务 ID；前端随后轮询

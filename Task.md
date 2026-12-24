@@ -77,6 +77,27 @@
   - **前后端本地单机双模分支退役**：移除 `ATP_LOCAL_MODE` / `VITE_ATP_LOCAL_MODE` 及 `local_schema`、`local_jobs`、`local_scope`、`local_object_store` 等单机 SQLite 模块，平台统一收敛为「机房直连/池化模式 + ATP-Desktop 客户端模式」。
 - [x] 2026-12-07 退役架构文档清理：删除 5 份已无对应代码的前瞻性文档（`docs/windows-standalone.md`、`docs/windows-pyinstaller-backend.md`、`docs/windows-dual-mode-development-plan-2026-09-29.md`、`docs/windows-desktop-cloud-result-sync-plan-2026-10-26.md`、`docs/windows-local-feature-extension-2026-09-30.md`），同步改写 23 个文件的入链为历史纯文本/退场说明，`docs/windows-local-run.md`（Windows 进程 + WSL/Docker 基础设施开发栈）保留并按现行脚本校正 Android 档案、`windows-android-worker.ps1` 与 `VITE_ATP_LOCAL_MODE` 的过时指引；历史证据 `docs/evidence/*` 原样保留，仅在 `docs/evidence-index-2026-10-15.md` 与 `docs/v2.5.0-release-notes.md` 加不可执行告警。新增 `docs/README.md` 作为「现行手册／历史记录」分类索引。全仓 710 条本地 Markdown 链接零新增断链（仅余 2 条此前既有断链：venv 内第三方 README 与 `multi-android-worker-plan.md` 的 `file:///` 绝对链接），文档相关门禁 331 passed。
 
+## 近期功能演进与全模块加固（2026-11-19 ~ 2026-11-25 代码同步）
+
+- [x] **Web UI 录制、云端虚拟浏览器与执行动图（代码与单测同步）**：
+  - **云端内嵌虚拟浏览器与桌面可见录制**：`WebRecorderModal.vue` 新增内嵌虚拟浏览器视口、地址栏导航、键盘/IME/鼠标/滚轮交互与坐标缩放校准，后端开放 `POST /api/v1/web-recordings/{session_id}/interact`、`/screenshot` 与 `DELETE /api/v1/web-recordings/{session_id}`；修复初始页面加载即注入录制脚本、补充桌面 UA 与 `domcontentloaded` 超时回退 `commit` 导航；`web_recording_transport.py` 优先选择 `is_desktop=True` 桌面录制节点，并新增 Windows 本地桌面一键启动工具 [`scripts/windows-web-recorder.ps1`](scripts/windows-web-recorder.ps1)、[`scripts/launch-local-web-recorder.ps1`](scripts/launch-local-web-recorder.ps1) 与 [`start-web-recorder.bat`](start-web-recorder.bat)。
+  - **录制后 AI Web 断言建议**：新增 `backend/app/services/ai_case/web_assertion_suggestion.py`、`POST /api/v1/ai/cases/suggest-web-assertions` 与 `WebAssertionSuggestModal.vue`，支持基于录制步骤和页面摘要的 LLM + 启发式兜底断言推荐（仅限 `assert_text` / `assert_visible`，敏感步骤脱敏）。
+  - **执行步骤动图 GIF 回放**：新增 `backend/app/services/gif_recorder.py` 与 `POST /api/v1/runs/{run_id}/generate-gif`，支持 Web/Android 低代码执行自动生成或手动补生成步骤水印 GIF（`gifs/runs/{run_id}/recording.gif`），并在 `RunDetail.vue` 提供预览、复制与下载。
+  - **Web 并发与资产可靠性加固**：`BrowserContextPool` 改用按 `(browser_name, headless)` 分桶锁与引用计数优雅退役崩溃或超限浏览器实例；`web_executor.py` 加固进程树终止清理；修复 `web_assets.py`、`web_visuals.py`、`web_lowcode_executor.py`、`WebAssetsView.vue`、`WebCaseDrawer.vue` 与 `UiWorkbenchView.vue` 的生命周期与校验边界。
+- [x] **多主机 Android Worker、Scrcpy Redis 中继与 APP 工作台加固（代码与单测同步）**：
+  - **本地环回身份自动发现**：新增 `backend/app/services/android_worker_local_identity.py`（配置项 `ANDROID_WORKER_LOCAL_IDENTITY_PORT`，默认 `17321`），随 `@worker_ready` 在 `127.0.0.1` 提供只读 `GET /identity`（带 CORS 与 Private Network Access 响应头）；前端 `localAndroidWorker.ts` 与 `DeviceList.vue` 自动识别并选中本机 Android Worker。
+  - **跨 Worker Scrcpy Redis 中继**：新增 `backend/app/services/scrcpy_relay.py`（基于 Redis DB 2 频道）与 `device_stream/router.py` 按设备 ID 路由的 `WS /ws/scrcpy/devices/{device_id}`、`POST /api/v1/devices/by-id/{device_id}/stream/reconnect`，在 Worker 模式下通过所属节点中继 H.264 视频帧与触控/按键/文本控制（保留租约、权限与 `instance_generation` 校验，旧按 `serial` 入口保持阻断）；`DeviceMirrorModal.vue` 禁用遮罩点击与 ESC 误关弹窗。
+  - **APP 工作台与设备管理加固**：`AppWorkbenchView.vue` 重构为单屏标签页布局，新增在线设备筛选与一键清理离线设备（`DELETE /api/v1/devices/offline/purge`）；`adb_service.py` 新增单次 Shell 1-RTT 批量获取设备属性与失败回退；`devices.py` 与 `windows-android-worker.ps1` 增加 `worker_queue_mismatch` 快速失败校验，同步加固移动专项执行、事件归档、iOS 执行器与 Android Agent 会话生命周期。
+- [x] **Hermes 统一工作台、LLM 协议精简与导航优化（代码与单测同步）**：
+  - **Hermes 项目感知对话**：新增 `backend/app/services/ai_case/agent_chat.py` 与流式对话整合，`HermesAssistantView.vue` 统一对话流、历史会话、项目面板及需人工确认的 `[[ACTION_PROPOSAL]]` 操作卡，并修复用例创建约束与日志详情采集。
+  - **LLM 协议适配与配置弹窗优化**：`services/ai_case/llm_client.py`、`api/v1/ai_llm_configs.py` 与 `AILLMConfigList.vue` 支持 `openai_compatible`、`openai_responses`（`/v1/responses`）、`anthropic` / `claude`、`deepseek`、`openai`、`qwen`、`ollama` 协议路由与分协议必填校验。
+  - **侧栏导航与表单收敛**：完善 `navigation.ts` / `MainLayout.vue` 侧栏覆盖与折叠状态，精简多页面弹窗表单与冗长提示。
+- [x] **全模块 CRUD 补齐、RBAC 统一、媒体代理与部署脚本加固（代码与单测同步）**：
+  - **CRUD 与工作台修复**：补齐 `android_agent`、`api_request_files` / `web_files`（含 `project_file_assets.py` 列表/重命名/删除）、`runs` / `mobile_special` / `performance` 运行删除、`cases/{id}/snapshots/{snapshot_id}`、`hermes` 会话/草稿、`dashboard-alert-events`、`defects`、`users`、`remote_nodes` 授权与 `web_recordings` 的更新/删除端点；修复工作台待办 `active_todos`/`snoozed_todos` 计数对齐与失败运行待办删除。
+  - **RBAC 统一与安全存储代理**：全链路统一 `ProjectRole.editor` 编辑权限与公共变量/断言辅助（`variable_loader.py`、`_assertion_helpers.py`），加固数据集/工作流 DAG/场景编排可靠性；新增安全同源媒体代理 `GET /api/v1/storage/media/{object_name:path}` 并规范化历史 `127.0.0.1:29000` 预签名地址。
+  - **Linux 部署脚本加固**：`scripts/deploy-linux.sh` 标记可执行权限，`scripts/deploy-linux.ps1` 固化 K3s rollout 后再拉起 `cloud-web`，并持久化 80 端口及 Worker 访问 Redis(`26379`)/PostgreSQL(`25432`)/MinIO(`29000`) 的 `DOCKER-USER` / `PREROUTING` iptables 规则。
+- [ ] **本轮增量环境验收边界**：以上 2026-11-19 ~ 2026-11-25 更新均已完成源码与对应单测落地；本轮文档同步未重新运行全量 `make test`，双机 Android Worker 与跨节点 Scrcpy 中继、云端虚拟浏览器、桌面本地录制及 K3s 线上发布仍待在目标环境复验。
+
 ## 多主机 Android Worker 并行在线改造与审查收口（2026-11-18，Phase 0–4 代码与自动化门禁闭环）
 
 实施依据：[多主机 Android Worker 并行在线改造计划](docs/multi-android-worker-plan.md)、[Phase 0 冻结契约](docs/multi-android-worker-contract.md)。

@@ -11,7 +11,7 @@
 | **设备列表 / 扫描**<br>`api/v1/devices.py` | 无 `worker_id`，`POST /devices/scan` 投 `android` | `GET /devices?worker_id=`；`POST /devices/scan` 接收可选 `worker_id` | 指定则投 `android.<worker_id>`；未指定则向快照内所有在线节点分别投递并聚合 | 单节点兼容模式下保持单扫描响应，前端同时兼容单条与聚合响应 |
 | **网络 ADB 连接/断开**<br>`api/v1/devices.py` | 直接在 Backend Pod 调 `async_connect_remote_device` | `POST /devices/connect` 必选 `worker_id`（`worker` 模式下）；`disconnect` 按 `device_id` 或 `(worker_id, serial)` | 投递 `run_android_device_operation("connect"/"disconnect")` 至 `mobile_special.<worker_id>` 并触发该节点扫描同步 | 仅 `ADB_SCAN_MODE=local` 时允许在本地进程直接执行 |
 | **远程调试 / 镜像**<br>`api/v1/device_mirror.py` | 按 `device_id` 查 `device.serial` 后投 `ANDROID_WORKER_QUEUE` | 按 `device_id` 查 `Device` 校验 `worker_id` 非空且在线，透传 `device_id`, `worker_id`, `expected_generation`, `serial` | 投递 `mobile_special.<worker_id>`；`/devices/{id}/screen`（MJPEG）同步透传节点信息 | 未认领设备（`worker_id IS NULL`）或所属节点离线直接拒绝（409/503） |
-| **Scrcpy / 交互式 Agent**<br>`device_stream/router.py`, `api/v1/android_agent.py` | Backend 内直连 `adbutils` / `uiautomator2.connect(serial)` | 检测 `ANDROID_MULTI_NODE_ENABLED=true` | **一期前后端主动阻断**，返回 `409 multi_node_feature_disabled` | 仅显式单节点/本地模式下保留直连 |
+| **Scrcpy / 交互式 Agent**<br>`device_stream/router.py`, `api/v1/android_agent.py` | Backend 内直连 `adbutils` / `uiautomator2.connect(serial)` | 检测 `ANDROID_MULTI_NODE_ENABLED=true`；按 `device_id` 路由的 `WS /ws/scrcpy/devices/{device_id}` 与 `/devices/by-id/{device_id}/stream/reconnect` 接入 `scrcpy_relay` | 旧按 `serial` 直连端点及交互式 Agent 保持主动阻断（`409 multi_node_feature_disabled`）；新按 `device_id` Scrcpy 入口经 Redis DB 2 中继至所属 Worker | 仅显式单节点/本地模式下保留按 `serial` 直连 |
 | **Android 用例（低代码 / pytest / AI 修复重跑）**<br>`api/v1/cases/runs.py`, `ai_healing_iter5.py`, `execution_routing.py` | `case.config.get("device_serial")` + 固定投 `android` | 优先读 `config.device_id`；回填并校验 `worker_id` 后写入任务上下文 | 投递至 `android.<worker_id>`；执行器优先按 `device_id` 查 `Device` 并校验租约与归属 | 历史仅有 `device_serial` 时，在可操作设备中**唯一匹配**才兼容；0 条或多条明确拒绝 |
 | **Android 执行前预检**<br>`services/android_precheck.py` | `select(Device).where(Device.serial == target_serial)` | 支持 `device_id` 参数；按 `device_id` 精确查 `Device` 与租约 | 校验设备在线、归属节点在线、租约可用 | 仅有 `device_serial` 且匹配 ≥2 台设备时返回 `device_serial_ambiguous` |
 | **套件 / 计划 / Webhook / 定时**<br>`suite_orchestrator.py`, `plans.py`, `webhook.py`, `tasks.py` | `resolve_suite_execution_queue` / `resolve_plan_execution_queue` 整体判 `android` | 协调任务本身不绑节点；在每个 Android 子任务入队前解析其 `device_id -> worker_id` | 按子任务目标设备的 `worker_id` 分别投递至各自 `android.<worker_id>` | 混合多节点套件在协调层拆分子任务，分别路由并汇总终态 |
@@ -40,6 +40,7 @@
 - `ANDROID_WORKER_HEARTBEAT_SECONDS`: `int = 15`
 - `ANDROID_WORKER_TTL_SECONDS`: `int = 45`
 - `ANDROID_WORKER_OFFLINE_GRACE_SECONDS`: `int = 15`（TTL 过期后经过宽限期并二次确认仍失联，才收敛该节点设备为 `offline`）
+- `ANDROID_WORKER_LOCAL_IDENTITY_PORT`: `int = 17321`（仅在 Worker 宿主 `127.0.0.1` 启动只读 `/identity` 服务供同机浏览器自动识别本机节点；设为 `0` 关闭）
 
 ### 3. 独立心跳与任务有效期
 - **独立心跳**：Worker 进程内通过独立后台守护线程执行周期心跳（同步 Redis 客户端），**不经过 Celery `solo` 执行槽**，确保长任务（>45s）期间心跳不断，且在心跳载荷中上报 `busy`（执行槽占用状态）、`adb_ok`（本机 ADB 可用性）、`instance_generation` 与 `queues`。
@@ -73,5 +74,6 @@
 - `device_unclaimed`：历史未认领设备（`worker_id IS NULL`）禁止参与操作与自动派发
 - `device_serial_ambiguous`：仅传 `serial` 时匹配到多台设备
 - `worker_generation_mismatch`：节点已重启或代次变更，拒绝旧代次任务
+- `worker_queue_mismatch`：目标节点未监听期望队列（例如服务端开启多节点而 Worker 端未开启 `ANDROID_MULTI_NODE_ENABLED=true`）
 - `operation_outcome_unknown`：控制指令超时，结果未知且不重试
-- `multi_node_feature_disabled`：多节点模式下禁止无节点身份的 Scrcpy / 交互式 Agent 入口
+- `multi_node_feature_disabled`：多节点模式下禁止无节点身份的 Scrcpy（旧 `serial` 入口）/ 交互式 Agent 入口

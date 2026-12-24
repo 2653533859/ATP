@@ -225,7 +225,7 @@ docker compose -f docker-compose.app.yml up --build -d
 
 ### 5.1 工作台与任务中心
 
-从“工作台 -> 我的待办”查看待评审用例、失败任务、逾期计划和设备异常。待办列表使用服务端分页，项目和 `todo_page` 会保留在 URL，切换项目会回到第一页；页面显示“还有更多待办”时可翻页查看后续事项。总数来自当前用户可见范围，分页上限为 1,050 条，超过上限时应通过项目筛选缩小范围。
+从“工作台 -> 我的待办”查看待评审用例、失败任务、逾期计划和设备异常。待办列表使用服务端分页，项目和 `todo_page` 会保留在 URL，切换项目会回到第一页；页面显示“还有更多待办”时可翻页查看后续事项。总数来自当前用户可见范围，分页上限为 1,050 条，超过上限时应通过项目筛选缩小范围。页面同时准确区分活跃待办计数与已搁置待办计数（`active_todos` / `snoozed_todos`），并支持对终态失败运行产生的待办执行删除清理（运行中任务受保护不能直接删除）。
 
 从“工作台 -> 任务中心”统一筛选 Case、Suite、Plan、Android 和 Performance 任务。任务中心使用服务端分页，项目、状态、类型和页码会保留在 URL，筛选条件变化会回到第一页；重试、终止和批量操作仍按当前用户角色、任务状态和任务类型限制，操作完成后可跳转到原领域详情页。页面显示“还有更多任务”时可翻页或继续缩小筛选范围。
 
@@ -365,12 +365,18 @@ gRPC 用例会根据 Proto 中方法的声明自动选择调用模式：Unary、
 从 $.data.token 提取 token，供后续步骤使用
 ```
 
-### 8.2 Web UI 用例
+### 8.2 Web UI 用例与交互录制
 
 Web 用例支持两种模式：
 
 - 脚本模式：上传或编辑 pytest + Playwright 脚本。
 - 低代码模式：配置跳转、点击、输入、等待、断言、截图等步骤。
+
+交互录制支持以下两种工作方式：
+
+- **云端内嵌虚拟浏览器录制**：在 Web 录制弹窗内直接渲染目标页面视口、地址栏和刷新/后退控制条，支持鼠标点击、滚轮与键盘/中文 IME 输入，无需本机额外启动工具即可零配置录制。
+- **Windows 本地桌面可见录制**：连接远端服务器时，也可在 Windows 本机双击根目录 `start-web-recorder.bat`（或运行 `scripts/windows-web-recorder.ps1`）启动带桌面交互能力的录制 Worker；API 会优先派发给桌面节点，直接在当前屏幕弹出真实 Chromium 窗口录制。
+- **录制后 AI 断言建议**：停止录制后，可在弹窗中点击“AI 推荐断言”，基于已录制步骤和脱敏页面摘要一键勾选补充 `assert_text` / `assert_visible` 断言。
 
 低代码步骤建议顺序：
 
@@ -530,9 +536,11 @@ Webhook 触发适合 CI/CD 系统调用。具体集成方式见 `docs/cicd-integ
 - 用例结果
 - 步骤详情
 - 请求 / 响应
-- 截图 / 录像
+- 截图 / 录像 / 步骤动图 GIF 回放（Web 与 Android 低代码执行可在运行详情页预览、复制链接、下载动图或点击补生成）
 - AI 自愈建议
 - 缺陷创建结果
+
+平台截图、录像、Trace 和 GIF 等对象文件均通过 `/api/v1/storage/media/*` 同源安全代理读取，在局域网或反向代理环境下无需直接暴露 MinIO 端口。
 
 报告支持导出：
 
@@ -568,9 +576,11 @@ adb devices
 
 看到 `<device-ip>:5555 device` 后，再回到平台扫描设备。
 
-如果当前后端使用 Windows Android Agent，并将 `ADB_SCAN_MODE` 配置为 `worker`，点击扫描后页面会先显示任务排队状态，再等待 Worker 将本机 ADB 结果写回；不要把返回的旧列表当作最终扫描结果。若任务长时间未完成，请检查该执行主机上 Worker 进程日志与 Redis 连通性。
+如果当前后端使用 Windows Android Agent，并将 `ADB_SCAN_MODE` 配置为 `worker`，点击扫描后页面会先显示任务排队状态，再等待 Worker 将本机 ADB 结果写回；不要把返回的旧列表当作最终扫描结果。若任务长时间未完成，请检查该执行主机上 Worker 进程日志与 Redis 连通性；若出现 `worker_queue_mismatch` 提示，请确认 Worker 端 `.env` 是否与服务端一致开启了 `ANDROID_MULTI_NODE_ENABLED=true`。
 
-Worker 模式下，截图、屏幕流、点击、滑动和“按坐标获取控件”也会通过 `ANDROID_WORKER_QUEUE` 派发到 Windows Android Worker 执行。公网 API 主机只负责鉴权和转发，不需要安装 ADB；若这些操作超时，请确认 Worker 与 API 使用同一个 Redis、Worker 正在监听该队列，并检查该执行主机上 Worker 进程日志。
+本机运行 Android Worker 时，进程会在 `127.0.0.1:17321/identity` 提供只读身份接口，设备管理页面会自动识别并选中本机所属 Worker；APP 工作台采用单屏标签页布局，支持在线设备快速筛选，以及在设备池/设备管理中一键清理离线设备记录（`busy` 占用设备受保护不可删除）。
+
+Worker 模式下，截图、屏幕流、点击、滑动和“按坐标获取控件”也会通过对应队列（多节点模式下为 `android.<worker_id>` / `mobile_special.<worker_id>`）派发到 Windows Android Worker 执行。公网 API 主机只负责鉴权和转发，不需要安装 ADB；若这些操作超时，请确认 Worker 与 API 使用同一个 Redis、Worker 正在监听该队列，并检查该执行主机上 Worker 进程日志。
 
 ### 13.2 APK 管理
 
@@ -594,12 +604,12 @@ Android 用例或专项任务执行时，可选择对应 APK。
 
 ### 13.3 屏幕镜像
 
-设备管理页面可查看设备屏幕镜像。若镜像不可用，优先检查：
+设备管理页面及 APP 工作台可查看设备屏幕镜像。Worker/多节点模式下，按设备 ID 打开的 Scrcpy 极速流（`WS /ws/scrcpy/devices/{device_id}`）可通过 Redis 中继跨节点转发至所属 Android Worker（投屏弹窗已禁用遮罩点击与 ESC 键误关）；若设备未认领、节点离线或浏览器处于非安全上下文，平台会明确提示原因并降级为截图轮询。若镜像不可用，优先检查：
 
-- 设备是否在线。
-- uiautomator2 是否可连接。
+- 设备是否在线（多节点模式下需已认领所属节点）。
+- uiautomator2 / scrcpy 服务是否可连接。
 - 手机是否授权 USB / 无线调试。
-- Worker 是否能访问该设备。
+- 对应 Android Worker 是否在线并与 API 共用同一 Redis。
 
 ## 14. Android 专项任务
 
@@ -848,20 +858,32 @@ PERFORMANCE_MAX_DURATION_SECONDS=
 - 模型名称
 - 是否支持视觉能力
 
-三方模型建议选择“OpenAI 兼容（三方）”协议：
+模型协议与三方接入说明：
 
-- 适用于 Open WebUI、One-API、LiteLLM 等提供 OpenAI-compatible `/v1` 接口的服务。
-- Endpoint 填写服务 Base URL，通常以 `/v1` 结尾；平台会从 `{Endpoint}/models` 拉取模型，并通过 `{Endpoint}/chat/completions` 调用。
-- 这类服务必须填写它自己的 API Token；原生 Ollama 才可以不填 API Key，地址通常是 `http://主机:11434`。
+- 支持 `openai_compatible`（OpenAI 兼容三方接口，如 Open WebUI、One-API、LiteLLM）、`openai_responses`（OpenAI `/v1/responses` 协议）、`anthropic` / `claude`（Anthropic `/v1/messages`）、`deepseek`、`openai`、`qwen` 与本地原生 `ollama`。
+- 使用兼容接口时 Endpoint 通常填写服务 Base URL（带或不带 `/v1` 均可自动兼容）；除原生 `ollama`（默认 `http://主机:11434`）外，其余供应商均须填写有效 API Key / Token。
 - 是否支持多模态、思考参数需要以实际模型和供应商文档为准，页面上的模型名称提示不能替代服务端能力确认。
 
 管理员保存配置后可先使用“拉取模型”和“测试连接”确认模型列表与短文本连通性；测试不会在页面显示 API Key。真实验收可使用 `scripts/n7-intelligence-acceptance.py --require-ai --llm-config-id <id>`，需要多模态/思考门槛时追加 `--require-vision --require-thinking`；配置 ID 也可通过 `ATP_LLM_CONFIG_ID` 提供，密码和 Token 只从环境变量注入。
 
-### 20.2 AI 用例生成
+### 20.2 Hermes 统一智能助手
+
+操作路径：
+
+```text
+智能中枢 -> Hermes 助手
+```
+
+Hermes 工作台整合了项目感知流式对话、左侧历史会话管理与右侧项目上下文面板：
+
+- 可针对当前选定项目直接提问用例、失败任务、质量趋势、需求、缺陷或环境概况，对话气泡内实时展示只读工具调用状态。
+- 需要执行用例/套件或创建、更新、删除用例/缺陷/知识条目时，Hermes 只会生成带明细预览的 `[[ACTION_PROPOSAL]]` 操作确认卡，需测试人员点击确认后才实际写入或触发执行。
+
+### 20.3 AI 用例生成
 
 在用例管理中通过需求、OpenAPI 或 cURL 生成用例草稿。生成后必须人工检查再保存。
 
-### 20.3 AI 自愈建议
+### 20.4 AI 自愈建议
 
 用例执行失败后，平台可生成结构化修复建议，例如：
 

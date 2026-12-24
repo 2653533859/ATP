@@ -18,14 +18,14 @@ celery -A app.worker.celery_app worker --loglevel=info --pool=solo -Q "$CELERY_Q
 | `default` | 默认配置下的协议/Web 用例、混合 `run_test_suite`/`run_test_plan`、`check_cron_plans` | 高频主链路与混合执行编排 |
 | `web.<deployment>` | 设置 `WEB_EXECUTION_QUEUE` 后的 Web 用例及纯 Web 套件/计划 | 共享 Broker 时隔离不同部署或不同版本的浏览器 Worker |
 | `protocol.<deployment>` | 设置 `PROTOCOL_EXECUTION_QUEUE` 后的 API、GraphQL、WebSocket、gRPC 用例及纯协议套件/计划 | 共享 Broker 时隔离不同部署或不同版本的协议执行器 |
-| `android` | Android 用例、纯 Android 套件/计划、ADB 扫描、Worker 心跳和设备操作 | 由 Windows Android Worker 消费，在本机调用 `adb`；控制任务与长时专项执行隔离 |
+| `android` / `android.<worker_id>` | Android 用例、纯 Android 套件/计划、ADB 扫描、Worker 心跳和设备操作 | 由 Windows Android Worker 消费，在本机调用 `adb`；单节点兼容使用 `android`，多节点模式按节点归属投递 `android.<worker_id>`（由 `worker_queue_mismatch` 保护队列一致性） |
 | `ios` | iOS 用例，以及只包含 iOS 用例的套件/计划 | 由 macOS/iOS Worker 消费，在本机连接 Appium/XCUITest |
-| `mobile_special` | `run_mobile_special_task` | 只承载需要真机的 Android 专项执行，避免控制面扫描被长任务或历史消息阻塞 |
+| `mobile_special` / `mobile_special.<worker_id>` | `run_mobile_special_task` 及多节点设备操控 | 只承载需要真机的 Android 专项或节点操控执行；多节点模式下按 `<ANDROID_WORKER_QUEUE>.<worker_id>` 隔离 |
 | `ai` | AI 自愈诊断、反馈聚合 | 依赖外部 LLM，便于限流和降级 |
 | `maintenance` | 通用清理/告警/备份、Android 周期扫描派发、专项调度检查、过期专项运行与设备租约回收 | 后台维护任务；周期扫描先检查 TTL Worker 注册中心，离线时不向 `android` 投递 |
 | `performance` | `run_performance_test`、`check_performance_schedules`、性能节点心跳 | 共享的压测控制/调度队列；专用节点 Worker 还必须同时消费自己的 `performance.<node>` 队列 |
 
-路由配置位于 `backend/app/worker/celery_app.py` 的 `task_routes`。
+路由配置位于 `backend/app/worker/celery_app.py` 的 `task_routes`。配置 `ANDROID_WORKER_ID` 的节点在 `@worker_ready` 同步启动独立心跳线程、`127.0.0.1` 环回身份服务（`AndroidWorkerLocalIdentityServer`）及跨 Worker 投屏中继线程（`ScrcpyWorkerRelayAgent`），并在 `@worker_shutdown` / `@worker_process_shutdown` 统一停止；普通执行 Worker 在 `@worker_process_shutdown` 同时关闭池化 Playwright 浏览器实例（`_shutdown_browser_pool`）。
 状态流转、重试、超时和恢复策略见 [Worker State, Retry, Timeout, and Recovery Policy](./worker-lifecycle.md)。
 
 ### 套件与计划的路由边界

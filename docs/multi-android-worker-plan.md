@@ -12,7 +12,7 @@
 | 截图、点击、滑动、按键、文本、控件树和包名读取 | 经设备所属 Worker 执行；镜像使用截图轮询 | 可优化画面和交互性能 |
 | Android 低代码 / pytest、移动端专项测试 | 按具体设备路由；套件、计划、矩阵按设备拆分并汇总 | — |
 | Android Agent 草稿回放及发布后的用例执行 | 按具体设备路由，保留租约和现有执行校验 | — |
-| Scrcpy H.264 WebSocket、交互式 Android Agent | 多节点模式下前后端主动禁用不具备节点身份的入口；提示原因 | 节点化并重新开放 |
+| Scrcpy H.264 WebSocket、交互式 Android Agent | 一期多节点模式下前后端主动禁用无节点身份的 `serial` 直连入口；二期已实现按 `device_id` 路由的跨 Worker Redis 中继（`WS /ws/scrcpy/devices/{device_id}`），交互式 Agent 仍保持节点隔离限制 | 双机物理实测与交互式 Agent 节点化待验收 |
 
 - 一期镜像采用**截图轮询**。当前前端已有 Scrcpy 失败后的截图兜底，不能假定其已经使用 MJPEG；`/devices/{id}/screen` 是否支持节点路由需一并检查，但不是一期投屏的交付承诺。实际刷新率和延迟以双机测试记录为准。
 - 一期不得只隐藏按钮：服务端也必须阻断无节点身份的 Scrcpy 控制与交互式 Agent 入口，防止相同 `serial` 在服务端 ADB 上误命中。保留的单节点本地能力须有明确模式和校验，不能绕过此约束。
@@ -100,9 +100,9 @@
 - [x] 镜像页多节点/Worker 模式直接使用截图轮询，跳过旧 Scrcpy 通道。
 - [x] 更新 `scripts/windows-android-worker.ps1`、`scripts/validate-android-worker-config.py` 支持持久化 `ANDROID_WORKER_ID` 与多节点专属队列。
 
-## 四、二期规划
+## 四、二期规划与近期增量进度
 
-- [ ] **Scrcpy 节点化**：按 `device_id` 和归属 Worker 建立视频及控制通道，评估流代理或中继方案；设计鉴权、租约、背压、断线和资源回收。完成双机同序列号验证后重新开放。
+- [~] **Scrcpy 节点化（代码与单测已完成，双机物理实测待验收）**：2026-11-25 已实现按 `device_id` 与归属 Worker 建立的跨节点 Redis 中继（`services/scrcpy_relay.py` 与 `device_stream/router.py` 的 `WS /ws/scrcpy/devices/{device_id}`、`POST /devices/by-id/{device_id}/stream/reconnect`），由 Worker 内的 `ScrcpyWorkerRelayAgent` 经 Redis DB 2 转发视频帧及触控/按键/文本控制并校验 `instance_generation` 与设备租约；旧按 `serial` 路由端点继续阻断。另有本机 `127.0.0.1:17321/identity` 环回身份自动识别（`android_worker_local_identity.py`）与扫描 `worker_queue_mismatch` 校验已合入。仍待完成双机同序列号真机验证。
 - [ ] **交互式 Android Agent 节点化**：将交互会话、手动动作和 Loop 迁至所属 Worker 或经受控代理执行；保留租约、取消、代次和不确定结果处理。完成真实设备验证后重新开放。
 
 ## 五、测试与验收

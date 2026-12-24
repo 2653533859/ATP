@@ -94,7 +94,7 @@ sequenceDiagram
 
 ### 4.2 后端创建执行记录并投递任务
 
-[用例运行入口](../backend/app/api/v1/cases/runs.py)校验项目、执行资格和环境，解析变量后创建 `pending` 的 `TestRun`，按执行目标选择派发方式。
+[用例运行入口](../backend/app/api/v1/cases/runs.py)校验项目、执行资格和环境，通过 `backend/app/services/variable_loader.py` 解析变量后创建 `pending` 的 `TestRun`，按执行目标选择派发方式。
 
 - 服务端调用 `stage_execution`，在同一事务中保存运行和投递意图。提交成功后 `wake_dispatcher()` 唤醒[投递器](../backend/app/services/execution_dispatch.py)，由投递器向 Celery 发布。投递结果为 `uncertain` 时需先核对在途消息，禁止自动重放。
 - 桌面端通过 `enqueue_client_case_dispatch` 创建 `ClientDispatchJob`，由对应的 ATP-Desktop 领取、执行和回报。回退到服务端前先核对任务归属、步骤和终态。
@@ -135,6 +135,8 @@ API 用例配置中的 `session_lifecycle=reuse` 用于控制 Cookie 登录态�
 ### 4.5 报告与运行证据生命周期
 
 - 单用例运行可导出 HTML、JUnit XML 和 PDF；HTML 按运行更新时间、模板和封面签名缓存在 `reports/run-{run_id}/`，相同内容再次下载直接命中缓存；
+- **执行步骤动图 GIF 回放**：Web 与 Android 低代码执行器及手动补生成接口 `POST /api/v1/runs/{run_id}/generate-gif` 通过 `backend/app/services/gif_recorder.py` 将步骤截图合成为带步骤水印的 `gifs/runs/{run_id}/recording.gif` 并回写 `result_summary.gif_url`，前端可在运行详情页预览、复制与下载；
+- **安全同源媒体代理**：前端读取截图、录像、Trace、GIF 与文件资产时通过 `GET /api/v1/storage/media/{object_name:path}`（`backend/app/api/v1/storage.py`）校验前缀白名单及项目/运行归属访问权限后代理输出，防止私有 MinIO 端口暴露或 AWS 签名头在局域网转发场景下失效；`runs.py` 会自动把历史 `127.0.0.1:29000` 预签名地址规范化为同源代理路径；
 - HTML 缓存是可再生对象，可按 `FILE_RETENTION_DAYS` 独立淘汰；只要运行仍存在，后续下载会重新生成；
 - `result_summary` 中属于当前 `run_id` 的录像、Trace、视觉差异和移动端产物会被登记为数据库引用，通用存储清理不得提前删除；引用其他运行路径的异常值不会获得保护，也不会在本运行清理时跨运行删除；
 - `RUN_RETENTION_DAYS` 到期后，终态运行（包括 `cancelled`）按批提交数据库删除，再清理其截图、录像、Trace 和全部 HTML 缓存；数据库提交失败时保留 MinIO 对象，MinIO 删除失败时由后续存储治理发现孤儿对象。
@@ -190,7 +192,9 @@ Worker 通过 `backend/app/core/redis_client.py` 中的 `publish_run_event()`，
 - FastAPI 入口：`backend/app/main.py`
 - API 路由聚合：`backend/app/api/v1/router.py`
 - 单用例执行入口：`backend/app/api/v1/cases/runs.py`
-- WebSocket 推送：`backend/app/api/v1/ws.py`
+- 变量加载与媒体代理：`backend/app/services/variable_loader.py`、`backend/app/api/v1/storage.py`
+- 执行动图 GIF 合成：`backend/app/services/gif_recorder.py`
+- WebSocket 推送：`backend/app/api/v1/ws.py`、`backend/app/device_stream/router.py`
 - Redis 事件发布：`backend/app/core/redis_client.py`
 - Celery 配置：`backend/app/worker/celery_app.py`
 - Worker 任务入口：`backend/app/worker/tasks.py`

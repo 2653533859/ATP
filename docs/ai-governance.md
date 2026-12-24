@@ -165,6 +165,12 @@ valid and should render without a model line.
   `AI_HEALING_DAILY_LIMIT`, `AI_HEALING_VISION_DAILY_LIMIT`, cache TTL, and
   high-quality examples.
 
+## Provider Protocols, Web Assertion Suggestions, and Hermes Chat
+
+- **Provider Protocols (`services/ai_case/llm_client.py` / `api/v1/ai_llm_configs.py`)**: Supported provider adapters cover `openai_compatible`, `openai_responses` (POST `{Endpoint}/v1/responses`), `anthropic` / `claude` (`{Endpoint}/v1/messages`), `deepseek`, `openai`, `qwen`, and `ollama`. `openai_compatible` requires an explicit `endpoint`; non-Ollama providers require a non-empty `api_key`.
+- **Web Assertion Suggestions (`services/ai_case/web_assertion_suggestion.py`)**: `POST /api/v1/ai/cases/suggest-web-assertions` generates 1–4 bounded Web assertion proposals after recording. Before calling the LLM, password/token/secret steps are masked (`***`) and text/URL fields pass through PII + LLM redaction; calls are gated by `check_and_incr_daily_limit` and `llm_extra_params`. Output actions are restricted to `assert_text` and `assert_visible`, with deterministic heuristic fallback when the LLM is unavailable.
+- **Hermes Project-Aware Chat (`services/ai_case/agent_chat.py` / `api/v1/ai_chat.py`)**: Streams project-scoped tool events and structured `[[ACTION_PROPOSAL]]` cards (`run_case`, `run_suite`, `create/update/delete_case`, `create/update/delete_defect`, `create/update/delete_knowledge`). Mutating actions remain gated behind explicit user confirmation and project permissions.
+
 ## Change Checklist
 
 - Update `docs/ai-governance.md` when adding a new capability key.
