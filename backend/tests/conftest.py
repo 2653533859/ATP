@@ -235,6 +235,7 @@ def _refresh_common_test_stubs() -> None:
             "publish_run_event": lambda *_a, **_kw: None,
             "get_async_redis": lambda *_a, **_kw: None,
             "close_async_redis": _noop_async,
+            "close_loop_redis_pools": _noop_async,
         },
     )
     _ensure_canonical_stub(
@@ -327,6 +328,7 @@ if not _INTEGRATION_MODE:
             "publish_run_event": lambda *_a, **_kw: None,
             "get_async_redis": lambda *_a, **_kw: None,
             "close_async_redis": _noop_async,
+            "close_loop_redis_pools": _noop_async,
         },
     )
 

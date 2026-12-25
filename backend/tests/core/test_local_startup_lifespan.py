@@ -29,6 +29,8 @@ async def test_server_lifespan_checks_alembic_without_local_queue(monkeypatch, a
     monkeypatch.setattr(main, "ensure_bucket", lambda: None)
     monkeypatch.setattr(main, "_init_admin", AsyncMock())
     monkeypatch.setattr(main, "_recover_orphaned_agent_sessions", AsyncMock())
+    close_pools = AsyncMock()
+    monkeypatch.setattr(main, "close_loop_redis_pools", close_pools)
     monkeypatch.setattr(main, "engine", SimpleNamespace(dispose=AsyncMock()))
     from app.services.android_agent.coordinator import AgentCoordinator
 
@@ -51,9 +53,11 @@ async def test_server_lifespan_checks_alembic_without_local_queue(monkeypatch, a
     monkeypatch.setattr(execution_dispatch, "stop_dispatcher", lambda: None)
 
     async with main.lifespan(main.app):
+        close_pools.assert_not_awaited()
         assert events == (
             ["alembic", "dispatch_start"] if agent_enabled else ["alembic", "pause_agent", "commit", "dispatch_start"]
         )
+    close_pools.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio

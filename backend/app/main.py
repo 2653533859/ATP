@@ -22,6 +22,7 @@ from app.core.migrations_check import verify_alembic_head_or_warn
 from app.core.minio_client import ensure_bucket
 from app.core.otel import init_tracer, shutdown_tracer
 from app.core.rate_limit import limiter
+from app.core.redis_client import close_loop_redis_pools
 from app.middleware.csrf import CSRFMiddleware
 from app.middleware.trace import TraceMiddleware
 from app.core.security import hash_password
@@ -133,6 +134,7 @@ async def lifespan(app: FastAPI):
             scrcpy_manager.cleanup_all()
         except Exception:
             logger.warning("Scrcpy manager cleanup failed", exc_info=True)
+        await close_loop_redis_pools()
         await engine.dispose()
         shutdown_tracer()
 

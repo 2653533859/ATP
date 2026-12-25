@@ -10,6 +10,7 @@ Tests:
 
 from __future__ import annotations
 
+import importlib
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -210,9 +211,10 @@ def test_audit_report_route_requires_admin():
 
 @pytest.mark.asyncio
 async def test_validate_api_key_async_session_detaches_to_prevent_dirty_overwrite(monkeypatch):
-    import app.core.database as database_mod
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    # 单独运行时 conftest 已注册数据库替身，但父包可能尚未导入。
+    database_mod = importlib.import_module("app.core.database")
     updated_values = {}
 
     class _FakeTelemetrySession:
