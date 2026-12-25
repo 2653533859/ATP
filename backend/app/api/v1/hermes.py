@@ -1500,6 +1500,16 @@ async def confirm_hermes_draft(
             raise HTTPException(status_code=422, detail="缺陷草稿缺少标题")
         from app.models.defect import Defect, DefectRunLink
 
+        parsed_run_id = None
+        raw_run_id = payload.get("run_id") if "run_id" in payload else payload.get("runId")
+        if raw_run_id is not None and raw_run_id != "":
+            parsed_run_id = _parse_positive_int_id(raw_run_id, "run_id")
+            run_obj = await db.get(TestRun, parsed_run_id)
+            run_case = await db.get(TestCase, run_obj.case_id) if run_obj is not None else None
+            run_module = await db.get(Module, run_case.module_id) if run_case is not None else None
+            if run_obj is None or run_case is None or run_module is None or run_module.project_id != body.project_id:
+                raise HTTPException(status_code=404, detail="目标运行记录不存在或不属于当前项目")
+
         defect = Defect(
             project_id=body.project_id,
             title=title[:256],
@@ -1513,14 +1523,7 @@ async def confirm_hermes_draft(
         )
         db.add(defect)
         await db.flush()
-        raw_run_id = payload.get("run_id") if "run_id" in payload else payload.get("runId")
-        if raw_run_id is not None and raw_run_id != "":
-            parsed_run_id = _parse_positive_int_id(raw_run_id, "run_id")
-            run_obj = await db.get(TestRun, parsed_run_id)
-            run_case = await db.get(TestCase, run_obj.case_id) if run_obj is not None else None
-            run_module = await db.get(Module, run_case.module_id) if run_case is not None else None
-            if run_obj is None or run_case is None or run_module is None or run_module.project_id != body.project_id:
-                raise HTTPException(status_code=404, detail="目标运行记录不存在或不属于当前项目")
+        if parsed_run_id is not None:
             db.add(DefectRunLink(defect_id=defect.id, run_type="case", run_id=parsed_run_id, linked_by=user.id))
         draft.update(resource_type="defect", resource_id=defect.id)
 

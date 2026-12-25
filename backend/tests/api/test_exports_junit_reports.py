@@ -566,3 +566,59 @@ def test_plan_junit_preserves_teardown_and_cancellation_after_passing_cases():
     assert [node.get("errors") for node in root] == ["0", "0", "1"]
     assert root[1].get("skipped") == "1"
     assert root[2].find("testcase/error").get("message") == plan.error_message
+
+
+def _render_group_report(scope, summary, items):
+    suite = _Obj(
+        id=21,
+        suite_id=2,
+        status="failed",
+        duration_ms=1000,
+        created_at=_dt(),
+        error_message=None,
+        result_summary=summary,
+        case_run_ids=items,
+    )
+    db = _FakeDB({("SuiteRun", 21): suite, ("TestRun", 31): _Obj(id=31, status="passed", duration_ms=9000)})
+    if scope == "suite":
+        return asyncio.run(exports_mod._build_suite_run_report_html(db, suite))
+    plan = _Obj(
+        id=9,
+        plan_id=3,
+        status="failed",
+        duration_ms=2000,
+        created_at=_dt(),
+        suite_run_ids=[{"suite_id": 2, "suite_run_id": 21}],
+    )
+    return asyncio.run(exports_mod._build_plan_run_report_html(db, plan))
+
+
+@pytest.mark.parametrize("scope", ["plan", "suite"])
+@pytest.mark.parametrize("summary", [{}, {"total": 4, "passed": 1}])
+def test_report_recovers_missing_summary_from_details(scope, summary):
+    html = _render_group_report(
+        scope,
+        summary,
+        [
+            {"case_id": 1, "run_id": 31, "status": None},
+            {"case_id": 2, "status": "failed"},
+            {"case_id": 3, "status": "cancelled"},
+            {"case_id": 4, "status": "skipped"},
+        ],
+    )
+    for label in ("通过", "失败", "错误", "跳过"):
+        assert f'{label}</div><div class="value">1</div>' in html
+    assert "<td>passed</td>" in html
+
+
+@pytest.mark.parametrize("scope", ["plan", "suite"])
+def test_report_preserves_zero_duration_and_explicit_summary(scope):
+    html = _render_group_report(
+        scope,
+        {"total": 1, "passed": 0},
+        [
+            {"case_id": 1, "run_id": 31, "status": "passed", "duration_ms": 0},
+        ],
+    )
+    assert "<td>0.0s</td>" in html
+    assert '通过</div><div class="value">0</div>' in html

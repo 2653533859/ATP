@@ -141,18 +141,24 @@ def merge_summary(summary: dict | None, total: int) -> dict[str, int]:
     }
 
 
-async def build_suite_run_report_html(db: AsyncSession, suite_run: SuiteRun) -> str:
-    case_rows = []
-    case_run_items = suite_run.case_run_ids or []
-    runs_by_id = await load_by_ids(db, TestRun, (item.get("run_id") for item in case_run_items))
-    for item in case_run_items:
-        case_run_id = item.get("run_id")
-        actual_run = runs_by_id.get(case_run_id) if case_run_id else None
-        case_rows.append(
+def _suite_rows_and_summary(suite_run: SuiteRun | None, runs_by_id: dict) -> tuple[list[dict], dict[str, int]]:
+    rows = []
+    counts = {"passed": 0, "failed": 0, "error": 0, "skipped": 0}
+    for item in getattr(suite_run, "case_run_ids", None) or []:
+        actual_run = runs_by_id.get(item.get("run_id"))
+        status = normalize_status(item.get("status") or getattr(actual_run, "status", None))
+        # 与套件执行器一致，取消计入错误，尚未完成的用例只计入总数。
+        category = "error" if status == "cancelled" else status
+        if category in counts:
+            counts[category] += 1
+        duration = item.get("duration_ms")
+        rows.append(
             {
                 "name": item.get("case_name", f"Case-{item.get('case_id', '?')}"),
-                "status": item.get("status", normalize_status(getattr(actual_run, "status", None))),
-                "duration": format_duration(item.get("duration_ms") or getattr(actual_run, "duration_ms", None)),
+                "status": status,
+                "duration": format_duration(
+                    duration if duration is not None else getattr(actual_run, "duration_ms", None)
+                ),
                 "environment": getattr(actual_run, "environment", None) or "-",
                 "error_message": redact_sensitive_text(
                     item.get("error") or getattr(actual_run, "error_message", None) or ""
@@ -160,8 +166,14 @@ async def build_suite_run_report_html(db: AsyncSession, suite_run: SuiteRun) -> 
                 or "",
             }
         )
+    stored = getattr(suite_run, "result_summary", None) or {}
+    counts.update({key: value for key, value in stored.items() if key in counts and value is not None})
+    return rows, merge_summary({**counts, "total": stored.get("total")}, len(rows))
 
-    summary = merge_summary(suite_run.result_summary, len(case_rows))
+
+async def build_suite_run_report_html(db: AsyncSession, suite_run: SuiteRun) -> str:
+    runs_by_id = await load_by_ids(db, TestRun, (item.get("run_id") for item in suite_run.case_run_ids or []))
+    case_rows, summary = _suite_rows_and_summary(suite_run, runs_by_id)
     tz_cst = timezone(timedelta(hours=8))
     return _AGGREGATE_REPORT_TEMPLATE.render(
         title=f"套件执行报告 #{suite_run.id}",
@@ -218,33 +230,12 @@ async def build_plan_run_report_html(db: AsyncSession, plan_run: PlanRun) -> str
     for item in suite_run_items:
         suite_run_id = item.get("suite_run_id")
         suite_run = suite_runs_by_id.get(suite_run_id) if suite_run_id else None
-        case_rows = []
-        suite_summary = merge_summary(
-            getattr(suite_run, "result_summary", None), len(getattr(suite_run, "case_run_ids", []) or [])
-        )
+        case_rows, suite_summary = _suite_rows_and_summary(suite_run, runs_by_id)
         total_cases += suite_summary["total"]
         passed += suite_summary["passed"]
         failed += suite_summary["failed"]
         error += suite_summary["error"]
         skipped += suite_summary["skipped"]
-
-        for case_item in getattr(suite_run, "case_run_ids", []) or []:
-            case_run_id = case_item.get("run_id")
-            actual_run = runs_by_id.get(case_run_id) if case_run_id else None
-            case_rows.append(
-                {
-                    "name": case_item.get("case_name", f"Case-{case_item.get('case_id', '?')}"),
-                    "status": case_item.get("status", normalize_status(getattr(actual_run, "status", None))),
-                    "duration": format_duration(
-                        case_item.get("duration_ms") or getattr(actual_run, "duration_ms", None)
-                    ),
-                    "environment": getattr(actual_run, "environment", None) or "-",
-                    "error_message": redact_sensitive_text(
-                        case_item.get("error") or getattr(actual_run, "error_message", None) or ""
-                    )
-                    or "",
-                }
-            )
 
         sections.append(
             {

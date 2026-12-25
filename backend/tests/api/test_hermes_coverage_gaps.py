@@ -675,7 +675,19 @@ def test_confirm_defect_draft_validates_title_and_links_run(monkeypatch):
     assert exc.value.detail == "缺陷草稿缺少标题"
     assert session.drafts[0]["status"] == "pending_confirmation"
 
-    db = _FakeDB()
+    missing = _FakeDB()
+    with pytest.raises(HTTPException) as exc:
+        _confirm("d-run", missing)
+    assert exc.value.status_code == 404
+    assert not missing.added
+
+    db = _FakeDB(
+        objects={
+            "TestRun": lambda ident: SimpleNamespace(case_id=12) if ident == 99 else None,
+            "TestCase": lambda ident: SimpleNamespace(module_id=34) if ident == 12 else None,
+            "Module": lambda ident: SimpleNamespace(project_id=1) if ident == 34 else None,
+        }
+    )
     result = _confirm("d-run", db)
     defect = next(item for item in db.added if isinstance(item, Defect))
     link = next(item for item in db.added if isinstance(item, DefectRunLink))
