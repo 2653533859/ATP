@@ -3,6 +3,8 @@
 
 import json
 
+from packaging.version import Version
+
 
 def test_allow_scripts_covers_known_install_script_packages(repo_root):
     package_json = json.loads((repo_root / "frontend" / "package.json").read_text(encoding="utf-8"))
@@ -24,6 +26,33 @@ def test_frontend_overrides_pin_supported_versions(repo_root):
     package_json = json.loads((repo_root / "frontend" / "package.json").read_text(encoding="utf-8"))
     overrides = package_json.get("overrides", {})
 
-    # Q12-03 遗留：glob 强制到受支持的 v13，vue-i18n 主依赖已升到 v11。
-    assert overrides.get("glob", "").startswith("^13")
+    # glob 9 至 14.0.5 仍受影响。检查声明下限和实际安装版本，避免旧锁文件回退。
+    assert Version(overrides["glob"].removeprefix("^")) >= Version("14.0.6")
     assert package_json["dependencies"]["vue-i18n"].startswith("^11")
+
+
+def test_frontend_lockfile_resolves_patched_dependencies(repo_root):
+    packages = json.loads((repo_root / "frontend" / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    for name, minimum in {
+        "glob": "14.0.6",
+        "vue-i18n": "11.4.22",
+        "@intlify/core-base": "11.4.22",
+        "@intlify/shared": "11.4.22",
+        "axios": "1.22.0",
+        "dompurify": "3.5.0",
+        "vite": "8.3.7",
+    }.items():
+        versions = [Version(pkg["version"]) for path, pkg in packages.items() if path.endswith(f"node_modules/{name}")]
+        assert versions and min(versions) >= Version(minimum), (name, versions)
+
+
+def test_desktop_packaging_uses_patched_tools_and_disables_unused_squirrel_script(repo_root):
+    root = repo_root / "desktop"
+    manifest = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    packages = json.loads((root / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    assert manifest["allowScripts"]["electron-winstaller"] is False
+    assert Version(packages["node_modules/electron"]["version"]) >= Version("43.0.0")
+    assert Version(packages["node_modules/electron-builder"]["version"]) >= Version("26.14.0")
+    for path, package in packages.items():
+        if path.endswith("node_modules/tar"):
+            assert Version(package["version"]) >= Version("8.0.2")

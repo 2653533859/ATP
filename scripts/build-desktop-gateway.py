@@ -192,8 +192,11 @@ def build_gateway_binary(
         "httpx",
         "--collect-submodules",
         "pydantic",
-        "--collect-submodules",
-        "PIL",
+        # GHSA-rr9w-vmjp-9cg9: omit unused ImageMath and its native extension.
+        "--exclude-module",
+        "PIL.ImageMath",
+        "--exclude-module",
+        "PIL._imagingmath",
         "--collect-data",
         "PIL",
         "--hidden-import",

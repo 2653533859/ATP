@@ -31,7 +31,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   dependency-audit:
-    name: Dependency audit
+    name: Python dependency audit
     runs-on: ubuntu-latest
 
     steps:
@@ -55,18 +55,29 @@ jobs:
       - name: Run pip-audit
         run: python -m pip_audit -r backend/requirements.txt
 
+  npm-audit:
+    name: npm audit (${{ matrix.directory }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: [frontend, desktop]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: ${{ matrix.directory }}/package-lock.json
 
-      - name: Install frontend dependencies
-        run: npm --prefix frontend ci
+      - name: Check clean install from lockfile
+        run: npm --prefix ${{ matrix.directory }} ci --ignore-scripts
 
       - name: Run npm audit
-        run: npm --prefix frontend audit --audit-level=high
+        run: npm --prefix ${{ matrix.directory }} audit --audit-level=high
 
   # 三个镜像各自独立构建 + 扫描：此前串在同一个 job 里，前一个镜像扫描失败
   # （例如 worker 的内嵌工具漏洞）会让后面的镜像根本不被扫描。

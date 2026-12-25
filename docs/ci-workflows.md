@@ -19,7 +19,7 @@
   - format 失败：先运行 `make format PYTHON=backend/.venv/bin/python`，再用 `make format-check PYTHON=backend/.venv/bin/python` 复验。
   - mypy 失败：先运行 `make mypy PYTHON=backend/.venv/bin/python`，当前覆盖 `core` / `schemas` / `services`。
   - Bandit 失败：先运行 `make security-bandit PYTHON=backend/.venv/bin/python`，当前 medium/high 阻断，low 仅记录。
-  - 依赖漏洞扫描：先运行 `make security-pip-audit PYTHON=backend/.venv/bin/python` 与 `make security-npm-audit`。当前 pip/npm 依赖扫描已清零，后续可接入 high/critical 阻断型 CI。
+  - 分别运行 `make security-pip-audit PYTHON=backend/.venv/bin/python` 与 `make security-npm-audit`，确保后端扫描失败时仍能检查前端和桌面端。Pillow 未发布修复版期间的打包措施见 [依赖扫描说明](security-scanning.md)。
   - 后端测试失败：确认失败用例是否属于真实基础设施测试；integration 用例应放在 `backend/tests/integration` 并带 `integration` marker。
   - 覆盖率失败：先运行 `make test-backend-coverage PYTHON=backend/.venv/bin/python`，确认总覆盖率不低于当前 `--cov-fail-under=82` 门槛。**注意解释器差异**：同一命令在 Python 3.12（CI 用）与 3.14（常见本地 venv）下语句总数不同（13962 vs 13367），读数相差约 0.5 个百分点。抬门禁时以 3.12 为准并复验 3.14 仍能通过，详见 `docs/coverage-baseline-2026-q13.md` 的「Interpreter note」。
   - 单文件扫描失败：某个测试文件只有在整套按序运行时才通过（典型原因是依赖别的文件先把 `backend/` 插进 `sys.path`，或先 hard-set 了更全的 stub）。本地复现：`make test-backend-standalone PYTHON=backend/.venv/bin/python`，或直接 `python -m pytest <该文件> -q`。修法是把缺失的引导补进 `backend/tests/conftest.py`，而不是在该文件里再抄一遍。
@@ -97,12 +97,13 @@ job 和其他 job 一样只是通知性的 —— 它变红不会阻止任何一
 - **触发**：每周日 02:00 UTC（北京时间 10:00）运行一次；也可通过 `workflow_dispatch` 手动运行。不再由 push 或 pull request 触发。
 - **Jobs**：
   - `Gitleaks secret scan`：使用 Gitleaks 扫描仓库历史与当前变更，发现密钥时阻断。
-  - `Dependency audit`：运行 `pip-audit` 扫描后端依赖；运行 `npm audit --audit-level=high` 扫描前端依赖，high/critical 阻断。
+  - `Python dependency audit` 运行 `pip-audit` 扫描后端依赖，保留上游尚无修复版本的告警。
+  - `npm audit (frontend|desktop)` 两个任务独立运行。各自通过 `npm ci --ignore-scripts` 检查锁文件，再执行 `npm audit --audit-level=high`，遇到 high 或 critical 时失败。
   - `Trivy image scan (backend|worker|frontend)`：matrix（`fail-fast: false`）下三个镜像各自独立构建并用 Trivy 对 HIGH/CRITICAL 漏洞阻断，任一镜像失败不影响其余镜像的扫描。构建走 buildx + GitHub Actions 层缓存（`type=gha`，按镜像分 scope）。
 - **常见排查**：
   - Gitleaks 失败：确认命中内容是否为真实密钥；真实密钥需轮换并移出历史，误报再加最小范围 allowlist。
   - pip-audit 失败：本地运行 `make security-pip-audit PYTHON=backend/.venv/bin/python`，优先升级有修复版本的包。
-  - npm audit 失败：本地运行 `npm --prefix frontend audit --audit-level=high`，必要时补 npm `overrides` 并跑前端回归。
+  - 本地用 `npm --prefix frontend audit` 或 `npm --prefix desktop audit` 复查对应项目。更新锁文件后重跑相关测试和构建。
   - Trivy 失败：先确认漏洞是否来自基础镜像、系统包或运行时依赖；优先升级基础镜像或包版本，确认为不可修复时再评估 `ignore-unfixed` / allowlist 策略。
 
 ## `.github/dependabot.yml` — 依赖更新
@@ -189,7 +190,7 @@ CI 侧的密钥扫描走 `security.yml` 的 gitleaks-action，不受本机环境
 | 后端 mypy | `make mypy` |
 | 后端 Bandit SAST | `make security-bandit` |
 | 后端依赖漏洞扫描 | `make security-pip-audit` |
-| 前端依赖漏洞扫描（high/critical 阻断，与 CI 同阈值） | `make security-npm-audit` |
+| 前端和桌面端依赖漏洞扫描（high/critical 阻断，与 CI 同阈值） | `make security-npm-audit` |
 | 后端主回归 | `make test-backend` |
 | 后端覆盖率门禁 | `make test-backend-coverage` |
 | 后端测试单文件扫描 | `make test-backend-standalone` |

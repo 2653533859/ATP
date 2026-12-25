@@ -8,7 +8,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
+# GHSA-rr9w-vmjp-9cg9: omit optional ImageMath in the image only, retaining Pillow's package metadata.
 RUN pip install --no-cache-dir -r requirements.txt \
+    && pil_dir="$(python -c 'import PIL; print(PIL.__path__[0])')" \
+    && rm -f "$pil_dir"/ImageMath.py "$pil_dir"/__pycache__/ImageMath.*.pyc "$pil_dir"/_imagingmath*.so \
+    && python -c "from importlib.util import find_spec; from PIL import Image; assert not any(map(find_spec, ('PIL.ImageMath', 'PIL._imagingmath')))" \
     && playwright install chromium --with-deps
 
 COPY . .

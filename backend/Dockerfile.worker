@@ -97,7 +97,11 @@ COPY --from=python-deps /wheels /wheels
 COPY --from=k6-build /k6 /usr/local/bin/k6
 RUN chmod 0755 /usr/local/bin/k6
 COPY requirements.txt .
+# GHSA-rr9w-vmjp-9cg9: apply the same optional-module exclusion as the API image.
 RUN pip install --no-cache-dir --no-index --find-links=/wheels -r requirements.txt \
+    && pil_dir="$(python -c 'import PIL; print(PIL.__path__[0])')" \
+    && rm -f "$pil_dir"/ImageMath.py "$pil_dir"/__pycache__/ImageMath.*.pyc "$pil_dir"/_imagingmath*.so \
+    && python -c "from importlib.util import find_spec; from PIL import Image; assert not any(map(find_spec, ('PIL.ImageMath', 'PIL._imagingmath')))" \
     && rm -rf /wheels \
     && playwright install chromium firefox webkit --with-deps \
     && python -c "import grpc, grpc_tools; print('grpc dependencies ready')" \

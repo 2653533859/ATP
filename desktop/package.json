@@ -6,7 +6,7 @@
   "private": true,
   "main": "dist-electron/main.js",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.12.0"
   },
   "scripts": {
     "build:electron": "tsc -p tsconfig.json",
@@ -21,8 +21,8 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "electron": "^33.2.0",
-    "electron-builder": "^25.1.8",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.7.0"
   },
   "build": {
@@ -102,6 +102,16 @@
           ]
         }
       ]
+    }
+  },
+  "allowScripts": {
+    "electron-winstaller": false
+  },
+  "overrides": {
+    "tar@7": "^8.0.2",
+    "minimatch@9 || 10": "^11.0.8",
+    "app-builder-lib": {
+      "semver": "^7.8.6"
     }
   }
 }

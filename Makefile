@@ -92,6 +92,7 @@ security-pip-audit:
 
 security-npm-audit:
 	cd frontend && npm audit --audit-level=high
+	cd desktop && npm audit --audit-level=high
 
 security-deps: security-pip-audit security-npm-audit
 

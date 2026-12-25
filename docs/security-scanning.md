@@ -1,6 +1,6 @@
 # Security Scanning
 
-> Last updated: 2026-08-17
+> Last updated: 2026-12-25
 
 ## Bandit SAST
 
@@ -46,7 +46,7 @@ Backend command:
 make security-pip-audit
 ```
 
-Frontend command:
+Frontend and desktop command:
 
 ```bash
 make security-npm-audit
@@ -57,6 +57,13 @@ Aggregate command:
 ```bash
 make security-deps
 ```
+
+### 2026-12-25 dependency update
+
+- Both npm projects use lockfiles. The security workflow runs their audits independently of the Python job. Check each clean install and run both the complete audit and `npm audit --omit=dev` when updating the lockfiles.
+- The desktop build requires Node 22.12 or newer. Its `tar` and `minimatch` overrides target the vulnerable major versions used by packaging tools. Verify the Windows and macOS installer builds when changing these overrides.
+- [GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) affects Pillow through 13.0.0. As of this update the advisory lists no fixed release. ATP does not use the optional ImageMath API. The API and Worker Docker builds omit its Python and native modules and verify their absence. The desktop gateway excludes both modules during freezing.
+- Ordinary Python environments still install the complete upstream distribution. `pip-audit` continues to report the advisory against the pinned version, including in CI. Do not add an ignore rule. When a fixed release is available, update both `backend/requirements.txt` and `.github/workflows/desktop-release.yml`, remove the temporary exclusions and their test, and rerun image processing, desktop packaging and dependency audits.
 
 Initial baseline on 2026-07-06:
 
