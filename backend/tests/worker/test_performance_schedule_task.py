@@ -228,3 +228,57 @@ def test_schedule_task_batches_multiple_due_tests_in_single_commit(perf_schedule
     assert dispatched == [101, 102]
     assert t1.next_run_at > datetime.now(timezone.utc)
     assert t2.next_run_at > datetime.now(timezone.utc)
+
+
+@pytest.mark.parametrize("expression,zone", [("invalid", "UTC"), ("* * * * *", "Invalid/Zone"), ("  ", "UTC")])
+def test_invalid_schedule_does_not_block_other_due_tests(perf_schedule_task, monkeypatch, expression, zone):
+    bad = _scheduled_test()
+    bad.cron_expression, bad.schedule_timezone = expression, zone
+    valid = _scheduled_test()
+    valid.id = 4
+    session = _Session([bad, valid])
+    _install_session(monkeypatch, session)
+    dispatched = []
+    monkeypatch.setattr(perf_schedule_task, "run_performance_test", types.SimpleNamespace(delay=dispatched.append))
+    perf_schedule_task.check_performance_schedules()
+    assert not bad.schedule_enabled and bad.next_run_at is None
+    assert bad.last_scheduled_run_at is None
+    assert [run.performance_test_id for run in session.added] == [4]
+    assert dispatched == [55] and session.commits == 1
+
+
+def test_schedule_scan_skips_archived_projects(perf_schedule_task, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from app.models.base import Base
+    from app.models.performance import PerformanceTest
+    from app.models.project import Project
+
+    class ScanSession(_Session):
+        async def execute(self, statement):
+            if not self.execute_count:
+                self.tests = db.scalars(statement).all()
+            return await super().execute(statement)
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine, tables=[Project.__table__, PerformanceTest.__table__])
+    with Session(engine) as db:
+        archived, active = _scheduled_test(), _scheduled_test()
+        active.id, active.project_id = 4, 5
+        db.add_all(
+            [
+                Project(id=2, name="old", owner_id=1, status="archived"),
+                Project(id=5, name="live", owner_id=1),
+                archived,
+                active,
+            ]
+        )
+        db.commit()
+        session = ScanSession([])
+        _install_session(monkeypatch, session)
+        dispatched = []
+        monkeypatch.setattr(perf_schedule_task, "run_performance_test", types.SimpleNamespace(delay=dispatched.append))
+        perf_schedule_task.check_performance_schedules()
+        assert [run.performance_test_id for run in session.added] == [4]
+        assert dispatched == [55]
+    engine.dispose()

@@ -551,22 +551,27 @@ async def update_performance_schedule(
     if item is None:
         raise HTTPException(status_code=404, detail="压测定义不存在")
     await assert_project_access(db, user, item.project_id, ProjectRole.editor)
-    if body.enabled and not body.cron_expression:
+    expression = (body.cron_expression or "").strip() or None
+    if body.enabled and not expression:
         raise HTTPException(status_code=400, detail="启用定时执行时必须填写 Cron 表达式")
-    schedule_options = body.options or {}
-    _, validation_options, _ = await checks.prepare_performance_run(db, item, body.environment_id, schedule_options)
-    node = await _resolve_performance_node(db, body.performance_node_id, validation_options, item.executor)
+    next_run_at = _next_schedule_time(expression, body.timezone) if body.enabled and expression else None
+    # 停用原调度不要求节点在线或有空闲容量。变更运行配置、重新启用仍需完整校验。
+    if (
+        body.enabled
+        or body.environment_id != item.schedule_environment_id
+        or body.performance_node_id != item.schedule_node_id
+        or body.options != (item.schedule_options or {})
+    ):
+        _, validation_options, _ = await checks.prepare_performance_run(db, item, body.environment_id, body.options)
+        node = await _resolve_performance_node(db, body.performance_node_id, validation_options, item.executor)
+        item.schedule_node_id = node.id if node else None
+        item.schedule_environment_id = body.environment_id
+        item.schedule_options = body.options
 
     item.schedule_enabled = body.enabled
-    item.cron_expression = body.cron_expression.strip() if body.cron_expression else None
+    item.cron_expression = expression
     item.schedule_timezone = body.timezone
-    item.schedule_environment_id = body.environment_id
-    item.schedule_node_id = node.id if node else None
-    item.schedule_options = schedule_options
-    if item.schedule_enabled and item.cron_expression:
-        item.next_run_at = _next_schedule_time(item.cron_expression, item.schedule_timezone)
-    else:
-        item.next_run_at = None
+    item.next_run_at = next_run_at
     await db.commit()
     await db.refresh(item)
     return item

@@ -696,6 +696,7 @@ def check_performance_schedules():
     """每分钟触发到期的压测计划，并防止同一压测重复并发执行。"""
     from app.core.database import AsyncSessionLocal
     from app.models.performance import PerformanceRun, PerformanceRunStatus, PerformanceTest
+    from app.models.project import Project
     from app.services.performance_schedule import next_schedule_time
     from app.services.performance_validation import (
         PerformanceValidationError,
@@ -710,6 +711,7 @@ def check_performance_schedules():
                 select(PerformanceTest)
                 .where(
                     PerformanceTest.schedule_enabled.is_(True),
+                    PerformanceTest.project_id.in_(select(Project.id).where(Project.status == "active")),
                     PerformanceTest.cron_expression.isnot(None),
                     PerformanceTest.next_run_at.isnot(None),
                     PerformanceTest.next_run_at <= now,
@@ -722,6 +724,15 @@ def check_performance_schedules():
             pending_dispatches: list[tuple[int, PerformanceRun, str | None]] = []
             for test in tests:
                 if not test.cron_expression:
+                    continue
+                # 在创建执行记录之前计算下次时间，避免单条错误配置使整批任务回滚。
+                try:
+                    next_at = next_schedule_time(test.cron_expression, test.schedule_timezone, now)
+                except (ValueError, KeyError, OverflowError):
+                    logger.warning("Disabled invalid performance schedule for test %s", test.id)
+                    test.schedule_enabled = False
+                    test.next_run_at = None
+                    dirty = True
                     continue
                 active_result = await db.execute(
                     select(PerformanceRun.id)
@@ -738,7 +749,7 @@ def check_performance_schedules():
                     .limit(1)
                 )
                 if active_result.scalar_one_or_none() is not None:
-                    test.next_run_at = next_schedule_time(test.cron_expression, test.schedule_timezone, now)
+                    test.next_run_at = next_at
                     dirty = True
                     continue
 
@@ -751,7 +762,7 @@ def check_performance_schedules():
                     )
                 except PerformanceValidationError as exc:
                     logger.warning("Scheduled performance test %s failed validation (%s)", test.id, exc.status_code)
-                    test.next_run_at = next_schedule_time(test.cron_expression, test.schedule_timezone, now)
+                    test.next_run_at = next_at
                     dirty = True
                     continue
                 run = PerformanceRun(
@@ -768,7 +779,7 @@ def check_performance_schedules():
                 )
                 db.add(run)
                 test.last_scheduled_run_at = now
-                test.next_run_at = next_schedule_time(test.cron_expression, test.schedule_timezone, now)
+                test.next_run_at = next_at
                 dirty = True
                 pending_dispatches.append((test.id, run, node.queue_name if node else None))
 

@@ -825,3 +825,35 @@ def test_resolve_performance_node_rejects_unsupported_executor():
     err = _http_error(performance._resolve_performance_node(db, 17, {}, "k6"), 409)
 
     assert "不支持" in err.detail
+
+
+@pytest.mark.parametrize("expression,zone", [("  ", "UTC"), ("wrong", "UTC"), ("* * * * *", "Invalid/Zone")])
+def test_reject_invalid_schedule_before_changing_definition(expression, zone):
+    item = _perf_test()
+    db = _GapDB({"PerformanceTest": {3: item}})
+    body = PerformanceScheduleUpdate(enabled=True, cron_expression=expression, timezone=zone)
+    _http_error(performance.update_performance_schedule(3, body, db, _User()), 400)
+    assert not item.schedule_enabled and item.cron_expression is None and db.commits == 0
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_offline_node_allows_stopping_but_not_starting_schedule(enabled):
+    item = _perf_test(schedule_enabled=True, schedule_node_id=17, cron_expression="*/5 * * * *")
+    db = _GapDB({"PerformanceTest": {3: item}, "PerformanceNode": {17: _node(is_enabled=False, status="offline")}})
+    body = PerformanceScheduleUpdate(enabled=enabled, cron_expression=item.cron_expression, performance_node_id=17)
+    call = performance.update_performance_schedule(3, body, db, _User())
+    if enabled:
+        _http_error(call, 409)
+        assert db.commits == 0
+    else:
+        result = asyncio.run(call)
+        assert not result.schedule_enabled and result.schedule_node_id == 17
+        assert result.next_run_at is None and db.commits == 1
+
+
+def test_disabling_with_a_new_node_still_validates_the_binding():
+    item = _perf_test(schedule_enabled=True)
+    db = _GapDB({"PerformanceTest": {3: item}})
+    body = PerformanceScheduleUpdate(enabled=False, performance_node_id=99)
+    _http_error(performance.update_performance_schedule(3, body, db, _User()), 404)
+    assert item.schedule_enabled and item.schedule_node_id is None and not db.commits
