@@ -52,8 +52,11 @@ def test_case_list_exposes_disabled_read_only_actions():
     assert "caseCreateDisabledTip" in content
     assert "runDisabledTip(asCase(record))" in content
     assert "case.msg.read_only_role" in content
-    # 新建按钮只按角色禁用；模块在点击时由 resolveActiveModuleId 自动解析，缺失时提示而非禁用按钮
-    assert ':disabled="!canModifyCases" @click="openCreate(' in content
+    # 新建按钮只按角色禁用，点击后再按用例类型选择兼容模块。
+    menu = content.split('<a-dropdown :disabled="!canModifyCases">', 1)[1].split("</a-dropdown>", 1)[0]
+    assert '@click="openCreate(' in menu
+    assert '<a-button type="primary" :disabled="!canModifyCases"' in menu
+    assert "if (!canModifyCases.value)" in content.split("function openCreate(", 1)[1].split("}", 1)[0]
     assert ':disabled="!selectedModuleId || !canModifyCases"' not in content
-    assert "resolveActiveModuleId()" in content
+    assert "expectedModuleDomainForCaseType(type)" in content
     assert "case.msg.select_module_first" in content

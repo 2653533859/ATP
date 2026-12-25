@@ -139,9 +139,9 @@ const initialTree = [
   { id: 2, name: '模块A', project_id: 1, parent_id: null, sort_order: 1, children: [] },
 ]
 
-function mountTree(editable = true) {
+function mountTree(editable = true, moduleType?: 'app' | 'web' | 'api') {
   return mount(ModuleTree, {
-    props: { projectId: 1, editable },
+    props: { projectId: 1, editable, moduleType },
     global: {
       stubs: {
         AButton: passthrough,
@@ -271,32 +271,29 @@ describe('ModuleTree', () => {
     wrapper.unmount()
   })
 
-  it('loads compatible general+domain modules while scoping create and reorder calls to moduleType', async () => {
+  it('keeps the domain constraint when the tree contains only App modules', async () => {
+    const appTree = initialTree.map(node => ({ ...node, module_type: 'app', children: [] }))
+    getModules.mockResolvedValue(appTree)
+    reorderModules.mockResolvedValue(appTree)
+    const wrapper = mountTree(true, 'app')
+    await flushPromises()
+    await wrapper.find('[data-test="emit-valid-drop"]').trigger('click')
+    await flushPromises()
+    expect(reorderModules).toHaveBeenCalledWith(1, [
+      { id: 2, parent_id: 1, sort_order: 0 },
+      { id: 1, parent_id: null, sort_order: 0 },
+    ], 'app')
+    wrapper.unmount()
+  })
+
+  it('inherits parent types, rejects cross-domain nesting and reorders mixed roots', async () => {
     createModule.mockResolvedValue({ id: 99 })
     getModules.mockResolvedValue([
       { id: 1, name: '登录模块', module_type: 'app', project_id: 1, parent_id: null, sort_order: 0, created_at: '', children: [{ id: 11, name: '验证码', module_type: 'app', project_id: 1, parent_id: 1, sort_order: 0, created_at: '', children: [] }] },
       { id: 2, name: '订单模块', module_type: 'general', project_id: 1, parent_id: null, sort_order: 1, created_at: '', children: [] },
       { id: 3, name: '仅API模块', module_type: 'api', project_id: 1, parent_id: null, sort_order: 2, created_at: '', children: [] },
     ])
-    const wrapper = mount(ModuleTree, {
-      props: { projectId: 1, moduleType: 'app', editable: true },
-      global: {
-        stubs: {
-          AButton: passthrough,
-          ASpin: passthrough,
-          ATooltip: passthrough,
-          AEmpty: passthrough,
-          ADropdown: dropdownStub,
-          AMenu: passthrough,
-          AMenuItem: menuItemStub,
-          AMenuDivider: true,
-          AModal: true,
-          AInput: true,
-          APopconfirm: popconfirmStub,
-          ATree: treeStub,
-        },
-      },
-    })
+    const wrapper = mountTree(true, 'app')
     await flushPromises()
     expect(getModules).toHaveBeenCalledWith(1)
     expect(wrapper.text()).toContain('登录模块')
@@ -318,15 +315,32 @@ describe('ModuleTree', () => {
 
     await wrapper.find('[data-test="emit-valid-drop"]').trigger('click')
     await flushPromises()
-    expect(reorderModules).toHaveBeenCalledWith(
-      1,
-      [
-        { id: 11, parent_id: 1, sort_order: 0 },
-        { id: 2, parent_id: 1, sort_order: 1 },
-        { id: 1, parent_id: null, sort_order: 0 },
-      ],
-      'app',
-    )
+    expect(messageWarning).toHaveBeenCalledWith('case.module_tree.msg.invalid_drop')
+    expect(reorderModules).not.toHaveBeenCalled()
+
+    const actions = wrapper.vm as unknown as {
+      showAddModal: (parent: { id: number }) => void
+      handleMove: (id: number, direction: 'up') => Promise<void>
+    }
+    actions.showAddModal({ id: 2 })
+    vm.newModuleName = '订单子模块'
+    await vm.handleAdd()
+    expect(createModule).toHaveBeenLastCalledWith({
+      name: '订单子模块', project_id: 1, parent_id: 2,
+    })
+
+    reorderModules.mockResolvedValueOnce([
+      { id: 2, name: '订单模块', module_type: 'general', children: [] },
+      { id: 3, name: '仅API模块', module_type: 'api', children: [] },
+      { id: 1, name: '登录模块', module_type: 'app', children: [] },
+    ])
+    await actions.handleMove(2, 'up')
+    expect(reorderModules).toHaveBeenCalledWith(1, [
+      { id: 2, parent_id: null, sort_order: 0 },
+      { id: 1, parent_id: null, sort_order: 1 },
+    ])
+    expect(wrapper.text()).toContain('订单模块')
+    expect(wrapper.text()).not.toContain('仅API模块')
 
     await wrapper.setProps({ moduleType: 'web' })
     await flushPromises()

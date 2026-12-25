@@ -4,12 +4,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import CaseFormDrawer from './CaseFormDrawer.vue'
 
-const { caseUpdate, caseCreate, datasetList, projectList, schemaList } = vi.hoisted(() => ({
+const { caseGet, caseUpdate, caseCreate, datasetList, datasetVersions, projectList, schemaList, projectGetModules } = vi.hoisted(() => ({
+  caseGet: vi.fn(),
   caseUpdate: vi.fn().mockResolvedValue({ id: 55 }),
   caseCreate: vi.fn().mockResolvedValue({ id: 56 }),
+  datasetVersions: vi.fn().mockResolvedValue([]),
   datasetList: vi.fn().mockResolvedValue([]),
   projectList: vi.fn().mockResolvedValue([]),
   schemaList: vi.fn().mockResolvedValue([]),
+  projectGetModules: vi.fn().mockResolvedValue([]),
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -29,6 +32,7 @@ vi.mock('@ant-design/icons-vue', () => ({
 }))
 vi.mock('@/api', () => ({
   caseApi: {
+    get: caseGet,
     create: caseCreate,
     update: caseUpdate,
     previewRequest: vi.fn(),
@@ -36,8 +40,8 @@ vi.mock('@/api', () => ({
     generateGrpcProto: vi.fn(),
     introspectGraphql: vi.fn(),
   },
-  datasetApi: { list: datasetList, listVersions: vi.fn().mockResolvedValue([]) },
-  projectApi: { list: projectList },
+  datasetApi: { list: datasetList, listVersions: datasetVersions },
+  projectApi: { list: projectList, getModules: projectGetModules },
   apiSchemaAssetApi: { list: schemaList },
   apiContractAssetApi: { list: vi.fn().mockResolvedValue([]) },
 }))
@@ -109,9 +113,182 @@ const globalStubs = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  projectGetModules.mockReset().mockResolvedValue([])
 })
 
 describe('CaseFormDrawer', () => {
+  function mountPinnedCase() {
+    return mount(CaseFormDrawer, {
+      props: {
+        open: true, projectId: 1, moduleId: 7,
+        editCase: {
+          id: 55, name: '登录', case_type: 'api', priority: 'P1', case_level: 'core', tags: [],
+          dataset_id: 8, dataset_version: 3, config: { steps: [{ method: 'GET', url: '/login' }] },
+        },
+      },
+      global: { stubs: globalStubs },
+    })
+  }
+
+  it('sends an explicit null when clearing a pinned dataset version', async () => {
+    datasetVersions.mockResolvedValueOnce([{ version: 3, row_count: 1 }])
+    const wrapper = mountPinnedCase()
+    await flushPromises()
+    const select = wrapper.findAllComponents({ name: 'ASelect' })
+      .find(item => item.attributes('placeholder') === 'case_form.basic.dataset_version_placeholder')!
+    select.vm.$emit('update:value', undefined)
+    await (wrapper.vm as any).handleSave()
+    expect(caseUpdate).toHaveBeenCalledWith(55, expect.objectContaining({ dataset_id: 8, dataset_version: null }))
+    wrapper.unmount()
+  })
+
+  it('removes previous version choices immediately while switching datasets', async () => {
+    datasetVersions.mockResolvedValueOnce([{ version: 3, row_count: 1 }])
+    const wrapper = mountPinnedCase()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    expect(vm.datasetVersionOptions).toHaveLength(1)
+    vm.handleDatasetChange(9)
+    expect(vm.datasetVersionOptions).toEqual([])
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('ignores a late version response after reopening for creation', async () => {
+    let finish!: (rows: unknown[]) => void
+    datasetVersions.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountPinnedCase()
+    await flushPromises()
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true, editCase: null })
+    finish([{ version: 3, row_count: 1 }])
+    await flushPromises()
+    expect((wrapper.vm as any).datasetVersionOptions).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('blocks saving the previous case under a new ID while details load', async () => {
+    let finish!: (row: unknown) => void
+    caseGet.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountPinnedCase()
+    await flushPromises()
+    const next = { ...wrapper.props('editCase')!, id: 56, name: '订单', config: {} }
+    await wrapper.setProps({ editCase: next })
+    const vm = wrapper.vm as any
+    await vm.handleSave()
+    expect(caseUpdate).not.toHaveBeenCalled()
+    expect(wrapper.getComponent({ name: 'ADrawer' }).findComponent({ name: 'AForm' }).exists()).toBe(false)
+    finish({ ...next, config: { steps: [{ method: 'GET', url: '/orders' }] } })
+    await flushPromises()
+    await vm.handleSave()
+    expect(caseUpdate).toHaveBeenCalledWith(56, expect.objectContaining({ name: '订单' }))
+    wrapper.unmount()
+  })
+
+  it('cancels editing when a case detail request fails instead of using a partial record', async () => {
+    caseGet.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mountPinnedCase()
+    await flushPromises()
+    await wrapper.setProps({ editCase: { ...wrapper.props('editCase')!, id: 56, config: {} } })
+    await flushPromises()
+    await (wrapper.vm as any).handleSave()
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(caseUpdate).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('ignores a failed detail request after opening another case', async () => {
+    let fail!: (reason: Error) => void
+    caseGet.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    const wrapper = mountPinnedCase()
+    await flushPromises()
+    const first = wrapper.props('editCase')!
+    await wrapper.setProps({ editCase: { ...first, id: 56, config: {} } })
+    await wrapper.setProps({ editCase: first })
+    fail(new Error('late failure'))
+    await flushPromises()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    await (wrapper.vm as any).handleSave()
+    expect(caseUpdate).toHaveBeenCalledWith(55, expect.objectContaining({ name: '登录' }))
+    wrapper.unmount()
+  })
+
+  it('only submits once and does not close a new drawer when the old save finishes', async () => {
+    let finish!: () => void
+    const request = new Promise<void>(resolve => { finish = resolve })
+    caseUpdate.mockReturnValueOnce(request)
+    const wrapper = mountPinnedCase()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    const first = vm.handleSave()
+    const duplicate = vm.handleSave()
+    await flushPromises()
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true, editCase: null })
+    vm.form.name = '新草稿'
+    finish()
+    await Promise.all([first, duplicate])
+    expect(caseUpdate).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.emitted('saved')).toBeUndefined()
+    expect(vm.form.name).toBe('新草稿')
+    expect(vm.saving).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('discards old project dataset choices when reopened in another project', async () => {
+    let finish!: (rows: unknown[]) => void
+    datasetList.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce([{ id: 9, name: 'new', row_count: 2 }])
+    const wrapper = mountPinnedCase()
+    await flushPromises()
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true, projectId: 2, editCase: null })
+    await flushPromises()
+    finish([{ id: 8, name: 'old', row_count: 3 }])
+    await flushPromises()
+    expect((wrapper.vm as any).datasetOptions.map((row: { value: number }) => row.value)).toEqual([9])
+    wrapper.unmount()
+  })
+
+  it('does not create a case after closing during a module retry', async () => {
+    let finish!: (tree: unknown[]) => void
+    projectGetModules.mockResolvedValueOnce([]).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(CaseFormDrawer, {
+      props: { open: true, projectId: 1, moduleId: null, editCase: null },
+      global: { stubs: globalStubs },
+    })
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.form.name = '接口用例'
+    vm.cfg.url = 'https://example.test/api'
+    const saving = vm.handleSave()
+    await flushPromises()
+    expect(projectGetModules).toHaveBeenCalledTimes(2)
+    await wrapper.setProps({ open: false })
+    finish([{ id: 82, name: '通用模块', module_type: 'general', children: [] }])
+    await saving
+    expect(caseCreate).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('does not restore a sidebar module from a different domain on save', async () => {
+    const modules = [{ id: 81, name: '移动端模块', module_type: 'app', children: [] }]
+    projectGetModules.mockResolvedValueOnce(modules).mockResolvedValueOnce(modules)
+    const wrapper = mount(CaseFormDrawer, {
+      props: { open: true, projectId: 1, moduleId: 81, editCase: null },
+      global: { stubs: globalStubs },
+    })
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.form.name = '接口用例'
+    vm.cfg.url = 'https://example.test/api'
+    await vm.handleSave()
+    expect(caseCreate).not.toHaveBeenCalled()
+    expect(vm.form.module_id).toBeNull()
+    wrapper.unmount()
+  })
+
   it.each([
     {
       caseType: 'graphql', component: 'GraphqlCaseFields',
@@ -371,6 +548,35 @@ describe('CaseFormDrawer', () => {
     vm.form.module_id = 33
     await vm.handleSave()
     expect(caseUpdate).toHaveBeenLastCalledWith(55, expect.objectContaining({ module_id: 33 }))
+    wrapper.unmount()
+  })
+
+  it('selects a compatible general module when no exact-domain module exists', async () => {
+    // The initial drawer load can legitimately return no modules. The save
+    // fallback must still filter a later complete-tree response by domain.
+    projectGetModules.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { id: 81, name: '移动端模块', module_type: 'app', project_id: 1, sort_order: 0, created_at: '', children: [] },
+      { id: 82, name: '通用模块', module_type: 'general', project_id: 1, sort_order: 1, created_at: '', children: [] },
+    ])
+    const wrapper = mount(CaseFormDrawer, {
+      props: { open: false, projectId: 1, moduleId: null, editCase: null },
+      global: { stubs: globalStubs },
+    })
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      form: { name: string; module_id: number | null }
+      cfg: { url: string }
+      handleSave: () => Promise<void>
+    }
+    vm.form.name = '接口用例'
+    vm.cfg.url = 'https://example.test/api'
+    await vm.handleSave()
+
+    expect(projectGetModules).toHaveBeenCalledTimes(2)
+    expect(projectGetModules).toHaveBeenNthCalledWith(2, 1)
+    expect(caseCreate).toHaveBeenLastCalledWith(expect.objectContaining({ module_id: 82 }))
     wrapper.unmount()
   })
 })

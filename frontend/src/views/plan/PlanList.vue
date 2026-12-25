@@ -468,6 +468,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { CalendarOutlined, PlusOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
+import { useConfirmedSelection } from '@/composables/useConfirmedSelection'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { useRoute, useRouter } from 'vue-router'
 import type {
@@ -1008,6 +1009,8 @@ async function loadPlans() {
   }
 }
 
+const captureSelection = useConfirmedSelection(projectId, selectedRowKeys, canEditSelectedPlans)
+
 function confirmBatchDelete() {
   if (!selectedRowKeys.value.length || !canEditSelectedPlans.value) return
   Modal.confirm({
@@ -1015,19 +1018,24 @@ function confirmBatchDelete() {
     okText: t('common.delete'),
     cancelText: t('common.cancel'),
     okButtonProps: { danger: true },
-    onOk: handleBatchDelete,
+    onOk: captureSelection(handleBatchDelete),
   })
 }
 
-async function handleBatchDelete() {
-  if (!selectedRowKeys.value.length || !canEditSelectedPlans.value) return
+async function handleBatchDelete(ids: number[], isSameProject: () => boolean) {
   try {
-    const result = await planApi.batchDelete(selectedRowKeys.value)
+    const result = await planApi.batchDelete(ids)
+    if (!isSameProject()) return
     message.success(t('plan.msg.batch_delete_success', { processed: result.processed, requested: result.requested }))
-    selectedRowKeys.value = []
-    await loadPlans()
+    const removed = new Set(ids)
+    selectedRowKeys.value = selectedRowKeys.value.filter(id => !removed.has(id))
+    if (selectedRowKeys.value.length) {
+      plans.value = plans.value.filter(row => !removed.has(row.id))
+    } else {
+      await loadPlans()
+    }
   } catch (error: unknown) {
-    message.error(extractApiError(error, t('plan.msg.batch_delete_failed')))
+    if (isSameProject()) message.error(extractApiError(error, t('plan.msg.batch_delete_failed')))
   }
 }
 
@@ -1147,6 +1155,7 @@ function openEdit(record: PlanItem) {
 }
 
 async function handleSave() {
+  if (saving.value) return
   const targetPid = isEdit.value && editingPlan.value ? editingPlan.value.project_id : projectId.value
   if (!canEditProject(targetPid)) return
   const validationError = getPlanSaveValidationError(
@@ -1170,6 +1179,8 @@ async function handleSave() {
     form.value.cron_expression = cronPreviewExpression.value
   }
 
+  const submittedForm = form.value
+  const updating = isEdit.value
   saving.value = true
   try {
     const payload = buildPlanMutationPayload(form.value, selectedSuiteIds.value)
@@ -1178,8 +1189,8 @@ async function handleSave() {
     } else {
       await planApi.create({ ...payload, project_id: projectId.value })
     }
-    message.success(isEdit.value ? t('plan.msg.update_success') : t('plan.msg.create_success'))
-    formOpen.value = false
+    message.success(updating ? t('plan.msg.update_success') : t('plan.msg.create_success'))
+    if (form.value === submittedForm) formOpen.value = false
     void loadPlans()
   } catch (error: unknown) {
     message.error(extractApiError(error, t('plan.msg.save_failed')))

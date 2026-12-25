@@ -172,6 +172,7 @@ import {
   computeSiblingMove,
   filterCompatibleModuleTree,
   findSiblingMeta,
+  flattenModuleMeta,
   type ModuleReorderItem,
 } from '@/utils/moduleTree'
 
@@ -196,6 +197,12 @@ const { locale, t } = useI18n()
 const title = computed(() => props.title ?? t('case.module_tree.title'))
 
 const treeData = ref<ModuleTreeItem[]>([])
+const moduleMeta = computed(() => flattenModuleMeta(treeData.value))
+
+function visibleModules(tree: ModuleTreeItem[]) {
+  const nodes = Array.isArray(tree) ? tree : []
+  return props.moduleType ? filterCompatibleModuleTree(nodes, props.moduleType) : nodes
+}
 // a-tree 经 field-names 映射消费 ModuleTreeItem（name/id/children），结构对 DataNode 是设计内偏差
 const treeNodes = computed(() => treeData.value as unknown as TreeProps['treeData'])
 const loading = ref(false)
@@ -225,10 +232,7 @@ async function loadModules(clearBeforeLoad = false) {
   try {
     const rawModules = await projectApi.getModules(targetProjectId)
     if (seq !== loadSeq || props.projectId !== targetProjectId || props.moduleType !== targetModuleType) return
-    const normalized = Array.isArray(rawModules) ? rawModules : []
-    const modules = targetModuleType
-      ? filterCompatibleModuleTree(normalized, targetModuleType)
-      : normalized
+    const modules = visibleModules(rawModules)
     treeData.value = modules
     if (props.selectedModuleId != null) {
       const hasSelected = (nodes: ModuleTreeItem[], id: number): boolean =>
@@ -284,7 +288,8 @@ async function handleAdd() {
       name: newModuleName.value.trim(),
       project_id: props.projectId,
       parent_id: addParent.value?.id ?? null,
-      ...(props.moduleType ? { module_type: props.moduleType } : {}),
+      // 子模块由后端继承父模块的测试域，通用模块也适用。
+      ...(!addParent.value && props.moduleType ? { module_type: props.moduleType } : {}),
     })
     message.success(t('case.module_tree.msg.create_success'))
     addVisible.value = false
@@ -362,13 +367,21 @@ async function applyReorder(items: ModuleReorderItem[]) {
   if (!props.editable || reordering.value || !items.length) return
   const requestProjectId = props.projectId
   const requestModuleType = props.moduleType
+  const meta = moduleMeta.value
+  if (items.some(item => item.parent_id != null &&
+    meta[item.id]?.module_type !== meta[item.parent_id]?.module_type)) {
+    message.warning(t('case.module_tree.msg.invalid_drop'))
+    return
+  }
+  // 混排时只提交可见节点，单域接口会拒绝其他域并从响应中移除通用模块。
+  const singleDomain = requestModuleType && Object.values(meta).every(m => m.module_type === requestModuleType)
   reordering.value = true
   try {
-    const reordered = requestModuleType
+    const reordered = singleDomain
       ? await moduleApi.reorder(requestProjectId, items, requestModuleType)
       : await moduleApi.reorder(requestProjectId, items)
     if (props.projectId !== requestProjectId || props.moduleType !== requestModuleType) return
-    treeData.value = reordered
+    treeData.value = visibleModules(reordered)
     message.success(t('case.module_tree.msg.reorder_success'))
     emit('changed')
   } catch {

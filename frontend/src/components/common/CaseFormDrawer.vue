@@ -8,7 +8,8 @@
     :mask-closable="false"
     @close="emit('close')"
   >
-    <a-form :model="form" layout="vertical" ref="formRef">
+    <a-spin v-if="caseDetailsLoading" />
+    <a-form v-else :model="form" layout="vertical" ref="formRef">
       <a-divider orientation="left">{{ t('case_form.sections.basic_info') }}</a-divider>
       <a-row :gutter="16">
         <a-col :span="10">
@@ -572,7 +573,7 @@
     <template #footer>
       <a-space style="float: right">
         <a-button @click="emit('close')">{{ t('case_form.buttons.cancel') }}</a-button>
-        <a-button type="primary" :loading="saving" @click="handleSave">{{ t('case_form.buttons.save') }}</a-button>
+        <a-button type="primary" :loading="saving" :disabled="caseDetailsLoading || drawerModulesLoading" @click="handleSave">{{ t('case_form.buttons.save') }}</a-button>
       </a-space>
     </template>
   </a-drawer>
@@ -1076,6 +1077,7 @@ const emit = defineEmits<{ close: []; saved: [] }>()
 
 const isEdit = ref(false)
 const saving = ref(false)
+const caseDetailsLoading = ref(false)
 const activeTab = ref('headers')
 const formRef = ref()
 
@@ -1281,23 +1283,23 @@ const grpcCfg = reactive(createGrpcForm())
 const iosCfg = reactive(createIosForm())
 
 async function loadDatasetOptions() {
-  if (!props.projectId) {
-    datasetOptions.value = []
-    datasetVersionOptions.value = []
-    return
-  }
+  const seq = loadCaseSeq
+  const projectId = props.projectId
+  datasetOptions.value = []
+  if (!projectId) return
   try {
-    const items = await datasetApi.list(props.projectId)
+    const items = await datasetApi.list(projectId)
+    if (seq !== loadCaseSeq || props.projectId !== projectId) return
     datasetOptions.value = items.map((d) => ({ label: `${d.name} (${d.row_count} 行)`, value: d.id }))
   } catch {
-    datasetOptions.value = []
+    if (seq === loadCaseSeq) datasetOptions.value = []
   }
 }
 
 async function loadDatasetVersions(datasetId: number | null) {
   const seq = ++datasetVersionLoadSeq.value
+  datasetVersionOptions.value = []
   if (datasetId == null) {
-    datasetVersionOptions.value = []
     datasetVersionsLoading.value = false
     return
   }
@@ -1327,20 +1329,26 @@ function handleDatasetChange(value: unknown) {
 }
 
 async function loadSchemaAssetOptions() {
-  if (!props.projectId) {
-    schemaAssets.value = []
-    contractAssets.value = []
-    return
-  }
+  const seq = loadCaseSeq
+  const projectId = props.projectId
+  schemaAssets.value = []
+  contractAssets.value = []
+  if (!projectId) return
   const [schemaRes, contractRes] = await Promise.allSettled([
-    apiSchemaAssetApi?.list ? apiSchemaAssetApi.list(props.projectId) : Promise.resolve([]),
-    apiContractAssetApi?.list ? apiContractAssetApi.list(props.projectId) : Promise.resolve([]),
+    apiSchemaAssetApi?.list ? apiSchemaAssetApi.list(projectId) : Promise.resolve([]),
+    apiContractAssetApi?.list ? apiContractAssetApi.list(projectId) : Promise.resolve([]),
   ])
+  if (seq !== loadCaseSeq || props.projectId !== projectId) return
   schemaAssets.value = schemaRes.status === 'fulfilled' && Array.isArray(schemaRes.value) ? schemaRes.value : []
   contractAssets.value = contractRes.status === 'fulfilled' && Array.isArray(contractRes.value) ? contractRes.value : []
 }
 
 let loadCaseSeq = 0
+onBeforeUnmount(() => {
+  loadCaseSeq++
+  moduleLoadSeq++
+  datasetVersionLoadSeq.value++
+})
 
 async function loadDrawerModules() {
   const projectId = props.projectId
@@ -1354,7 +1362,7 @@ async function loadDrawerModules() {
   drawerModulesLoading.value = true
   try {
     const fullTree = await projectApi.getModules(projectId)
-    if (seq !== moduleLoadSeq || !props.open) return
+    if (seq !== moduleLoadSeq || !props.open || props.projectId !== projectId) return
     const normalizedFullTree = Array.isArray(fullTree) ? fullTree : []
     let resolved = filterCompatibleModuleTree(normalizedFullTree, domain)
     if (isEdit.value && form.module_id && !flattenModuleIds(resolved).includes(form.module_id)) {
@@ -1366,12 +1374,14 @@ async function loadDrawerModules() {
     drawerModules.value = resolved
     if (!isEdit.value) {
       const validIds = flattenModuleIds(resolved)
-      if (validIds.length > 0 && (!form.module_id || !validIds.includes(form.module_id))) {
-        form.module_id = validIds[0]
+      if (!form.module_id || !validIds.includes(form.module_id)) {
+        form.module_id = validIds[0] ?? null
       }
     }
   } catch {
-    if (seq === moduleLoadSeq) drawerModules.value = []
+    if (seq !== moduleLoadSeq || !props.open || props.projectId !== projectId) return
+    drawerModules.value = []
+    if (!isEdit.value) form.module_id = null
   } finally {
     if (seq === moduleLoadSeq) drawerModulesLoading.value = false
   }
@@ -1384,10 +1394,15 @@ watch(() => form.case_type, (nextType) => {
   }
 })
 
-watch(() => props.open, async (v) => {
-  resetPreview()
-  if (!v) return
+watch([() => props.open, () => props.projectId, () => props.editCase?.id], async ([open]) => {
   const seq = ++loadCaseSeq
+  moduleLoadSeq++
+  caseDetailsLoading.value = false
+  drawerModulesLoading.value = false
+  saving.value = false
+  resetPreview()
+  void loadDatasetVersions(null)
+  if (!open) return
   // 编辑不同用例时不能沿用上一条的 AI 建议/响应样本，否则 apply 会污染当前用例。
   suggestedAssertions.value = []
   suggestedExtractions.value = []
@@ -1404,11 +1419,19 @@ watch(() => props.open, async (v) => {
     let c = props.editCase
     const requestedId = c.id
     if (c.id && (!c.config || Object.keys(c.config).length === 0)) {
+      caseDetailsLoading.value = true
       try {
         const full = await caseApi.get(c.id)
-        if (full) c = full
+        if (seq !== loadCaseSeq) return
+        if (full?.id !== requestedId) throw new Error('Unexpected case detail')
+        c = full
+        caseDetailsLoading.value = false
       } catch {
-        // keep c
+        if (seq === loadCaseSeq && props.open) {
+          message.error(t('case.detail.msg.load_failed'))
+          emit('close')
+        }
+        return
       }
     }
     // 请求期间用户可能关闭了抽屉、切换了另一条用例或快速重开同 ID：丢弃过期结果，避免覆盖当前表单。
@@ -1928,12 +1951,26 @@ function buildConfig() {
 }
 
 async function handleSave() {
+  if (saving.value || caseDetailsLoading.value || drawerModulesLoading.value || !props.open) return
+  const seq = loadCaseSeq
+  const caseType = form.case_type
+  const isCurrent = () => props.open && seq === loadCaseSeq && form.case_type === caseType
+  saving.value = true
+  try {
+    await saveCurrentCase(isCurrent)
+  } finally {
+    if (seq === loadCaseSeq) saving.value = false
+  }
+}
+
+async function saveCurrentCase(isCurrent: () => boolean) {
   try {
     await formRef.value?.validate()
   } catch {
-    message.warning(t('case_form.basic.name_required') || '请先填写用例名称')
+    if (isCurrent()) message.warning(t('case_form.basic.name_required') || '请先填写用例名称')
     return
   }
+  if (!isCurrent()) return
   if (!form.name.trim()) {
     message.warning(t('case_form.basic.name_required') || '请先填写用例名称')
     return
@@ -1952,19 +1989,13 @@ async function handleSave() {
     }
   }
 
-  let targetModuleId = form.module_id || (isEdit.value ? props.editCase?.module_id : props.moduleId) || null
-  if (!targetModuleId && props.projectId && typeof projectApi?.getModules === 'function') {
-    try {
-      const domain = expectedModuleDomainForCaseType(form.case_type)
-      let modules = await projectApi.getModules(props.projectId, domain)
-      if (!modules?.length) {
-        modules = await projectApi.getModules(props.projectId)
-      }
-      targetModuleId = flattenModuleIds(Array.isArray(modules) ? modules : [])[0] ?? null
-    } catch { /* ignore */ }
+  if (!isEdit.value && !form.module_id && props.projectId) {
+    await loadDrawerModules()
+    if (!isCurrent()) return
   }
-  if (!targetModuleId) {
-    message.warning('请选择用例所属模块')
+  const targetModuleId = form.module_id || (isEdit.value ? props.editCase?.module_id : null)
+  if (!targetModuleId || drawerModulesLoading.value) {
+    message.warning(t('case.drawer.msg.module_required'))
     return
   }
   if (form.case_type === 'api' && cfg.body_type === 'multipart') {
@@ -1995,7 +2026,6 @@ async function handleSave() {
     message.warning(error instanceof Error ? error.message : t('case_form.hooks.invalid'))
     return
   }
-  saving.value = true
   try {
     const payload: CaseSavePayload = {
       name: form.name,
@@ -2007,7 +2037,7 @@ async function handleSave() {
       module_id: targetModuleId,
       config,
       dataset_id: form.dataset_id,
-      dataset_version: form.dataset_version,
+      dataset_version: form.dataset_version ?? null,
       auto_approve: !(isEdit.value && props.editCase?.review_status === 'rejected'),
     }
     if (isEdit.value && props.editCase) {
@@ -2015,14 +2045,14 @@ async function handleSave() {
     } else {
       await caseApi.create(payload)
     }
+    if (!isCurrent()) return
     message.success(isEdit.value ? t('case_form.msg.updated') : t('case_form.msg.created'))
     emit('saved')
     emit('close')
   } catch (err: unknown) {
+    if (!isCurrent()) return
     const msg = extractApiError(err, '')
     message.error(msg ? `保存用例失败: ${msg}` : '保存用例失败，请检查填写内容')
-  } finally {
-    saving.value = false
   }
 }
 </script>

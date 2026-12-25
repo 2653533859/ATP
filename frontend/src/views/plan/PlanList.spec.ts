@@ -244,6 +244,68 @@ async function chooseProject(wrapper: ReturnType<typeof mountPlanList>) {
 }
 
 describe('PlanList mount', () => {
+  it.each(['selection', 'project', 'unmount'])('discards stale delete confirmation after %s', async change => {
+    const wrapper = mountPlanList()
+    await chooseProject(wrapper)
+    const vm = wrapper.vm as any
+    vm.plans = [PLANS[0], { ...PLANS[0], id: 2 }]
+    vm.selectedRowKeys = [1]
+    vm.confirmBatchDelete()
+    if (change === 'selection') vm.selectedRowKeys = [2]
+    else if (change === 'project') vm.projectId = 20
+    else wrapper.unmount()
+    await modalConfirm.mock.calls[0][0].onOk()
+    expect(planBatchDelete).not.toHaveBeenCalled()
+    if (change === 'selection') wrapper.unmount()
+  })
+
+  it('submits once and preserves later selections when deletion finishes', async () => {
+    const wrapper = mountPlanList()
+    await chooseProject(wrapper)
+    const vm = wrapper.vm as any
+    vm.plans = [PLANS[0], { ...PLANS[0], id: 2 }]
+    vm.selectedRowKeys = [1]
+    vm.confirmBatchDelete()
+    const confirm = modalConfirm.mock.calls[0][0].onOk
+    const pending = confirm()
+    const duplicate = confirm()
+    vm.selectedRowKeys = [1, 2]
+    await Promise.all([pending, duplicate])
+    expect(planBatchDelete).toHaveBeenCalledOnce()
+    expect(planBatchDelete).toHaveBeenCalledWith([1])
+    expect(vm.selectedRowKeys).toEqual([2])
+    expect(vm.plans.map((row: { id: number }) => row.id)).toEqual([2])
+    wrapper.unmount()
+  })
+
+  it('keeps a newly opened form intact when a prior save finishes', async () => {
+    const wrapper = mountPlanList()
+    await chooseProject(wrapper)
+    const vm = wrapper.vm as any
+    await vm.openEdit(PLANS[0])
+    const save = vm.handleSave()
+    expect(planUpdate).toHaveBeenCalledOnce()
+    vm.formOpen = false
+    vm.openCreate()
+    vm.form.name = 'New draft'
+    await save
+    expect(vm.formOpen).toBe(true)
+    expect(vm.form.name).toBe('New draft')
+    wrapper.unmount()
+  })
+
+  it('submits only one create while saving a plan', async () => {
+    const wrapper = mountPlanList()
+    await chooseProject(wrapper)
+    const vm = wrapper.vm as any
+    vm.openCreate()
+    vm.form.name = 'New plan'
+    vm.selectedSuiteIds = [2]
+    await Promise.all([vm.handleSave(), vm.handleSave()])
+    expect(planCreate).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
   it('loads project options on mount and plans after project selection', async () => {
     const wrapper = mountPlanList()
     await chooseProject(wrapper)

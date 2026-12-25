@@ -578,6 +578,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { FolderOpenOutlined, HolderOutlined, PlusOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
+import { useConfirmedSelection } from '@/composables/useConfirmedSelection'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { useRoute, useRouter } from 'vue-router'
 import draggable from 'vuedraggable'
@@ -1159,6 +1160,8 @@ async function openRequestedRun() {
   }
 }
 
+const captureSelection = useConfirmedSelection(projectFilter, selectedRowKeys, canEditSelectedSuites)
+
 function confirmBatchDelete() {
   if (!selectedRowKeys.value.length || !canEditSelectedSuites.value) return
   Modal.confirm({
@@ -1166,19 +1169,24 @@ function confirmBatchDelete() {
     okText: t('common.delete'),
     cancelText: t('common.cancel'),
     okButtonProps: { danger: true },
-    onOk: handleBatchDelete,
+    onOk: captureSelection(handleBatchDelete),
   })
 }
 
-async function handleBatchDelete() {
-  if (!selectedRowKeys.value.length || !canEditSelectedSuites.value) return
+async function handleBatchDelete(ids: number[], isSameProject: () => boolean) {
   try {
-    const result = await suiteApi.batchDelete(selectedRowKeys.value)
+    const result = await suiteApi.batchDelete(ids)
+    if (!isSameProject()) return
     message.success(t('suite.msg.batch_delete_success', { processed: result.processed, requested: result.requested }))
-    selectedRowKeys.value = []
-    await loadSuites()
+    const removed = new Set(ids)
+    selectedRowKeys.value = selectedRowKeys.value.filter(id => !removed.has(id))
+    if (selectedRowKeys.value.length) {
+      suites.value = suites.value.filter(row => !removed.has(row.id))
+    } else {
+      await loadSuites()
+    }
   } catch (error: unknown) {
-    message.error(extractApiError(error, t('suite.msg.batch_delete_failed')))
+    if (isSameProject()) message.error(extractApiError(error, t('suite.msg.batch_delete_failed')))
   }
 }
 
@@ -1282,6 +1290,9 @@ async function handleSave() {
     return
   }
   if (selectedUnreadyCaseItems.value.length > 0) {
+    const pendingForm = form.value
+    const pendingProject = formProjectId.value
+    const pendingIds = [...selectedCaseIds.value]
     const names = selectedUnreadyCaseItems.value
       .slice(0, 3)
       .map((item) => `${item.case_code}(${getExecutionReason(item)})`)
@@ -1296,6 +1307,9 @@ async function handleSave() {
       okText: t('suite.confirm.ok_text'),
       cancelText: t('suite.confirm.cancel_text'),
       async onOk() {
+        if (!formOpen.value || form.value !== pendingForm || formProjectId.value !== pendingProject) return
+        if (pendingIds.length !== selectedCaseIds.value.length ||
+          pendingIds.some((id, index) => id !== selectedCaseIds.value[index])) return
         await persistSuite()
       },
     })
@@ -1305,7 +1319,8 @@ async function handleSave() {
 }
 
 async function persistSuite() {
-  if (!canEditProject(formProjectId.value ?? projectFilter.value)) return
+  const submittedForm = form.value
+  if (saving.value || !canEditProject(formProjectId.value ?? projectFilter.value)) return
   saving.value = true
   try {
     const caseIds = selectedCaseIds.value.map((id, idx) => ({ case_id: id, sort: idx }))
@@ -1337,7 +1352,7 @@ async function persistSuite() {
       })
       message.success(t('suite.msg.created'))
     }
-    formOpen.value = false
+    if (form.value === submittedForm) formOpen.value = false
     loadSuites()
   } catch (error: unknown) {
     message.error(extractApiError(error, t('suite.msg.save_failed')))
@@ -1521,6 +1536,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  formOpen.value = false
   stopSuiteRunsRefresh()
 })
 

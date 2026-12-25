@@ -39,7 +39,7 @@
             :reset-disabled="!selectedModuleId"
             @select="onModuleSelect"
             @reset="clearModuleFilter"
-            @changed="loadModules"
+            @changed="loadModules(true)"
           />
         </div>
 
@@ -518,7 +518,7 @@
     <CaseFormDrawer
       v-if="drawerOpen !== undefined"
       :open="drawerOpen"
-      :module-id="selectedModuleId"
+      :module-id="editingCase ? selectedModuleId : createModuleId"
       :project-id="selectedProjectId"
       :edit-case="editingCase"
       :default-case-type="createCaseType"
@@ -529,7 +529,7 @@
     <WebCaseDrawer
       v-if="webDrawerOpen !== undefined"
       :open="webDrawerOpen"
-      :module-id="selectedModuleId"
+      :module-id="webEditingCase ? selectedModuleId : createModuleId"
       :project-id="selectedProjectId"
       :edit-case="webEditingCase"
       @close="webDrawerOpen = false"
@@ -539,7 +539,7 @@
     <AndroidCaseDrawer
       v-if="androidDrawerOpen !== undefined"
       :open="androidDrawerOpen"
-      :module-id="selectedModuleId"
+      :module-id="androidEditingCase ? selectedModuleId : createModuleId"
       :project-id="selectedProjectId"
       :edit-case="androidEditingCase"
       @close="androidDrawerOpen = false"
@@ -676,6 +676,7 @@ import {
   ArrowRightOutlined,
 } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
+import { useConfirmedSelection } from '@/composables/useConfirmedSelection'
 import { caseApi, environmentApi, projectApi, runApi, type RunDetailItem } from '@/api'
 import type {
   AutomationStatus,
@@ -706,12 +707,10 @@ import {
   countFlakyCases,
   countPendingReviews,
   filterCasesByLevel,
-  flattenModules,
   flakyTooltipParams,
 } from '@/utils/caseList'
 import {
   expectedModuleDomainForCaseType,
-  filterCompatibleModuleTree,
   flattenModuleMeta,
   moduleDomainLabel,
   type ModuleMetaInfo,
@@ -800,7 +799,6 @@ const automationStatusOptions = computed<Array<{ label: string; value: Automatio
 
 const projects = ref<ProjectItem[]>([])
 const selectedProjectId = ref<number | null>(null)
-const moduleNameMap = ref<Record<number, string>>({})
 const cases = ref<CaseSummaryItem[]>([])
 // a-table #bodyCell 的 record 类型是 Record<string, any>；本表数据源恒为 CaseSummaryItem
 const asCase = (record: unknown) => record as CaseSummaryItem
@@ -837,6 +835,7 @@ const tagOptions = ref<{ value: string }[]>([])
 const drawerOpen = ref<boolean>()
 const editingCase = ref<CaseSummaryItem | null>(null)
 const createCaseType = ref<CaseType>('api')
+const createModuleId = ref<number | null>(null)
 const webDrawerOpen = ref<boolean>()
 const webEditingCase = ref<CaseSummaryItem | null>(null)
 const androidDrawerOpen = ref<boolean>()
@@ -1045,6 +1044,13 @@ const filteredCases = computed(() => {
   return filterCasesByLevel(list, filterLevel.value)
 })
 
+// 分类、接口子类型和用例分级在本地过滤，保留仍可见的勾选项。
+watch(filteredCases, rows => {
+  if (!selectedRowKeys.value.length) return
+  const visible = new Set(rows.map(row => row.id))
+  selectedRowKeys.value = selectedRowKeys.value.filter(id => visible.has(id))
+})
+
 const pendingReviewCount = computed(() => countPendingReviews(filteredCases.value))
 
 const flakyCaseCount = computed(() => countFlakyCases(filteredCases.value))
@@ -1243,57 +1249,53 @@ async function loadProjects() {
   }
 }
 
-const allModuleNameMap = ref<Record<number, string>>({})
-const moduleMetaMap = ref<Record<number, ModuleMetaInfo>>({})
 const allModuleMetaMap = ref<Record<number, ModuleMetaInfo>>({})
+const moduleMetaMap = computed<Record<number, ModuleMetaInfo>>(() => {
+  const domain = activeModuleDomain.value
+  const modules = allModuleMetaMap.value
+  if (!domain) return modules
+  return Object.fromEntries(Object.entries(modules).filter(([, meta]) =>
+    meta.module_type === domain || meta.module_type === 'general',
+  ))
+})
+const moduleNameMap = computed<Record<number, string>>(() =>
+  Object.fromEntries(Object.entries(moduleMetaMap.value).map(([id, meta]) => [id, meta.name])),
+)
 let modulesLoadSeq = 0
+
+function clearInvalidModule(reload: boolean) {
+  if (!selectedModuleId.value || moduleMetaMap.value[selectedModuleId.value]) return
+  selectedModuleId.value = null
+  if (reload) {
+    skipNextRouteApplyKey = syncRoute()
+    void loadCases()
+  }
+}
 
 async function loadModules(reloadIfCleared = false) {
   const seq = ++modulesLoadSeq
   const projectId = selectedProjectId.value
   if (!projectId) {
-    moduleNameMap.value = {}
-    allModuleNameMap.value = {}
-    moduleMetaMap.value = {}
     allModuleMetaMap.value = {}
     return
   }
 
   try {
-    const domain = activeModuleDomain.value
     const fullTree = await projectApi.getModules(projectId)
     if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
-    const normalizedFullTree = Array.isArray(fullTree) ? fullTree : []
-    allModuleNameMap.value = flattenModules(normalizedFullTree)
-    allModuleMetaMap.value = flattenModuleMeta(normalizedFullTree)
-    if (!domain) {
-      moduleNameMap.value = allModuleNameMap.value
-      moduleMetaMap.value = allModuleMetaMap.value
-    } else {
-      const compatibleTree = filterCompatibleModuleTree(normalizedFullTree, domain)
-      moduleNameMap.value = flattenModules(compatibleTree)
-      moduleMetaMap.value = flattenModuleMeta(compatibleTree)
-    }
-    if (selectedModuleId.value && !moduleNameMap.value[selectedModuleId.value]) {
-      selectedModuleId.value = null
-      if (reloadIfCleared) {
-        syncRoute()
-        void loadCases()
-      }
-    }
+    allModuleMetaMap.value = flattenModuleMeta(Array.isArray(fullTree) ? fullTree : [])
+    clearInvalidModule(reloadIfCleared)
   } catch (error: unknown) {
     if (seq !== modulesLoadSeq || selectedProjectId.value !== projectId) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
-      moduleNameMap.value = { 1: '用户鉴权', 2: '结算服务', 3: '商品中心' }
-      moduleMetaMap.value = {
+      allModuleMetaMap.value = {
         1: { name: '用户鉴权', module_type: 'general' },
         2: { name: '结算服务', module_type: 'general' },
         3: { name: '商品中心', module_type: 'general' },
       }
       return
     }
-    moduleNameMap.value = {}
-    moduleMetaMap.value = {}
+    allModuleMetaMap.value = {}
     message.error(errorMessage(error, t('case.msg.load_modules_failed')))
   }
 }
@@ -1407,6 +1409,7 @@ function syncRoute() {
     moduleId: selectedModuleId.value,
     keyword: appliedKeyword.value,
     reviewStatus: filterReviewStatus.value,
+    caseType: filterType.value,
     aiGenerate: !!generationContext,
     aiDatasetId: generationContext?.datasetId,
     aiDatasetVersion: generationContext?.datasetVersion,
@@ -1423,6 +1426,7 @@ function syncRoute() {
     && currentModuleId === selectedModuleId.value
     && currentKeyword === (appliedKeyword.value.trim() || undefined)
     && currentReviewStatus === filterReviewStatus.value
+    && route.query.case_type === filterType.value
   ) {
     return null
   }
@@ -1437,6 +1441,7 @@ function replaceRouteWithoutAIGeneration() {
     moduleId: selectedModuleId.value,
     keyword: appliedKeyword.value,
     reviewStatus: filterReviewStatus.value,
+    caseType: filterType.value,
   })
   void router.replace({ name: 'cases', query })
 }
@@ -1471,9 +1476,6 @@ function resetProjectScopedState() {
   filterTags.value = []
   tagOptions.value = []
   selectedRowKeys.value = []
-  moduleNameMap.value = {}
-  allModuleNameMap.value = {}
-  moduleMetaMap.value = {}
   allModuleMetaMap.value = {}
   cases.value = []
   recentRuns.value = []
@@ -1535,14 +1537,7 @@ async function applyRouteSelection(useDefaultProject = false) {
   }
 }
 
-watch(
-  activeModuleDomain,
-  (next, prev) => {
-    if (next !== prev && selectedProjectId.value) {
-      void loadModules(true)
-    }
-  },
-)
+watch(activeCategoryTab, () => clearInvalidModule(true))
 
 // a-select @change 的参数类型是 SelectValue；本列选项 value 恒为 number（allow-clear 时为 undefined）
 async function handleProjectChange(projectId: unknown) {
@@ -1666,8 +1661,17 @@ function openCreate(type: CaseType) {
     message.warning(t('case.msg.read_only_role'))
     return
   }
-  resolveActiveModuleId()
-  if (!selectedModuleId.value) {
+  const domain = expectedModuleDomainForCaseType(type)
+  const modules = allModuleMetaMap.value
+  const compatible = (id: number) => {
+    const moduleType = modules[id]?.module_type
+    return moduleType === domain || moduleType === 'general'
+  }
+  const selected = selectedModuleId.value
+  createModuleId.value = selected && compatible(selected)
+    ? selected
+    : Object.keys(modules).map(Number).find(compatible) ?? null
+  if (!createModuleId.value) {
     message.warning(t('case.msg.select_module_first'))
     return
   }
@@ -1850,24 +1854,24 @@ function confirmDelete(testCase: CaseSummaryItem) {
   })
 }
 
+const captureSelection = useConfirmedSelection(selectedProjectId, selectedRowKeys, canModifyCases)
+
 function confirmBatchCopy() {
   if (!canModifyCases.value || !selectedRowKeys.value.length) return
-  const ids = [...selectedRowKeys.value]
-  const project = selectedProjectId.value
   Modal.confirm({
-    title: t('case.confirm_batch_copy', { count: ids.length }),
+    title: t('case.confirm_batch_copy', { count: selectedRowKeys.value.length }),
     okText: t('case.batch_copy'),
     cancelText: t('common.cancel'),
-    async onOk() {
-      if (!canModifyCases.value || selectedProjectId.value !== project) return
+    onOk: captureSelection(async (ids, isSameProject) => {
       try {
         const result = await caseApi.batchCopy(ids)
+        if (!isSameProject()) return
         message.success(t('case.batch_copy_done', result))
         await loadCases()
       } catch (error) {
-        message.error(errorMessage(error, t('case.batch_copy_failed')))
+        if (isSameProject()) message.error(errorMessage(error, t('case.batch_copy_failed')))
       }
-    },
+    }),
   })
 }
 
@@ -1882,23 +1886,24 @@ function confirmBatchDelete() {
     okText: t('common.delete'),
     cancelText: t('common.cancel'),
     okType: 'danger',
-    onOk: handleBatchDelete,
+    onOk: captureSelection(handleBatchDelete),
   })
 }
 
-async function handleBatchDelete() {
-  if (!canModifyCases.value) {
-    message.warning(t('case.msg.read_only_role'))
-    return
-  }
-  if (!selectedRowKeys.value.length) return
+async function handleBatchDelete(ids: number[], isSameProject: () => boolean) {
   try {
-    const result = await caseApi.batchDelete(selectedRowKeys.value)
+    const result = await caseApi.batchDelete(ids)
+    if (!isSameProject()) return
     message.success(t('case.msg.batch_delete_success', { processed: result.processed, requested: result.requested }))
-    selectedRowKeys.value = []
-    await loadCases()
+    const removed = new Set(ids)
+    selectedRowKeys.value = selectedRowKeys.value.filter(id => !removed.has(id))
+    if (selectedRowKeys.value.length) {
+      cases.value = cases.value.filter(row => !removed.has(row.id))
+    } else {
+      await loadCases()
+    }
   } catch (e: unknown) {
-    message.error(errorMessage(e, t('case.msg.batch_delete_failed')))
+    if (isSameProject()) message.error(errorMessage(e, t('case.msg.batch_delete_failed')))
   }
 }
 

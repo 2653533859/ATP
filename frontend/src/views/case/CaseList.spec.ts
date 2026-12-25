@@ -55,7 +55,12 @@ vi.mock('@/views/case/CaseHistoryDrawer.vue', () => ({
 }))
 vi.mock('@/views/case/AIGenerateDrawer.vue', () => ({ default: defineComponent({ name: 'AIGenerateDrawer', setup: () => () => h('div') }) }))
 vi.mock('@/api', () => ({
-  caseApi: { list: caseList, batchDelete: vi.fn().mockResolvedValue({ processed: 1, requested: 1 }), run: vi.fn(), copy: vi.fn(), workflow: vi.fn() },
+  caseApi: {
+    list: caseList,
+    batchDelete: vi.fn().mockResolvedValue({ processed: 1, requested: 1 }),
+    batchCopy: vi.fn().mockResolvedValue({ processed: 1, requested: 1 }),
+    run: vi.fn(), copy: vi.fn(), workflow: vi.fn(),
+  },
   environmentApi: { list: vi.fn().mockResolvedValue([]) },
   projectApi: { getModules, list: projectList },
   runApi: { list: runList },
@@ -212,6 +217,57 @@ beforeEach(() => {
 })
 
 describe('CaseList mount', () => {
+  it('keeps a module deep link and case type through search and clearing the type', async () => {
+    reactiveRoute.query = { project_id: '10', module_id: '5', case_type: 'api' }
+    const wrapper = mountCaseList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    expect(getModules).toHaveBeenCalledTimes(1)
+    expect(vm.selectedModuleId).toBe(5)
+    vm.keyword = 'login'
+    vm.handleSearch()
+    await flushPromises()
+    expect(routerReplace).toHaveBeenLastCalledWith({
+      name: 'cases', query: { project_id: '10', module_id: '5', case_type: 'api', keyword: 'login' },
+    })
+    reactiveRoute.query = { ...reactiveRoute.query, keyword: 'login' }
+    await flushPromises()
+    vm.clearFilter('type')
+    await flushPromises()
+    expect(routerReplace).toHaveBeenLastCalledWith({
+      name: 'cases', query: { project_id: '10', module_id: '5', keyword: 'login' },
+    })
+    expect(getModules).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('chooses a compatible create target without changing the current list filter', async () => {
+    getModules.mockResolvedValue([
+      { id: 5, name: 'Auth', module_type: 'api', children: [] },
+      { id: 7, name: 'Shared', module_type: 'general', children: [] },
+    ])
+    reactiveRoute.query = { project_id: '10', module_id: '5' }
+    const wrapper = mountCaseList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.openCreate('android')
+    expect(vm.createModuleId).toBe(7)
+    expect(vm.androidDrawerOpen).toBe(true)
+    expect(vm.selectedModuleId).toBe(5)
+    wrapper.unmount()
+  })
+
+  it('keeps the drawer closed when the project has no compatible module', async () => {
+    getModules.mockResolvedValue([{ id: 5, name: 'Auth', module_type: 'api', children: [] }])
+    const wrapper = mountCaseList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.openCreate('web')
+    expect(vm.webDrawerOpen).toBeFalsy()
+    expect(vm.selectedModuleId).toBeNull()
+    wrapper.unmount()
+  })
+
   it('loads only the requested drawer and keeps its instance across close and reopen', async () => {
     const wrapper = mountCaseList()
     await flushPromises()
@@ -311,6 +367,93 @@ describe('CaseList mount', () => {
       query: { project_id: '10' },
     })
     wrapper.unmount()
+  })
+
+  it.each(['category', 'level', 'api_sub'])('drops hidden rows from the selection after changing %s', async (filter) => {
+    const apiMod = await import('@/api')
+    const wrapper = mountCaseList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.selectedRowKeys = [100]
+    if (filter === 'category') vm.handleCategoryTabChange('web')
+    if (filter === 'level') vm.filterLevel = 'core'
+    if (filter === 'api_sub') {
+      vm.handleCategoryTabChange('api')
+      vm.apiSubFilter = 'scenario'
+    }
+    await flushPromises()
+    expect(vm.filteredCases).toHaveLength(0)
+    expect(vm.selectedRowKeys).toEqual([])
+    vm.confirmBatchDelete()
+    expect(modalConfirm).not.toHaveBeenCalled()
+    expect(apiMod.caseApi.batchDelete).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('retains only selected rows still visible after filtering', async () => {
+    const wrapper = mountCaseList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.cases = [...vm.cases, { ...vm.cases[0], id: 101, case_type: 'web' }]
+    vm.selectedRowKeys = [100, 101]
+    vm.handleCategoryTabChange('web')
+    await flushPromises()
+    expect(vm.selectedRowKeys).toEqual([101])
+    wrapper.unmount()
+  })
+
+  it.each(['selection', 'project', 'unmount'])('invalidates a pending delete on %s change', async (change) => {
+    const apiMod = await import('@/api')
+    const wrapper = mountCaseList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.selectedRowKeys = [100]
+    vm.confirmBatchDelete()
+    if (change === 'selection') vm.selectedRowKeys.splice(0, 1, 101)
+    if (change === 'project') vm.selectedProjectId = 11
+    if (change === 'unmount') wrapper.unmount()
+    await modalConfirm.mock.calls[0][0].onOk()
+    expect(apiMod.caseApi.batchDelete).not.toHaveBeenCalled()
+    if (change !== 'unmount') wrapper.unmount()
+  })
+
+  it('submits a batch deletion once and keeps rows selected while it was in flight', async () => {
+    const { caseApi } = await import('@/api')
+    const wrapper = mountCaseList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.cases = [...vm.cases, { ...vm.cases[0], id: 101 }]
+    vm.selectedRowKeys = [100]
+    vm.confirmBatchDelete()
+    const confirm = modalConfirm.mock.calls[0][0].onOk
+    const first = confirm()
+    const duplicate = confirm()
+    vm.selectedRowKeys = [100, 101]
+    await Promise.all([first, duplicate])
+    expect(caseApi.batchDelete).toHaveBeenCalledOnce()
+    expect(caseApi.batchDelete).toHaveBeenCalledWith([100])
+    expect(vm.selectedRowKeys).toEqual([101])
+    expect(vm.cases.map((row: { id: number }) => row.id)).toEqual([101])
+    wrapper.unmount()
+  })
+
+  it.each(['selection', 'roundtrip', 'unmount'])('discards stale copy confirmation on %s', async change => {
+    const { caseApi } = await import('@/api')
+    const wrapper = mountCaseList()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.selectedRowKeys = [100]
+    vm.confirmBatchCopy()
+    if (change === 'selection') vm.selectedRowKeys = [101]
+    if (change === 'roundtrip') {
+      const project = vm.selectedProjectId
+      vm.selectedProjectId = 11
+      vm.selectedProjectId = project
+    }
+    if (change === 'unmount') wrapper.unmount()
+    await modalConfirm.mock.calls[0][0].onOk()
+    expect(caseApi.batchCopy).not.toHaveBeenCalled()
+    if (change !== 'unmount') wrapper.unmount()
   })
 
   it('requires modal confirmation before batch deleting cases', async () => {

@@ -20,6 +20,7 @@ export type CaseNavigationContext = {
   moduleId?: number | null
   keyword?: string
   reviewStatus?: CaseNavigationReviewStatus
+  caseType?: import('@/api').CaseType
   aiGenerate?: boolean
   aiDatasetId?: number | null
   aiDatasetVersion?: number | null
@@ -62,6 +63,7 @@ export function buildCasesQuery(context: CaseNavigationContext): Record<string, 
   if (context.keyword?.trim()) {
     query.keyword = context.keyword.trim()
   }
+  if (context.caseType) query.case_type = context.caseType
   if (context.reviewStatus) {
     query.review_status = context.reviewStatus
   }

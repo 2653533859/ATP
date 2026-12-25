@@ -48,7 +48,7 @@ test.describe('suite and plan workflows', () => {
 
     const suiteRow = mockedPage.getByRole('row').filter({ hasText: 'E2E 冒烟套件' })
     await suiteRow.getByRole('button', { name: /执行|Run/i }).click()
-    await mockedPage.locator('.ant-modal').getByRole('button', { name: /执行|Run/i }).click()
+    await mockedPage.locator('.ant-modal').getByRole('button', { name: /执\s*行|Run/i }).click()
 
     await expect.poll(() => runRequested, { timeout: 10_000 }).toBeTruthy()
     await expect.poll(() => runsRequested, { timeout: 10_000 }).toBeTruthy()

@@ -1,5 +1,12 @@
+import type { Page } from '@playwright/test'
 import { test, expect, loginAsAdmin } from './fixtures/mock-api'
 import * as data from './fixtures/mock-data'
+
+function createCaseButton(page: Page, android: boolean) {
+  return android
+    ? page.getByRole('button', { name: /立即新建第一个用例|Create first case/i })
+    : page.locator('.view-heading .ant-btn-primary')
+}
 
 test.beforeEach(async ({ mockedPage: page }) => {
   for (const resource of ['devices**', 'apks**', 'mobile-special/**', 'projects/1/web-**', 'projects/1/android-agent/**', 'projects/1/datasets', 'device-groups**']) {
@@ -13,7 +20,7 @@ test.beforeEach(async ({ mockedPage: page }) => {
 for (const kind of ['web', 'android'] as const) {
   test(kind + ' 分栏编排可复制、重排、切换视图并定位空断言', async ({ mockedPage: page }) => {
     await page.goto(kind === 'web' ? '/ui-workbench' : '/mobile-special/workbench')
-    await page.locator('.view-heading .ant-btn-primary').click()
+    await createCaseButton(page, kind === 'android').click()
     await expect(page).toHaveURL(/project_id=1/)
     const editor = page.locator('.studio-form')
     await editor.locator('.case-identity input').first().fill('提交订单后返回订单列表')
@@ -84,7 +91,7 @@ test('Android 工作台释放编辑租约后预检，失败时不启动运行', 
     return route.abort()
   })
   await page.goto('/mobile-special/workbench')
-  await page.locator('.view-heading .ant-btn-primary').click()
+  await createCaseButton(page, true).click()
   await page.locator('.case-identity input').first().fill('登录校验')
   await page.locator('.start-actions button').last().click()
   await page.locator('.properties .ant-card-body input').first().fill('登录')
@@ -102,7 +109,7 @@ test('无设备时暂存 Android 步骤，从工作台恢复名称和断言', as
   })
   await page.route('**/api/v1/recording-records?**', route => route.fulfill({ json: draft ? [draft] : [] }))
   await page.goto('/mobile-special/workbench')
-  await page.locator('.view-heading .ant-btn-primary').click()
+  await createCaseButton(page, true).click()
   const name = page.locator('.case-identity input').first()
   await name.fill('订单状态确认')
   await page.locator('.start-actions button').last().click()
@@ -120,7 +127,7 @@ for (const kind of ['web', 'android'] as const) {
   test(kind + ' 批量复制和删除可撤销重做，刷新后可恢复', async ({ mockedPage: page }) => {
     page.on('dialog', dialog => dialog.accept())
     await page.goto(kind === 'web' ? '/ui-workbench' : '/mobile-special/workbench')
-    const create = page.locator('.view-heading .ant-btn-primary')
+    const create = createCaseButton(page, kind === 'android')
     await create.click()
     const name = page.locator('.case-identity input').first()
     await name.fill('刷新恢复')
@@ -186,7 +193,13 @@ test('只读项目的 App 与 Web 工作台都禁止新建用例', async ({ mock
   for (const path of ['/ui-workbench', '/mobile-special/workbench']) {
     await page.goto(path)
     await expect(page).toHaveURL(/project_id=1/)
-    await expect(page.locator('.view-heading .ant-btn-primary')).toBeDisabled()
+    if (path === '/ui-workbench') {
+      // 模块尚未加载时新建按钮也会禁用，等权限和项目数据就绪后再判断。
+      await expect(page.locator('.readonly-alert')).toBeVisible()
+      await expect(page.locator('.module-rail').getByText(data.modules[0].name, { exact: true })).toBeVisible()
+      await expect(page.locator('.view-heading .ant-btn-loading')).toHaveCount(0)
+    }
+    await expect(createCaseButton(page, path === '/mobile-special/workbench')).toBeDisabled()
     await expect(page.locator('.studio-form')).toHaveCount(0)
   }
 })

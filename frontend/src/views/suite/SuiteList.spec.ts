@@ -269,6 +269,70 @@ async function chooseProject(wrapper: ReturnType<typeof mountSuiteList>) {
 }
 
 describe('SuiteList mount', () => {
+  it.each(['selection', 'project', 'unmount'])('discards stale delete confirmation after %s', async change => {
+    const wrapper = mountSuiteList()
+    await chooseProject(wrapper)
+    const vm = wrapper.vm as any
+    vm.suites = [SUITES[0], { ...SUITES[0], id: 2 }]
+    vm.selectedRowKeys = [1]
+    vm.confirmBatchDelete()
+    if (change === 'selection') vm.selectedRowKeys = [2]
+    else if (change === 'project') vm.projectFilter = 20
+    else wrapper.unmount()
+    await modalConfirm.mock.calls[0][0].onOk()
+    expect(suiteBatchDelete).not.toHaveBeenCalled()
+    if (change === 'selection') wrapper.unmount()
+  })
+
+  it('submits once and preserves later selections when deletion finishes', async () => {
+    const wrapper = mountSuiteList()
+    await chooseProject(wrapper)
+    const vm = wrapper.vm as any
+    vm.suites = [SUITES[0], { ...SUITES[0], id: 2 }]
+    vm.selectedRowKeys = [1]
+    vm.confirmBatchDelete()
+    const confirm = modalConfirm.mock.calls[0][0].onOk
+    const pending = confirm()
+    const duplicate = confirm()
+    vm.selectedRowKeys = [1, 2]
+    await Promise.all([pending, duplicate])
+    expect(suiteBatchDelete).toHaveBeenCalledOnce()
+    expect(suiteBatchDelete).toHaveBeenCalledWith([1])
+    expect(vm.selectedRowKeys).toEqual([2])
+    expect(vm.suites.map((row: { id: number }) => row.id)).toEqual([2])
+    wrapper.unmount()
+  })
+
+  it('keeps a newly opened form intact when a prior save finishes', async () => {
+    const wrapper = mountSuiteList()
+    await chooseProject(wrapper)
+    const vm = wrapper.vm as any
+    await vm.openEdit(SUITES[0])
+    const save = vm.handleSave()
+    expect(suiteUpdate).toHaveBeenCalledOnce()
+    vm.formOpen = false
+    vm.openCreate()
+    vm.form.name = 'New draft'
+    await save
+    expect(vm.formOpen).toBe(true)
+    expect(vm.form.name).toBe('New draft')
+    wrapper.unmount()
+  })
+
+  it.each(['changed', 'closed', 'unchanged'])('checks unready cases again before saving: %s', async change => {
+    caseList.mockResolvedValue([{ ...CASES[0], is_ready_for_execution: false }])
+    const wrapper = mountSuiteList()
+    await chooseProject(wrapper)
+    const vm = wrapper.vm as any
+    await vm.openEdit(SUITES[0])
+    await vm.handleSave()
+    if (change === 'changed') vm.selectedCaseIds = [200]
+    if (change === 'closed') vm.formOpen = false
+    await modalConfirm.mock.calls[0][0].onOk()
+    expect(suiteUpdate).toHaveBeenCalledTimes(change === 'unchanged' ? 1 : 0)
+    wrapper.unmount()
+  })
+
   it('loads projects and suites on mount, then filters by project selection', async () => {
     const wrapper = mountSuiteList()
     await chooseProject(wrapper)
