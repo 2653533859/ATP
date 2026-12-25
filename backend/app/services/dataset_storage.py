@@ -49,12 +49,13 @@ def validate_dataset_rows_size(rows: list[dict], storage_mode: str = DATASET_STO
 
 def dataset_object_name(project_id: int, dataset_id: int, version: int | None = None) -> str:
     suffix = "current" if version is None else f"version-{version}"
-    return f"datasets/{project_id}/{dataset_id}/{suffix}.json"
+    # 并发写入可能分配到同一版本号，每次上传使用独立对象，避免回滚误删。
+    return f"datasets/{project_id}/{dataset_id}/{suffix}-{uuid4().hex}.json"
 
 
 def dataset_current_object_name(project_id: int, dataset_id: int) -> str:
     """Return a unique current-object name for transactional replacements."""
-    return f"datasets/{project_id}/{dataset_id}/current-{uuid4().hex}.json"
+    return dataset_object_name(project_id, dataset_id)
 
 
 def dataset_project_prefix(project_id: int) -> str:

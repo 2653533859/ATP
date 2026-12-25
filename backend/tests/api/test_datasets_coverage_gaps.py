@@ -242,13 +242,16 @@ def test_cache_helpers_swallow_redis_failures(monkeypatch):
     assert patterns == ["atp:datasets:list:project_id=10"]
 
 
-def test_cleanup_uploaded_objects_skips_empty_and_schedules_prefix_cleanup(monkeypatch):
-    """空列表不触发清理；非空列表按数据集前缀调度 MinIO 清理。"""
+@pytest.mark.asyncio
+async def test_dataset_write_only_cleans_uploaded_objects_on_error(monkeypatch):
     cleaned = _patch_cleanup(monkeypatch)
-    dataset = _dataset(3)
-    ds_api._cleanup_uploaded_objects(dataset, [])
-    assert cleaned == []
-    ds_api._cleanup_uploaded_objects(dataset, ["datasets/10/3/current.json"])
+    db = _FakeDB()
+    for names in ([], ["datasets/10/3/current.json"]):
+        with pytest.raises(RuntimeError):
+            async with ds_api._dataset_write(db, _dataset(3), "冲突") as uploaded:
+                uploaded.extend(names)
+                raise RuntimeError("failed")
+    assert db.rollbacks == 2
     assert cleaned == [(10, 3, ["datasets/10/3/current.json"])]
 
 
@@ -900,3 +903,30 @@ def test_upload_dataset_non_integrity_error_propagates():
     with pytest.raises(RuntimeError, match="unexpected db down"):
         asyncio.run(ds_api.upload_dataset(dataset_id=6, file=file, db=db, user=_user()))
     assert db.rollbacks == 1
+
+
+@pytest.mark.asyncio
+async def test_conflict_cleans_upload_without_reading_expired_dataset(monkeypatch):
+    from unittest.mock import AsyncMock
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+    monkeypatch.setattr(ds_api, "assert_project_access", AsyncMock())
+    uploaded = _patch_uploads(monkeypatch)
+    cleaned = _patch_cleanup(monkeypatch)
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(TestDataset.__table__.create)
+            await conn.run_sync(TestDatasetVersion.__table__.create)
+        async with AsyncSession(engine, expire_on_commit=False) as db:
+            db.add_all([_dataset(1), _dataset(2)])
+            await db.commit()
+            body = TestDatasetUpdate(name="ds-2", storage_mode="minio", rows=[{"a": 2}])
+            with pytest.raises(HTTPException) as exc:
+                await ds_api.update_dataset(1, body, db, SimpleNamespace(id=7))
+            assert exc.value.status_code == 409
+            assert uploaded and cleaned == [(10, 1, uploaded)]
+            stored = await db.get(TestDataset, 1)
+            assert stored.name == "ds-1" and stored.rows == [{"a": 1}]
+    finally:
+        await engine.dispose()

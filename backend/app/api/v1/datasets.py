@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import csv
 import io
 import json
@@ -234,9 +235,30 @@ def _can_upload_with_policy(valid: bool, policy: str) -> bool:
     return valid or policy == "soft"
 
 
-def _cleanup_uploaded_objects(dataset: TestDataset, object_names: list[str]) -> None:
-    if object_names:
-        cleanup_dataset_object_names(dataset.project_id, dataset.id, object_names)
+@asynccontextmanager
+async def _dataset_write(
+    db: AsyncSession, dataset: TestDataset, conflict: str, *, creating: bool = False, action: str = "存储"
+):
+    # 回滚会使 ORM 属性过期，清理对象只使用写入前保存的标识。
+    project_id = dataset.project_id
+    dataset_id = dataset.id
+    uploaded: list[str] = []
+    try:
+        if creating and hasattr(db, "flush"):
+            await db.flush()
+            dataset_id = dataset.id
+        yield uploaded
+        await db.commit()
+    except Exception as exc:
+        await db.rollback()
+        if uploaded:
+            cleanup_dataset_object_names(project_id, dataset_id, uploaded)
+        if isinstance(exc, DatasetStorageError):
+            raise HTTPException(status_code=503, detail=f"MinIO 数据集{action}失败: {exc}") from exc
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(status_code=409, detail=conflict) from exc
+        raise
+    await _invalidate_dataset_list_cache(project_id)
 
 
 @router.post("/datasets/ai-generate", response_model=DatasetAIGenerateOut)
@@ -598,10 +620,7 @@ async def create_dataset(
         creator_id=user.id,
     )
     db.add(dataset)
-    uploaded_object_names: list[str] = []
-    try:
-        if hasattr(db, "flush"):
-            await db.flush()
+    async with _dataset_write(db, dataset, "数据集名称已被项目内占用", creating=True) as uploaded_object_names:
         _store_current_rows(
             dataset,
             body.rows,
@@ -616,20 +635,6 @@ async def create_dataset(
             rows=body.rows,
             uploaded_object_names=uploaded_object_names,
         )
-        await db.commit()
-        await _invalidate_dataset_list_cache(dataset.project_id)
-    except DatasetStorageError as exc:
-        await db.rollback()
-        _cleanup_uploaded_objects(dataset, uploaded_object_names)
-        raise HTTPException(status_code=503, detail=f"MinIO 数据集存储失败: {exc}") from exc
-    except IntegrityError as exc:
-        await db.rollback()
-        _cleanup_uploaded_objects(dataset, uploaded_object_names)
-        raise HTTPException(status_code=409, detail="数据集名称已被项目内占用") from exc
-    except Exception:
-        await db.rollback()
-        _cleanup_uploaded_objects(dataset, uploaded_object_names)
-        raise
     await db.refresh(dataset)
     return _dataset_output(dataset, body.rows if body.storage_mode == DATASET_STORAGE_MINIO else None)
 
@@ -692,8 +697,7 @@ async def update_dataset(
             except DatasetStorageError as exc:
                 raise HTTPException(status_code=503, detail=f"MinIO 数据集读取失败: {exc}") from exc
         _enforce_schema_policy(rows_for_validation, target_schema, target_policy, action_label="保存")
-    uploaded_object_names: list[str] = []
-    try:
+    async with _dataset_write(db, dataset, "数据集名称或版本冲突，请检查名称是否重复") as uploaded_object_names:
         if rows_to_store is not None:
             _store_current_rows(
                 dataset,
@@ -713,20 +717,6 @@ async def update_dataset(
             rows=rows_to_store,
             uploaded_object_names=uploaded_object_names,
         )
-        await db.commit()
-    except DatasetStorageError as exc:
-        await db.rollback()
-        _cleanup_uploaded_objects(dataset, uploaded_object_names)
-        raise HTTPException(status_code=503, detail=f"MinIO 数据集存储失败: {exc}") from exc
-    except IntegrityError as exc:
-        await db.rollback()
-        _cleanup_uploaded_objects(dataset, uploaded_object_names)
-        raise HTTPException(status_code=409, detail="数据集名称或版本冲突，请检查名称是否重复") from exc
-    except Exception:
-        await db.rollback()
-        _cleanup_uploaded_objects(dataset, uploaded_object_names)
-        raise
-    await _invalidate_dataset_list_cache(dataset.project_id)
     if previous_object_name and previous_object_name != getattr(dataset, "object_name", None):
         try:
             from app.core.minio_client import delete_file
@@ -864,8 +854,7 @@ async def rollback_dataset(
 
     previous_object_name = getattr(dataset, "object_name", None)
     snapshot_storage_mode = _storage_mode(snapshot)
-    uploaded_object_names: list[str] = []
-    try:
+    async with _dataset_write(db, dataset, "数据集版本回滚冲突，请重试", action="回滚") as uploaded_object_names:
         dataset.format = snapshot.format
         snapshot_rows = rows_from_source(snapshot)
         if snapshot_storage_mode == DATASET_STORAGE_MINIO:
@@ -890,20 +879,6 @@ async def rollback_dataset(
             rows=snapshot_rows,
             uploaded_object_names=uploaded_object_names,
         )
-        await db.commit()
-    except DatasetStorageError as exc:
-        await db.rollback()
-        _cleanup_uploaded_objects(dataset, uploaded_object_names)
-        raise HTTPException(status_code=503, detail=f"MinIO 数据集回滚失败: {exc}") from exc
-    except IntegrityError as exc:
-        await db.rollback()
-        _cleanup_uploaded_objects(dataset, uploaded_object_names)
-        raise HTTPException(status_code=409, detail="数据集版本回滚冲突，请重试") from exc
-    except Exception:
-        await db.rollback()
-        _cleanup_uploaded_objects(dataset, uploaded_object_names)
-        raise
-    await _invalidate_dataset_list_cache(dataset.project_id)
     if previous_object_name and previous_object_name != getattr(dataset, "object_name", None):
         try:
             from app.core.minio_client import delete_file
@@ -940,8 +915,7 @@ async def upload_dataset(
     _validate_rows(rows, _storage_mode(dataset))
     _enforce_schema_policy(rows, dataset.schema_fields or [], _validation_policy(dataset), action_label="覆盖")
     previous_object_name = getattr(dataset, "object_name", None)
-    uploaded_object_names: list[str] = []
-    try:
+    async with _dataset_write(db, dataset, "数据集版本写入冲突，请重试") as uploaded_object_names:
         _store_current_rows(
             dataset,
             rows,
@@ -957,20 +931,6 @@ async def upload_dataset(
             rows=rows,
             uploaded_object_names=uploaded_object_names,
         )
-        await db.commit()
-    except DatasetStorageError as exc:
-        await db.rollback()
-        _cleanup_uploaded_objects(dataset, uploaded_object_names)
-        raise HTTPException(status_code=503, detail=f"MinIO 数据集存储失败: {exc}") from exc
-    except IntegrityError as exc:
-        await db.rollback()
-        _cleanup_uploaded_objects(dataset, uploaded_object_names)
-        raise HTTPException(status_code=409, detail="数据集版本写入冲突，请重试") from exc
-    except Exception:
-        await db.rollback()
-        _cleanup_uploaded_objects(dataset, uploaded_object_names)
-        raise
-    await _invalidate_dataset_list_cache(dataset.project_id)
     if previous_object_name and previous_object_name != getattr(dataset, "object_name", None):
         try:
             from app.core.minio_client import delete_file

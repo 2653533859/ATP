@@ -33,7 +33,7 @@ def test_upload_and_read_minio_rows_use_a_stable_object_reference(monkeypatch):
 
     object_name = dataset_storage.upload_dataset_rows(project_id=3, dataset_id=7, rows=[{"name": "alice"}], version=2)
 
-    assert object_name == "datasets/3/7/version-2.json"
+    assert object_name.startswith("datasets/3/7/version-2-") and object_name.endswith(".json")
     assert calls[0][2] == "application/json"
     assert dataset_storage.read_dataset_rows(object_name) == [{"name": "alice"}]
 
@@ -147,3 +147,17 @@ def test_cleanup_dataset_object_names_is_scoped_and_reports_delete_errors(monkey
         "datasets/3/7/version-2.json: temporarily unavailable",
         "datasets/9/7/unsafe.json: object is outside dataset prefix",
     ]
+
+
+@pytest.mark.parametrize("version", [None, 2])
+def test_competing_upload_cleanup_keeps_committed_rows(monkeypatch, version):
+    objects = {}
+    client = dataset_storage.minio_client
+    monkeypatch.setattr(client, "upload_bytes", lambda key, data, **kw: objects.__setitem__(key, data))
+    monkeypatch.setattr(client, "delete_file", objects.pop)
+    monkeypatch.setattr(client, "read_bytes", objects.__getitem__)
+    first = dataset_storage.upload_dataset_rows(project_id=3, dataset_id=7, rows=[{"id": 1}], version=version)
+    other = dataset_storage.upload_dataset_rows(project_id=3, dataset_id=7, rows=[{"id": 2}], version=version)
+    dataset_storage.cleanup_dataset_object_names(3, 7, [other])
+    assert first in objects and other not in objects
+    assert dataset_storage.read_dataset_rows(first) == [{"id": 1}]
