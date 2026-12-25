@@ -123,6 +123,16 @@ def _normalize_case_legacy_fields(case: TestCase) -> TestCase:
     return case
 
 
+def _dataset_binding_fields(case: TestCase, changes: dict) -> tuple[int | None, int | None]:
+    """版本号只在所属数据集内有效，切换或解绑时不能沿用。"""
+    dataset_id = changes.get("dataset_id", case.dataset_id)
+    fallback = case.dataset_version if dataset_id == case.dataset_id else None
+    version = changes.get("dataset_version", fallback)
+    if any(value is not None and (type(value) is not int or value < 1) for value in (dataset_id, version)):
+        raise HTTPException(status_code=400, detail="数据集 ID 和版本必须为正整数")
+    return dataset_id, version
+
+
 def _serialize_case_snapshot(case: TestCase) -> dict:
     return {
         "case_code": case.case_code,
@@ -168,10 +178,12 @@ def _derive_steps_from_config(case_type: CaseType, config: dict, fallback_name: 
     if isinstance(raw_steps, list) and raw_steps:
         derived_steps: list[dict] = []
         for index, step in enumerate(raw_steps, start=1):
-            params = step.get("params") if isinstance(step, dict) else None
+            if not isinstance(step, dict):
+                raise HTTPException(status_code=422, detail=f"用例配置中的第 {index} 步必须是对象")
+            params = step.get("params")
             test_data = params if params is not None else step
-            expected = step.get("assertions") if isinstance(step, dict) else None
-            if not expected and isinstance(step, dict):
+            expected = step.get("assertions")
+            if not expected:
                 expected = step.get("expected_result") or step.get("text")
             derived_steps.append(
                 {

@@ -8,9 +8,11 @@ from datetime import datetime, timezone
 import app.api.v1.cases as _cases
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.cases.common import _dataset_binding_fields
 from app.api.deps import assert_project_access, get_current_user
 from app.core.database import get_db
 from app.models.case import CaseSnapshot, CaseStatus, CaseType
@@ -24,6 +26,7 @@ from app.schemas.case import (
     CaseSnapshotManualCreate,
     CaseSnapshotOut,
     CaseSnapshotUpdate,
+    CaseStepCreate,
     CaseWorkflowRequest,
     PaginatedSnapshotsOut,
     TestCaseDetailOut,
@@ -276,6 +279,32 @@ async def get_snapshot(
     return snapshot
 
 
+def _snapshot_content(
+    snapshot: CaseSnapshot, fallback: CaseType, module: Module
+) -> tuple[dict, CaseType, dict, list[CaseStepCreate]]:
+    """先校验历史或外部导入的快照，避免创建备份、分配编号后才发现内容不可用。"""
+    data = snapshot.snapshot_data if snapshot.snapshot_data is not None else {}
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="快照内容必须是对象")
+    try:
+        case_type = CaseType(data.get("case_type", fallback))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="快照中的用例类型无效") from exc
+    _cases._assert_module_domain_compatible(case_type, module)
+    config = data.get("config", getattr(snapshot, "config", None) or {})
+    if not isinstance(config, dict):
+        raise HTTPException(status_code=400, detail="快照中的用例配置必须是对象")
+    _cases._validate_protocol_config(case_type, config)
+    raw_steps = data.get("steps", [])
+    if not isinstance(raw_steps, list):
+        raise HTTPException(status_code=400, detail="快照中的用例步骤必须是数组")
+    try:
+        steps = [CaseStepCreate.model_validate(item) for item in raw_steps]
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail="快照中的用例步骤无效") from exc
+    return data, case_type, copy.deepcopy(config), steps
+
+
 @router.post("/cases/{case_id}/rollback/{snapshot_id}", response_model=TestCaseDetailOut)
 async def rollback_case(
     case_id: int,
@@ -289,15 +318,27 @@ async def rollback_case(
     if not snapshot or snapshot.case_id != case_id:
         raise HTTPException(status_code=404, detail="快照不存在")
 
+    data, case_type, config, steps = _snapshot_content(snapshot, case.case_type, module)
+    try:
+        restored_status = CaseStatus(data.get("status", case.status))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="快照中的用例状态无效") from exc
+    binding = None
+    if "dataset_id" in data or "dataset_version" in data:
+        binding = await _cases._resolve_dataset_binding(db, *_dataset_binding_fields(case, data), module.project_id)
+    name = data.get("name", snapshot.name)
+    normalized_steps = _cases._normalize_steps(steps, case_type, config, name)
+
     db.add(_cases._build_snapshot(case, await _cases._next_snapshot_version(db, case_id), current_user.id))
     await _cases._enforce_snapshot_retention(db, case_id)
 
-    data = snapshot.snapshot_data or {}
-    case.name = data.get("name", snapshot.name)
+    if binding is not None:
+        case.dataset_id, case.dataset_version = binding
+    case.name = name
     case.description = data.get("description", snapshot.description)
     case.summary = data.get("summary", case.name)
-    case.case_type = CaseType(data.get("case_type", case.case_type.value))
-    case.status = CaseStatus(data.get("status", case.status.value))
+    case.case_type = case_type
+    case.status = restored_status
     case.priority = data.get("priority", case.priority)
     case.case_level = data.get("case_level", case.case_level)
     case.review_status = data.get("review_status", case.review_status)
@@ -306,12 +347,8 @@ async def rollback_case(
     case.preconditions = _cases._normalize_string_list(data.get("preconditions", []))
     case.postconditions = _cases._normalize_string_list(data.get("postconditions", []))
     case.tags = _cases._normalize_string_list(data.get("tags", snapshot.tags or []))
-    case.config = copy.deepcopy(data.get("config", snapshot.config or {}))
-    await _cases._replace_case_steps(
-        db,
-        case,
-        data.get("steps") or _cases._derive_steps_from_config(case.case_type, case.config, case.name),
-    )
+    case.config = config
+    await _cases._replace_case_steps(db, case, normalized_steps)
     await db.commit()
 
     await _cases.write_audit_log(
@@ -514,14 +551,16 @@ async def clone_case_from_snapshot(
     if not snapshot or snapshot.case_id != case_id:
         raise HTTPException(status_code=404, detail="快照不存在")
 
-    data = snapshot.snapshot_data or {}
     module_id = (body.module_id if body else None) or source.module_id
     module = await _cases._get_module_for_case_code(db, module_id)
-    if getattr(module, "project_id", None) is not None:
-        await assert_project_access(db, current_user, module.project_id, ProjectRole.editor)
-    case_type = CaseType(data.get("case_type", source.case_type.value))
-    new_code = await _cases._generate_case_code(db, module, case_type)
+    await assert_project_access(db, current_user, module.project_id, ProjectRole.editor)
+    data, case_type, config, steps = _snapshot_content(snapshot, source.case_type, module)
+    dataset_id, dataset_version = await _cases._resolve_dataset_binding(
+        db, *_dataset_binding_fields(source, data), module.project_id
+    )
     new_name = (body.name if body else None) or f"{data.get('name', source.name)} (clone v{snapshot.version})"
+    normalized_steps = _cases._normalize_steps(steps, case_type, config, new_name)
+    new_code = await _cases._generate_case_code(db, module, case_type)
 
     new_case = TestCase(
         name=new_name,
@@ -540,17 +579,13 @@ async def clone_case_from_snapshot(
         module_id=module.id,
         creator_id=current_user.id,
         owner_id=current_user.id,
-        config=copy.deepcopy(data.get("config") or {}),
-        dataset_id=data.get("dataset_id", source.dataset_id),
-        dataset_version=data.get("dataset_version", getattr(source, "dataset_version", None)),
+        config=config,
+        dataset_id=dataset_id,
+        dataset_version=dataset_version,
     )
+    await _cases._replace_case_steps(db, new_case, normalized_steps)
     db.add(new_case)
     await db.flush()
-    await _cases._replace_case_steps(
-        db,
-        new_case,
-        data.get("steps") or _cases._derive_steps_from_config(new_case.case_type, new_case.config, new_case.name),
-    )
     await db.commit()
     await _cases.invalidate_stats_cache()
     return await _cases._get_case_detail_or_404(db, new_case.id)

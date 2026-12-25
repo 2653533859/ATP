@@ -1,11 +1,14 @@
 import asyncio
 from types import SimpleNamespace
 
+from unittest.mock import AsyncMock
+
 import pytest
+from fastapi import HTTPException
 
 import app.api.v1.cases as cases
 from app.api.v1.cases import importing
-from app.models.case import TestCase
+from app.models.case import CaseSnapshot, CaseStatus, CaseType, TestCase
 from app.models.project import Module, Project
 from app.schemas.case import TestCaseCreate
 from app.schemas.case_import import CaseImportRequest
@@ -155,3 +158,54 @@ def test_import_preloads_module_project_for_case_code(monkeypatch):
 
     assert result.imported == 1
     assert seen["project_code"] == "ATP"
+
+
+@pytest.mark.parametrize("mode", ["wrong_domain", "wrong_type"])
+def test_import_preview_and_commit_reject_incompatible_writes(monkeypatch, mode):
+    monkeypatch.setattr(importing, "assert_project_access", AsyncMock())
+    replace_steps = AsyncMock()
+    monkeypatch.setattr(cases, "_replace_case_steps", replace_steps)
+    module = Module(id=10, project_id=1, module_type="app" if mode == "wrong_domain" else "general")
+    old = TestCase(id=7, module_id=10, name="login", case_type="web", config={"browser": "chromium"})
+    db = _DB(module, existing=[old] if mode == "wrong_type" else [])
+    body = _body(policy="replace")
+    user = SimpleNamespace(id=8)
+    preview = asyncio.run(importing.preview_case_import(1, body, db, user))
+    assert preview.valid_count == 0 and preview.invalid_count == 1
+    assert len(preview.errors) == 1 and "第 1 项" in preview.errors[0]
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(importing.import_cases(1, body, db, user))
+    assert exc.value.status_code == 400 and exc.value.detail == preview.errors
+    assert db.commits == 0 and db.rollbacks == 1 and not db.added
+    assert old.config == {"browser": "chromium"}
+    replace_steps.assert_not_awaited()
+
+
+@pytest.mark.parametrize("policy,existing_type", [("replace", "api"), ("skip", "web")])
+def test_import_preserves_same_type_replace_and_skip(monkeypatch, policy, existing_type):
+    monkeypatch.setattr(importing, "assert_project_access", AsyncMock())
+    monkeypatch.setattr(cases, "invalidate_stats_cache", AsyncMock())
+    monkeypatch.setattr(cases, "_next_snapshot_version", AsyncMock(return_value=1))
+    replace_steps = AsyncMock()
+    monkeypatch.setattr(cases, "_replace_case_steps", replace_steps)
+    old = TestCase(
+        id=7,
+        module_id=10,
+        name="login",
+        case_type=CaseType(existing_type),
+        config={"old": True},
+        status=CaseStatus.draft,
+        review_status="rejected",
+    )
+    db = _DB(Module(id=10, project_id=1, module_type="general"), existing=[old])
+    body = _body(policy=policy)
+    result = asyncio.run(importing.import_cases(1, body, db, SimpleNamespace(id=8)))
+    assert db.commits == 1
+    if policy == "replace":
+        assert len(db.added) == 1 and isinstance(db.added[0], CaseSnapshot)
+        assert old.review_status == "rejected" and old.status == CaseStatus.draft
+        assert result.case_ids == [7] and old.config == body.cases[0].config
+        replace_steps.assert_awaited_once()
+    else:
+        assert not db.added and result.skipped_count == 1 and old.config == {"old": True}
+        replace_steps.assert_not_awaited()

@@ -505,6 +505,7 @@ async def batch_import_cases_zip(
     for entry in valid_entries:
         try:
             case_type = CaseType(entry.get("case_type"))
+            _cases._assert_module_domain_compatible(case_type, target_module)
             name = (entry.get("name") or "").strip()
             config_payload = entry.get("config") or {}
             _cases._validate_protocol_config(case_type, config_payload)

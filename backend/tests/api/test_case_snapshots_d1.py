@@ -4,6 +4,9 @@ import asyncio
 import types
 from datetime import datetime, timezone
 
+import pytest
+from fastapi import HTTPException
+
 from app.api.v1 import cases
 from app.api.v1.cases.workflow import (
     clone_case_from_snapshot,
@@ -365,6 +368,8 @@ def test_clone_case_from_snapshot_creates_new_case(monkeypatch):
 
     fake_module = types.SimpleNamespace(
         id=2,
+        project_id=1,
+        module_type="general",
         project=types.SimpleNamespace(project_code="ATP"),
         module_code="LOGIN",
     )
@@ -512,3 +517,55 @@ def test_snapshot_and_workflow_endpoints_reject_when_project_access_denied(monke
 
     assert client.post("/cases/5/deprecate", json={}).status_code == 403
     assert client.get("/cases/5/snapshots").status_code == 403
+
+
+@pytest.mark.parametrize(
+    "domain,dataset_project,version_exists,status",
+    [
+        ("app", 2, True, 400),
+        ("api", 1, True, 400),
+        ("general", 2, False, 404),
+        ("api", 2, True, None),
+        ("general", None, True, 404),
+    ],
+)
+def test_clone_validates_target_domain_and_dataset(monkeypatch, domain, dataset_project, version_exists, status):
+    from unittest.mock import AsyncMock
+
+    load_all_models()
+    db = _SimpleDB()
+    source = _case()
+    snap = types.SimpleNamespace(
+        case_id=5, version=1, snapshot_data={"case_type": "api", "dataset_id": 8, "dataset_version": 3}
+    )
+    target = types.SimpleNamespace(id=3, project_id=2, module_type=domain)
+    objects = {
+        ("Module", 2): types.SimpleNamespace(project_id=1),
+        ("CaseSnapshot", 77): snap,
+        ("TestDataset", 8): types.SimpleNamespace(project_id=dataset_project) if dataset_project else None,
+    }
+
+    async def get(model, pk):
+        return objects.get((model.__name__, pk))
+
+    db.get = get
+    version = types.SimpleNamespace(version=3) if version_exists else None
+    db.execute = AsyncMock(return_value=types.SimpleNamespace(scalar_one_or_none=lambda: version))
+    db.commit = AsyncMock()
+    monkeypatch.setattr(cases, "_get_case_detail_or_404", AsyncMock(return_value=source))
+    monkeypatch.setattr(cases, "_get_module_for_case_code", AsyncMock(return_value=target))
+    monkeypatch.setattr(cases, "_generate_case_code", AsyncMock(return_value="API-1"))
+    monkeypatch.setattr(cases, "_replace_case_steps", AsyncMock())
+    monkeypatch.setattr(cases, "invalidate_stats_cache", AsyncMock())
+    call = clone_case_from_snapshot(5, 77, CaseCloneFromSnapshotRequest(module_id=3), db, types.SimpleNamespace(id=9))
+    if status:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(call)
+        assert exc.value.status_code == status
+        assert not db.added
+        db.commit.assert_not_awaited()
+    else:
+        asyncio.run(call)
+        clone = db.added[0]
+        assert (clone.module_id, clone.dataset_id, clone.dataset_version) == (3, 8, 3)
+        db.commit.assert_awaited_once()

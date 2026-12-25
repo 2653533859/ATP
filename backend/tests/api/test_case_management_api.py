@@ -707,3 +707,24 @@ def test_batch_move_cases_enforces_module_domain_compatibility(monkeypatch):
     )
     assert ok_general.processed == 1
     assert web_case.module_id == 21
+
+
+@pytest.mark.parametrize("case_type,domain", [(CaseType.api, "app"), (CaseType.web, "api"), (CaseType.ios, "web")])
+def test_create_case_rejects_incompatible_module_before_writing(monkeypatch, case_type, domain):
+    from unittest.mock import AsyncMock
+
+    module = types.SimpleNamespace(id=2, project_id=1, module_type=domain)
+    generate = AsyncMock(return_value="TEST-001")
+    monkeypatch.setattr(cases, "_generate_case_code", generate)
+    monkeypatch.setattr(cases, "_get_module_for_case_code", AsyncMock(return_value=module))
+    db = _CreateDB()
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            cases.create_case(
+                TestCaseCreate(name="Login", case_type=case_type, module_id=2), db, types.SimpleNamespace(id=9)
+            )
+        )
+    assert exc.value.status_code == 400
+    assert "不兼容" in exc.value.detail
+    generate.assert_not_awaited()
+    assert db.case is None and db.commit_calls == 0

@@ -18,6 +18,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.cases.common import _dataset_binding_fields
 from app.api.deps import assert_project_access, get_current_user
 from app.core.database import get_db
 from app.models.case import CaseStatus, RunStatus, TestCase
@@ -186,6 +187,7 @@ async def create_case(
 ):
     module = await _cases._get_module_for_case_code(db, body.module_id)
     await assert_project_access(db, current_user, module.project_id, ProjectRole.editor)
+    _cases._assert_module_domain_compatible(body.case_type, module)
     dataset_id, dataset_version = await _resolve_dataset_binding(
         db, body.dataset_id, body.dataset_version, module.project_id
     )
@@ -357,8 +359,7 @@ async def update_case(
     if "dataset_id" in payload or "dataset_version" in payload:
         dataset_id, dataset_version = await _resolve_dataset_binding(
             db,
-            payload.get("dataset_id", case.dataset_id),
-            payload.get("dataset_version", case.dataset_version),
+            *_dataset_binding_fields(case, payload),
             module.project_id if module else 0,
         )
         case.dataset_id = dataset_id

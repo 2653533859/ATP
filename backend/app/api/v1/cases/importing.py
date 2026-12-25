@@ -54,11 +54,24 @@ async def _preview(
             conflicts.append(
                 CaseImportConflict(index=index, module_id=item.module_id, name=item.name, reason="导入内容重复")
             )
-        elif key in existing:
-            conflicts.append(
-                CaseImportConflict(index=index, module_id=item.module_id, name=item.name, reason="项目中已存在同名用例")
-            )
-        seen.add(key)
+        else:
+            seen.add(key)
+            target = existing.get(key)
+            if target is not None and body.conflict_policy == "replace" and target.case_type != item.case_type:
+                errors.append(f"第 {index + 1} 项与同名用例类型不一致，无法覆盖")
+                continue
+            if target is None or body.conflict_policy == "replace":
+                try:
+                    _cases._assert_module_domain_compatible(item.case_type, modules[item.module_id])
+                except HTTPException as exc:
+                    errors.append(f"第 {index + 1} 项: {exc.detail}")
+                    continue
+            if target is not None:
+                conflicts.append(
+                    CaseImportConflict(
+                        index=index, module_id=item.module_id, name=item.name, reason="项目中已存在同名用例"
+                    )
+                )
     invalid_count = len(errors) + len(conflicts)
     return (
         CaseImportPreviewOut(
@@ -111,6 +124,12 @@ async def stage_case_import(db: AsyncSession, project_id: int, body: CaseImportR
         raise HTTPException(status_code=409, detail={"message": "导入存在冲突", "conflicts": preview.conflicts})
 
     conflict_keys = {(item.module_id, item.name.strip()) for item in preview.conflicts}
+    if body.conflict_policy == "replace":
+        # 只为本批次实际覆盖的用例预加载步骤，避免异步会话隐式查询。
+        target_ids = [existing[key].id for key in conflict_keys if key in existing]
+        if target_ids:
+            await db.execute(select(TestCase).where(TestCase.id.in_(target_ids)).options(selectinload(TestCase.steps)))
+
     imported_ids: list[int] = []
     skipped_count = 0
     seen_import_keys: set[tuple[int, str]] = set()
@@ -131,6 +150,14 @@ async def stage_case_import(db: AsyncSession, project_id: int, body: CaseImportR
         steps_payload = _cases._normalize_steps(item.steps, item.case_type, item.config, item.name)
         _cases._validate_protocol_config(item.case_type, item.config)
         if target is not None and body.conflict_policy == "replace":
+            # 覆盖与编辑一样需要保留旧版本，不能让新配置沿用旧审批。
+            version = await _cases._next_snapshot_version(db, target.id)
+            db.add(_cases._build_snapshot(target, version, user.id))
+            await _cases._enforce_snapshot_retention(db, target.id)
+            if target.review_status == "approved":
+                _cases._reset_review_after_edit(target)
+            elif target.review_status == "rejected":
+                target.status = CaseStatus.draft
             target.description = item.description
             target.summary = item.summary or item.description or item.name
             target.priority = item.priority

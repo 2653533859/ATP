@@ -401,3 +401,22 @@ def test_batch_import_zip_per_entry_failure_recorded(stubs, monkeypatch):
     assert out.imported == 0 and out.skipped_count == 1
     assert "code generator down" in out.errors[0]
     assert stubs["invalidate"] == []
+
+
+def test_batch_import_zip_skips_only_incompatible_domains(stubs, monkeypatch):
+    module = _Obj(id=10, module_type="api", project_id=1)
+    db = _FakeDB(objects={("Module", 10): module})
+
+    async def load_module(_db, _id):
+        return module
+
+    monkeypatch.setattr(cases_pkg, "_get_module_for_case_code", load_module)
+    entries = [dict(_VALID_ENTRY, name="页面", case_type="web"), _VALID_ENTRY]
+    result = asyncio.run(
+        bt.batch_import_cases_zip(
+            target_module_id=10, file=_FakeUpload(_make_zip(entries)), db=db, current_user=_user()
+        )
+    )
+    assert result.imported == result.skipped_count == 1
+    assert "不兼容" in result.errors[0]
+    assert [obj.name for obj in db.added if isinstance(obj, TestCase)] == [_VALID_ENTRY["name"]]
