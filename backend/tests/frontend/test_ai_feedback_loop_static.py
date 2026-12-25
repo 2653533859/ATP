@@ -35,8 +35,10 @@ def test_feedback_stats_page_is_reachable_from_system_routes():
     view = repo_path("frontend/src/views/system/AIHealingStatsView.vue").read_text(encoding="utf-8")
     router = repo_path("frontend/src/router/index.ts").read_text(encoding="utf-8")
 
-    assert "总反馈数" in view
-    assert "总采纳率" in view
+    assert 'data-test="kpi-feedback-count"' in view
+    assert "{{ stats.total_feedback_count }}" in view
+    assert 'data-test="kpi-adopted-rate"' in view
+    assert "{{ adoptedRateDisplay }}" in view
     assert "回归通过率" in view
     assert "错误特征 Top 10" in view
     assert "system/ai-healing-stats" in router

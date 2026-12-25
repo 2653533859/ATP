@@ -181,5 +181,5 @@ test('深色模式下登录和配置中心实心按钮保持可读对比度', as
   await checkContrast('.button-light')
   await checkContrast('.button-teal')
   await page.getByRole('button', { name: /v701.*变更前备份/i }).click()
-  await checkContrast('.diff-card .button-danger')
+  await checkContrast('.rollback-trigger-row .button-danger')
 })

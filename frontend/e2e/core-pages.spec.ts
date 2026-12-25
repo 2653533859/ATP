@@ -50,6 +50,10 @@ test('测试报告在主题切换后保留趋势和同一用例的对比入口',
   await expect(page.locator('.compare-controls button')).toBeEnabled()
   await page.locator('.header-right .icon-btn').click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  // data-theme 在视图过渡开始时更新。等过渡完成再调整窗口，避免中途打断 WebKit 的渲染。
+  await page.waitForFunction(() =>
+    !CSS.supports('selector(:active-view-transition)') || !document.documentElement.matches(':active-view-transition'),
+  )
   await page.setViewportSize({ width: 375, height: 812 })
   await expect(page.locator('.trend-chart canvas')).toBeVisible()
   await expect(page.locator('.run-link')).toHaveCount(2)

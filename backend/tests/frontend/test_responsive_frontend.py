@@ -18,7 +18,8 @@ def test_main_layout_uses_mobile_overlay_sidebar():
     assert "transform: translateX(-100%)" in content
     assert ".content-card" in content
     # 移动端内容区内边距（12px）；原断言的 14px 已随布局统一调整。
-    assert ".app-content {\n    padding: 12px;\n  }" in content
+    mobile = content.split("@media (max-width: 768px)", 1)[1].split("@media", 1)[0]
+    assert "padding: 12px;" in mobile.split(".app-content {", 1)[1].split("}", 1)[0]
 
 
 def test_case_list_has_narrow_screen_controls():

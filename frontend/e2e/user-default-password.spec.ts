@@ -17,6 +17,8 @@ test('管理员设置默认初始密码后，新增用户表单使用新值', as
   const dialog = mockedPage.getByRole('dialog')
   const input = dialog.locator('input[autocomplete="new-password"]')
   await expect(input).toHaveValue('old-default')
+  await expect(input).toHaveAttribute('type', 'password')
+  await dialog.locator('.ant-input-password-icon').click()
   await expect(input).toHaveAttribute('type', 'text')
   await input.fill('new-default-password')
   await dialog.getByRole('button', { name: /确\s*定|OK/ }).click()

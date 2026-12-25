@@ -8,8 +8,10 @@ def test_notification_form_exposes_strategy_filters():
     assert "selectedSuiteIds" in content
     assert "selectedPlanIds" in content
     assert "statusFilters" in content
-    assert "suiteApi.list({ project_id: projectId.value })" in content
-    assert "planApi.list({ project_id: projectId.value })" in content
+    assert "const targetProjectId = projectId.value" in content
+    assert "suiteApi.list({ project_id: targetProjectId })" in content
+    assert "planApi.list({ project_id: targetProjectId })" in content
+    assert "if (seq !== projectRequestSeq || projectId.value !== targetProjectId) return" in content
     assert "scope: notificationScope.value" in content
     assert "status_filters: statusFilters.value" in content
 

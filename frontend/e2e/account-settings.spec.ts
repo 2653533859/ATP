@@ -18,7 +18,7 @@ test('账号设置通过保存按钮提交密码修改', async ({ mockedPage }) 
   await mockedPage.locator('input[autocomplete="current-password"]').fill('old-password')
   await mockedPage.locator('input[autocomplete="new-password"]').first().fill('new-password')
   await mockedPage.locator('input[autocomplete="new-password"]').last().fill('new-password')
-  await mockedPage.getByRole('button', { name: /保存|Save/ }).click()
+  await mockedPage.getByRole('button', { name: /保\s*存|Save/ }).click()
 
   await expect.poll(() => submitted).toEqual({
     current_password: 'old-password',

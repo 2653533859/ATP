@@ -73,12 +73,17 @@ test('从看板进入待审列表时保留 Web 类型筛选', async ({ mockedPag
   await loginAsAdmin(page)
   await page.getByTestId('dashboard-case-type').click()
   await page.locator('.ant-select-item-option-content').filter({ hasText: /^Web$/ }).click()
-  const request = page.waitForRequest(req => {
-    const url = new URL(req.url())
-    return url.pathname === '/api/v1/cases' && url.searchParams.get('review_status') === 'pending'
-  })
-  await page.locator('.workbench-card-value').nth(2).click()
-  expect(new URL((await request).url()).searchParams.get('case_type')).toBe('web')
+  // 请求发出后立即关闭页面会打断 WebKit 的模拟响应。
+  const [cases] = await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/v1/cases' && url.searchParams.get('review_status') === 'pending'
+    }),
+    page.locator('.workbench-card-value').nth(2).click(),
+  ])
+  expect(new URL(cases.url()).searchParams.get('case_type')).toBe('web')
+  expect(cases.ok()).toBeTruthy()
+  await cases.finished()
 })
 
 test('长用例名在窄屏换行，主题切换和执行详情入口可用', async ({ mockedPage: page }) => {
@@ -101,7 +106,15 @@ test('长用例名在窄屏换行，主题切换和执行详情入口可用', as
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
   await page.setViewportSize({ width: 1440, height: 960 })
   await expect(page.locator('[data-dashboard-chart="pass_rate_trend"] canvas')).toBeVisible()
-  await row.getByRole('button', { name }).click()
+  const [defects] = await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/v1/defects' && url.searchParams.get('run_id') === String(run.id)
+    }),
+    row.getByRole('button', { name }).click(),
+  ])
+  expect(defects.ok()).toBeTruthy()
+  await defects.finished()
   await expect(page).toHaveURL(new RegExp('/runs/' + run.id + '$'))
   await expect(page.getByText(run.steps[0].name).first()).toBeVisible()
 })
