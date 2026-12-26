@@ -1148,6 +1148,8 @@ import { useI18n } from 'vue-i18n'
 import { runApi, caseApi, projectApi, bugTrackerApi, defectApi, tracingApi, aiHealingExampleApi, aiHealingPatchApi, type BugLinkInfo, type BugTrackerItem, type CaseSummaryItem, type DefectItem, type DistributedSpanItem, type FailureDiagnosisResult, type HealingPatchPreviewResult, type RunDetailItem, type RunStepItem, type RunTriageCategory, type RunTriageInfo, type TraceDetailItem } from '@/api'
 import WebCaseDrawer from '@/views/case/WebCaseDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useClientApp } from '@/composables/useClientApp'
+import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { canEditProjectByRole, type ProjectRole } from '@/utils/permissions'
 import { extractApiError } from '@/utils/apiError'
 import { formatLocalDateTime } from '@/utils/dateTime'
@@ -1236,6 +1238,11 @@ const canEditProject = computed(() => canEditProjectByRole(auth.user?.role, proj
 const isAdmin = computed(() => auth.user?.role === 'admin')
 const promotingExampleStepId = ref<number | null>(null)
 const isRunning = computed(() => run.value?.status === 'running' || run.value?.status === 'pending')
+const { isClientMode } = useClientApp()
+const runPolling = useVisiblePolling(async () => {
+  if (isRunning.value) await refreshRunDetail()
+  if (!isRunning.value) runPolling.stop()
+}, 2500)
 const canCreateBug = computed(() => canEditProject.value)
 // 仅 Web 与 Android 低代码执行器会轮询停止信号；项目权限与 Android 脚本用例由后端校验并返回原因。
 const canStopRun = computed(() => canEditProject.value && isRunning.value && ['web', 'android'].includes(run.value?.case_type ?? ''))
@@ -1776,9 +1783,11 @@ function focusHealing() {
 }
 
 async function handleStopRun() {
+  const seq = loadRunSeq
   stoppingRun.value = true
   try {
     const data = await runApi.stop(runId.value)
+    if (runDetailUnmounted || seq !== loadRunSeq) return
     if (run.value && data?.status) run.value.status = data.status
     message.success(t('run.msg.stop_requested'))
   } catch (e: unknown) {
@@ -2132,10 +2141,13 @@ async function refreshRunDetail() {
   if (runDetailUnmounted) return
   try {
     const data = await runApi.get(targetId) as RunDetailItem
-    if (runDetailUnmounted || seq !== loadRunSeq) return
+    if (runDetailUnmounted || seq !== loadRunSeq || targetId !== runId.value) return
+    // 停止请求或完成事件可能先于旧的运行中响应返回，不能覆盖终态。
+    if (!isRunning.value && (data.status === 'pending' || data.status === 'running')) return
+    const firstSteps = !steps.value.length
     run.value = data
     steps.value = data.steps ?? []
-    expandedKeys.value = computeExpandedKeys(steps.value)
+    if (firstSteps || !isRunning.value) expandedKeys.value = computeExpandedKeys(steps.value)
   } catch {
     // 保留 WebSocket 已推送的状态，详情刷新失败不影响当前结果展示。
   }
@@ -2208,6 +2220,7 @@ let loadRunSeq = 0
 async function loadCurrentRun() {
   const seq = ++loadRunSeq
   const targetId = runId.value
+  runPolling.stop()
   wsHandle?.close()
   wsHandle = null
   run.value = null
@@ -2248,10 +2261,17 @@ async function loadCurrentRun() {
 
   if (runDetailUnmounted || seq !== loadRunSeq) return
 
-  if (run.value?.status === 'pending' || run.value?.status === 'running') {
-    wsHandle = createRunWebSocket(targetId, applyWsMessage, () => {
-      void refreshRunDetail()
-    })
+  if (isRunning.value) {
+    if (isClientMode.value) {
+      // 桌面网关提供带本地令牌的 HTTP 代理，没有 /ws/runs 转发。
+      runPolling.start()
+    } else {
+      wsHandle = createRunWebSocket(targetId, applyWsMessage, async () => {
+        if (runDetailUnmounted || seq !== loadRunSeq || !isRunning.value) return
+        await refreshRunDetail()
+        if (!runDetailUnmounted && seq === loadRunSeq && isRunning.value) runPolling.start()
+      })
+    }
   }
 
   if (run.value?.result_summary?.bug) {

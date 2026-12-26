@@ -363,8 +363,9 @@ async def execute_suite_cases(
         is_cancelled_fn = is_group_cancelled
     if new_parallel_session_fn is None:
         new_parallel_session_fn = _new_parallel_session
-    from app.models.case import TestCase
+    from app.models.case import CaseType, TestCase
     from app.models.suite import SuiteRunStatus
+    from app.services.execution_routing import suite_child_needs_worker
 
     case_items = sorted(suite.case_ids or [], key=lambda x: x.get("sort", 0))
     suite_config = normalize_suite_config(suite.config)
@@ -396,7 +397,7 @@ async def execute_suite_cases(
     except ApiHookError as exc:
         fixture_error = f"Suite Fixture setup 失败: {exc}"
 
-    case_queue_by_id: dict[int, str] = {}
+    remote_case_ids: set[int] = set()
     android_case_ids: set[int] = set()
     for item in case_items:
         case_id = item.get("case_id")
@@ -405,13 +406,10 @@ async def execute_suite_cases(
         case = await db.get(TestCase, case_id)
         if case is not None:
             ctype = getattr(case, "case_type", None)
-            from app.models.case import CaseType
-
             if ctype == CaseType.android:
                 android_case_ids.add(case_id)
-            from app.services.execution_routing import execution_queue_for_case_type
-
-            case_queue_by_id[case_id] = execution_queue_for_case_type(ctype)
+            if suite_child_needs_worker(ctype, execution_queue):
+                remote_case_ids.add(case_id)
 
     device_matrix = raw_config.get("device_matrix")
     if isinstance(device_matrix, list) and device_matrix and android_case_ids and fixture_error is None:
@@ -467,10 +465,6 @@ async def execute_suite_cases(
         if fixture_error is None:
             case_items = expand_case_items_for_device_matrix(case_items, android_case_ids, normalized_matrix)
             total_cases = len(case_items)
-
-    remote_case_ids = {
-        case_id for case_id, queue in case_queue_by_id.items() if queue != "default" and queue != execution_queue
-    }
 
     async def execute_case_on_db(case_db, item: dict) -> dict:
         case_id = item.get("case_id")

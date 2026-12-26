@@ -10,6 +10,7 @@ from app.api.v1 import (
     device_mirror,
     suites,
     plans,
+    execution_groups,
     webhook,
     exports,
     notifications,
@@ -73,6 +74,7 @@ router.include_router(apks.router)
 router.include_router(device_mirror.router)
 router.include_router(suites.router)
 router.include_router(plans.router)
+router.include_router(execution_groups.router)
 router.include_router(webhook.router)
 router.include_router(exports.router)
 router.include_router(notifications.router)

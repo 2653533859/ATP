@@ -366,6 +366,52 @@ def test_parallel_suite_uses_an_isolated_database_session_per_case(monkeypatch):
     assert suite_run.status == "passed"
 
 
+@pytest.mark.parametrize(
+    ("queues", "parent_queue", "mode", "remote_ids"),
+    [
+        ("default,maintenance, web.single ,protocol.single", "default", "sequential", set()),
+        ("default,web.single,protocol.single", "default", "parallel", set()),
+        ("default,protocol.single,web.single", "protocol.single", "sequential", set()),
+        ("default,web.single", "default", "sequential", {1}),
+        ("default,protocol.single", "default", "sequential", {2}),
+        ("default,web.other,protocol.other", "default", "sequential", {1, 2}),
+    ],
+)
+def test_mixed_suite_only_enqueues_children_on_other_workers(monkeypatch, queues, parent_queue, mode, remote_ids):
+    from app.models.case import CaseType
+    from app.services.execution_routing import settings
+
+    monkeypatch.setattr(settings, "WEB_EXECUTION_QUEUE", "web.single")
+    monkeypatch.setattr(settings, "PROTOCOL_EXECUTION_QUEUE", "protocol.single")
+    monkeypatch.setattr(settings, "CELERY_QUEUES", queues)
+    db = _FakeDB({1: _FakeCase(1, "API", CaseType.api), 2: _FakeCase(2, "Web", CaseType.web)})
+    suite_run = _FakeSuiteRun()
+    suite = _FakeSuite([{"case_id": 1}, {"case_id": 2}], {"execution_mode": mode, "max_workers": 2})
+    routed = {}
+
+    async def execute(_db, _suite_run, case, _extra_vars, **kwargs):
+        routed[case.id] = bool(kwargs.get("route_to_worker"))
+        return {"case_id": case.id, "run_id": 100 + case.id, "status": "passed"}
+
+    async def no_flaky_check(*_args):
+        pass
+
+    asyncio.run(
+        tasks._execute_suite_cases(
+            db,
+            suite_run,
+            suite,
+            {},
+            execution_queue=parent_queue,
+            execute_case_fn=execute,
+            mark_flaky_fn=no_flaky_check,
+            new_parallel_session_fn=lambda: _AsyncSessionContext(db),
+        )
+    )
+    assert routed == {1: 1 in remote_ids, 2: 2 in remote_ids}
+    assert suite_run.result_summary["passed"] == 2
+
+
 def test_mixed_suite_routes_device_children_to_their_worker(monkeypatch):
     from app.models.case import CaseType
 

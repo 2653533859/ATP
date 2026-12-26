@@ -442,7 +442,11 @@
         @expand="onSuiteRunExpand"
       >
         <template #expandedRowRender="{ record }">
-          <GroupRecoveryPanel kind="suite" :run-id="record.id" :active="runsDrawerOpen" @changed="loadSuiteRuns()" />
+          <GroupRecoveryPanel
+            kind="suite" :run-id="record.id" :run-status="record.status"
+            :active="runsDrawerOpen && expandedSuiteRunKeys.includes(record.id)"
+            @changed="loadSuiteRuns()"
+          />
           <div class="aggregate-report-panel suite-run-cases-panel">
             <div class="aggregate-report-title">{{ t('suite.report.title') }}</div>
             <div class="aggregate-report-grid">

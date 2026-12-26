@@ -129,6 +129,64 @@ beforeEach(() => {
 })
 
 describe('RunDetail mount', () => {
+  it.each(['desktop', 'disconnected browser'])('follows a long Web run to completion on %s', async mode => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    if (mode === 'desktop') vi.stubGlobal('__ATP_DESKTOP__', { isDesktop: true })
+    const active = { id: 42, case_id: 10, case_type: 'web', status: 'running', steps: [], result_summary: {} }
+    runGet.mockResolvedValueOnce({ ...active, status: 'pending' })
+      .mockResolvedValueOnce(active)
+      .mockRejectedValueOnce(new Error('temporary connection loss'))
+      .mockResolvedValueOnce(active)
+      .mockResolvedValueOnce({
+        ...active, status: 'passed', duration_ms: 14500,
+        steps: [{ step_index: 0, name: 'final Web step', status: 'passed', screenshot_url: '/result.png' }],
+      })
+    const wrapper = mountRunDetail()
+    try {
+      await flushPromises()
+      if (mode === 'desktop') {
+        expect(createRunWebSocket).not.toHaveBeenCalled()
+      } else {
+        expect(createRunWebSocket).toHaveBeenCalledOnce()
+        createRunWebSocket.mock.calls[0][2]()
+        await flushPromises()
+      }
+      await vi.advanceTimersByTimeAsync(18000)
+      await flushPromises()
+      expect(runGet).toHaveBeenCalledTimes(5)
+      expect((wrapper.vm as any).run.status).toBe('passed')
+      expect((wrapper.vm as any).steps[0].name).toBe('final Web step')
+      expect(wrapper.find('[data-testid="run-stop"]').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(9000)
+      expect(runGet).toHaveBeenCalledTimes(5)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+      runGet.mockReset()
+    }
+  })
+
+  it('disposes the desktop refresh timer when leaving a running detail', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    vi.stubGlobal('__ATP_DESKTOP__', { isDesktop: true })
+    runGet.mockResolvedValue({ id: 42, case_id: 1, case_type: 'web', status: 'running', steps: [], result_summary: {} })
+    const wrapper = mountRunDetail()
+    try {
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(runGet.mock.calls.length).toBeGreaterThan(1)
+      wrapper.unmount()
+      const count = runGet.mock.calls.length
+      await vi.advanceTimersByTimeAsync(12000)
+      expect(runGet).toHaveBeenCalledTimes(count)
+    } finally {
+      if (wrapper.exists()) wrapper.unmount()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
   it('offers stop for a running Android low-code run and reflects the new status', async () => {
     runGet.mockResolvedValueOnce({
       id: 42,

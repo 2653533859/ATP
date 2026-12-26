@@ -44,6 +44,20 @@ def execution_queue_for_case_type(case_type: CaseType | str | None) -> str:
     return DEFAULT_EXECUTION_QUEUE
 
 
+def suite_child_needs_worker(case_type: CaseType | str | None, execution_queue: str) -> bool:
+    """单进程 Worker 不能一边等待子任务，一边消费发回自身的队列。"""
+    target = execution_queue_for_case_type(case_type)
+    if target in {DEFAULT_EXECUTION_QUEUE, execution_queue}:
+        return False
+    # 设备任务仍需按设备归属解析目标节点或桌面客户端，不能仅凭队列列表就地执行。
+    value = case_type.value if isinstance(case_type, CaseType) else str(case_type or "")
+    if value != CaseType.web.value and value not in PROTOCOL_CASE_TYPES:
+        return True
+    # Compose 与 Helm 均使用 CELERY_QUEUES 作为当前 Worker 的 -Q 参数。
+    local_queues = {name.strip() for name in settings.CELERY_QUEUES.split(",")}
+    return execution_queue not in local_queues or target not in local_queues
+
+
 def enqueue_case_run(
     task: Any,
     run_id: int,
@@ -393,9 +407,8 @@ def enqueue_task(task: Any, args: tuple[Any, ...], queue: str) -> None:
 async def resolve_suite_execution_queue(db: Any, suite: TestSuite) -> str:
     """Route homogeneous device suites to their dedicated Worker queue.
 
-    Mixed suites stay on the default queue; the suite executor will dispatch
-    their device-bound children explicitly so web/API cases remain local to
-    the orchestration Worker.
+    Mixed suites stay on the default queue. The orchestrator runs local Web
+    and protocol children inline and dispatches those on dedicated Workers.
     """
 
     case_ids = _json_ids(getattr(suite, "case_ids", None), key="case_id")

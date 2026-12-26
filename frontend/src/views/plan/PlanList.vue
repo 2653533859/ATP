@@ -326,7 +326,11 @@
         @expand="onRunExpand"
       >
         <template #expandedRowRender="{ record }">
-          <GroupRecoveryPanel kind="plan" :run-id="record.id" :active="runsOpen" @changed="refreshPlanRecovery" />
+          <GroupRecoveryPanel
+            kind="plan" :run-id="record.id" :run-status="record.status"
+            :active="runsOpen && expandedRunKeys.includes(record.id)"
+            @changed="refreshPlanRecovery"
+          />
           <div class="aggregate-report-panel auto-bugs-panel">
             <div class="aggregate-report-title">{{ t('plan.report.title') }}</div>
             <div class="aggregate-report-grid">

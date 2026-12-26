@@ -41,7 +41,12 @@ import { useI18n } from 'vue-i18n'
 import { groupExecutionApi, type GroupExecutionState } from '@/api'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 
-const props = withDefaults(defineProps<{ kind: 'suite' | 'plan'; runId: number; active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{
+  kind: 'suite' | 'plan'
+  runId: number
+  runStatus?: string
+  active?: boolean
+}>(), { active: true })
 const emit = defineEmits<{ changed: [] }>()
 const { t, te } = useI18n()
 const state = ref<GroupExecutionState | null>(null)
@@ -64,10 +69,19 @@ async function load() {
   try {
     const next = await groupExecutionApi.state(props.kind, props.runId)
     if (epoch !== generation || request !== requestId) return
+    const previous = state.value?.run_status ?? props.runStatus
     state.value = next
     error.value = ''
-  } catch {
-    if (epoch === generation && request === requestId) error.value = t('executionRecovery.load_failed')
+    if (previous && previous !== next.run_status && !cancelling.value) emit('changed')
+    if (['pending', 'running'].includes(next.run_status) || next.requires_reconciliation) polling.start()
+    else polling.stop()
+  } catch (cause: unknown) {
+    if (epoch !== generation || request !== requestId) return
+    error.value = t('executionRecovery.load_failed')
+    // 旧服务端缺少接口或没有项目权限时，只允许手动重试。
+    const status = (cause as { status?: number } | null)?.status
+    if (status && [401, 403, 404, 405, 410, 422].includes(status)) polling.stop()
+    else polling.start()
   } finally {
     if (epoch === generation && request === requestId) loading.value = false
   }
@@ -81,7 +95,7 @@ function confirmCancel() {
     content: t('executionRecovery.cancel_hint'),
     okText: t('executionRecovery.confirm_cancel'), cancelText: t('common.cancel'),
     async onOk() {
-      if (snapshot.generation !== generation) return
+      if (snapshot.generation !== generation || !state.value?.can_cancel || state.value.revision !== snapshot.revision) return
       cancelling.value = true
       try {
         const result = await groupExecutionApi.cancel(snapshot.kind, snapshot.id, snapshot.revision)
@@ -99,9 +113,9 @@ function confirmCancel() {
   })
 }
 
-// 标签页隐藏时暂停；仅在尚无状态、运行未结束或需要对账时才拉取
+// 展开后先加载一次，再根据运行状态和服务端响应决定是否继续轮询。
 const polling = useVisiblePolling(() => {
-  if (!loading.value && (!state.value || ['pending', 'running'].includes(state.value.run_status) || state.value.requires_reconciliation)) return load()
+  if (!loading.value) return load()
 }, 3000)
 
 watch(() => [props.kind, props.runId, props.active], () => {
@@ -111,7 +125,6 @@ watch(() => [props.kind, props.runId, props.active], () => {
   polling.stop()
   if (!props.active) { loading.value = false; return }
   void load()
-  polling.start()
 }, { immediate: true })
 onUnmounted(() => { generation++; polling.stop() })
 </script>
