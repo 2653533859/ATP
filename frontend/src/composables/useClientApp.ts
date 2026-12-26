@@ -45,19 +45,20 @@ export function useClientApp() {
     return Boolean(device.serial && localSerialSet.value.has(device.serial))
   }
 
-  async function refreshClientInfo(): Promise<DesktopClientRuntimeInfo | null> {
+  async function refreshClientInfo(signal?: AbortSignal): Promise<DesktopClientRuntimeInfo | null> {
     try {
       const token = getDesktopBridge()?.localToken
       const response = await fetch('/api/v1/client/info', {
         credentials: 'include',
         cache: 'no-store',
+        ...(signal ? { signal } : {}),
         ...(token ? { headers: { 'X-Local-Token': token } } : {}),
       })
       if (!response.ok) {
         return clientInfo.value
       }
       const payload = (await response.json()) as DesktopClientRuntimeInfo
-      if (payload && typeof payload.is_client === 'boolean') {
+      if (!signal?.aborted && payload && typeof payload.is_client === 'boolean') {
         setClientInfoState(payload)
       }
       return clientInfo.value

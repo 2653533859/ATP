@@ -1,7 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { resetClientInfoState, setClientInfoState } from '@/composables/useClientApp'
 import DashboardView from './DashboardView.vue'
 
 const {
@@ -297,6 +298,166 @@ describe('DashboardView workbench verdict', () => {
 })
 
 describe('DashboardView service status', () => {
+  describe('desktop registration', () => {
+    const missing = (key: string) => ({ key, category: 'execution', status: 'warning', code: 'no_worker', resources: [] })
+    const waiting = { status: 'degraded', checks: [missing('android_worker'), missing('adb')] }
+    const ready = { status: 'ok', checks: waiting.checks.map(check => ({ ...check, status: 'ok', code: 'online' })) }
+    const local = { is_client: true, connected: true, adb_available: true, last_sync_at: null }
+    const probe = vi.fn()
+    let wrapper: ReturnType<typeof mountDashboard>
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      setClientInfoState(local)
+      probe.mockReset().mockResolvedValue({ ok: true, json: async () => local })
+      vi.stubGlobal('fetch', probe)
+      toolboxOverview.mockResolvedValue(waiting)
+    })
+
+    afterEach(() => {
+      if (wrapper?.exists()) wrapper.unmount()
+      resetClientInfoState()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    })
+
+    it('keeps the first heartbeat pending and refreshes the overview in place after registration', async () => {
+      wrapper = mountDashboard()
+      await flushPromises()
+      expect(wrapper.text()).toContain('dashboard.workbench.verdict_syncing')
+      expect(wrapper.text()).not.toContain('dashboard.workbench.verdict_services')
+      expect(wrapper.text()).not.toContain('remote_toolbox.status.warning')
+      await vi.advanceTimersByTimeAsync(13000)
+      expect(toolboxOverview).toHaveBeenCalledTimes(1)
+      expect(wrapper.text()).toContain('dashboard.workbench.verdict_syncing')
+
+      probe.mockResolvedValue({ ok: true, json: async () => ({ ...local, last_sync_at: '2026-12-25T09:31:32Z' }) })
+      toolboxOverview.mockResolvedValue(ready)
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(toolboxOverview).toHaveBeenCalledTimes(2)
+      expect(wrapper.text()).toContain('dashboard.workbench.verdict_ok')
+      expect(wrapper.findAll('.service-state-ok')).toHaveLength(2)
+      const probes = probe.mock.calls.length
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(probe).toHaveBeenCalledTimes(probes)
+      expect(toolboxOverview).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps unrelated failures visible during startup and never invents a successful check', async () => {
+      toolboxOverview.mockResolvedValue({
+        status: 'error',
+        checks: [...waiting.checks, { key: 'redis', status: 'error', code: 'unreachable' }],
+      })
+      wrapper = mountDashboard()
+      await flushPromises()
+      expect(wrapper.find('.service-state-error').exists()).toBe(true)
+      expect((wrapper.vm as any).degradedServiceCount).toBe(1)
+      expect(wrapper.text()).toContain('dashboard.workbench.verdict_services')
+      await vi.advanceTimersByTimeAsync(31000)
+      expect(wrapper.findAll('.service-state-warning')).toHaveLength(2)
+      expect((wrapper.vm as any).degradedServiceCount).toBe(3)
+      expect(toolboxOverview).toHaveBeenCalledTimes(2)
+    })
+
+    it('uses a neutral verdict while the initial service check is still in flight', async () => {
+      toolboxOverview.mockImplementationOnce(() => new Promise(() => {}))
+      wrapper = mountDashboard()
+      await flushPromises()
+      expect(wrapper.find('.workbench-verdict').text()).toBe('dashboard.workbench.verdict_checking')
+      expect(wrapper.find('.workbench-verdict-warning').exists()).toBe(false)
+    })
+
+    it('shows the last server warning at the deadline even if confirmation is still in flight', async () => {
+      wrapper = mountDashboard()
+      await flushPromises()
+      toolboxOverview.mockImplementationOnce(() => new Promise(() => {}))
+      probe.mockResolvedValue({ ok: true, json: async () => ({ ...local, last_sync_at: '2026-12-25T09:31:32Z' }) })
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(wrapper.text()).toContain('dashboard.workbench.verdict_syncing')
+      await vi.advanceTimersByTimeAsync(27000)
+      expect(wrapper.findAll('.service-state-warning')).toHaveLength(2)
+      expect(toolboxOverview).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps a persistent server warning after the local heartbeat succeeds', async () => {
+      probe.mockResolvedValue({ ok: true, json: async () => ({ ...local, last_sync_at: '2026-12-25T09:31:32Z' }) })
+      wrapper = mountDashboard()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(wrapper.findAll('.service-state-warning')).toHaveLength(2)
+      expect(wrapper.text()).toContain('dashboard.workbench.verdict_services')
+      expect(toolboxOverview).toHaveBeenCalledTimes(2)
+    })
+
+    it('stops waiting on a sync error and reports an unavailable confirmation without prototype data', async () => {
+      vi.stubEnv('VITE_ENABLE_PROTOTYPE_DATA', 'true')
+      try {
+        wrapper = mountDashboard()
+        await flushPromises()
+        probe.mockResolvedValue({ ok: true, json: async () => ({ ...local, last_error: 'offline' }) })
+        toolboxOverview.mockRejectedValueOnce(new Error('offline'))
+        await vi.advanceTimersByTimeAsync(3000)
+        expect(wrapper.text()).toContain('dashboard.workbench.verdict_unavailable')
+        expect(wrapper.find('.service-state-ok').exists()).toBe(false)
+        expect(toolboxOverview).toHaveBeenCalledTimes(2)
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
+    it.each([
+      ['android_worker', 'registry_unreachable'],
+      ['adb', 'adb_capability_missing'],
+      ['web_worker', 'no_worker'],
+    ])('does not delay a %s check with code %s', async (key, code) => {
+      toolboxOverview.mockResolvedValue({ status: 'degraded', checks: [{ ...missing(key), code }] })
+      wrapper = mountDashboard()
+      await flushPromises()
+      expect(wrapper.text()).toContain('dashboard.workbench.verdict_services')
+      await vi.advanceTimersByTimeAsync(31000)
+      expect(probe).not.toHaveBeenCalled()
+      expect(toolboxOverview).toHaveBeenCalledOnce()
+    })
+
+    it('leaves a failed probe on the real warning after a bounded wait', async () => {
+      probe.mockImplementation(() => new Promise(() => {}))
+      wrapper = mountDashboard()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(31000)
+      expect(wrapper.text()).toContain('dashboard.workbench.verdict_services')
+      expect(toolboxOverview).toHaveBeenCalledTimes(2)
+      expect(probe).toHaveBeenCalledTimes(1)
+    })
+
+    it('stops waiting on unmount even if a local probe completes later', async () => {
+      let release!: (value: unknown) => void
+      probe.mockImplementation(() => new Promise(resolve => { release = resolve }))
+      wrapper = mountDashboard()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(probe).toHaveBeenCalledOnce()
+      wrapper.unmount()
+      release({ ok: true, json: async () => ({ ...local, last_sync_at: '2026-12-25T09:31:32Z' }) })
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(toolboxOverview).toHaveBeenCalledOnce()
+      expect(probe).toHaveBeenCalledOnce()
+    })
+
+    it.each([
+      ['browser', null],
+      ['disconnected client', { ...local, connected: false, last_error: 'offline' }],
+      ['already registered client', { ...local, last_sync_at: '2026-12-25T09:31:32Z' }],
+    ] as const)('does not delay a real no-worker warning for a %s', async (_, info) => {
+      setClientInfoState(info)
+      wrapper = mountDashboard()
+      await flushPromises()
+      expect(wrapper.text()).toContain('dashboard.workbench.verdict_services')
+      await vi.advanceTimersByTimeAsync(31000)
+      expect(toolboxOverview).toHaveBeenCalledOnce()
+      expect(probe).not.toHaveBeenCalled()
+    })
+  })
+
   it.each([[toolboxOverview], [dashboardAlertEvents], [statisticsOverview]])('does not infer health from an unavailable source', async (request) => {
     request.mockRejectedValue(new Error('offline'))
     const wrapper = mountDashboard()

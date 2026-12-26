@@ -166,12 +166,16 @@
           </div>
           <a-skeleton v-if="servicesLoading" active :title="false" :paragraph="{ rows: 2 }" />
           <template v-else-if="serviceChecks.length">
-            <div v-if="serviceOverviewStatus && serviceOverviewStatus !== 'ok'" class="service-overall">
+            <div
+              v-if="serviceOverviewStatus && serviceOverviewStatus !== 'ok' && (!registrationPending || degradedServiceCount > 0)"
+              class="service-overall"
+            >
               {{ t(`dashboard.workbench.service_overall.${serviceOverviewStatus}`) }}
             </div>
             <div v-for="check in serviceChecks" :key="check.key" class="service-row">
               <span>{{ t(`remote_toolbox.check.${check.key}`) }}</span>
-              <span class="service-state" :class="'service-state-' + check.status">{{ t(`remote_toolbox.status.${check.status}`) }}</span>
+              <span v-if="isSyncing(check)" class="service-state">{{ t('dashboard.workbench.service_syncing') }}</span>
+              <span v-else class="service-state" :class="'service-state-' + check.status">{{ t(`remote_toolbox.status.${check.status}`) }}</span>
             </div>
           </template>
           <div v-else class="service-unavailable">{{ t('dashboard.workbench.services_unavailable') }}</div>
@@ -278,7 +282,8 @@ import VChart from 'vue-echarts'
 import { ArrowRightOutlined, DownloadOutlined, RightOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import LazyChartCard from '@/components/dashboard/LazyChartCard.vue'
 import { useChartTheme } from '@/utils/chartTheme'
-import { dashboardAlertApi, projectApi, remoteToolboxApi, runApi, statisticsApi, storageApi, userSettingsApi, type DashboardAlertEventItem, type RemoteToolboxCheckItem, type RunListItem, type StatisticsAggregateTrendItem, type StatisticsCaseTypeDistributionItem, type StatisticsExecutorTopItem, type StatisticsTriggerTypeStatItem, type StorageAlertPayload } from '@/api'
+import { dashboardAlertApi, projectApi, runApi, statisticsApi, storageApi, userSettingsApi, type DashboardAlertEventItem, type RunListItem, type StatisticsAggregateTrendItem, type StatisticsCaseTypeDistributionItem, type StatisticsExecutorTopItem, type StatisticsTriggerTypeStatItem, type StorageAlertPayload } from '@/api'
+import { useDashboardServices } from './useDashboardServices'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
 import { hasAnyRole } from '@/utils/permissions'
@@ -509,12 +514,6 @@ const workbenchUpdatedAt = ref('')
 const workbenchLoadFailed = ref(false)
 const overviewLoadFailed = ref(false)
 const alertsLoadFailed = ref(false)
-// 服务状态复用远程工具箱的 /remote-toolbox/overview，不新增后端接口。
-// 该端点是 require_engineer，tester/viewer 会拿到 403，因此按角色先行拦下，
-// 并且请求失败时只置空、不弹错误——首页不该因为诊断接口不可用而报错。
-const serviceChecks = ref<RemoteToolboxCheckItem[]>([])
-const servicesLoading = ref(false)
-const serviceOverviewStatus = ref<'ok' | 'degraded' | 'error' | null>(null)
 const storageAlert = ref<StorageAlertPayload | null>(null)
 const dashboardAlertEvents = ref<DashboardAlertEventItem[]>([])
 const recentRuns = ref<RunListItem[]>([])
@@ -1309,7 +1308,8 @@ async function loadFirstScreen(generation = loadGeneration) {
 
 const canSeeServices = computed(() => hasAnyRole(auth.user?.role, ['admin', 'engineer']))
 
-const degradedServiceCount = computed(() => serviceChecks.value.filter(check => check.status !== 'ok').length)
+const { serviceChecks, serviceOverviewStatus, servicesLoading, registrationPending, isSyncing, degradedServiceCount } =
+  useDashboardServices(canSeeServices)
 
 // 历史事件只供查看，不能据此判定当前仍有故障。
 const workbenchVerdict = computed(() => {
@@ -1319,45 +1319,23 @@ const workbenchVerdict = computed(() => {
   if (workbench.todayFailed > 0) {
     return { tone: 'error', text: t('dashboard.workbench.verdict_failed', { count: workbench.todayFailed }) }
   }
-  if (overviewLoadFailed.value || alertsLoadFailed.value ||
-    (canSeeServices.value && (servicesLoading.value || !serviceOverviewStatus.value))) {
+  if (overviewLoadFailed.value || alertsLoadFailed.value) {
     return { tone: 'warning', text: t('dashboard.workbench.verdict_unavailable') }
+  }
+  if (servicesLoading.value) {
+    return { tone: 'neutral', text: t('dashboard.workbench.verdict_checking') }
   }
   if (degradedServiceCount.value > 0) {
     return { tone: 'warning', text: t('dashboard.workbench.verdict_services', { count: degradedServiceCount.value }) }
+  }
+  if (registrationPending.value) {
+    return { tone: 'neutral', text: t('dashboard.workbench.verdict_syncing') }
   }
   if (canSeeServices.value && serviceOverviewStatus.value !== 'ok') {
     return { tone: 'warning', text: t('dashboard.workbench.verdict_unavailable') }
   }
   return { tone: 'ok', text: t('dashboard.workbench.verdict_ok') }
 })
-
-async function loadServices() {
-  if (!canSeeServices.value) return
-  servicesLoading.value = true
-  try {
-    const overview = await remoteToolboxApi.overview()
-    serviceOverviewStatus.value = overview.status
-    // 有问题的排前面，但一项都不隐藏：截断会让「全绿」读起来像是已经全面检查过。
-    const rank: Record<RemoteToolboxCheckItem['status'], number> = { error: 0, warning: 1, ok: 2 }
-    serviceChecks.value = [...overview.checks].sort((a, b) => rank[a.status] - rank[b.status])
-  } catch {
-    if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
-      serviceOverviewStatus.value = 'ok'
-      serviceChecks.value = [
-        { key: 'postgres', category: 'infrastructure', status: 'ok', code: 'ok', latency_ms: 1.2, resources: [] },
-        { key: 'redis', category: 'infrastructure', status: 'ok', code: 'ok', latency_ms: 2.1, resources: [] },
-        { key: 'minio', category: 'infrastructure', status: 'ok', code: 'ok', latency_ms: 3.5, resources: [] },
-        { key: 'android_worker', category: 'execution', status: 'ok', code: 'online', latency_ms: 1.8, resources: [] },
-      ]
-      return
-    }
-    serviceOverviewStatus.value = null
-    serviceChecks.value = []
-  } finally {
-    servicesLoading.value = false
-  }
-}
 
 async function loadWorkbench(generation = loadGeneration) {
   workbenchLoading.value = true
@@ -1639,7 +1617,6 @@ onMounted(() => {
   void loadProjects()
   void loadFirstScreen()
   void loadStorageAlert()
-  void loadServices()
   const generation = loadGeneration
   void loadDashboardAlerts(generation).then(() => {
     if (isCurrentLoad(generation)) void loadWorkbench(generation)
