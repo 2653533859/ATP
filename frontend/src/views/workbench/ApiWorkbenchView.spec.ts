@@ -667,6 +667,53 @@ describe('ApiWorkbenchView', () => {
     wrapper.unmount()
   })
 
+  it('sends the displayed version when deleting a scenario', async () => {
+    const apiModule = await import('@/api')
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { handleDeleteScenario: (id: number, version: number) => Promise<void> }
+    await vm.handleDeleteScenario(77, 3)
+    expect(apiModule.apiScenarioApi.delete).toHaveBeenCalledWith(77, 3)
+    wrapper.unmount()
+  })
+
+  it('keeps the newly selected scenario when the previous save refresh completes', async () => {
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      activeScenarioRecord: { id: number } | null
+      handleScenarioSaved: (id: number) => Promise<void>
+      selectSavedScenario: (scenario: { id: number }) => void
+    }
+    vm.selectSavedScenario({ id: 77 })
+    let release!: () => void
+    apiScenarioList.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve([{ id: 77 }, { id: 78 }])
+    }))
+    const saving = vm.handleScenarioSaved(77)
+    vm.selectSavedScenario({ id: 78 })
+    release()
+    await saving
+    expect(vm.activeScenarioRecord?.id).toBe(78)
+    wrapper.unmount()
+  })
+
+  it('ignores a delayed refresh if the nested editor has opened a different draft', async () => {
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      activeScenarioRecord: { id: number } | null
+      handleScenarioSaved: (id: number, stillCurrent: () => boolean) => Promise<void>
+    }
+    apiScenarioList.mockResolvedValueOnce([{ id: 77 }])
+    let current = true
+    const refreshing = vm.handleScenarioSaved(77, () => current)
+    current = false
+    await refreshing
+    expect(vm.activeScenarioRecord).toBeNull()
+    wrapper.unmount()
+  })
+
   it('updates scenario in place on handleScenarioSaved to preserve step state', async () => {
     const wrapper = mountWorkbench()
     await flushPromises()

@@ -5,13 +5,8 @@
 
 from __future__ import annotations
 
-import json
-import logging
 import re
-import threading
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -19,12 +14,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_project_access, get_current_user
-from app.core.config import settings
 from app.core.database import get_db
 from app.models.user import User, UserRole
 from app.models.user_project import ProjectRole, UserProject
 from app.models.case import CaseType, TestCase
 from app.models.project import Module
+from app.services import api_scenario_store as store
 from app.services.spec_sync import case_request_fingerprint
 
 from app.services.workflow_dag_engine import (
@@ -66,62 +61,11 @@ from app.services.api_scenario_sync import (
 from app.services.variable_loader import load_environment_variables_map, load_global_variables_map
 from app.models.environment import Environment
 
-logger = logging.getLogger(__name__)
-
 router = APIRouter(
     prefix="/api-scenarios",
     tags=["接口自动化场景"],
     dependencies=[Depends(get_current_user)],
 )
-
-_LOCK = threading.Lock()
-
-
-def _store_path() -> Path:
-    base = settings.LOCAL_DATA_PATH
-    base.mkdir(parents=True, exist_ok=True)
-    return base / "api_scenarios.json"
-
-
-def _load_all() -> list[dict[str, Any]]:
-    path = _store_path()
-    if not path.exists():
-        return []
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return raw if isinstance(raw, list) else []
-    except Exception:
-        logger.exception("加载 api_scenarios.json 失败")
-        try:
-            if path.stat().st_size > 0:
-                corrupted_bak = path.with_suffix(".corrupted")
-                path.rename(corrupted_bak)
-                logger.warning("已将异常场景文件备份至 %s", corrupted_bak)
-        except Exception:
-            pass
-        return []
-
-
-def _save_all(items: list[dict[str, Any]]) -> None:
-    path = _store_path()
-    tmp_path = path.with_suffix(".tmp")
-    tmp_path.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp_path.replace(path)
-
-
-def read_project_scenarios_snapshot(project_id: int) -> list[dict[str, Any]]:
-    """Read a project snapshot without writes; callers must enforce project access first."""
-    path = settings.LOCAL_DATA_PATH / "api_scenarios.json"
-    if not path.exists():
-        return []
-    try:
-        with _LOCK:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise HTTPException(status_code=503, detail="场景数据暂时不可读取，无法计算影响面") from exc
-    if not isinstance(raw, list):
-        raise HTTPException(status_code=503, detail="场景数据格式异常，无法计算影响面")
-    return [item for item in raw if isinstance(item, dict) and item.get("project_id") == project_id]
 
 
 class ApiScenarioSaveIn(BaseModel):
@@ -135,18 +79,20 @@ class ApiScenarioSaveIn(BaseModel):
 
 
 class ApiScenarioRunRecordIn(BaseModel):
-    status: str = "passed"
-    duration_ms: int = 0
+    status: str = Field(default="passed", min_length=1, max_length=32)
+    duration_ms: int = Field(default=0, ge=0, le=2_147_483_647)
+    version: int | None = Field(default=None, ge=1)
+
+
+def _source_case_id(step: dict[str, Any]) -> int | None:
+    value = step.get("sourceCaseId")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 async def _bind_source_cases(
     db: AsyncSession, project_id: int, steps: list[dict[str, Any]], *, preserve_existing: bool = False
 ) -> list[dict[str, Any]]:
-    source_ids = {
-        step.get("sourceCaseId")
-        for step in steps
-        if isinstance(step.get("sourceCaseId"), int) and not isinstance(step.get("sourceCaseId"), bool)
-    }
+    source_ids = {sid for step in steps if (sid := _source_case_id(step)) is not None}
     if not source_ids:
         return steps
     result = await db.execute(
@@ -158,7 +104,8 @@ async def _bind_source_cases(
     bound_steps = []
     for step in steps:
         bound = dict(step)
-        source = sources.get(step.get("sourceCaseId"))
+        source_id = _source_case_id(step)
+        source = sources.get(source_id) if source_id is not None else None
         fingerprint = step.get("sourceCaseFingerprint")
         if source is None:
             bound.pop("sourceCaseFingerprint", None)
@@ -188,32 +135,23 @@ async def list_api_scenarios(
     elif current_user.role != UserRole.admin:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="project_id is required")
 
-    with _LOCK:
-        items = _load_all()
-    if project_id is not None:
-        items = [s for s in items if s.get("project_id") == project_id]
-    if module_id is not None:
-        items = [s for s in items if s.get("module_id") == module_id]
+    items = await store.read_project_scenarios_snapshot(db, project_id, module_id)
     if keyword and keyword.strip():
         kw = keyword.strip().lower()
         items = [
             s for s in items if kw in str(s.get("name", "")).lower() or kw in str(s.get("scenario_code", "")).lower()
         ]
-    items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
     # Batch-compute stale_step_count for all referenced source cases (no N+1)
-    source_ids = {
-        step.get("sourceCaseId")
-        for s in items
-        for step in (s.get("steps") or [])
-        if isinstance(step, dict)
-        and isinstance(step.get("sourceCaseId"), int)
-        and not isinstance(step.get("sourceCaseId"), bool)
-    }
-    latest_by_id: dict[int, tuple[dict[str, Any], str]] = {}
+    source_ids = {sid for item in items for step in item["steps"] if (sid := _source_case_id(step)) is not None}
+    latest_by_id: dict[tuple[int, int], tuple[dict[str, Any], str]] = {}
     if source_ids:
-        res = await db.execute(select(TestCase).where(TestCase.id.in_(source_ids)))
-        for c in res.scalars().all():
-            latest_by_id[c.id] = build_case_sync_metadata(c)
+        res = await db.execute(
+            select(TestCase, Module.project_id)
+            .join(Module, TestCase.module_id == Module.id)
+            .where(TestCase.id.in_(source_ids), TestCase.case_type == CaseType.api)
+        )
+        for c, owner in res:
+            latest_by_id[(owner, c.id)] = build_case_sync_metadata(c)
     enriched: list[dict[str, Any]] = []
     for s in items:
         stale_count = 0
@@ -221,9 +159,9 @@ async def list_api_scenarios(
         for step in s.get("steps") or []:
             if not isinstance(step, dict):
                 continue
-            sid = step.get("sourceCaseId")
-            if isinstance(sid, int) and sid in latest_by_id:
-                snap, fp = latest_by_id[sid]
+            sid = _source_case_id(step)
+            if sid is not None and (s["project_id"], sid) in latest_by_id:
+                snap, fp = latest_by_id[(s["project_id"], sid)]
                 diff = compute_step_sync_diff(step, snap, fp)
                 if diff["sync_status"] == "stale_auto_syncable":
                     stale_count += 1
@@ -247,15 +185,22 @@ async def get_api_scenario(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    with _LOCK:
-        items = _load_all()
-        found = next((dict(item) for item in items if item.get("id") == scenario_id), None)
-    if found is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="场景不存在")
-    target_project_id = found.get("project_id")
-    if target_project_id:
-        await assert_project_access(db, current_user, target_project_id, ProjectRole.viewer)
+    found = await store.get_scenario(db, scenario_id)
+    await assert_project_access(db, current_user, found["project_id"], ProjectRole.viewer)
     return found
+
+
+async def _definition_fields(db: AsyncSession, body: ApiScenarioSaveIn, *, updating: bool = False) -> dict[str, Any]:
+    await store.validate_references(db, body.project_id, body.module_id, body.env_id)
+    steps = await _bind_source_cases(db, body.project_id, body.steps, preserve_existing=updating)
+    return {
+        "project_id": body.project_id,
+        "module_id": body.module_id,
+        "env_id": body.env_id,
+        "name": body.name.strip(),
+        "description": body.description.strip(),
+        "steps": steps,
+    }
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -265,31 +210,9 @@ async def create_api_scenario(
     db: AsyncSession = Depends(get_db),
 ):
     await assert_project_access(db, current_user, body.project_id, ProjectRole.editor)
-    bound_steps = await _bind_source_cases(db, body.project_id, body.steps)
-    now = datetime.now(timezone.utc).isoformat()
-    with _LOCK:
-        items = _load_all()
-        next_id = max((int(item.get("id", 0)) for item in items), default=0) + 1
-        record = {
-            "id": next_id,
-            "scenario_code": f"SCN-{next_id:04d}",
-            "project_id": body.project_id,
-            "module_id": body.module_id,
-            "name": body.name.strip(),
-            "description": body.description.strip(),
-            "env_id": body.env_id,
-            "version": 1,
-            "steps": bound_steps,
-            "step_count": len(bound_steps),
-            "last_run_status": None,
-            "last_run_duration_ms": None,
-            "last_run_at": None,
-            "created_at": now,
-            "updated_at": now,
-        }
-        items.append(record)
-        _save_all(items)
-        return record
+    record = await store.create_scenario(db, await _definition_fields(db, body))
+    await db.commit()
+    return record
 
 
 @router.put("/{scenario_id}")
@@ -300,44 +223,14 @@ async def update_api_scenario(
     db: AsyncSession = Depends(get_db),
 ):
     await assert_project_access(db, current_user, body.project_id, ProjectRole.editor)
-    with _LOCK:
-        existing_items = _load_all()
-        old_item = next((dict(item) for item in existing_items if item.get("id") == scenario_id), None)
-    if old_item is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="场景不存在")
-
-    old_project_id = old_item.get("project_id")
-    if old_project_id and old_project_id != body.project_id:
-        await assert_project_access(db, current_user, old_project_id, ProjectRole.editor)
-
-    bound_steps = await _bind_source_cases(db, body.project_id, body.steps, preserve_existing=True)
-    now = datetime.now(timezone.utc).isoformat()
-    with _LOCK:
-        items = _load_all()
-        for idx, item in enumerate(items):
-            if item.get("id") == scenario_id:
-                current_version = int(item.get("version") or 1)
-                if body.version is not None and body.version != current_version:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail=f"场景已被他人更新（当前版本 v{current_version}，提交版本 v{body.version}），请刷新后重试",
-                    )
-                updated = {
-                    **item,
-                    "project_id": body.project_id,
-                    "module_id": body.module_id,
-                    "name": body.name.strip(),
-                    "description": body.description.strip(),
-                    "env_id": body.env_id,
-                    "version": current_version + 1,
-                    "steps": bound_steps,
-                    "step_count": len(bound_steps),
-                    "updated_at": now,
-                }
-                items[idx] = updated
-                _save_all(items)
-                return updated
-    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="场景不存在")
+    old = await store.get_scenario(db, scenario_id)
+    if old["project_id"] != body.project_id:
+        await assert_project_access(db, current_user, old["project_id"], ProjectRole.editor)
+    fields = await _definition_fields(db, body, updating=True)
+    # 无版本号的历史草稿最多只能修改初始版本，不能以当前版本代替客户端的预期版本。
+    updated = await store.update_definition(db, scenario_id, old["project_id"], body.version or 1, fields)
+    await db.commit()
+    return updated
 
 
 @router.post("/{scenario_id}/record-run")
@@ -347,32 +240,13 @@ async def record_api_scenario_run(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    with _LOCK:
-        existing_items = _load_all()
-        target_item = next((dict(item) for item in existing_items if item.get("id") == scenario_id), None)
-    if target_item is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="场景不存在")
-
-    target_project_id = target_item.get("project_id")
-    if target_project_id:
-        await assert_project_access(db, current_user, target_project_id, ProjectRole.editor)
-
-    now = datetime.now(timezone.utc).isoformat()
-    with _LOCK:
-        items = _load_all()
-        for idx, item in enumerate(items):
-            if item.get("id") == scenario_id:
-                updated = {
-                    **item,
-                    "last_run_status": body.status,
-                    "last_run_duration_ms": body.duration_ms,
-                    "last_run_at": now,
-                    "updated_at": now,
-                }
-                items[idx] = updated
-                _save_all(items)
-                return updated
-    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="场景不存在")
+    target = await store.get_scenario(db, scenario_id)
+    await assert_project_access(db, current_user, target["project_id"], ProjectRole.editor)
+    updated = await store.record_run(
+        db, scenario_id, target["project_id"], body.version or 1, body.status, body.duration_ms
+    )
+    await db.commit()
+    return updated
 
 
 @router.delete("/{scenario_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -380,23 +254,12 @@ async def delete_api_scenario(
     scenario_id: int,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    version: Annotated[int | None, Query(ge=1)] = None,
 ):
-    with _LOCK:
-        existing_items = _load_all()
-        target_item = next((dict(item) for item in existing_items if item.get("id") == scenario_id), None)
-    if not target_item:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="场景不存在")
-
-    target_project_id = target_item.get("project_id")
-    if target_project_id:
-        await assert_project_access(db, current_user, target_project_id, ProjectRole.editor)
-
-    with _LOCK:
-        items = _load_all()
-        if not any(item.get("id") == scenario_id for item in items):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="场景不存在")
-        filtered = [item for item in items if item.get("id") != scenario_id]
-        _save_all(filtered)
+    target = await store.get_scenario(db, scenario_id)
+    await assert_project_access(db, current_user, target["project_id"], ProjectRole.editor)
+    await store.delete_scenario(db, scenario_id, target["project_id"], version or target["version"])
+    await db.commit()
     return None
 
 
@@ -821,8 +684,7 @@ async def get_source_case_scenario_usages(
     source_case, proj_id = await _load_source_api_case(db, case_id, current_user, ProjectRole.viewer)
     latest_snapshot, latest_fp = build_case_sync_metadata(source_case)
 
-    with _LOCK:
-        scenarios = [s for s in _load_all() if s.get("project_id") == proj_id]
+    scenarios = await store.read_project_scenarios_snapshot(db, proj_id)
 
     usages: list[dict[str, Any]] = []
     total_steps = 0
@@ -832,7 +694,7 @@ async def get_source_case_scenario_usages(
     for sc in scenarios:
         matched_steps: list[dict[str, Any]] = []
         for idx, step in enumerate(sc.get("steps") or []):
-            if not isinstance(step, dict) or step.get("sourceCaseId") != case_id:
+            if not isinstance(step, dict) or _source_case_id(step) != case_id:
                 continue
             total_steps += 1
             diff = compute_step_sync_diff(step, latest_snapshot, latest_fp)
@@ -890,17 +752,7 @@ async def preview_source_case_sync(
     if target_step is None:
         if body.scenario_id is None or not body.step_uid:
             raise HTTPException(status_code=422, detail="必须提供 step 或 (scenario_id + step_uid)")
-        with _LOCK:
-            sc = next(
-                (
-                    item
-                    for item in _load_all()
-                    if item.get("id") == body.scenario_id and item.get("project_id") == proj_id
-                ),
-                None,
-            )
-        if sc is None:
-            raise HTTPException(status_code=404, detail="目标场景不存在")
+        sc = await store.get_scenario(db, body.scenario_id, proj_id)
         for idx, st in enumerate(sc.get("steps") or []):
             if isinstance(st, dict) and str(st.get("uid") or f"step_{idx + 1}") == body.step_uid:
                 target_step = st
@@ -926,127 +778,103 @@ async def apply_source_case_sync_batch(
     """冲突感知批量同步：无冲突步骤一键同步；冲突步骤必须提供逐字段选择；按乐观锁 version 保护。"""
     source_case, proj_id = await _load_source_api_case(db, case_id, current_user, ProjectRole.editor)
     latest_snapshot, latest_fp = build_case_sync_metadata(source_case)
-    now = datetime.now(timezone.utc).isoformat()
 
     results: list[dict[str, Any]] = []
     applied = 0
     failed = 0
 
-    with _LOCK:
-        all_items = _load_all()
-        changed_any = False
-        initial_versions: dict[int, int] = {}
-        mutated_scenarios: dict[int, int] = {}
-
-        for req_item in body.items:
-            sc_idx = next(
-                (
-                    i
-                    for i, sc in enumerate(all_items)
-                    if sc.get("id") == req_item.scenario_id and sc.get("project_id") == proj_id
-                ),
-                None,
-            )
-            if sc_idx is None:
-                failed += 1
-                results.append(
-                    {
-                        "scenario_id": req_item.scenario_id,
-                        "step_uid": req_item.step_uid,
-                        "ok": False,
-                        "changed": False,
-                        "reason": "场景不存在或不属于当前项目",
-                    }
-                )
-                continue
-
-            sc = all_items[sc_idx]
-            if req_item.scenario_id not in initial_versions:
-                initial_versions[req_item.scenario_id] = int(sc.get("version") or 1)
-            base_ver = initial_versions[req_item.scenario_id]
-            if base_ver != req_item.scenario_version:
-                failed += 1
-                results.append(
-                    {
-                        "scenario_id": req_item.scenario_id,
-                        "step_uid": req_item.step_uid,
-                        "ok": False,
-                        "changed": False,
-                        "version": base_ver,
-                        "reason": f"场景版本已变更为 v{base_ver}，请刷新后重试",
-                    }
-                )
-                continue
-
-            steps_list = [dict(st) if isinstance(st, dict) else st for st in (sc.get("steps") or [])]
-            target_idx = next(
-                (
-                    i
-                    for i, st in enumerate(steps_list)
-                    if isinstance(st, dict)
-                    and st.get("sourceCaseId") == case_id
-                    and str(st.get("uid") or f"step_{i + 1}") == req_item.step_uid
-                ),
-                None,
-            )
-            if target_idx is None:
-                failed += 1
-                results.append(
-                    {
-                        "scenario_id": req_item.scenario_id,
-                        "step_uid": req_item.step_uid,
-                        "ok": False,
-                        "changed": False,
-                        "reason": "步骤不存在或未引用该源用例",
-                    }
-                )
-                continue
-
-            updated_step, unresolved = apply_step_sync(
-                steps_list[target_idx],
-                latest_snapshot,
-                latest_fp,
-                req_item.choices,
-            )
-            if unresolved:
-                failed += 1
-                results.append(
-                    {
-                        "scenario_id": req_item.scenario_id,
-                        "step_uid": req_item.step_uid,
-                        "ok": False,
-                        "changed": False,
-                        "reason": "存在需要逐项确认的冲突字段",
-                        "conflicts": unresolved,
-                    }
-                )
-                continue
-
-            steps_list[target_idx] = updated_step
-            sc = dict(sc)
-            sc["steps"] = steps_list
-            all_items[sc_idx] = sc
-            mutated_scenarios[req_item.scenario_id] = sc_idx
-            changed_any = True
-            applied += 1
+    scenarios = await store.load_for_sync(db, proj_id, {entry.scenario_id for entry in body.items})
+    changes: dict[int, list[dict[str, Any]]] = {}
+    for req_item in body.items:
+        sc = scenarios.get(req_item.scenario_id)
+        if sc is None:
+            failed += 1
             results.append(
                 {
                     "scenario_id": req_item.scenario_id,
                     "step_uid": req_item.step_uid,
-                    "ok": True,
-                    "changed": True,
-                    "version": base_ver + 1,
+                    "ok": False,
+                    "changed": False,
+                    "reason": "场景不存在或不属于当前项目",
                 }
             )
+            continue
 
-        for sc_id, sc_idx in mutated_scenarios.items():
-            sc = dict(all_items[sc_idx])
-            sc["version"] = initial_versions[sc_id] + 1
-            sc["updated_at"] = now
-            all_items[sc_idx] = sc
+        base_ver = sc.version
+        if base_ver != req_item.scenario_version:
+            failed += 1
+            results.append(
+                {
+                    "scenario_id": req_item.scenario_id,
+                    "step_uid": req_item.step_uid,
+                    "ok": False,
+                    "changed": False,
+                    "version": base_ver,
+                    "reason": f"场景版本已变更为 v{base_ver}，请刷新后重试",
+                }
+            )
+            continue
 
-        if changed_any:
-            _save_all(all_items)
+        steps_list = list(changes.get(sc.id, sc.steps))
+        target_idx = next(
+            (
+                i
+                for i, st in enumerate(steps_list)
+                if isinstance(st, dict)
+                and _source_case_id(st) == case_id
+                and str(st.get("uid") or f"step_{i + 1}") == req_item.step_uid
+            ),
+            None,
+        )
+        if target_idx is None:
+            failed += 1
+            results.append(
+                {
+                    "scenario_id": req_item.scenario_id,
+                    "step_uid": req_item.step_uid,
+                    "ok": False,
+                    "changed": False,
+                    "reason": "步骤不存在或未引用该源用例",
+                }
+            )
+            continue
+
+        updated_step, unresolved = apply_step_sync(
+            steps_list[target_idx],
+            latest_snapshot,
+            latest_fp,
+            req_item.choices,
+        )
+        if unresolved:
+            failed += 1
+            results.append(
+                {
+                    "scenario_id": req_item.scenario_id,
+                    "step_uid": req_item.step_uid,
+                    "ok": False,
+                    "changed": False,
+                    "reason": "存在需要逐项确认的冲突字段",
+                    "conflicts": unresolved,
+                }
+            )
+            continue
+
+        steps_list[target_idx] = updated_step
+        changes[sc.id] = steps_list
+        applied += 1
+        results.append(
+            {
+                "scenario_id": req_item.scenario_id,
+                "step_uid": req_item.step_uid,
+                "ok": True,
+                "changed": True,
+                "version": base_ver + 1,
+            }
+        )
+
+    for sc_id, steps in changes.items():
+        await store.update_definition(db, sc_id, proj_id, scenarios[sc_id].version, {"steps": steps})
+    await db.commit()
 
     return {
         "case_id": case_id,

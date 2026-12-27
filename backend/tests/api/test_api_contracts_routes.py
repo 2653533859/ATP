@@ -1,12 +1,11 @@
 import asyncio
-import json
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
 
 from app.api.v1 import api_contracts
-from app.api.v1 import api_scenarios
+from app.models.api_scenario import ApiScenario
+from tests.scenario_db import scenario_db_fixture as scenario_db_fixture
 
 
 class _DB:
@@ -29,20 +28,16 @@ def test_compare_api_contracts_checks_project_access(monkeypatch):
     assert calls["project_id"] == 7
 
 
-def test_scenario_impact_snapshot_is_project_scoped_and_read_only(monkeypatch, tmp_path):
-    monkeypatch.setattr(type(api_scenarios.settings), "LOCAL_DATA_PATH", property(lambda _self: tmp_path))
-    path = tmp_path / "api_scenarios.json"
-    raw = [
-        {"id": 1, "project_id": 7, "steps": [{"method": "GET", "url": "/orders"}]},
-        {"id": 2, "project_id": 8, "steps": []},
-    ]
-    path.write_text(json.dumps(raw), encoding="utf-8")
-
-    assert api_scenarios.read_project_scenarios_snapshot(7) == [raw[0]]
-    assert json.loads(path.read_text(encoding="utf-8")) == raw
-
-    path.write_text("{broken", encoding="utf-8")
-    with pytest.raises(HTTPException) as exc:
-        api_scenarios.read_project_scenarios_snapshot(7)
-    assert exc.value.status_code == 503
-    assert path.read_text(encoding="utf-8") == "{broken"
+@pytest.mark.asyncio
+async def test_scenario_impact_snapshot_is_project_scoped_and_read_only(scenario_db):
+    scenario_db.add_all(
+        [
+            ApiScenario(id=1, name="订单", project_id=7, steps=[{"method": "GET", "url": "/orders"}]),
+            ApiScenario(id=2, name="其他项目", project_id=8, steps=[]),
+        ]
+    )
+    await scenario_db.commit()
+    rows = await api_contracts.read_project_scenarios_snapshot(scenario_db, 7)
+    assert [row["id"] for row in rows] == [1]
+    assert rows[0]["steps"] == [{"method": "GET", "url": "/orders"}]
+    assert not scenario_db.dirty and not scenario_db.deleted and not scenario_db.new

@@ -7,6 +7,8 @@ ATP 的数据库结构以 Alembic 迁移为准。应用启动时默认不会再�
 [`backend/alembic/templates/migration_template.py`](../backend/alembic/templates/migration_template.py)
 复制 enum、索引、约束的标准写法。
 
+升级到 `20261227_0101` 或更高版本前，请先按[独立 API 场景存储迁移指南](./api-scenario-storage-migration.md)备份所有副本的旧文件。替换旧容器前要完成清点，切换流量前要完成预检和导入。
+
 ## 空库首建
 
 本地或服务器首次准备 PostgreSQL 后，先执行：

@@ -155,6 +155,216 @@ beforeEach(() => {
 describe('ApiScenarioOrchestrator regressions', () => {
   const baseProps = { projectId: 1, moduleId: 10, canModify: true, cases: [], environments: [] }
 
+  function runScenario(id: number) {
+    return {
+      id, name: '场景' + id, project_id: 1, scenario_code: 'SC-' + id, version: 7, env_id: id,
+      description: '', step_count: 2, created_at: '', updated_at: '',
+      steps: [
+        { uid: 'read', name: '查询', method: 'GET', url: '/check' + id,
+          extractions: [{ type: 'jsonpath', variable: 'order', expression: '$.id' }] },
+        { uid: 'write', name: '提交', method: 'POST', url: '/write' + id + '/{{order}}',
+          headers: { 'X-Source': '{{source}}' }, body: { value: 'original' }, body_type: 'json' },
+      ],
+    }
+  }
+
+  async function mountRunningScenario() {
+    getVariables.mockImplementation(async (id: number) => [
+      { key: 'base_url', value: 'https://env' + id + '.example.com' },
+      { key: 'source', value: 'env' + id },
+    ])
+    const wrapper = mount(ApiScenarioOrchestrator, {
+      props: { ...baseProps, initialScenario: runScenario(1), environments: [1, 2].map(id => ({
+        id, project_id: 1, name: 'env' + id, created_at: '', updated_at: '',
+      })) },
+      global: { stubs: globalStubs },
+    })
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      handleRunScenario: () => Promise<void>
+      debugCurrentStep: (mode: 'single' | 'through') => Promise<void>
+      selectStep: (uid: string) => void
+      markDirty: () => void
+      selectedEnvId: number
+      steps: Array<{ uid: string; body: { value: string } }>
+      editingCaseId: number
+      editingScenarioVersion: number
+      selectedStepUid: string
+      runtimeVariables: Record<string, string>
+      stepDebugResults: Record<string, unknown>
+      isDirty: boolean
+    }
+    return { wrapper, vm }
+  }
+
+  function delayFirstRequest() {
+    let release!: () => void
+    previewRequest.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ status_code: 200, body: '{"id":42}', headers: {}, duration_ms: 3 })
+    }))
+    return () => release()
+  }
+
+  it.each(['run', 'through'] as const)('keeps %s on the original steps and environment after switching scenarios', async (mode) => {
+    const { wrapper, vm } = await mountRunningScenario()
+    const release = delayFirstRequest()
+    vm.selectStep(vm.steps[1].uid)
+    const running = mode === 'run' ? vm.handleRunScenario() : vm.debugCurrentStep('through')
+    await flushPromises()
+    expect(previewRequest).toHaveBeenCalledTimes(1)
+    await wrapper.setProps({ initialScenario: runScenario(2) })
+    await flushPromises()
+    release()
+    await running
+    expect(previewRequest.mock.calls.map(call => call[1])).toEqual([
+      expect.objectContaining({ url: 'https://env1.example.com/check1', env_id: 1 }),
+      expect.objectContaining({
+        url: 'https://env1.example.com/write1/42', env_id: 1, headers: { 'X-Source': 'env1' },
+      }),
+    ])
+    if (mode === 'run') {
+      expect(apiScenarioRecordRun).toHaveBeenCalledTimes(1)
+      expect(apiScenarioRecordRun).toHaveBeenCalledWith(1, expect.objectContaining({ status: 'passed', version: 7 }))
+    } else expect(apiScenarioRecordRun).not.toHaveBeenCalled()
+    expect(wrapper.emitted('saved')).toBeUndefined()
+    expect(vm.editingCaseId).toBe(2)
+    expect(vm.selectedStepUid).toBe(vm.steps[0].uid)
+    expect(vm.runtimeVariables).toEqual({})
+    expect(vm.stepDebugResults).toEqual({})
+    wrapper.unmount()
+  })
+
+  it('isolates nested edits, environment changes and overlapping triggers during a run', async () => {
+    const { wrapper, vm } = await mountRunningScenario()
+    const release = delayFirstRequest()
+    const running = vm.handleRunScenario()
+    await flushPromises()
+    vm.steps[1].body.value = 'edited'
+    vm.selectedEnvId = 2
+    await flushPromises()
+    await vm.handleRunScenario()
+    await vm.debugCurrentStep('single')
+    release()
+    await running
+    expect(previewRequest).toHaveBeenCalledTimes(2)
+    expect(previewRequest.mock.calls[1][1]).toMatchObject({
+      url: 'https://env1.example.com/write1/42', env_id: 1, body: { value: 'original' },
+    })
+    expect(vm.runtimeVariables).toEqual({})
+    expect(apiScenarioRecordRun).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('does not attach a late auto-save to the new scenario or start its requests', async () => {
+    const { wrapper, vm } = await mountRunningScenario()
+    let release!: () => void
+    apiScenarioUpdate.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ id: 1, version: 8 })
+    }))
+    vm.isDirty = true
+    const running = vm.handleRunScenario()
+    await flushPromises()
+    await wrapper.setProps({ initialScenario: runScenario(2) })
+    await flushPromises()
+    release()
+    await running
+    expect(previewRequest).not.toHaveBeenCalled()
+    expect(apiScenarioRecordRun).not.toHaveBeenCalled()
+    expect(wrapper.emitted('saved')).toBeUndefined()
+    expect(vm.editingCaseId).toBe(2)
+    expect(vm.editingScenarioVersion).toBe(7)
+    wrapper.unmount()
+  })
+
+  it.each(['project', 'unmount', 'permission'] as const)('stops dispatching after %s invalidates the run', async (reason) => {
+    const { wrapper, vm } = await mountRunningScenario()
+    const release = delayFirstRequest()
+    const running = vm.handleRunScenario()
+    await flushPromises()
+    if (reason === 'unmount') {
+      wrapper.unmount()
+    } else if (reason === 'project') {
+      await wrapper.setProps({ projectId: 2, initialScenario: null, environments: [] })
+      await wrapper.setProps({ projectId: 1, initialScenario: runScenario(1) })
+    } else {
+      await wrapper.setProps({ canModify: false })
+      await wrapper.setProps({ canModify: true })
+    }
+    release()
+    await running
+    expect(previewRequest).toHaveBeenCalledTimes(1)
+    expect(apiScenarioRecordRun).not.toHaveBeenCalled()
+    if (reason !== 'unmount') wrapper.unmount()
+  })
+
+  it('keeps a late failure on the original version after switching away and back', async () => {
+    const { wrapper, vm } = await mountRunningScenario()
+    let rejectFirst!: (reason: Error) => void
+    previewRequest.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject }))
+    const running = vm.handleRunScenario()
+    await flushPromises()
+    await wrapper.setProps({ initialScenario: runScenario(2) })
+    await wrapper.setProps({ initialScenario: { ...runScenario(1), version: 8 } })
+    await flushPromises()
+    rejectFirst(new Error('offline'))
+    await running
+    expect(apiScenarioRecordRun).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ status: 'failed', version: 7 }))
+    expect(vm.editingScenarioVersion).toBe(8)
+    expect(vm.stepDebugResults).toEqual({})
+    expect(vm.runtimeVariables).toEqual({})
+    wrapper.unmount()
+  })
+
+  it('does not use the previous environment when the next saved scenario explicitly has none', async () => {
+    const { wrapper, vm } = await mountRunningScenario()
+    await wrapper.setProps({ initialScenario: { ...runScenario(2), env_id: null } })
+    await flushPromises()
+    await vm.debugCurrentStep('single')
+    expect(previewRequest.mock.calls[0][1]).toMatchObject({ url: '/check2', env_id: null })
+    wrapper.unmount()
+  })
+
+  it('keeps newer edits dirty and cancels execution while an older draft is saving', async () => {
+    const { wrapper, vm } = await mountRunningScenario()
+    let release!: () => void
+    apiScenarioUpdate.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ id: 1, version: 8 })
+    }))
+    vm.isDirty = true
+    const running = vm.handleRunScenario()
+    await flushPromises()
+    vm.steps[1].body.value = 'new'
+    vm.markDirty()
+    release()
+    await running
+    expect(apiScenarioUpdate.mock.calls[0][1].steps[1].body.value).toBe('original')
+    expect(vm.editingScenarioVersion).toBe(8)
+    expect(vm.isDirty).toBe(true)
+    expect(previewRequest).not.toHaveBeenCalled()
+    expect(apiScenarioRecordRun).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('records the returned version after successfully saving before a run', async () => {
+    const { wrapper, vm } = await mountRunningScenario()
+    apiScenarioUpdate.mockResolvedValueOnce({ id: 1, version: 8 })
+    vm.isDirty = true
+    await vm.handleRunScenario()
+    expect(apiScenarioUpdate).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ version: 7 }))
+    expect(apiScenarioRecordRun).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ status: 'passed', version: 8 }))
+    expect(vm.isDirty).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('does not retry a rejected run record as a failed execution', async () => {
+    const { wrapper, vm } = await mountRunningScenario()
+    apiScenarioRecordRun.mockRejectedValueOnce(new Error('version conflict'))
+    await vm.handleRunScenario()
+    expect(apiScenarioRecordRun).toHaveBeenCalledTimes(1)
+    expect(apiScenarioRecordRun).toHaveBeenCalledWith(1, expect.objectContaining({ status: 'passed', version: 7 }))
+    wrapper.unmount()
+  })
+
   it('opens a saved scenario directly and preserves its version when restoring the draft', async () => {
     const initialScenario = {
       id: 90, name: '订单查询', version: 7, project_id: 1, scenario_code: 'SC-90',

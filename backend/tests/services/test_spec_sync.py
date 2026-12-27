@@ -308,7 +308,7 @@ def test_sync_api_contracts_endpoint(monkeypatch):
     monkeypatch.setattr("app.api.v1.api_contracts.sync_spec_with_cases", fake_sync)
     monkeypatch.setattr(
         "app.api.v1.api_contracts.read_project_scenarios_snapshot",
-        lambda project_id: [{"id": 3, "project_id": project_id, "steps": []}],
+        AsyncMock(return_value=[{"id": 3, "project_id": 5, "steps": []}]),
     )
     monkeypatch.setattr("app.api.v1.api_contracts.assert_project_access", AsyncMock())
 

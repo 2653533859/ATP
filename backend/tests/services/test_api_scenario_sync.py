@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
+from app.models.api_scenario import ApiScenario
+from tests.scenario_db import scenario_db_fixture as scenario_db_fixture
+
 from app.services.api_scenario_sync import (
     apply_step_sync,
     build_case_sync_metadata,
@@ -87,8 +92,8 @@ def test_conflict_detected_when_both_local_step_and_source_case_changed_and_no_d
     assert adopted["body"] == {"a": 2, "drop_me": True, "c": 3}
 
 
-def test_batch_sync_multiple_steps_same_scenario_without_self_version_conflict(monkeypatch):
-    import asyncio
+@pytest.mark.asyncio
+async def test_batch_sync_multiple_steps_same_scenario_without_self_version_conflict(monkeypatch, scenario_db):
     from unittest.mock import AsyncMock
     from app.api.v1 import api_scenarios
     from app.api.v1.api_scenarios import ScenarioSyncApplyIn, ScenarioSyncApplyItemIn
@@ -97,36 +102,36 @@ def test_batch_sync_multiple_steps_same_scenario_without_self_version_conflict(m
     snap_v1, fp_v1 = build_case_sync_metadata(v1)
     v2 = _mock_case(method="GET", url="/v2/item")
 
-    stored = [
-        {
-            "id": 1,
-            "project_id": 1,
-            "version": 3,
-            "steps": [
-                {"uid": "s1", "sourceCaseId": 10, "sourceCaseFingerprint": fp_v1, "sourceSnapshot": snap_v1, **snap_v1},
-                {"uid": "s2", "sourceCaseId": 10, "sourceCaseFingerprint": fp_v1, "sourceSnapshot": snap_v1, **snap_v1},
-            ],
-        }
+    steps = [
+        {"uid": uid, "sourceCaseId": 10, "sourceCaseFingerprint": fp_v1, "sourceSnapshot": snap_v1, **snap_v1}
+        for uid in ("s1", "s2")
     ]
+    scenario_db.add(ApiScenario(id=1, name="同步", project_id=1, version=3, steps=steps))
+    await scenario_db.commit()
     monkeypatch.setattr(api_scenarios, "_load_source_api_case", AsyncMock(return_value=(v2, 1)))
-    monkeypatch.setattr(api_scenarios, "_load_all", lambda: stored)
-    monkeypatch.setattr(api_scenarios, "_save_all", lambda items: stored.__setitem__(0, items[0]))
-
-    res = asyncio.run(
-        api_scenarios.apply_source_case_sync_batch(
-            case_id=10,
-            body=ScenarioSyncApplyIn(
-                items=[
-                    ScenarioSyncApplyItemIn(scenario_id=1, scenario_version=3, step_uid="s1"),
-                    ScenarioSyncApplyItemIn(scenario_id=1, scenario_version=3, step_uid="s2"),
-                ]
-            ),
-            current_user=SimpleNamespace(id=1),
-            db=AsyncMock(),
-        )
+    user = SimpleNamespace(id=1)
+    usages = await api_scenarios.get_source_case_scenario_usages(10, user, scenario_db)
+    assert usages["total_steps"] == usages["stale_steps"] == 2
+    preview = await api_scenarios.preview_source_case_sync(
+        10,
+        api_scenarios.ScenarioSyncPreviewIn(scenario_id=1, step_uid="s1"),
+        user,
+        scenario_db,
     )
+    assert preview["sync_status"] == "stale_auto_syncable"
+    body = ScenarioSyncApplyIn(
+        items=[
+            ScenarioSyncApplyItemIn(scenario_id=1, scenario_version=3, step_uid="s1"),
+            ScenarioSyncApplyItemIn(scenario_id=1, scenario_version=3, step_uid="s2"),
+        ]
+    )
+    res = await api_scenarios.apply_source_case_sync_batch(10, body, user, scenario_db)
+    stored = await api_scenarios.store.read_project_scenarios_snapshot(scenario_db, 1)
     assert res["applied"] == 2
     assert res["failed"] == 0
     assert stored[0]["version"] == 4
     assert stored[0]["steps"][0]["url"] == "/v2/item"
     assert stored[0]["steps"][1]["url"] == "/v2/item"
+    stale = await api_scenarios.apply_source_case_sync_batch(10, body, user, scenario_db)
+    assert stale["applied"] == 0 and stale["failed"] == 2
+    assert all(item["version"] == 4 for item in stale["items"])

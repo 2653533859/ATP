@@ -1082,10 +1082,10 @@ export const apiScenarioApi = {
     http.post<unknown, ApiScenarioRecord>('/api-scenarios', data),
   update: (id: number, data: ApiScenarioSavePayload) =>
     http.put<unknown, ApiScenarioRecord>(`/api-scenarios/${id}`, data),
-  recordRun: (id: number, data: { status: string; duration_ms: number }) =>
+  recordRun: (id: number, data: { status: string; duration_ms: number; version?: number }) =>
     http.post<unknown, ApiScenarioRecord>(`/api-scenarios/${id}/record-run`, data),
-  delete: (id: number) =>
-    http.delete<unknown, void>(`/api-scenarios/${id}`),
+  delete: (id: number, version?: number) =>
+    http.delete<unknown, void>(`/api-scenarios/${id}`, { params: { version } }),
   validateDag: (nodes: Array<Record<string, unknown>>) =>
     http.post<unknown, { valid: boolean; total_nodes: number; execution_order: string[]; sorted_nodes: Array<Record<string, unknown>> }>(
       '/api-scenarios/validate-dag',

@@ -7,6 +7,7 @@
         <a-input
           v-model:value="scenarioName"
           class="scenario-name-input"
+          @change="markDirty"
           :placeholder="t('api_scenario.ui_enter_a_scenario_name_e_g_login_regression')"
           :maxlength="160"
         />
@@ -20,6 +21,7 @@
           :placeholder="t('api_scenario.ui_default_environment')"
           class="env-select"
           :options="envOptions"
+          @change="markDirty"
         />
         <a-button type="link" size="small" class="env-var-btn" @click="envModalOpen = true">{{ t('api_scenario.ui_environment_variables') }}</a-button>
       </div>
@@ -29,11 +31,11 @@
         <a-button size="small" :disabled="!steps.length || !canModify" :loading="batchSuggestLoading" @click="handleBatchAiSuggest">{{ t('api_scenario.ui_ai_batch_check') }}</a-button>
         <a-button size="small" :disabled="!steps.length" :loading="validatingDag" @click="handleValidateDagAndDataflow">{{ t('api_scenario.ui_validate_topology') }}</a-button>
         <a-button size="small" :disabled="!steps.length || !canModify" @click="openDebugSessionDrawer">{{ t('api_scenario.ui_breakpoint_debugging') }}</a-button>
-        <a-button size="small" :disabled="!canModify" :loading="saving" @click="handleSaveScenario(false)">{{ t('api_scenario.ui_save') }}</a-button>
+        <a-button size="small" :disabled="!canModify || runningScenario || debugging" :loading="saving" @click="handleSaveScenario(false)">{{ t('api_scenario.ui_save') }}</a-button>
         <a-button
           type="primary"
           size="small"
-          :disabled="!steps.length || !canModify"
+          :disabled="!steps.length || !canModify || executionBusy"
           :loading="runningScenario"
           @click="handleRunScenario"
         >
@@ -61,6 +63,7 @@
     <div class="scenario-note-bar">
       <input
         v-model="scenarioDescription"
+        @input="markDirty"
         type="text"
         class="scenario-note-input"
         :placeholder="t('api_scenario.ui_add_a_note_so_the_next_owner_understands_what_th')"
@@ -273,7 +276,7 @@
                 <a-dropdown-button
                   type="primary"
                   size="small"
-                  :disabled="!canModify"
+                  :disabled="!canModify || executionBusy"
                   :loading="debugging"
                   data-test="debug-step-btn"
                   @click="debugCurrentStep('single')"
@@ -1318,7 +1321,8 @@ const expandResponseLabel = computed(() => (isEn.value ? 'Expand response' : '�
 
 const emit = defineEmits<{
   exit: []
-  saved: [caseId: number]
+  saved: [caseId: number, stillCurrent: () => boolean]
+  refreshScenarios: []
   runCreated: [runId: number]
 }>()
 
@@ -1403,26 +1407,44 @@ const selectedEnv = computed(() =>
   props.environments.find((env) => env.id === selectedEnvId.value) ?? null,
 )
 const loadedEnvVariables = ref<EnvVariableItem[]>([])
+const loadingEnvVariables = ref(false)
+const executionBusy = computed(() => saving.value || runningScenario.value || debugging.value || loadingEnvVariables.value)
 let envVarsLoadSeq = 0
+// 项目切换或卸载后停止派发。切换编辑对象只隔离显示，已开始的请求仍归原场景。
+let projectEpoch = 0
+let editorEpoch = 0
+let editRevision = 0
 let consumedInitialStepIndex = false
+
+watch(() => props.canModify, (allowed) => {
+  if (!allowed) {
+    projectEpoch++
+    editorEpoch++
+  }
+}, { flush: 'sync' })
 
 watch(
   selectedEnvId,
   async (envId) => {
     const seq = ++envVarsLoadSeq
-    if (!envId || typeof environmentApi?.getVariables !== 'function') {
-      loadedEnvVariables.value = []
-      return
-    }
+    editRevision++
+    loadedEnvVariables.value = []
+    runtimeVariables.value = {}
+    stepDebugResults.value = {}
+    loadingEnvVariables.value = false
+    if (!envId || typeof environmentApi?.getVariables !== 'function') return
+    loadingEnvVariables.value = true
     try {
       const vars = await environmentApi.getVariables(envId)
       if (seq !== envVarsLoadSeq) return
       loadedEnvVariables.value = Array.isArray(vars) ? vars : []
     } catch {
       if (seq === envVarsLoadSeq) loadedEnvVariables.value = []
+    } finally {
+      if (seq === envVarsLoadSeq) loadingEnvVariables.value = false
     }
   },
-  { immediate: true },
+  { immediate: true, flush: 'sync' },
 )
 
 const currentEnvName = computed(() => selectedEnv.value?.name ?? '')
@@ -1525,6 +1547,7 @@ const libraryColumns = [
 ]
 
 function markDirty() {
+  editRevision++
   isDirty.value = true
   precheckIssues.value = []
   saveDraftToStorage()
@@ -1540,6 +1563,7 @@ function selectStep(uid: string) {
 }
 
 function resetExecutionState() {
+  editorEpoch++
   stepSyncSeq += 1
   runtimeVariables.value = {}
   stepDebugResults.value = {}
@@ -1556,7 +1580,7 @@ function loadScenarioRecord(sc: ApiScenarioRecord) {
   editingScenarioVersion.value = sc.version ?? 1
   scenarioName.value = sc.name
   scenarioDescription.value = sc.description || ''
-  if (sc.env_id) selectedEnvId.value = sc.env_id
+  selectedEnvId.value = sc.env_id ?? undefined
   const rawSteps = Array.isArray(sc.steps) ? (sc.steps as unknown as ApiScenarioStep[]) : []
   steps.value = rawSteps.map((s) => toOrchestratorStep(s))
   const useInitialStep = !consumedInitialStepIndex && props.initialStepIndex != null && props.initialStepIndex < steps.value.length
@@ -1574,6 +1598,7 @@ watch(
   () => props.projectId,
   (nextProjectId, prevProjectId) => {
     if (nextProjectId === prevProjectId || prevProjectId === undefined) return
+    projectEpoch++
     resetExecutionState()
     editingCaseId.value = null
     editingScenarioVersion.value = undefined
@@ -1671,7 +1696,8 @@ watch(
 watch(
   () => props.environments,
   (envs) => {
-    if (!envs.length) return
+    // 已保存场景的空环境也有含义，不能在环境列表刷新时替换成其他环境。
+    if (!envs.length || editingCaseId.value != null) return
     if (!selectedEnvId.value || !envs.some((env) => env.id === selectedEnvId.value)) {
       selectedEnvId.value = envs[0].id
     }
@@ -1846,7 +1872,7 @@ function interpolateString(input: string, vars: Record<string, string>): string 
   })
 }
 
-function buildEffectiveVarMap(): Record<string, string> {
+function buildEffectiveVarMap(runtime = runtimeVariables.value): Record<string, string> {
   const map: Record<string, string> = {}
   for (const ev of nonSecretEnvVariables.value) {
     map[ev.key] = ev.value
@@ -1854,7 +1880,7 @@ function buildEffectiveVarMap(): Record<string, string> {
   if (!map.base_url && selectedEnvBaseUrl.value) {
     map.base_url = selectedEnvBaseUrl.value
   }
-  Object.assign(map, runtimeVariables.value)
+  Object.assign(map, runtime)
   return map
 }
 
@@ -1924,6 +1950,7 @@ function evaluateStepAssertions(
 }
 
 function extractStepVariables(
+  runtime: Record<string, string>,
   step: OrchestratorStep,
   res: { body: string; body_json: unknown; headers: Record<string, string> },
 ) {
@@ -1934,14 +1961,14 @@ function extractStepVariables(
     if (ext.type === 'header') {
       const hk = expr.toLowerCase()
       const found = Object.entries(res.headers || {}).find(([k]) => k.toLowerCase() === hk)
-      if (found) runtimeVariables.value[varName] = String(found[1])
+      if (found) runtime[varName] = String(found[1])
     } else if (ext.type === 'regex') {
       try {
         const reg = new RegExp(expr)
         const textSource = res.body || (res.body_json ? JSON.stringify(res.body_json) : '')
         const matched = reg.exec(textSource)
         if (matched) {
-          runtimeVariables.value[varName] = matched[1] !== undefined ? String(matched[1]) : String(matched[0])
+          runtime[varName] = matched[1] !== undefined ? String(matched[1]) : String(matched[0])
         }
       } catch {
         // 无效正则忽略
@@ -1949,26 +1976,42 @@ function extractStepVariables(
     } else {
       const val = resolveJsonPathValue(res.body_json, expr)
       if (val !== undefined && val !== null) {
-        runtimeVariables.value[varName] = typeof val === 'object' ? JSON.stringify(val) : String(val)
+        runtime[varName] = typeof val === 'object' ? JSON.stringify(val) : String(val)
       }
     }
   }
 }
 
-async function executeSingleStepDebug(step: OrchestratorStep): Promise<boolean> {
-  const expectedProjectId = props.projectId
-  if (!expectedProjectId) {
-    message.warning(t('api_scenario.ui_select_project_first'))
-    return false
+function captureExecution(projectId: number, single = false) {
+  // 编排步骤中有嵌套的请求体、断言和提取规则，不能与可编辑的响应式对象共享引用。
+  const owner = projectEpoch
+  const editor = editorEpoch
+  const revision = editRevision
+  const active = () => owner === projectEpoch && props.projectId === projectId && props.canModify
+  return {
+    projectId,
+    steps: JSON.parse(JSON.stringify(steps.value)) as OrchestratorStep[],
+    envId: selectedEnvId.value ?? null,
+    baseUrl: selectedEnvBaseUrl.value,
+    variables: buildEffectiveVarMap({}),
+    runtime: single ? { ...runtimeVariables.value } : {} as Record<string, string>,
+    active,
+    visible: () => active() && editor === editorEpoch && revision === editRevision,
   }
-  const vars = buildEffectiveVarMap()
+}
+
+type ScenarioExecution = ReturnType<typeof captureExecution>
+
+async function executeSingleStepDebug(run: ScenarioExecution, step: OrchestratorStep): Promise<boolean> {
+  if (!run.active()) return false
+  const vars = { ...run.variables, ...run.runtime }
   let rawUrl = interpolateString(step.url || '', vars).trim()
   if (!rawUrl) {
-    message.warning(t('api_scenario.ui_step_missing_url', { name: step.name }))
+    if (run.visible()) message.warning(t('api_scenario.ui_step_missing_url', { name: step.name }))
     return false
   }
-  if (rawUrl.startsWith('/') && selectedEnvBaseUrl.value) {
-    rawUrl = `${selectedEnvBaseUrl.value.replace(/\/+$/, '')}${rawUrl}`
+  if (rawUrl.startsWith('/') && run.baseUrl) {
+    rawUrl = `${run.baseUrl.replace(/\/+$/, '')}${rawUrl}`
   }
 
   const headers: Record<string, string> = {}
@@ -1996,7 +2039,7 @@ async function executeSingleStepDebug(step: OrchestratorStep): Promise<boolean> 
     }
   }
 
-  const res = await caseApi.previewRequest(expectedProjectId, {
+  const res = await caseApi.previewRequest(run.projectId, {
     method: (step.method || 'GET').toUpperCase(),
     url: rawUrl,
     headers,
@@ -2007,9 +2050,9 @@ async function executeSingleStepDebug(step: OrchestratorStep): Promise<boolean> 
     multipart: [],
     auth: { type: 'none' },
     timeout: Math.min(Math.max(Number(step.timeout || 30), 1), 60),
-    env_id: selectedEnvId.value ?? null,
+    env_id: run.envId,
   })
-  if (props.projectId !== expectedProjectId) return false
+  if (!run.active()) return false
 
   let parsedBodyJson: unknown = null
   if (res.body) {
@@ -2028,10 +2071,12 @@ async function executeSingleStepDebug(step: OrchestratorStep): Promise<boolean> 
   }
 
   const { allPassed, details } = evaluateStepAssertions(step, evalPayload)
-  extractStepVariables(step, evalPayload)
+  extractStepVariables(run.runtime, step, evalPayload)
   const hasExplicitAssertions = (step.assertions || []).length > 0
   const passed = hasExplicitAssertions ? allPassed : (res.status_code > 0 && res.status_code < 400)
 
+  if (!run.visible()) return passed
+  runtimeVariables.value = { ...run.runtime }
   stepDebugResults.value[step.uid] = {
     status_code: res.status_code,
     elapsed_ms: res.duration_ms,
@@ -2041,34 +2086,34 @@ async function executeSingleStepDebug(step: OrchestratorStep): Promise<boolean> 
     passed,
     assertionDetails: details,
   }
-  return stepDebugResults.value[step.uid].passed
+  return passed
 }
 
 async function debugCurrentStep(mode: 'single' | 'through') {
-  if (!currentStep.value || !props.canModify) return
-  const expectedProjectId = props.projectId
+  if (!currentStep.value || !props.canModify || executionBusy.value) return
+  if (!props.projectId) {
+    message.warning(t('api_scenario.ui_select_project_first'))
+    return
+  }
+  const run = captureExecution(props.projectId, mode === 'single')
+  const targetIdx = currentStepIndex.value
   debugging.value = true
   responsePaneCollapsed.value = false
   try {
     if (mode === 'through') {
       runtimeVariables.value = {}
       pendingSuggestions.value = null
-      const targetIdx = currentStepIndex.value
-      for (let i = 0; i <= targetIdx; i++) {
-        if (props.projectId !== expectedProjectId) return
-        const s = steps.value[i]
-        if (!s) break
-        selectStep(s.uid)
-        await executeSingleStepDebug(s)
-        if (props.projectId !== expectedProjectId) return
+      for (const step of run.steps.slice(0, targetIdx + 1)) {
+        if (!run.active()) return
+        if (run.visible()) selectStep(step.uid)
+        await executeSingleStepDebug(run, step)
       }
-      if (props.projectId !== expectedProjectId) return
-      message.success(t('api_scenario.ui_ran_to_step', { step: targetIdx + 1 }))
+      if (run.visible()) message.success(t('api_scenario.ui_ran_to_step', { step: targetIdx + 1 }))
     } else {
-      await executeSingleStepDebug(currentStep.value)
+      await executeSingleStepDebug(run, run.steps[targetIdx])
     }
   } catch (err: unknown) {
-    if (props.projectId === expectedProjectId) {
+    if (run.visible()) {
       message.error(t('api_scenario.ui_debug_request_failed', { detail: extractApiError(err, t('api_scenario.ui_check_url_or_network')) }))
     }
   } finally {
@@ -2508,7 +2553,11 @@ function quickAddExtractionFromField(field: { path: string; rawValue: unknown })
 }
 
 async function handleSaveScenario(silent = false): Promise<number | null> {
+  if (saving.value || !props.canModify || (!silent && (runningScenario.value || debugging.value))) return null
   const expectedProjectId = props.projectId
+  const editor = editorEpoch
+  const revision = editRevision
+  const current = () => props.projectId === expectedProjectId && editor === editorEpoch && props.canModify
   if (!expectedProjectId) {
     message.warning(t('api_scenario.ui_select_project'))
     return null
@@ -2524,7 +2573,8 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
 
   saving.value = true
   try {
-    const serializedSteps = steps.value.map((s, idx) => ({
+    const savedSteps: OrchestratorStep[] = JSON.parse(JSON.stringify(steps.value))
+    const serializedSteps = savedSteps.map((s, idx) => ({
       uid: s.uid,
       name: s.name || t('api_scenario.ui_step_n', { index: idx + 1 }),
       method: (s.method || 'GET').toUpperCase(),
@@ -2555,28 +2605,27 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
       steps: serializedSteps,
     }
 
-    if (editingCaseId.value) {
-      const updated = await apiScenarioApi.update(editingCaseId.value, payload)
-      if (props.projectId !== expectedProjectId) return null
-      editingScenarioVersion.value = updated.version ?? editingScenarioVersion.value
-      isDirty.value = false
-      saveDraftToStorage()
-      if (!silent) message.success(t('api_scenario.ui_saved_scenarios'))
-      emit('saved', updated.id)
-      return updated.id
-    } else {
-      const created = await apiScenarioApi.create(payload)
-      if (props.projectId !== expectedProjectId) return null
-      editingCaseId.value = created.id
-      editingScenarioVersion.value = created.version ?? 1
-      isDirty.value = false
-      saveDraftToStorage()
-      if (!silent) message.success(t('api_scenario.ui_saved_scenarios_code', { code: created.scenario_code }))
-      emit('saved', created.id)
-      return created.id
+    const id = editingCaseId.value
+    const saved = id ? await apiScenarioApi.update(id, payload) : await apiScenarioApi.create(payload)
+    if (!current()) {
+      if (props.projectId === expectedProjectId) emit('refreshScenarios')
+      return null
     }
+    editingCaseId.value = saved.id
+    editingScenarioVersion.value = saved.version ?? (id ? editingScenarioVersion.value : 1)
+    isDirty.value = revision !== editRevision
+    saveDraftToStorage()
+    if (isDirty.value) {
+      emit('refreshScenarios')
+      return null
+    }
+    if (!silent) {
+      message.success(id ? t('api_scenario.ui_saved_scenarios') : t('api_scenario.ui_saved_scenarios_code', { code: saved.scenario_code }))
+    }
+    emit('saved', saved.id, () => current() && revision === editRevision)
+    return saved.id
   } catch (err: unknown) {
-    if (props.projectId === expectedProjectId) {
+    if (current()) {
       message.error(t('api_scenario.ui_save_failed', { detail: extractApiError(err, t('api_scenario.ui_check_input')) }))
     }
     return null
@@ -2586,57 +2635,57 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
 }
 
 async function handleRunScenario() {
-  if (!steps.value.length || !props.canModify) return
-  const expectedProjectId = props.projectId
+  if (!steps.value.length || !props.canModify || executionBusy.value) return
+  if (!props.projectId) {
+    message.warning(t('api_scenario.ui_select_project_first'))
+    return
+  }
+
+  resetExecutionState()
+  const run = captureExecution(props.projectId)
   runningScenario.value = true
-  let scenarioId = editingCaseId.value
   const startedAt = performance.now()
   try {
+    let scenarioId = editingCaseId.value
     if (!scenarioId || isDirty.value) {
       scenarioId = await handleSaveScenario(true)
-      if (!scenarioId || props.projectId !== expectedProjectId) return
+      // 等待保存时若已经换了编辑对象，尚未开始的执行直接取消。
+      if (!scenarioId || !run.visible()) return
     }
-    resetExecutionState()
-    let allPassed = true
+    const version = editingScenarioVersion.value
     let passedCount = 0
-    for (let i = 0; i < steps.value.length; i++) {
-      if (props.projectId !== expectedProjectId) return
-      const s = steps.value[i]
-      selectStep(s.uid)
-      const stepOk = await executeSingleStepDebug(s)
-      if (props.projectId !== expectedProjectId) return
-      if (stepOk) {
-        passedCount++
-      } else {
-        allPassed = false
+    let executionError: unknown
+    try {
+      for (const step of run.steps) {
+        if (!run.active()) return
+        if (run.visible()) selectStep(step.uid)
+        if (await executeSingleStepDebug(run, step)) passedCount++
       }
+    } catch (err: unknown) {
+      executionError = err
     }
-    if (props.projectId !== expectedProjectId) return
+
+    if (!run.active()) return
     const durationMs = Math.round(performance.now() - startedAt)
-    if (scenarioId) {
-      await apiScenarioApi.recordRun(scenarioId, {
-        status: allPassed ? 'passed' : 'failed',
-        duration_ms: durationMs,
-      })
-      if (props.projectId !== expectedProjectId) return
-      emit('saved', scenarioId)
-    }
+    const allPassed = passedCount === run.steps.length
+    // 只回写一次。版本冲突等持久化异常不能把原本通过的执行改报为失败。
+    await apiScenarioApi.recordRun(scenarioId, {
+      status: allPassed ? 'passed' : 'failed',
+      duration_ms: durationMs,
+      version,
+    })
+    if (!run.active()) return
+    emit('refreshScenarios')
+    if (!run.visible()) return
+    if (executionError) throw executionError
+    const summary = { passed: passedCount, total: run.steps.length, duration: durationMs }
     if (allPassed) {
-      message.success(t('api_scenario.ui_run_all_passed', { passed: passedCount, total: steps.value.length, duration: durationMs }))
+      message.success(t('api_scenario.ui_run_all_passed', summary))
     } else {
-      message.warning(t('api_scenario.ui_run_completed', { passed: passedCount, total: steps.value.length, duration: durationMs }))
+      message.warning(t('api_scenario.ui_run_completed', summary))
     }
   } catch (err: unknown) {
-    if (props.projectId !== expectedProjectId) return
-    const durationMs = Math.round(performance.now() - startedAt)
-    if (scenarioId) {
-      try {
-        await apiScenarioApi.recordRun(scenarioId, { status: 'failed', duration_ms: durationMs })
-        if (props.projectId !== expectedProjectId) return
-        emit('saved', scenarioId)
-      } catch {}
-    }
-    message.error(t('api_scenario.ui_run_failed', { detail: extractApiError(err, t('api_scenario.ui_try_later')) }))
+    if (run.visible()) message.error(t('api_scenario.ui_run_failed', { detail: extractApiError(err, t('api_scenario.ui_try_later')) }))
   } finally {
     runningScenario.value = false
   }
@@ -2651,18 +2700,18 @@ function handleMoreMenu({ key }: { key: string | number }) {
   if (key === 'load_scenario') {
     loadScenarioModalOpen.value = true
   } else if (key === 'new_scenario') {
+    resetExecutionState()
     editingCaseId.value = null
     editingScenarioVersion.value = undefined
     scenarioName.value = t('api_scenario.ui_new_api_scenario')
     scenarioDescription.value = ''
     steps.value = []
-    stepDebugResults.value = {}
     addBlankStep()
     isDirty.value = false
     saveDraftToStorage()
-    runtimeVariables.value = {}
     message.success(t('api_scenario.ui_new_blank_scenario_done'))
   } else if (key === 'clear_debug') {
+    editRevision++
     stepDebugResults.value = {}
     runtimeVariables.value = {}
     message.info(t('api_scenario.ui_debug_cleared'))
@@ -3277,6 +3326,8 @@ function handleBatchAiSuggest() {
 }
 
 onBeforeUnmount(() => {
+  projectEpoch++
+  editorEpoch++
   void releaseActiveDebugSession(true)
   if (apiDebugSessionId.value && typeof apiScenarioApi.deleteDebugSession === 'function') {
     void apiScenarioApi.deleteDebugSession(apiDebugSessionId.value).catch(() => undefined)

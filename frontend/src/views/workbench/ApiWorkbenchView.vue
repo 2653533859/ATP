@@ -222,7 +222,7 @@
                   :ok-text="t('common.delete')"
                   :cancel-text="t('common.cancel')"
                   ok-type="danger"
-                  @confirm="handleDeleteScenario(sc.id)"
+                  @confirm="handleDeleteScenario(sc.id, sc.version)"
                 >
                   <button
                     type="button"
@@ -520,7 +520,7 @@
                         :ok-text="t('common.delete')"
                         :cancel-text="t('common.cancel')"
                         ok-type="danger"
-                        @confirm="handleDeleteScenario(sc.id)"
+                        @confirm="handleDeleteScenario(sc.id, sc.version)"
                       >
                         <a-button type="link" size="small" danger>删除</a-button>
                       </a-popconfirm>
@@ -549,6 +549,7 @@
           :initial-case="scenarioEditingCase"
           @exit="setWorkbenchView('debug')"
           @saved="handleScenarioSaved"
+          @refresh-scenarios="loadScenarios"
           @run-created="openRunDetail"
         />
         <ApiRequestConsole
@@ -1292,17 +1293,17 @@ function startNewBlankScenario() {
   ]
 }
 
-async function handleDeleteScenario(scenarioId: number) {
+async function handleDeleteScenario(scenarioId: number, version?: number) {
   if (!canModify.value) return
   try {
-    await apiScenarioApi.delete(scenarioId)
+    await apiScenarioApi.delete(scenarioId, version)
     if (activeScenarioRecord.value?.id === scenarioId) {
       startNewBlankScenario()
     }
     await loadScenarios()
     message.success(t('api_workbench.scenario_delete_success'))
-  } catch {
-    message.error(t('api_workbench.scenario_delete_failed'))
+  } catch (error: unknown) {
+    message.error(extractApiError(error, t('api_workbench.scenario_delete_failed')))
   }
 }
 
@@ -1310,8 +1311,15 @@ function setAutomationMode(val: boolean) {
   setWorkbenchView(val ? 'automation' : 'debug')
 }
 
-async function handleScenarioSaved(scenarioId: number) {
+async function handleScenarioSaved(scenarioId: number, stillCurrent?: () => boolean) {
+  const project = selectedProjectId.value
+  const active = activeScenarioRecord.value
+  const initial = initialScenarioSteps.value
+  const source = scenarioEditingCase.value
   await loadScenarios()
+  if (stillCurrent && !stillCurrent()) return
+  if (selectedProjectId.value !== project || activeScenarioRecord.value !== active
+    || initialScenarioSteps.value !== initial || scenarioEditingCase.value !== source) return
   const found = scenarios.value.find((s) => s.id === scenarioId)
   if (found) {
     if (activeScenarioRecord.value && activeScenarioRecord.value.id === scenarioId) {
