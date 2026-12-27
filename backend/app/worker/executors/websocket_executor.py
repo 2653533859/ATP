@@ -16,20 +16,46 @@ from app.worker.executors._assertion_helpers import (
     collect_auth_redact_fields,
     compare_assertion_operator,
 )
+from app.worker.executors._protocol_plan import prepare_protocol_plan
 from app.worker.executors.events import safe_publish_run_event as _safe_publish_run_event
+
+
+def check_received_message(msg, body, index, context, assertions, extractions) -> str | None:
+    """按帧提取和断言。首个失败必须阻断同一连接上后续的发送。"""
+    for extraction in msg.get("extractions", []):
+        value = _jsonpath_extract(body, extraction["expression"])
+        if value is not None:
+            context[extraction["variable"]] = value
+        extractions.append(
+            extraction_result(
+                extraction, value=value, success=value is not None, error=None if value is not None else "未提取到值"
+            )
+        )
+    for assertion in msg.get("assertions", []):
+        passed, message = _assert_ws(assertion, body)
+        assertions.append(assertion_result(assertion, passed=passed, message=message))
+        if not passed:
+            return f"消息 #{index}: {message}"
+    return None
 
 
 async def run_websocket_case(db: AsyncSession, run: TestRun, case: TestCase, extra_vars: dict):
     cfg = case.config
     evidence_redact_fields = cfg.get("dataset_redact_fields") or []
-    steps = cfg.get("steps", [])
+    plan = await prepare_protocol_plan(db, run, cfg, "websocket", _safe_publish_run_event)
+    if plan is None:
+        return
+    steps = plan.steps
 
-    context: dict = {**extra_vars}
+    shared_context: dict = {**extra_vars}
     all_passed = True
     total_start = time.monotonic()
 
     step_collector = StepResultBatchCollector(db)
     for idx, step in enumerate(steps):
+        if await plan.skip(idx, step_collector, run, _safe_publish_run_event):
+            continue
+        context = shared_context if plan.policy.context_scope == "scenario" else dict(extra_vars)
         step_start = time.monotonic()
         step_result = StepResult(
             run_id=run.id,
@@ -148,30 +174,12 @@ async def run_websocket_case(db: AsyncSession, run: TestRun, case: TestCase, ext
                             }
                         )
 
-                        # 变量提取
-                        for extraction in msg_cfg.get("extractions", []):
-                            val = _jsonpath_extract(recv_body, extraction["expression"])
-                            if val is not None:
-                                context[extraction["variable"]] = val
-                            extraction_records.append(
-                                extraction_result(
-                                    extraction,
-                                    value=val,
-                                    success=val is not None,
-                                    error=None if val is not None else "未提取到值",
-                                )
-                            )
-
-                        # 断言
-                        for assertion in msg_cfg.get("assertions", []):
-                            passed, fail_msg = _assert_ws(assertion, recv_body)
-                            assertion_records.append(assertion_result(assertion, passed=passed, message=fail_msg))
-                            if not passed:
-                                step_status = RunStatus.failed
-                                all_passed = False
-                                error_msg = f"消息 #{msg_idx}: {fail_msg}"
-                                break
-                        if step_status == RunStatus.failed:
+                        error_msg = check_received_message(
+                            msg_cfg, recv_body, msg_idx, context, assertion_records, extraction_records
+                        )
+                        if error_msg:
+                            step_status = RunStatus.failed
+                            all_passed = False
                             break
 
                     elif action == "disconnect":
@@ -196,6 +204,7 @@ async def run_websocket_case(db: AsyncSession, run: TestRun, case: TestCase, ext
             all_passed = False
             error_msg = str(e)
 
+        plan.completed[idx] = step_status
         step_result.status = step_status
         step_result.duration_ms = int((time.monotonic() - step_start) * 1000)
         persisted_request_data = redact_execution_evidence(request_data, step_redact_fields)
@@ -224,7 +233,7 @@ async def run_websocket_case(db: AsyncSession, run: TestRun, case: TestCase, ext
 
     await step_collector.flush()
     total_ms = int((time.monotonic() - total_start) * 1000)
-    run.status = RunStatus.passed if all_passed else RunStatus.failed
+    plan.finish(run, all_passed)
     run.duration_ms = total_ms
     await db.commit()
 

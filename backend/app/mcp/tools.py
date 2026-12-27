@@ -250,6 +250,9 @@ async def handle_run_case(db: AsyncSession, user: User, args: dict[str, Any]) ->
             extra_vars=merged_vars,
         )
     else:
+        from app.services.case_execution_binding import bind_case_execution
+
+        await bind_case_execution(db, run, case, module.project_id, dispatch_target=worker_meta)
         await stage_execution(
             db,
             task_name="run_test_case",

@@ -256,6 +256,37 @@ async def _trigger_regression_run(
             "patch": normalized_patch,
         },
     )
+    from app.services.case_execution_binding import bind_case_execution
+
+    module = await db.get(Module, case.module_id)
+    if module is None:
+        raise HTTPException(status_code=404, detail="模块不存在")
+    if queue_override and queue_override.startswith("client:"):
+        from app.services.desktop_client_service import (
+            ClientConflictError,
+            ClientNotFoundError,
+            ClientPermissionError,
+            enqueue_client_case_dispatch,
+        )
+
+        db.add(run)
+        await db.flush()
+        try:
+            await enqueue_client_case_dispatch(
+                db,
+                user=user,
+                case=case,
+                run=run,
+                project_id=module.project_id,
+                device_id=worker_meta.get("device_id"),
+                device_serial=worker_meta.get("device_serial"),
+                platform=worker_meta.get("platform", "android"),
+                extra_vars=merged_vars,
+            )
+        except (ClientConflictError, ClientNotFoundError, ClientPermissionError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return run.id
+    await bind_case_execution(db, run, case, module.project_id, dispatch_target=worker_meta)
     db.add(run)
     await db.commit()
     await db.refresh(run)

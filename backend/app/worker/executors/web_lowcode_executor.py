@@ -45,6 +45,12 @@ from app.services.gif_recorder import generate_and_upload_run_gif
 from app.models.case import RunStatus, StepResult, TestCase, TestRun
 from app.models.project import Module
 from app.models.web_assets import WebElementAsset, WebPageObject, WebVisualBaseline
+from app.services.web_element_resolution import (
+    asset_selectors as _asset_selectors,  # noqa: F401 - 兼容原执行器的工具入口
+    locator_to_selector as _locator_to_selector,  # noqa: F401
+    bind_web_element,
+    parse_web_asset_id,
+)
 from app.services.web_visuals import VisualCompareError, compare_png_bytes
 from app.services.web_matrix import WebMatrixError, build_web_matrix
 from app.services.dataset_execution import redact_execution_evidence
@@ -139,43 +145,17 @@ def _replace_vars_in_params(params: dict, context: dict[str, str]) -> dict:
     return result
 
 
-def _locator_to_selector(locator: dict[str, Any]) -> str:
-    """Convert a stored element locator into a Playwright selector string."""
-    strategy = str(locator.get("strategy", "css")).strip().lower()
-    value = str(locator.get("value", "")).strip()
-    if not value:
-        return ""
-    if strategy in {"css", "locator"}:
-        return value
-    if strategy == "xpath":
-        return f"xpath={value}"
-    if strategy in {"text", "label", "placeholder", "role"}:
-        selector = f"{strategy}={value}"
-        name = str(locator.get("name", "")).strip()
-        if strategy == "role" and name:
-            selector += f'[name="{name.replace(chr(34), chr(92) + chr(34))}"]'
-        return selector
-    if strategy in {"test_id", "testid"}:
-        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-        return f'[data-testid="{escaped}"]'
-    return value
-
-
-def _asset_selectors(asset: WebElementAsset) -> list[str]:
-    selectors = [_locator_to_selector(asset.locator)]
-    selectors.extend(_locator_to_selector(item) for item in (asset.fallback_locators or []) if isinstance(item, dict))
-    return [selector for selector in selectors if selector]
-
-
 async def _resolve_element_asset(
     db: AsyncSession, case: TestCase, params: dict
 ) -> tuple[dict, WebElementAsset | None, str | None]:
     """Resolve an optional project-scoped element asset without exposing internal fields."""
     raw_asset_id = params.get("element_asset_id")
     if raw_asset_id is None:
+        if "_asset_selectors" in params:
+            params = {k: v for k, v in params.items() if k != "_asset_selectors"}
         return params, None, None
     try:
-        asset_id = int(raw_asset_id)
+        asset_id = parse_web_asset_id(raw_asset_id)
     except (TypeError, ValueError):
         return params, None, "元素资产 ID 无效"
 
@@ -185,12 +165,10 @@ async def _resolve_element_asset(
     module = await db.get(Module, case.module_id)
     if module is None or module.project_id != asset.project_id:
         return params, None, "元素资产不属于当前项目"
-    selectors = _asset_selectors(asset)
-    if not selectors:
-        return params, asset, "元素资产没有可用定位器"
-
-    resolved = {**params, "selector": selectors[0], "_asset_selectors": selectors}
-    return resolved, asset, None
+    try:
+        return bind_web_element(params, asset), asset, None
+    except ValueError as exc:
+        return params, asset, str(exc)
 
 
 _STORAGE_STATE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -295,6 +273,12 @@ async def _execute_step(
         selector = params.get("selector", "")
         expected_text = params.get("expected_text") or params.get("text")
         image_template = params.get("image_template") or params.get("template_image")
+        if isinstance(expected_text, str) and not expected_text.strip():
+            expected_text = None
+        if isinstance(image_template, str) and not image_template.strip():
+            image_template = None
+        if not expected_text and not image_template:
+            return {"success": False, "error": "视觉断言缺少预期文本或图像模板"}
         threshold = float(params.get("threshold", 0.85))
 
         if expected_text:
@@ -536,6 +520,7 @@ async def _expand_page_object_steps(
         actions = page_object.actions or []
         if not actions:
             return [], "页面对象未配置公共动作"
+        start_count = len(expanded)
         for action_index, action_def in enumerate(actions):
             if not isinstance(action_def, dict):
                 continue
@@ -548,14 +533,23 @@ async def _expand_page_object_steps(
             if asset_id is None and alias is not None:
                 asset_id = refs.get(str(alias))
             if asset_id is not None:
-                action_params.setdefault("element_asset_id", asset_id)
+                action_params["element_asset_id"] = asset_id
             expanded.append(
-                {
-                    "action": action,
-                    "name": f"{step.get('name', '页面对象')} / {action_def.get('name', f'动作_{action_index + 1}')}",
-                    "params": action_params,
-                }
+                _plan_web_step(
+                    {
+                        **{
+                            k: action_def[k]
+                            for k in ("disabled", "execute_on", "platform_overrides")
+                            if k in action_def
+                        },
+                        "action": action,
+                        "name": f"{step.get('name', '页面对象')} / {action_def.get('name', f'动作_{action_index + 1}')}",
+                        "params": action_params,
+                    }
+                )
             )
+        if len(expanded) == start_count:
+            return [], "页面对象未配置有效公共动作"
     return expanded, None
 
 
@@ -651,11 +645,14 @@ async def _run_web_matrix(
         "matrix_passed": sum(item["status"] == RunStatus.passed.value for item in matrix_results),
         "matrix_failed": sum(item["status"] == RunStatus.failed.value for item in matrix_results),
         "matrix_error": sum(item["status"] == RunStatus.error.value for item in matrix_results),
+        "matrix_skipped": sum(item["status"] == RunStatus.skipped.value for item in matrix_results),
     }
     if cancel_propagated or all(item["status"] == RunStatus.cancelled.value for item in matrix_results):
         parent_run.status = RunStatus.cancelled
         parent_run.error_message = "用户取消执行"
-    elif all(item["status"] == RunStatus.passed.value for item in matrix_results):
+    elif all(item["status"] == RunStatus.skipped.value for item in matrix_results):
+        parent_run.status = RunStatus.skipped
+    elif all(item["status"] in {RunStatus.passed.value, RunStatus.skipped.value} for item in matrix_results):
         parent_run.status = RunStatus.passed
     else:
         parent_run.status = RunStatus.failed
@@ -700,12 +697,19 @@ async def _run_web_matrix_variant(
             }
         child.status = RunStatus.running
         await child_db.commit()
-        variant_config = copy.deepcopy(base_config)
-        variant_config.pop("browser_matrix", None)
-        variant_config.update(variant)
-        variant_config["_web_matrix_variant"] = True
-        case_variant = SimpleNamespace(id=case_id, module_id=module_id, config=variant_config)
         try:
+            # 独立会话可能排队等待并发名额，在打开浏览器前重新核对主体和资产。
+            if getattr(child, "parent_run_id", None) is not None:
+                from app.services.case_execution_binding import execution_case
+
+                case_variant = await execution_case(child_db, child)
+            else:
+                case_variant = SimpleNamespace(id=case_id, module_id=module_id, config=base_config)
+            variant_config = copy.deepcopy(case_variant.config)
+            variant_config.pop("browser_matrix", None)
+            variant_config.update(variant)
+            variant_config["_web_matrix_variant"] = True
+            case_variant.config = variant_config
             await run_web_lowcode(child_db, child, case_variant, extra_vars)
         except Exception as exc:
             child.status = RunStatus.error
@@ -721,6 +725,33 @@ async def _run_web_matrix_variant(
             "status": status,
             "duration_ms": child.duration_ms,
         }
+
+
+def _plan_web_step(step: dict[str, Any]) -> dict[str, Any]:
+    from app.services.ios_step_autofill import resolve_step_for_platform
+
+    enabled, resolved = resolve_step_for_platform(step, "web")
+    if (
+        not enabled
+        or step.get("disabled")
+        or resolved.get("disabled")
+        or (step.get("params") or {}).get("disabled")
+        or (resolved.get("params") or {}).get("disabled")
+    ):
+        return {"action": "", "name": step.get("name"), "_skip": True}
+    resolved.pop("_skip", None)
+    return resolved
+
+
+async def _record_web_skip(collector, run_id, idx, step):
+    fields = dict(
+        step_index=idx,
+        name=step.get("name") or f"step_{idx}",
+        duration_ms=0,
+        error_message="步骤已禁用或未选择 Web 平台",
+    )
+    await collector.add(StepResult(run_id=run_id, status=RunStatus.skipped, **fields))
+    await _safe_publish(run_id, {"type": "step_result", "run_id": run_id, "step": {**fields, "status": "skipped"}})
 
 
 async def run_web_lowcode(
@@ -748,7 +779,7 @@ async def run_web_lowcode(
         cfg.pop("browser_matrix", None)
         cfg.update(matrix[0])
         cfg["_web_matrix_variant"] = True
-    steps = list(cfg.get("steps", []))
+    steps = [_plan_web_step(step) for step in (cfg.get("steps") or [])]
     if not steps:
         run.status = RunStatus.error
         run.error_message = "低代码用例未配置任何步骤"
@@ -807,6 +838,22 @@ async def run_web_lowcode(
             await db.commit()
             await _safe_publish(run.id, {"type": "completed", "run_id": run.id, "status": "error"})
             return
+
+    if all(step.get("_skip") for step in steps):
+        async with StepResultBatchCollector(db) as collector:
+            for idx, step in enumerate(steps):
+                await _record_web_skip(collector, run.id, idx, step)
+        run.status = RunStatus.skipped
+        run.duration_ms = 0
+        run.error_message = "全部步骤已跳过，没有执行有效步骤"
+        run.result_summary = {
+            **(getattr(run, "result_summary", None) or {}),
+            "warning": "all_steps_skipped",
+            "executed_steps": 0,
+        }
+        await db.commit()
+        await _safe_publish(run.id, {"type": "completed", "run_id": run.id, "status": "skipped", "duration_ms": 0})
+        return
 
     video_dir = Path(tempfile.mkdtemp(prefix=f"atp_video_{run.id}_"))
     trace_path = video_dir / "trace.zip"
@@ -915,6 +962,9 @@ async def run_web_lowcode(
 
         step_collector = StepResultBatchCollector(db)
         for idx, step_def in enumerate(steps):
+            if step_def.get("_skip"):
+                await _record_web_skip(step_collector, run.id, idx, step_def)
+                continue
             step_start = time.monotonic()
             action = step_def.get("action", "")
             step_name = step_def.get("name", f"{action}_{idx}")
@@ -964,7 +1014,11 @@ async def run_web_lowcode(
                         browser_live = bool(is_conn())
                     else:
                         browser_live = bool(getattr(browser, "connected", True))
-                    if browser_live and is_locator_failure(result.get("error")):
+                    if (
+                        browser_live
+                        and params.get("element_asset_id") is None
+                        and is_locator_failure(result.get("error"))
+                    ):
                         healed_res = await _await_with_cancel(
                             run.id,
                             runtime_locator_healer.attempt_heal_and_retry(

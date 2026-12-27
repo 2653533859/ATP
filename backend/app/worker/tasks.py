@@ -204,6 +204,9 @@ def run_test_case(self, run_id: int, extra_vars: dict, trace_id: str | None = No
                                 run_id, {"type": "completed", "run_id": run_id, "status": "error"}
                             )
                             return
+                    from app.services.case_execution_binding import execution_case
+
+                    case = await execution_case(db, run)
                     # ── P3.B 参数化分支 ──────────────────────────
                     if case is not None and case.dataset_id is not None and run.parent_run_id is None:
                         await _execute_parameterized(db, run, case, extra_vars)
@@ -265,9 +268,30 @@ async def _execute_parameterized(
     from app.models.case import RunStatus, TestRun
     from app.models.dataset import TestDataset, TestDatasetVersion
     from app.services.dataset_execution import DatasetExecutionError, build_dataset_iterations, redact_dataset_row
+    from app.services.dataset_storage import DatasetStorageError, rows_from_source
     from sqlalchemy import select
     from app.services.dataset_schema import DatasetSchemaField, validate_dataset_rows
 
+    async def finish_parent() -> None:
+        await db.commit()
+        if record_parent_outcome:
+            _record_run_outcome("case", parent_run.status)
+        if parent_run.status == RunStatus.cancelled:
+            await _safe_publish_run_event(
+                parent_run.id,
+                {"type": "run_status", "run_id": parent_run.id, "status": RunStatus.cancelled.value},
+            )
+        await _safe_publish_run_event(
+            parent_run.id,
+            {
+                "type": "completed",
+                "run_id": parent_run.id,
+                "status": parent_run.status.value,
+            },
+        )
+        await _safe_invalidate_stats_cache()
+
+    mobile_target = getattr(case, "_execution_mobile_target", None)
     dataset = await db.get(TestDataset, case.dataset_id)
     dataset_source = dataset
     dataset_version = getattr(case, "dataset_version", None)
@@ -289,20 +313,34 @@ async def _execute_parameterized(
                 "dataset_version": dataset_version,
                 "dataset_version_missing": True,
             }
-            await db.commit()
-            if record_parent_outcome:
-                _record_run_outcome("case", parent_run.status)
-            await _safe_publish_run_event(
-                parent_run.id,
-                {"type": "completed", "run_id": parent_run.id, "status": "error"},
-            )
-            await _safe_invalidate_stats_cache()
+            await finish_parent()
+            return
+
+    expected_data = getattr(case, "_execution_dataset", None)
+    if expected_data:
+        from app.services.case_execution_binding import dataset_fingerprint
+
+        if not dataset_source or dataset_fingerprint(dataset_source) != expected_data:
+            parent_run.status = RunStatus.error
+            parent_run.error_message = "排队时的数据集版本已变更或不可用，请重新发起运行"
+            await finish_parent()
             return
 
     from app.services.dataset_preparation import DatasetPreparationError, execute_dataset_preparation
-    from app.services.dataset_storage import rows_from_source
 
-    rows = rows_from_source(dataset_source)
+    try:
+        rows = rows_from_source(dataset_source)
+    except DatasetStorageError as exc:
+        parent_run.status = RunStatus.error
+        parent_run.error_message = str(exc)
+        await finish_parent()
+        return
+    if mobile_target and not rows:
+        parent_run.status = RunStatus.error
+        parent_run.error_message = "移动端数据集为空，未派发任何设备动作"
+        await finish_parent()
+        return
+
     case_config = getattr(case, "config", None) or {}
     prepared_vars = dict(extra_vars or {})
     preparation_actions = case_config.get("dataset_prepare_actions")
@@ -322,14 +360,7 @@ async def _execute_parameterized(
                 **(parent_run.result_summary or {}),
                 "dataset_preparation": {"status": "failed", "error": str(exc)[:500]},
             }
-            await db.commit()
-            if record_parent_outcome:
-                _record_run_outcome("case", parent_run.status)
-            await _safe_publish_run_event(
-                parent_run.id,
-                {"type": "completed", "run_id": parent_run.id, "status": "error"},
-            )
-            await _safe_invalidate_stats_cache()
+            await finish_parent()
             return
     try:
         rows = build_dataset_iterations(
@@ -348,14 +379,12 @@ async def _execute_parameterized(
             "dataset_execution_strategy": case_config.get("dataset_strategy", "sequential"),
             "dataset_execution_error": str(exc),
         }
-        await db.commit()
-        if record_parent_outcome:
-            _record_run_outcome("case", parent_run.status)
-        await _safe_publish_run_event(
-            parent_run.id,
-            {"type": "completed", "run_id": parent_run.id, "status": "error"},
-        )
-        await _safe_invalidate_stats_cache()
+        await finish_parent()
+        return
+    if not rows and mobile_target:
+        parent_run.status = RunStatus.error
+        parent_run.error_message = "数据集没有可执行的移动端迭代"
+        await finish_parent()
         return
     if not rows:
         # 数据集空 → 直接降级为单次执行（保留旧行为，避免空入参）
@@ -403,18 +432,7 @@ async def _execute_parameterized(
             "dataset_schema_issue_count": len(validation.issues),
             "dataset_strict_schema": True,
         }
-        await db.commit()
-        if record_parent_outcome:
-            _record_run_outcome("case", parent_run.status)
-        await _safe_publish_run_event(
-            parent_run.id,
-            {
-                "type": "completed",
-                "run_id": parent_run.id,
-                "status": "error",
-            },
-        )
-        await _safe_invalidate_stats_cache()
+        await finish_parent()
         return
 
     parent_run.status = RunStatus.running
@@ -425,6 +443,8 @@ async def _execute_parameterized(
         "iteration_failed": 0,
         "iteration_error": 0,
         "dataset_execution_strategy": case_config.get("dataset_strategy", "sequential"),
+        "dataset_id": case.dataset_id,
+        "dataset_version": dataset_version,
         "dataset_schema_valid": validation.valid,
         "dataset_schema_issue_count": len(validation.issues),
         "dataset_strict_schema": strict_schema,
@@ -441,21 +461,16 @@ async def _execute_parameterized(
         },
     )
 
-    summary_counts = {"passed": 0, "failed": 0, "error": 0}
+    summary_counts = {"passed": 0, "failed": 0, "error": 0, "skipped": 0}
     redact_fields = case_config.get("dataset_redact_fields") or []
 
     for idx, row in enumerate(rows):
         if await asyncio.to_thread(is_cancel_requested, parent_run.id):
             parent_run.status = RunStatus.cancelled
-            await db.commit()
             parent_run.result_summary = {
                 **(parent_run.result_summary or {}),
                 "iteration_cancelled": True,
             }
-            await _safe_publish_run_event(
-                parent_run.id,
-                {"type": "run_status", "run_id": parent_run.id, "status": RunStatus.cancelled.value},
-            )
             break
         raw_iteration_data = row if isinstance(row, dict) else {"value": row}
         persisted_iteration_data = redact_dataset_row(raw_iteration_data, redact_fields)
@@ -463,7 +478,7 @@ async def _execute_parameterized(
             case_id=case.id,
             triggered_by=parent_run.triggered_by,
             trace_id=parent_run.trace_id,
-            status=RunStatus.running,
+            status=RunStatus.pending if mobile_target else RunStatus.running,
             environment=parent_run.environment,
             iteration_index=idx,
             iteration_data=persisted_iteration_data,
@@ -475,7 +490,14 @@ async def _execute_parameterized(
 
         merged_vars = {**prepared_vars, **raw_iteration_data}
         try:
-            if dispatch_case_fn is not None:
+            if mobile_target:
+                from app.services.mobile_case_dispatch import execute_mobile_iteration, mobile_iteration_variables
+
+                merged_vars = mobile_iteration_variables(
+                    extra_vars, {**prepared_vars, **raw_iteration_data}, mobile_target
+                )
+                await execute_mobile_iteration(db, child, case, mobile_target, merged_vars, is_cancel_requested)
+            elif dispatch_case_fn is not None:
                 await dispatch_case_fn(db, child, case, merged_vars)
             else:
                 await dispatch_case(db, child, case, merged_vars)
@@ -489,12 +511,23 @@ async def _execute_parameterized(
             status_str = "error"
         _record_run_outcome("case", child.status)
 
+        if status_str == "cancelled" or (
+            idx == len(rows) - 1 and await asyncio.to_thread(is_cancel_requested, parent_run.id)
+        ):
+            parent_run.status = RunStatus.cancelled
+            parent_run.result_summary = {**(parent_run.result_summary or {}), "iteration_cancelled": True}
+            if status_str == "cancelled":
+                break
         if status_str == "passed":
             summary_counts["passed"] += 1
         elif status_str == "failed":
             summary_counts["failed"] += 1
+        elif status_str == "skipped":
+            summary_counts["skipped"] += 1
         else:
             summary_counts["error"] += 1
+        if parent_run.status == RunStatus.cancelled:
+            break
 
     # 聚合 parent 状态；用户中途取消时保留 cancelled，不被分项统计覆盖。
     if parent_run.status != RunStatus.cancelled:
@@ -502,6 +535,9 @@ async def _execute_parameterized(
             parent_run.status = RunStatus.error
         elif summary_counts["failed"] > 0:
             parent_run.status = RunStatus.failed
+        elif not summary_counts["passed"]:
+            parent_run.status = RunStatus.skipped
+            parent_run.error_message = "没有实际执行的数据迭代"
         else:
             parent_run.status = RunStatus.passed
 
@@ -511,19 +547,9 @@ async def _execute_parameterized(
         "iteration_passed": summary_counts["passed"],
         "iteration_failed": summary_counts["failed"],
         "iteration_error": summary_counts["error"],
+        "iteration_skipped": summary_counts["skipped"],
     }
-    await db.commit()
-    if record_parent_outcome:
-        _record_run_outcome("case", parent_run.status)
-    await _safe_publish_run_event(
-        parent_run.id,
-        {
-            "type": "completed",
-            "run_id": parent_run.id,
-            "status": parent_run.status.value,
-        },
-    )
-    await _safe_invalidate_stats_cache()
+    await finish_parent()
 
 
 @celery_app.task(bind=True, name="run_test_suite")

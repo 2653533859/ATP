@@ -175,6 +175,8 @@ def validate_strict_step(action: str, params: dict[str, Any]) -> None:
         _optional_count(params, "count")
         _optional_count(params, "min_count")
     elif action == "assert_text":
+        if str(params.get("expect") or "present") not in {"present", "absent"}:
+            raise StrictStepError("expect_invalid")
         text = params.get("text")
         if not isinstance(text, str) or not text.strip():
             raise StrictStepError("assert_text_missing")
@@ -217,7 +219,7 @@ class StrictReplayEngine:
             elif action == "assert_element":
                 data = self._assert_element(params)
             else:
-                data = self._assert_element({"text": params["text"]})
+                data = self._assert_element({"text": params["text"], "expect": params.get("expect")})
         except StrictStepError as exc:
             return {"success": False, "error": exc.message, "data": {"strict_code": exc.code}}
         except DeviceAdapterError as exc:

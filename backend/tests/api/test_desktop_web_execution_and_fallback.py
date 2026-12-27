@@ -10,25 +10,16 @@ from typing import Any
 
 import httpx
 import pytest
-import pytest_asyncio
-from fastapi import FastAPI
-from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from tests.desktop_case_env import SyncBridge, desktop_env_fixture as desktop_env_fixture
 
 from app.api.v1.cases import runs as cases_runs_api
-from app.api.v1.desktop_clients import router as desktop_clients_router
-from app.core.security import hash_password
-from app.models.base import Base
-from app.models.bootstrap import load_all_models
-from app.models.case import CaseStatus, CaseType, RunStatus, StepResult, TestCase, TestRun
+from app.models.case import CaseType, RunStatus, StepResult, TestCase, TestRun
 from app.models.dataset import TestDataset
 from app.models.desktop_client import ClientDispatchJob, ClientDispatchJobStatus
 from app.models.project import Module, Project
 from app.models.execution_dispatch import ExecutionDispatch
-from app.models.user import User, UserRole
-from app.models.user_project import ProjectRole, UserProject
 from atp_device_engine import (
     InMemorySink,
     LocalWebUnavailableError,
@@ -243,102 +234,6 @@ def test_local_web_runner_rejects_noop_steps(tmp_path, step, expected):
     assert sink.steps[0][1].error_message == expected
 
 
-@pytest_asyncio.fixture()
-async def web_dispatch_env(monkeypatch, tmp_path: Path):
-    load_all_models()
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'web_dispatch.db'}")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    sessions = async_sessionmaker(engine, expire_on_commit=False)
-
-    async with sessions() as db:
-        owner = User(
-            username="web_owner",
-            email="web_owner@example.com",
-            hashed_password=hash_password("Pass123!"),
-            role=UserRole.engineer,
-            is_active=True,
-        )
-        db.add(owner)
-        await db.flush()
-
-        project = Project(name="Desktop Web Project", description="web", owner_id=owner.id)
-        db.add(project)
-        await db.flush()
-        db.add(UserProject(project_id=project.id, user_id=owner.id, role=ProjectRole.editor))
-
-        module = Module(name="Web Module", project_id=project.id)
-        db.add(module)
-        await db.flush()
-
-        web_case = TestCase(
-            name="Web 登录流",
-            case_code="ATP-WEB-CLIENT-1",
-            summary="desktop web lowcode",
-            case_type=CaseType.web,
-            status=CaseStatus.active,
-            review_status="approved",
-            automation_status="auto",
-            module_id=module.id,
-            creator_id=owner.id,
-            owner_id=owner.id,
-            config={
-                "browser": "chromium",
-                "headless": True,
-                "steps": [
-                    {"action": "goto", "name": "打开首页", "params": {"url": "https://example.test"}},
-                    {"action": "assert_text", "name": "校验标题", "params": {"text": "欢迎回来"}},
-                ],
-            },
-        )
-        db.add(web_case)
-        await db.commit()
-        for obj in (owner, project, module, web_case):
-            await db.refresh(obj)
-
-    from app.core import minio_client, redis_client
-    from app.services import notifier
-
-    async def _no_run_event(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(redis_client, "publish_run_event", _no_run_event)
-    monkeypatch.setattr(minio_client, "ensure_bucket", lambda: None)
-    monkeypatch.setattr(minio_client, "upload_bytes", lambda *args, **kwargs: None)
-    monkeypatch.setattr(minio_client, "presigned_url", lambda obj_name, **_kw: f"/api/v1/storage/media/{obj_name}")
-
-    async def _no_email(_db, _pid):
-        return False
-
-    async def _no_notify(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(notifier, "email_html_report_enabled", _no_email)
-    monkeypatch.setattr(notifier, "send_notifications", _no_notify)
-
-    async def _override_get_db():
-        async with sessions() as session:
-            yield session
-
-    def _override_user():
-        return owner
-
-    app = FastAPI()
-    # 旧测试会在收集期间替换依赖模块。以每个路由绑定的函数对象为准。
-    overrides = {"db": _override_get_db, "current_user": _override_user, "_": _override_user}
-    for router in (desktop_clients_router, cases_runs_api.router):
-        app.include_router(router, prefix="/api/v1")
-        for route in router.routes:
-            if isinstance(route, APIRoute):
-                for dependency in route.dependant.dependencies:
-                    override = overrides.get(dependency.name)
-                    if override is not None:
-                        app.dependency_overrides[dependency.call] = override
-
-    yield {"app": app, "sessions": sessions, "owner": owner, "project": project, "web_case": web_case}
-    await engine.dispose()
-
-
 @pytest.mark.asyncio
 async def test_web_case_routing_client_first_and_auto_fallback(web_dispatch_env, tmp_path: Path, monkeypatch) -> None:
     app = web_dispatch_env["app"]
@@ -387,26 +282,7 @@ async def test_web_case_routing_client_first_and_auto_fallback(web_dispatch_env,
         client_run_id = trigger_auto.json()["id"]
         assert server_enqueued == []
 
-    loop = asyncio.get_running_loop()
-
-    class _ASGISyncBridge(httpx.BaseTransport):
-        def handle_request(self, request: httpx.Request) -> httpx.Response:
-            async def _send() -> httpx.Response:
-                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-                    resp = await ac.request(
-                        method=request.method,
-                        url=str(request.url),
-                        headers=dict(request.headers),
-                        content=request.read(),
-                    )
-                    return httpx.Response(
-                        status_code=resp.status_code,
-                        headers=list(resp.headers.multi_items()),
-                        content=resp.content,
-                    )
-
-            return asyncio.run_coroutine_threadsafe(_send(), loop).result(timeout=20.0)
-
+    bridge = SyncBridge(app)
     cfg = GatewayConfig(
         client_id="win-desktop-web-1",
         machine_name="WIN-WEB-LAB",
@@ -425,7 +301,7 @@ async def test_web_case_routing_client_first_and_auto_fallback(web_dispatch_env,
     worker._build_sync_httpx_client = lambda timeout=20.0: httpx.Client(  # type: ignore[method-assign]
         base_url="http://test",
         timeout=timeout,
-        transport=_ASGISyncBridge(),
+        transport=bridge,
     )
 
     proto = worker._build_protocol_client()
@@ -496,6 +372,118 @@ async def test_web_case_routing_client_first_and_auto_fallback(web_dispatch_env,
     sync_svc.outbox.close()
     await sync_svc.close_remote_client()
     worker.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reported,steps,expected",
+    [
+        ("passed", [], "error"),
+        ("passed", ["skipped", "skipped"], "skipped"),
+        ("skipped", ["skipped"], "skipped"),
+        ("passed", ["skipped", "passed"], "passed"),
+        ("passed", ["failed"], "failed"),
+    ],
+)
+async def test_desktop_finish_agrees_with_step_evidence(web_dispatch_env, reported, steps, expected):
+    env = web_dispatch_env
+    cid = "win-web-regression"
+    async with AsyncClient(transport=ASGITransport(app=env["app"]), base_url="http://test") as client:
+        await _register_web_desktop(client)
+        case_id = env["web_case"].id
+        trigger = await client.post(f"/api/v1/cases/{case_id}/run", json={"client_id": cid, "execution_target": "auto"})
+        trigger.raise_for_status()
+        rid = trigger.json()["id"]
+        claim = await client.post("/api/v1/client-dispatch/claim", json={"client_id": cid})
+        claim.raise_for_status()
+        job = claim.json()
+        if steps:
+            res = await client.post(
+                f"/api/v1/client-runs/{rid}/steps",
+                json={
+                    "client_id": cid,
+                    "idempotency_key": "record",
+                    "steps": [{"name": f"s{i}", "step_index": i, "status": status} for i, status in enumerate(steps)],
+                },
+            )
+            res.raise_for_status()
+        finish = await client.post(
+            f"/api/v1/client-runs/{rid}/finish",
+            json={
+                "client_id": cid,
+                "idempotency_key": "finish",
+                "status": reported,
+                "dispatch_job_id": job["id"],
+                "lease_token": job["lease_token"],
+            },
+        )
+        finish.raise_for_status()
+        assert finish.json()["status"] == expected
+        async with env["sessions"]() as db:
+            run = await db.get(TestRun, rid)
+            assert run.status.value == expected
+            if expected == "skipped":
+                assert run.result_summary["warning"] == "all_steps_skipped"
+
+
+@pytest.mark.asyncio
+async def test_current_asset_is_authoritative_for_desktop_and_worker(web_dispatch_env):
+    from unittest.mock import AsyncMock, Mock
+    from app.models.web_assets import WebElementAsset
+    from app.services.desktop_dispatch import _prepare_web_client_config, ClientConflictError
+    from app.worker.executors import web_lowcode_executor as worker
+    from atp_device_engine import web_runner as desktop
+
+    env = web_dispatch_env
+    async with env["sessions"]() as db:
+        project_id = env["project"].id
+        case = await db.get(TestCase, env["web_case"].id)
+        asset = WebElementAsset(
+            project_id=project_id,
+            name="active",
+            version=3,
+            locator={"strategy": "css", "value": "#new"},
+            fallback_locators=[{"strategy": "css", "value": "#backup"}],
+        )
+        db.add(asset)
+        await db.flush()
+        old = {"element_asset_id": asset.id, "selector": "#old", "_asset_selectors": ["#old", "#retired"]}
+        config = {"steps": [{"action": "click", "params": old}]}
+        prepared = await _prepare_web_client_config(db, project_id, config)
+        params = prepared["steps"][0]["params"]
+        worker_params, _, error = await worker._resolve_element_asset(db, case, old)
+        assert not error and params == worker_params
+        assert params["selector"] == "#new" and params["element_asset_version"] == 3
+        assert params["_asset_selectors"] == ["#new", "#backup"] and old["selector"] == "#old"
+        page = Mock()
+        page.click.side_effect = [TimeoutError("not visible"), None]
+        result = desktop._execute_step_with_fallbacks(
+            page, action="click", params=params, timeout_ms=50, cancel_check=None
+        )
+        assert result["success"] and result["data"]["fallback_locator_index"] == 1
+        assert [c.args[0] for c in page.click.call_args_list] == ["#new", "#backup"]
+        remote = AsyncMock()
+        remote.click.side_effect = [TimeoutError("not visible"), None]
+        assert (await worker._execute_step_with_asset_fallback(remote, "click", worker_params, 50))["success"]
+        assert [c.args[0] for c in remote.click.call_args_list] == ["#new", "#backup"]
+        page.reset_mock()
+        unbound = desktop._execute_step_with_fallbacks(
+            page, action="click", params=old, timeout_ms=50, cancel_check=None
+        )
+        assert not unbound["success"]
+        page.click.assert_not_called()
+        for bad_id in [True, 1.1, "oops", asset.id + 1000]:
+            with pytest.raises(ClientConflictError, match="元素资产"):
+                await _prepare_web_client_config(
+                    db, project_id, {"steps": [{"action": "click", "params": {**old, "element_asset_id": bad_id}}]}
+                )
+        with pytest.raises(ClientConflictError, match="元素资产"):
+            await _prepare_web_client_config(db, project_id + 99, config)
+        asset.locator = {"strategy": "css", "value": ""}
+        asset.fallback_locators = []
+        await db.flush()
+        with pytest.raises(ClientConflictError, match="定位器"):
+            await _prepare_web_client_config(db, project_id, config)
 
 
 async def _register_web_desktop(client):

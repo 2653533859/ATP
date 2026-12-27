@@ -31,6 +31,8 @@ export interface ApiScenarioStep {
   assertions?: ApiAssertionItem[]
   extractions?: ApiExtractionItem[]
   depends_on?: number[]
+  disabled?: boolean
+  require_assertions?: boolean
   timeout?: number
   retry_count?: number
   response_type?: string
@@ -77,6 +79,8 @@ export function parseStepFromCase(caseItem: CaseDetailItem | Record<string, unkn
     assertions: [...assertions],
     extractions: [...extractions],
     depends_on: [],
+    ...(firstStep.disabled ? { disabled: true } : {}),
+    ...(firstStep.require_assertions || config.require_assertions ? { require_assertions: true } : {}),
   }
 }
 

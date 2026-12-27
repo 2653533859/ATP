@@ -1000,7 +1000,9 @@ def test_adb_ocr_executor_guards_and_precheck_ocr_var_and_template(monkeypatch):
     assert res_start["success"] is True
     assert "'com.demo/.Main$Inner'" in adb_calls[-1]
 
-    monkeypatch.setattr(executor, "_uiautomator_dump", lambda _s, timeout=10: (True, "<node text='123'/>"))
+    monkeypatch.setattr(
+        executor, "_uiautomator_dump", lambda _s, timeout=10: (True, "<hierarchy><node text='123'/></hierarchy>")
+    )
     res_vis = executor._execute_step_sync("emu-1", "assert_visual_element", {"expected_text": 123})
     assert res_vis["success"] is True
 

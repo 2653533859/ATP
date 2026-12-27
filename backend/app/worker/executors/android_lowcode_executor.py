@@ -174,20 +174,10 @@ def _is_step_disabled(step: Any) -> bool:
     return isinstance(params, dict) and bool(params.get("disabled"))
 
 
-def _parse_start_step_index(cfg: dict[str, Any], extra_vars: dict[str, Any] | None) -> int:
-    raw = (extra_vars or {}).get("start_step_index")
-    if raw is None:
-        raw = cfg.get("start_step_index")
-    try:
-        return max(0, int(raw or 0))
-    except (TypeError, ValueError):
-        return 0
-
-
 def _replace_vars(text: str, context: dict[str, str]) -> str:
     if not text:
         return text
-    return VAR_PATTERN.sub(lambda m: context.get(m.group(1), m.group(0)), text)
+    return VAR_PATTERN.sub(lambda m: str(context.get(m.group(1), m.group(0))), text)
 
 
 def _replace_vars_in_params(params: dict, context: dict[str, str]) -> dict:
@@ -767,30 +757,22 @@ def _execute_step_sync(serial: str, action: str, params: dict) -> dict[str, Any]
         ok, out = _adb_cmd(serial, "shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1")
         return {"success": ok, "error": out if not ok else None}
 
-    elif action == "assert_text":
-        text = params.get("text", "")
-        if not isinstance(text, str) or not text.strip():
-            return {"success": False, "error": "文本断言缺少预期文本"}
-        ok, dump = _uiautomator_dump(serial, timeout=10)
-        if ok and text in dump:
-            return {"success": True}
-        return {"success": False, "error": f"页面中未找到文本: {text}"}
+    elif action in {"assert_text", "assert_element"}:
+        from app.services.mobile_assertions import assert_mobile_source
 
-    elif action == "assert_element":
-        resource_id = params.get("resourceId") or params.get("resource_id", "")
-        if not isinstance(resource_id, str) or not resource_id.strip():
-            return {"success": False, "error": "元素断言缺少 resourceId"}
         ok, dump = _uiautomator_dump(serial, timeout=10)
-        if ok and resource_id in dump:
-            return {"success": True}
-        return {"success": False, "error": f"未找到元素: {resource_id}"}
+        return assert_mobile_source(dump if ok else "", action, params, android=True)
 
     elif action == "assert_visual_element":
-        raw_expected = params.get("expected_text") if params.get("expected_text") is not None else params.get("text")
-        expected_text = str(raw_expected) if raw_expected not in (None, "") else ""
+        from app.services.mobile_assertions import assert_mobile_source
+
+        expected_text = str(params.get("expected_text") or params.get("text") or "").strip()
         if expected_text:
             ok, dump = _uiautomator_dump(serial, timeout=10)
-            if not ok or expected_text not in dump:
+            checked = assert_mobile_source(dump if ok else "", "assert_text", {"text": expected_text}, android=True)
+            if not checked["success"]:
+                if "XML" in checked.get("error", ""):
+                    return checked
                 return {"success": False, "error": f"视觉断言页面中未找到预期文本: {expected_text}"}
 
         image_template = params.get("image_template") or params.get("template_image")
@@ -1382,9 +1364,16 @@ async def _run_android_lowcode_steps(
     has_ignored_failure = False
     retried_step_count = 0
     non_skipped_step_count = 0
+    prepared = False
     abort_skip_reason: str | None = None
     case_project_id = getattr(case, "project_id", None)
-    start_step_index = _parse_start_step_index(cfg, extra_vars)
+    from app.services.execution_routing import android_start_step
+
+    try:
+        start_step_index = android_start_step(cfg, extra_vars)
+    except ValueError as exc:
+        await _mark_run_error(db, run, str(exc))
+        return
     step_collector = StepResultBatchCollector(db)
     gif_frames: list[tuple[bytes, str | None]] = []
     try:
@@ -1396,7 +1385,31 @@ async def _run_android_lowcode_steps(
             try:
                 await asyncio.to_thread(control.check_cancel)
                 await control.refresh(db)
-                if idx == 0:
+                step_start = time.monotonic()
+                should_run_android, resolved = resolve_step_for_platform(step_def, "android")
+                action = resolved.get("action", "")
+                step_name = resolved.get("name", f"{action}_{idx}")
+                skip_reason = None
+                if idx < start_step_index:
+                    skip_reason = f"从第 {start_step_index + 1} 步续跑，跳过前置步骤"
+                elif _is_step_disabled(step_def) or _is_step_disabled(resolved):
+                    skip_reason = "步骤已禁用"
+                elif not should_run_android:
+                    skip_reason = "按平台配置跳过（execute_on 不包含 android）"
+                if skip_reason:
+                    synthetic = build_synthetic_skipped_step(
+                        run_id=run.id,
+                        step_index=idx,
+                        step_name=step_name,
+                        reason=skip_reason,
+                    )
+                    await step_collector.add(synthetic)
+                    await _safe_publish(
+                        run.id, {"type": "step_result", "run_id": run.id, "step": step_payload(synthetic)}
+                    )
+                    continue
+
+                if not prepared:
                     try:
                         strict_engine, strict_package = await _prepare_android_run(
                             db, run, case, device_serial, control
@@ -1411,28 +1424,7 @@ async def _run_android_lowcode_steps(
                             f"/sdcard/atp-{run.id}.mp4",
                             _bounded_int(cfg.get("record_video_max_seconds", 600), 600, minimum=1, maximum=1800),
                         )
-                step_start = time.monotonic()
-                should_run_android, resolved = resolve_step_for_platform(step_def, "android")
-                action = resolved.get("action", "")
-                step_name = resolved.get("name", f"{action}_{idx}")
-                skip_reason = None
-                if idx < start_step_index:
-                    skip_reason = f"从第 {start_step_index + 1} 步续跑，跳过前置步骤"
-                elif _is_step_disabled(step_def) or _is_step_disabled(resolved):
-                    skip_reason = "步骤已禁用"
-                elif not should_run_android:
-                    skip_reason = "按平台配置跳过（execute_on 不包含 android）"
-                if skip_reason:
-                    await step_collector.add(
-                        build_synthetic_skipped_step(
-                            run_id=run.id,
-                            step_index=idx,
-                            step_name=step_name,
-                            reason=skip_reason,
-                        )
-                    )
-                    continue
-
+                    prepared = True
                 params = _replace_vars_in_params(resolved.get("params", {}), context_vars)
                 if (
                     action in {"click_image", "assert_image"}
@@ -1538,7 +1530,7 @@ async def _run_android_lowcode_steps(
             raise
 
     # 取消或失租后设备可能已经转交其他运行，禁止继续读取设备或导出滚动录像。
-    if cancelled_at_step is not None or lease_lost_message is not None:
+    if not prepared or cancelled_at_step is not None or lease_lost_message is not None:
         artifact_urls = {}
         if recording_process is not None:
             await _stop_screen_recording(recording_process)
@@ -1583,6 +1575,9 @@ async def _run_android_lowcode_steps(
     elif lease_lost_message:
         run.status = RunStatus.error
         run.error_message = lease_lost_message[:500]
+    elif not non_skipped_step_count and all_passed:
+        run.status = RunStatus.skipped
+        run.error_message = "全部步骤已跳过，没有执行有效步骤"
     else:
         run.status = RunStatus.passed if all_passed else RunStatus.failed
     run.duration_ms = total_ms
@@ -1668,15 +1663,21 @@ async def _run_android_device_matrix_variant(
 
         child.status = RunStatus.running
         await child_db.commit()
-        child_config = copy.deepcopy(base_config)
-        child_config.pop("device_matrix", None)
-        child_config["_device_matrix_variant"] = True
-        child_config["device_serial"] = variant["serial"]
-        if variant.get("device_id") is not None:
-            child_config["device_id"] = int(variant["device_id"])
-        child_case = TestCase(id=case_id, module_id=module_id, config=child_config)
         lease_token: str | None = None
         try:
+            if getattr(child, "parent_run_id", None) is not None:
+                from app.services.case_execution_binding import execution_case
+
+                child_case = await execution_case(child_db, child)
+            else:
+                child_case = TestCase(id=case_id, module_id=module_id, config=base_config)
+            child_config = copy.deepcopy(child_case.config)
+            child_config.pop("device_matrix", None)
+            child_config["_device_matrix_variant"] = True
+            child_config["device_serial"] = variant["serial"]
+            if variant.get("device_id") is not None:
+                child_config["device_id"] = int(variant["device_id"])
+            child_case.config = child_config
             device_id = variant.get("device_id")
             if device_id is None:
                 raise LookupError(f"设备 {variant['serial']} 缺少注册 ID")

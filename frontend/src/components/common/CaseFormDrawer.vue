@@ -159,6 +159,12 @@
         </a-form-item>
       </a-form-item>
 
+      <a-alert
+        v-if="isEdit && ['graphql', 'websocket', 'grpc'].includes(form.case_type) && apiScenarioSteps.length > 1"
+        type="info"
+        show-icon
+        :message="t('case_form.msg.edit_first_step', { count: apiScenarioSteps.length })"
+      />
       <template v-if="form.case_type === 'api'">
         <a-tabs v-model:activeKey="apiConfigTab" class="api-case-main-tabs" size="small">
           <a-tab-pane key="request" :tab="t('case_form.sections.request_config')">
@@ -472,7 +478,10 @@
       <!-- Tab 3: 执行策略与高级 -->
       <a-tab-pane key="strategy" :tab="t('case_form.tab_strategy')">
         <a-form-item style="margin-top: 16px; margin-bottom: 0">
-          <a-checkbox v-model:checked="cfg.reuse_api_session">
+          <a-checkbox
+            :checked="cfg.session_lifecycle === 'reuse'"
+            @update:checked="cfg.session_lifecycle = $event ? 'reuse' : 'isolated'"
+          >
             {{ t('case_form.api.reuse_session_label') }}
           </a-checkbox>
           <div style="color: #999; font-size: 12px; margin-top: 4px">
@@ -741,7 +750,9 @@ import {
 import type { CaseDetailItem, CaseLevel, CasePriority, CaseSavePayload, CaseSummaryItem, CaseType, ModuleDomainType, ModuleTreeItem } from '@/api'
 import { expectedModuleDomainForCaseType, filterCompatibleModuleTree, findModuleNode, flattenModuleIds, toModuleTreeSelectData } from '@/utils/moduleTree'
 import {
+  cloneCaseConfig,
   getFirstStep,
+  mergeCaseConfigEdit,
   getProtocolConfigError,
   normalizeWsMessage,
   parseFormBody,
@@ -1076,6 +1087,9 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; saved: [] }>()
 
 const isEdit = ref(false)
+let savedConfig: Record<string, unknown> = {}
+let initialFormConfig: Record<string, unknown> = {}
+let originalDatasetId: number | null = null
 const saving = ref(false)
 const caseDetailsLoading = ref(false)
 const activeTab = ref('headers')
@@ -1178,7 +1192,6 @@ const cfg = reactive({
   body: '',
   multipart: [] as MultipartPart[],
   auth: createAuthConfig(),
-  reuse_api_session: false,
   failure_strategy: 'continue' as 'continue' | 'stop' | 'skip_dependents',
   context_scope: 'scenario' as 'scenario' | 'step',
   session_lifecycle: 'isolated' as 'isolated' | 'reuse',
@@ -1436,6 +1449,9 @@ watch([() => props.open, () => props.projectId, () => props.editCase?.id], async
     }
     // 请求期间用户可能关闭了抽屉、切换了另一条用例或快速重开同 ID：丢弃过期结果，避免覆盖当前表单。
     if (seq !== loadCaseSeq || !props.open || props.editCase?.id !== requestedId) return
+    savedConfig = cloneCaseConfig(c.config ?? {})
+    c = { ...c, config: cloneCaseConfig(savedConfig) }
+    originalDatasetId = c.dataset_id ?? null
     form.name = c.name
     form.description = c.description ?? ''
     form.case_type = c.case_type
@@ -1457,7 +1473,7 @@ watch([() => props.open, () => props.projectId, () => props.editCase?.id], async
     form.dataset_prepare_actions_text = JSON.stringify(c.config?.dataset_prepare_actions ?? [], null, 2)
     const step = getFirstStep(c.config) as CaseConfigStep
     apiScenarioSteps.value = Array.isArray(c.config?.steps)
-      ? (c.config.steps as ApiScenarioStep[]).map((item) => ({ ...item, depends_on: Array.isArray(item.depends_on) ? [...item.depends_on] : [] }))
+      ? (c.config.steps as ApiScenarioStep[])
       : []
     if (apiScenarioSteps.value.length > 1) {
       apiConfigTab.value = 'scenario'
@@ -1477,10 +1493,9 @@ watch([() => props.open, () => props.projectId, () => props.editCase?.id], async
       body: typeof step.body === 'string' ? step.body : JSON.stringify(step.body ?? '', null, 2),
       multipart: step.multipart ? step.multipart.map((item) => ({ ...item })) : [],
       auth: createAuthConfig(step.auth),
-      reuse_api_session: Boolean(c.config?.reuse_api_session),
       failure_strategy: c.config?.failure_strategy ?? 'continue',
       context_scope: c.config?.context_scope ?? 'scenario',
-      session_lifecycle: c.config?.session_lifecycle ?? (c.config?.reuse_api_session ? 'reuse' : 'isolated'),
+      session_lifecycle: c.config?.reuse_api_session ? 'reuse' : (c.config?.session_lifecycle ?? 'isolated'),
       timeout: step.timeout ?? 30,
       response_type: step.response_type ?? 'auto',
       sse_max_events: step.sse_max_events ?? 100,
@@ -1520,6 +1535,7 @@ watch([() => props.open, () => props.projectId, () => props.editCase?.id], async
         reconnect_attempts: step.reconnect_attempts ?? 0,
         reconnect_delay_ms: step.reconnect_delay_ms ?? 500,
         messages: (step.messages ?? []).map((m) => ({
+          ...m,
           action: m.action ?? 'send',
           data: m.data ?? '',
           data_type: m.data_type ?? 'text',
@@ -1560,7 +1576,16 @@ watch([() => props.open, () => props.projectId, () => props.editCase?.id], async
         capture_screenshot: c.config?.capture_screenshot !== false,
       })
     }
+    try {
+      initialFormConfig = cloneCaseConfig(buildConfig())
+    } catch {
+      // 允许打开旧的不完整用例进行修正，保存时仍执行完整校验。
+      initialFormConfig = {}
+    }
   } else {
+    savedConfig = {}
+    initialFormConfig = {}
+    originalDatasetId = null
     isEdit.value = false
     form.name = ''
     form.description = ''
@@ -1585,7 +1610,6 @@ watch([() => props.open, () => props.projectId, () => props.editCase?.id], async
       url: '', method: 'GET', headers: {}, params: {}, cookies: {},
       body_type: 'none', body: '', multipart: [],
       auth: createAuthConfig(),
-      reuse_api_session: false,
       failure_strategy: 'continue',
       context_scope: 'scenario',
       session_lifecycle: 'isolated',
@@ -1696,7 +1720,8 @@ watch(apiConfigTab, (nextTab, prevTab) => {
 function buildCurrentApiStep(): CaseConfigStep {
   const body = resolveRequestBody(cfg.body_type, cfg.body, formBody.value)
   return {
-    name: form.name,
+    ...apiScenarioSteps.value[0],
+    name: apiScenarioSteps.value[0]?.name || form.name,
     url: cfg.url,
     method: cfg.method,
     headers: cfg.headers,
@@ -1810,7 +1835,10 @@ function buildWebsocketConfig() {
       timeout: wsCfg.timeout,
       reconnect_attempts: wsCfg.reconnect_attempts,
       reconnect_delay_ms: wsCfg.reconnect_delay_ms,
-      messages: wsCfg.messages.map(normalizeWsMessage),
+      messages: wsCfg.messages.map((message) => {
+        const { action, data, data_type, timeout, assertions, extractions, ...extra } = message
+        return { ...extra, ...normalizeWsMessage({ action, data, data_type, timeout, assertions, extractions }) }
+      }),
     }],
   }
 }
@@ -1915,6 +1943,8 @@ function buildConfig() {
   let steps: CaseConfigStep[]
   if (useMultiStepList && apiScenarioSteps.value.length > 0) {
     steps = apiScenarioSteps.value.map((rawStep) => {
+      // 编辑存量流水线时，保留混合协议字段，按编辑器返回的对象顺序保存。
+      if (isEdit.value) return rawStep as CaseConfigStep
       const step = rawStep as CaseConfigStep
       return {
         ...step,
@@ -1942,7 +1972,7 @@ function buildConfig() {
     steps = [buildCurrentApiStep()]
   }
   return withDatasetStrictFlag({
-    reuse_api_session: cfg.session_lifecycle === 'reuse' || cfg.reuse_api_session,
+    reuse_api_session: cfg.session_lifecycle === 'reuse',
     failure_strategy: cfg.failure_strategy,
     context_scope: cfg.context_scope,
     session_lifecycle: cfg.session_lifecycle,
@@ -1978,7 +2008,11 @@ async function saveCurrentCase(isCurrent: () => boolean) {
   if (form.case_type === 'api') {
     const useMultiStepList = apiConfigTab.value === 'scenario' || apiScenarioSteps.value.length > 1
     if (useMultiStepList && apiScenarioSteps.value.length > 0) {
-      const emptyUrlStep = apiScenarioSteps.value.find((s) => !s.url?.trim())
+      const emptyUrlStep = apiScenarioSteps.value.find((step) => {
+        if (step.protocol === 'grpc') return !String(step.target || '').trim()
+        if (step.protocol === 'graphql') return !String(step.endpoint || step.url || '').trim()
+        return !step.url?.trim()
+      })
       if (emptyUrlStep) {
         message.warning(`场景步骤【${emptyUrlStep.name || '未命名'}】缺少请求 URL`)
         return
@@ -2022,6 +2056,16 @@ async function saveCurrentCase(isCurrent: () => boolean) {
   let config: Record<string, unknown>
   try {
     config = buildConfig()
+    if (isEdit.value) {
+      const pipeline = form.case_type === 'api' && (apiConfigTab.value === 'scenario' || apiScenarioSteps.value.length > 1)
+      config = mergeCaseConfigEdit(savedConfig, initialFormConfig, config,
+        form.case_type === 'ios' ? 'ios' : pipeline ? 'pipeline' : 'first')
+      if (originalDatasetId !== null && form.dataset_id == null) {
+        for (const key of Object.keys(initialFormConfig)) {
+          if (key.startsWith('dataset_')) delete config[key]
+        }
+      }
+    }
   } catch (error) {
     message.warning(error instanceof Error ? error.message : t('case_form.hooks.invalid'))
     return

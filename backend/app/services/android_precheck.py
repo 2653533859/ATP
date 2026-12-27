@@ -844,8 +844,18 @@ def _check_steps(
                 )
 
         elif action == "assert_element":
-            res = params.get("resourceId") or params.get("resource_id")
-            if not res or not str(res).strip():
+            if not any(
+                str(params.get(key) or "").strip()
+                for key in (
+                    "resourceId",
+                    "resource_id",
+                    "contentDesc",
+                    "content_desc",
+                    "text",
+                    "className",
+                    "class_name",
+                )
+            ):
                 items.append(
                     PrecheckItem(
                         scope=PrecheckScope.step,
@@ -854,8 +864,8 @@ def _check_steps(
                         step_index=idx,
                         step_id=step_id,
                         step_action=action,
-                        message=f"步骤 {idx} [{name}] 元素断言缺少 resourceId",
-                        suggestion="请在步骤参数中指定 resourceId",
+                        message=f"步骤 {idx} [{name}] 元素断言缺少定位条件",
+                        suggestion="请配置 resourceId、text、contentDesc 或 className",
                     )
                 )
 

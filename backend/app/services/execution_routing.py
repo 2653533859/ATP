@@ -196,6 +196,13 @@ async def resolve_android_device_dispatch(
     return worker_android_queue(worker_id), meta
 
 
+def _mobile_client_route(case: Any, client_id: str, target: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    # 设备仍归桌面端。数据准备与按行编排交给通用 Worker，不能把占位符原样交给设备。
+    if getattr(case, "dataset_id", None) is not None:
+        return DEFAULT_EXECUTION_QUEUE, {**target, "execution_target": "client"}
+    return f"client:{client_id}", target
+
+
 async def resolve_android_case_dispatch_target(
     db: Any,
     case: Any,
@@ -233,14 +240,18 @@ async def resolve_android_case_dispatch_target(
                         "worker_offline",
                         f"iOS 设备 {ios_dev.udid} 所属桌面端 '{client_id}' 当前离线，无法执行",
                     )
-                return f"client:{client_id}", {
-                    "_target_client_id": client_id,
-                    "connection_mode": "client_owned",
-                    "platform": "ios",
-                    "ios_device_id": int(ios_dev.id),
-                    "device_serial": str(ios_dev.udid),
-                    "wda_local_port": int(ios_dev.wda_local_port or 8100),
-                }
+                return _mobile_client_route(
+                    case,
+                    client_id,
+                    {
+                        "_target_client_id": client_id,
+                        "connection_mode": "client_owned",
+                        "platform": "ios",
+                        "ios_device_id": int(ios_dev.id),
+                        "device_serial": str(ios_dev.udid),
+                        "wda_local_port": int(ios_dev.wda_local_port or 8100),
+                    },
+                )
         return None, {}
 
     if case_type_val != CaseType.android.value:
@@ -268,10 +279,10 @@ async def resolve_android_case_dispatch_target(
         device_serial=target_serial,
     )
     if queue.startswith("client:"):
-        incompat_reason = android_case_client_incompatibility_reason(case)
+        incompat_reason = android_case_client_incompatibility_reason(case, merged_extra)
         if incompat_reason:
             raise DeviceResolutionError("client_android_unsupported", incompat_reason)
-        return queue, meta
+        return _mobile_client_route(case, queue.removeprefix("client:"), meta)
     if not settings.ANDROID_MULTI_NODE_ENABLED:
         return None, {}
     return queue, meta
@@ -282,12 +293,34 @@ _LOCAL_ANDROID_UNSUPPORTED_ACTIONS = frozenset(
 )
 
 
-def android_case_client_incompatibility_reason(case: Any) -> str | None:
+def android_start_step(cfg: dict[str, Any], extra_vars: dict[str, Any] | None) -> int:
+    """续跑起点从 0 计数。错误的输入绝不能退化成从头重跑。"""
+    raw = (extra_vars or {}).get("start_step_index")
+    if raw is None:
+        raw = cfg.get("start_step_index")
+    if raw is None:
+        return 0
+    if isinstance(raw, str) and raw.strip().isascii() and raw.strip().isdigit() and len(raw.strip()) <= 10:
+        raw = int(raw)
+    if type(raw) is not int or not 0 <= raw < len(cfg.get("steps") or []):
+        raise ValueError("start_step_index 必须是用例范围内从 0 开始的整数，已停止执行")
+    return raw
+
+
+def android_case_client_incompatibility_reason(case: Any, extra_vars: dict[str, Any] | None = None) -> str | None:
     """Return a Chinese reason string when an Android case cannot execute on desktop USB client."""
     cfg = getattr(case, "config", None) or {}
     if not isinstance(cfg, dict) or "steps" not in cfg:
         return "Python 脚本模式 Android 用例暂不支持桌面端直连设备执行，请改用低代码步骤或服务端 Worker"
+    if cfg.get("apk_id") is not None or cfg.get("apk_object_name") or cfg.get("install_apk"):
+        return "桌面直连尚不支持安装和校验指定 APK，请使用接入服务端 Worker 的设备"
+    try:
+        start = android_start_step(cfg, extra_vars)
+    except ValueError as exc:
+        return str(exc)
     for idx, step in enumerate(cfg.get("steps") or [], start=1):
+        if idx <= start:
+            continue
         if not isinstance(step, dict):
             continue
         raw_params = step.get("params")
@@ -398,6 +431,8 @@ async def resolve_web_case_dispatch_target(
 
 def enqueue_task(task: Any, args: tuple[Any, ...], queue: str) -> None:
     """Publish a task using the default compatibility path or an explicit queue."""
+    if queue.strip().startswith("client:"):
+        raise ValueError("client: 是桌面派发地址，不能用作 Celery 队列")
     if queue == DEFAULT_EXECUTION_QUEUE:
         task.delay(*args)
     else:

@@ -25,6 +25,7 @@ from app.models.case import RunStatus, StepResult, TestCase, TestRun
 from app.services.step_result_collector import StepResultBatchCollector
 from app.worker.executors._assertion_helpers import compare_assertion_operator
 from app.core.tracing import inject_w3c_trace_headers
+from app.worker.executors._protocol_plan import prepare_protocol_plan
 from app.worker.executors.events import safe_publish_run_event as _safe_publish_run_event
 
 
@@ -243,17 +244,33 @@ def _grpc_tls_config(step: dict, context: dict) -> tuple[bytes | None, tuple[tup
     return root_certificates, channel_options, server_name or None
 
 
+def expects_grpc_error(assertions: list[dict], status: str) -> bool:
+    """仅精确匹配原始 RPC 错误码才是负向测试，耗时和宽泛的非 OK 条件不算。"""
+    return any(
+        item.get("target") == "grpc_status"
+        and str(item.get("operator") or "eq").strip().lower() == "eq"
+        and item.get("expected") == status
+        for item in assertions
+    )
+
+
 async def run_grpc_case(db: AsyncSession, run: TestRun, case: TestCase, extra_vars: dict):
     cfg = case.config
     evidence_redact_fields = cfg.get("dataset_redact_fields") or []
-    steps = cfg.get("steps", [])
+    plan = await prepare_protocol_plan(db, run, cfg, "grpc", _safe_publish_run_event)
+    if plan is None:
+        return
+    steps = plan.steps
 
-    context: dict = {**extra_vars}
+    shared_context: dict = {**extra_vars}
     all_passed = True
     total_start = time.monotonic()
 
     step_collector = StepResultBatchCollector(db)
     for idx, step in enumerate(steps):
+        if await plan.skip(idx, step_collector, run, _safe_publish_run_event):
+            continue
+        context = shared_context if plan.policy.context_scope == "scenario" else dict(extra_vars)
         step_start = time.monotonic()
         step_result = StepResult(
             run_id=run.id,
@@ -433,20 +450,17 @@ async def run_grpc_case(db: AsyncSession, run: TestRun, case: TestCase, extra_va
             if assertion_failed:
                 step_status = RunStatus.failed
                 all_passed = False
-            else:
-                # 如果有断言且全部通过，不标记为 error
-                if step.get("assertions"):
-                    step_status = RunStatus.passed
-                else:
-                    step_status = RunStatus.error
-                    all_passed = False
-                    error_msg = f"gRPC 错误 [{grpc_status}]: {grpc_details}"
+            elif not expects_grpc_error(step.get("assertions", []), grpc_status):
+                step_status = RunStatus.error
+                all_passed = False
+                error_msg = f"gRPC 错误 [{grpc_status}]: {grpc_details}"
 
         except Exception as e:
             step_status = RunStatus.error
             all_passed = False
             error_msg = str(e)
 
+        plan.completed[idx] = step_status
         step_result.status = step_status
         step_result.duration_ms = int((time.monotonic() - step_start) * 1000)
         persisted_request_data = redact_execution_evidence(request_data, evidence_redact_fields)
@@ -475,7 +489,7 @@ async def run_grpc_case(db: AsyncSession, run: TestRun, case: TestCase, extra_va
 
     await step_collector.flush()
     total_ms = int((time.monotonic() - total_start) * 1000)
-    run.status = RunStatus.passed if all_passed else RunStatus.failed
+    plan.finish(run, all_passed)
     run.duration_ms = total_ms
     await db.commit()
 

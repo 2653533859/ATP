@@ -45,27 +45,27 @@ vi.mock('ant-design-vue', () => ({
   message: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }))
 vi.mock('@ant-design/icons-vue', () => ({
-  ApiOutlined: true,
-  FileAddOutlined: true,
-  FilterOutlined: true,
-  MinusCircleOutlined: true,
-  PlayCircleOutlined: true,
-  PlusOutlined: true,
-  ReloadOutlined: true,
-  SendOutlined: true,
-  ThunderboltOutlined: true,
-  ClusterOutlined: true,
-  DownOutlined: true,
-  FormatPainterOutlined: true,
-  CopyOutlined: true,
-  ArrowUpOutlined: true,
-  ArrowDownOutlined: true,
-  DeleteOutlined: true,
-  MoreOutlined: true,
-  HolderOutlined: true,
-  CheckCircleOutlined: true,
-  CloseCircleOutlined: true,
-  SaveOutlined: true,
+  ApiOutlined: () => null,
+  FileAddOutlined: () => null,
+  FilterOutlined: () => null,
+  MinusCircleOutlined: () => null,
+  PlayCircleOutlined: () => null,
+  PlusOutlined: () => null,
+  ReloadOutlined: () => null,
+  SendOutlined: () => null,
+  ThunderboltOutlined: () => null,
+  ClusterOutlined: () => null,
+  DownOutlined: () => null,
+  FormatPainterOutlined: () => null,
+  CopyOutlined: () => null,
+  ArrowUpOutlined: () => null,
+  ArrowDownOutlined: () => null,
+  DeleteOutlined: () => null,
+  MoreOutlined: () => null,
+  HolderOutlined: () => null,
+  CheckCircleOutlined: () => null,
+  CloseCircleOutlined: () => null,
+  SaveOutlined: () => null,
 }))
 vi.mock('vuedraggable', () => ({
   default: defineComponent({
@@ -106,10 +106,14 @@ const globalStubs = {
   AAlert: passthrough('AAlert'),
   AButton: passthrough('AButton'),
   ACheckbox: passthrough('ACheckbox'),
+  ACheckboxGroup: passthrough('ACheckboxGroup'),
   ACol: passthrough('ACol'),
+  ADescriptions: passthrough('ADescriptions'),
+  ADescriptionsItem: passthrough('ADescriptionsItem'),
   ADivider: passthrough('ADivider'),
   ADrawer: passthrough('ADrawer'),
   ADropdown: passthrough('ADropdown'),
+  ADropdownButton: passthrough('ADropdownButton'),
   AEmpty: passthrough('AEmpty'),
   AForm: passthrough('AForm'),
   AFormItem: passthrough('AFormItem'),
@@ -121,6 +125,7 @@ const globalStubs = {
   AMenuDivider: passthrough('AMenuDivider'),
   AMenuItem: passthrough('AMenuItem'),
   AModal: passthrough('AModal'),
+  APopconfirm: passthrough('APopconfirm'),
   APopover: passthrough('APopover'),
   ARadioButton: passthrough('ARadioButton'),
   ARadioGroup: passthrough('ARadioGroup'),
@@ -129,11 +134,13 @@ const globalStubs = {
   ASelectOption: passthrough('ASelectOption'),
   ASpace: passthrough('ASpace'),
   ASpin: passthrough('ASpin'),
+  ATable: passthrough('ATable'),
   ATabPane: passthrough('ATabPane'),
   ATabs: passthrough('ATabs'),
   ATag: passthrough('ATag'),
   ATextarea: passthrough('ATextarea'),
   ATooltip: passthrough('ATooltip'),
+  ATree: passthrough('ATree'),
   KvEditor: passthrough('KvEditor'),
 }
 
@@ -196,6 +203,126 @@ describe('ApiScenarioOrchestrator regressions', () => {
     }
     return { wrapper, vm }
   }
+
+  async function mountBranching() {
+    const original = {
+      ...runScenario(1), env_id: null, step_count: 4,
+      steps: [
+        { uid: 'read', method: 'GET', url: '/check', depends_on: [] },
+        { uid: 'submit', method: 'POST', url: '/write', depends_on: [0] },
+        { uid: 'other', method: 'GET', url: '/independent', depends_on: [] },
+        { uid: 'confirm', method: 'POST', url: '/confirm', depends_on: [0, 1] },
+      ],
+    }
+    const wrapper = mount(ApiScenarioOrchestrator, {
+      props: { ...baseProps, initialScenario: original }, global: { stubs: globalStubs },
+    })
+    await flushPromises()
+    return { wrapper, vm: wrapper.vm as any, original }
+  }
+
+  it.each(['run', 'through', 'transport'] as const)('blocks dependent writes and keeps independent branches in %s', async mode => {
+    const { wrapper, vm } = await mountBranching()
+    if (mode === 'transport') previewRequest.mockRejectedValueOnce(new Error('offline'))
+    else previewRequest.mockResolvedValueOnce({ status_code: 409, body: 'no', headers: {}, duration_ms: 3 })
+    vm.selectStep(vm.steps[3].uid)
+    if (mode === 'through') await vm.debugCurrentStep('through')
+    else await vm.handleRunScenario()
+    expect(previewRequest.mock.calls.map(call => call[1].url)).toEqual(['/check', '/independent'])
+    expect(vm.stepDebugResults.submit).toMatchObject({ skipped: true, passed: false })
+    expect(vm.stepDebugResults.confirm).toMatchObject({ skipped: true, passed: false })
+    expect(vm.stepDebugResults.other.passed).toBe(true)
+    if (mode === 'through') expect(apiScenarioRecordRun).not.toHaveBeenCalled()
+    else expect(apiScenarioRecordRun).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ status: 'failed' }))
+    wrapper.unmount()
+  })
+
+  it('preserves disabled steps without sending them or dependent writes', async () => {
+    const { wrapper, vm, original } = await mountBranching()
+    const steps = original.steps.map((s, i) => i ? s : { ...s, disabled: true, assertions: [] })
+    await wrapper.setProps({ initialScenario: { ...original, steps } })
+    apiScenarioUpdate.mockResolvedValueOnce({ ...original, steps })
+    await vm.handleSaveScenario()
+    expect(apiScenarioUpdate.mock.calls[0][1].steps[0].disabled).toBe(true)
+    expect(vm.buildScenarioDebugStepsPayload()[0].disabled).toBe(true)
+    await vm.handleRunScenario()
+    expect(previewRequest.mock.calls.map(call => call[1].url)).toEqual(['/independent'])
+    expect(vm.stepDebugResults.read.skipped).toBe(true)
+    expect(vm.stepDebugResults.submit.skipped).toBe(true)
+    expect(vm.stepDebugResults.confirm.skipped).toBe(true)
+    expect(apiScenarioRecordRun).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ status: 'passed' }))
+    wrapper.unmount()
+  })
+
+  it('records a skipped run if no request can execute', async () => {
+    const { wrapper, vm, original } = await mountBranching()
+    const steps = original.steps.map(s => ({ ...s, disabled: true }))
+    await wrapper.setProps({ initialScenario: { ...original, steps } })
+    await vm.handleRunScenario()
+    expect(previewRequest).not.toHaveBeenCalled()
+    expect(apiScenarioRecordRun).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ status: 'skipped' }))
+    wrapper.unmount()
+  })
+
+  it('chains a newly appended request without overwriting existing independent branches', async () => {
+    const { wrapper, vm } = await mountBranching()
+    vm.addBlankStep()
+    expect(vm.steps.map((s: any) => s.depends_on)).toEqual([[], [0], [], [0, 1], [3]])
+    wrapper.unmount()
+  })
+
+  it('preserves identity and explicit edges across drag, deletion, duplication, save and reopen', async () => {
+    const { wrapper, vm, original } = await mountBranching()
+    const [read, submit, other, confirm] = vm.steps
+    wrapper.getComponent({ name: 'draggable' }).vm.$emit('update:modelValue', [other, read, submit, confirm])
+    await flushPromises()
+    expect(vm.steps.map((s: any) => s.depends_on)).toEqual([[], [], [1], [1, 2]])
+    vm.handleStepAction('remove', 1)
+    vm.handleStepAction('up', 2)
+    expect(vm.steps.map((s: any) => s.uid)).toEqual(['other', 'read', 'submit', 'confirm'])
+    vm.handleStepAction('remove', 0)
+    vm.handleStepAction('duplicate', 1)
+    expect(vm.steps[2].uid).not.toBe('submit')
+    await vm.handleSaveScenario()
+    const saved = apiScenarioUpdate.mock.calls[0][1].steps
+    expect(saved.map((s: any) => s.depends_on)).toEqual([[], [0], [0], [0, 1]])
+    await wrapper.setProps({ initialScenario: { ...original, steps: saved } })
+    expect(vm.steps.map((s: any) => s.uid)).toEqual(saved.map((s: any) => s.uid))
+    expect(vm.buildScenarioDagNodes().map((n: any) => n.depends_on)).toEqual([[], ['step_1'], ['step_1'], ['step_1', 'step_2']])
+    expect(vm.buildScenarioDebugStepsPayload().map((s: any) => s.depends_on)).toEqual([[], [0], [0], [0, 1]])
+    wrapper.unmount()
+  })
+
+  it('single debug requires a fresh passing dependency and never auto-replays it', async () => {
+    const { wrapper, vm } = await mountBranching()
+    vm.selectStep(vm.steps[1].uid)
+    await vm.debugCurrentStep('single')
+    expect(previewRequest).not.toHaveBeenCalled()
+    vm.selectStep(vm.steps[0].uid)
+    await vm.debugCurrentStep('single')
+    vm.selectStep(vm.steps[1].uid)
+    await vm.debugCurrentStep('single')
+    expect(previewRequest.mock.calls.map(call => call[1].url)).toEqual(['/check', '/write'])
+    vm.steps[0].url = '/updated'
+    vm.markDirty()
+    await vm.debugCurrentStep('single')
+    expect(previewRequest).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it.each([{ depends_on: [1] }, { assertions: [null] }, { assertions: [] }, { assertions: [{}] }])(
+    'rejects a malformed plan before the first request %o', async invalid => {
+      const { wrapper, vm, original } = await mountBranching()
+      await wrapper.setProps({ initialScenario: {
+        ...original, steps: [original.steps[0], { ...original.steps[1], ...invalid }],
+      } })
+      await flushPromises()
+      await vm.handleRunScenario()
+      expect(previewRequest).not.toHaveBeenCalled()
+      expect(apiScenarioRecordRun).not.toHaveBeenCalled()
+      wrapper.unmount()
+    },
+  )
 
   function delayFirstRequest() {
     let release!: () => void
@@ -625,14 +752,7 @@ describe('ApiScenarioOrchestrator regressions', () => {
           { name: '查订单', method: 'GET', url: '/orders', headers: {}, params: {}, cookies: {}, body_type: 'none', body: '', assertions: [], extractions: [] },
         ],
       },
-      global: {
-        stubs: {
-          ...globalStubs,
-          ATree: passthrough('ATree'),
-          ADescriptions: passthrough('ADescriptions'),
-          ADescriptionsItem: passthrough('ADescriptionsItem'),
-        },
-      },
+      global: { stubs: globalStubs },
     })
     await flushPromises()
 
@@ -706,7 +826,7 @@ describe('ApiScenarioOrchestrator regressions', () => {
         ...baseProps,
         initialSteps: [{ name: '查询', method: 'GET', url: 'https://api.example.com/v1/items', timeout: 25 }],
       },
-      global: { stubs: { ...globalStubs, ADropdownButton: passthrough('ADropdownButton') } },
+      global: { stubs: globalStubs },
     })
     await flushPromises()
 
@@ -760,7 +880,7 @@ describe('ApiScenarioOrchestrator regressions', () => {
           },
         ],
       },
-      global: { stubs: { ...globalStubs, ADropdownButton: passthrough('ADropdownButton') } },
+      global: { stubs: globalStubs },
     })
     await flushPromises()
 

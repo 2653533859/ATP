@@ -92,3 +92,96 @@ async def test_project_module_case_run_chain(async_client, auth_headers, unique_
     runs = resp.json()
     items = runs.get("items", runs if isinstance(runs, list) else [])
     assert any(item["id"] == run["id"] for item in items)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_all_case_types_survive_description_edit_on_migrated_postgresql(async_client, auth_headers, unique_name):
+    """SQLite 不检查 PostgreSQL 原生枚举。每次扩展类型都应能在迁移后的真实库中保存和重读。"""
+    from app.models.case import CaseType
+
+    async def post(path, **payload):
+        response = await async_client.post(f"/api/v1/{path}", headers=auth_headers, json=payload)
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    project = await post("projects", name=unique_name, project_code=f"IT-TYPES-{unique_name}")
+    module = await post("modules", name=unique_name, project_id=project["id"])
+    for kind in CaseType:
+        step = (
+            {"action": "wait", "params": {"ms": 1}}
+            if kind in {CaseType.ios, CaseType.android, CaseType.web}
+            else {
+                CaseType.api: {
+                    "url": "/read",
+                    "method": "GET",
+                    "assertions": [{"target": "status_code", "expected": 200}],
+                },
+                CaseType.graphql: {"endpoint": "/graphql", "query": "{ id }"},
+                CaseType.websocket: {"url": "wss://example.test", "messages": [{"action": "receive"}]},
+                CaseType.grpc: {
+                    "target": "example.test:8080",
+                    "service": "test.Check",
+                    "method": "Read",
+                    "proto_content": (
+                        'syntax = "proto3"; package test; message Empty {} '
+                        "service Check { rpc Read (Empty) returns (Empty); }"
+                    ),
+                    "request_json": "{}",
+                },
+            }[kind]
+        )
+        config = {
+            "steps": [{**step, "uid": "first"}, {**step, "uid": "second", "depends_on": [0], "retry_count": 1}],
+            "failure_strategy": "stop",
+            **({"ios_device_id": 83} if kind == CaseType.ios else {}),
+        }
+        created = await post(
+            "cases",
+            module_id=module["id"],
+            name=f"{kind.value}-{unique_name}",
+            case_type=kind.value,
+            config=config,
+            automation_status="auto",
+        )
+        url = f"/api/v1/cases/{created['id']}"
+        saved = await async_client.patch(url, headers=auth_headers, json={"description": "edited", "config": config})
+        assert saved.status_code == 200, saved.text
+        loaded = await async_client.get(url, headers=auth_headers)
+        assert loaded.status_code == 200
+        case = loaded.json()
+        assert case["case_type"] == kind.value and case["description"] == "edited"
+        assert case["config"] == config
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_desktop_ios_device_registration_on_migrated_postgresql(
+    async_client, auth_headers, unique_name, db_session
+):
+    """走真实 asyncpg 写入，验证桌面 iOS 的注册和状态更新。"""
+    from sqlalchemy import select
+
+    from app.models.ios import IosDevice, IosDeviceStatus
+
+    client_id = f"desktop-{unique_name}"
+    udid = f"ios-{unique_name}"
+    for status in (IosDeviceStatus.online, IosDeviceStatus.offline):
+        response = await async_client.post(
+            "/api/v1/client-devices/register",
+            headers=auth_headers,
+            json={
+                "client_id": client_id,
+                "machine_name": "isolated-fixture",
+                "platform": "windows",
+                "capabilities": ["ios"],
+                "ios_devices": [{"udid": udid, "status": status.value, "wda_local_port": 8107}],
+            },
+        )
+        assert response.status_code == 200, response.text
+        device = await db_session.scalar(
+            select(IosDevice).where(IosDevice.udid == udid).execution_options(populate_existing=True)
+        )
+        assert device is not None and device.status == status
+        assert device.appium_server_url.startswith(f"client://{client_id}/")
+        assert device.wda_local_port == 8107

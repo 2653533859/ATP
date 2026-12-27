@@ -161,6 +161,55 @@ def test_debug_session_collect_mode_continues_after_assertion_failure():
         delete_api_debug_session(sess.session_id, user_id=9)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["through", "collect"])
+async def test_debug_explicit_dependencies_skip_blocked_writes_and_continue_independent_steps(mode):
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(409 if request.url.path == "/gate" else 200)
+
+    def item(uid, parents, method="GET"):
+        return {
+            "uid": uid,
+            "method": method,
+            "url": f"https://api.test/{uid}",
+            "depends_on": parents,
+            "assertions": [{"target": "status_code", "expected": 200}],
+        }
+
+    steps = [item("gate", []), item("pay", [0], "POST"), item("confirm", [1], "POST"), item("other", [])]
+    session = create_api_debug_session(user_id=10, project_id=1, editor_id="deps", env_id=None)
+    try:
+        async with _mock_transport(handler) as client:
+
+            async def execute(target, strategy):
+                return await execute_api_debug_session(
+                    session,
+                    steps=steps,
+                    target_step_uid=target,
+                    mode=strategy,
+                    env_vars={},
+                    db=AsyncMock(),
+                    http_client=client,
+                )
+
+            with pytest.raises(ApiDebugSessionError):
+                await execute("pay", "single")
+            result = await execute("other", mode)
+            assert [r["status"] for r in result["executed"]] == ["failed", "skipped", "skipped", "passed"]
+            assert "pay" not in session.responses
+            await execute("other", "single")
+            assert calls == ["/gate", "/other", "/other"]
+            steps[3]["assertions"] = [None]
+            with pytest.raises(ApiDebugSessionError):
+                await execute("other", mode)
+            assert calls == ["/gate", "/other", "/other"]
+    finally:
+        delete_api_debug_session(session.session_id, user_id=10)
+
+
 def test_debug_session_user_isolation():
     sess = create_api_debug_session(user_id=10, project_id=1, editor_id="iso", env_id=None)
     try:
@@ -289,3 +338,53 @@ def test_debug_session_resolves_relative_url_and_injects_env_auth(monkeypatch):
         asyncio.run(_run())
     finally:
         delete_api_debug_session(sess.session_id, user_id=13)
+
+
+@pytest.mark.asyncio
+async def test_debug_preflights_schema_and_honours_disabled_dependencies():
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"ok": True})
+
+    def item(uid, parents):
+        return {
+            "uid": uid,
+            "url": f"https://api.test/{uid}",
+            "method": "POST",
+            "depends_on": parents,
+            "assertions": [{"target": "status_code", "expected": 200}],
+        }
+
+    session = create_api_debug_session(user_id=11, project_id=2, editor_id="disabled", env_id=None)
+    db = AsyncMock()
+    db.get.return_value = None
+    steps = [item("first", []), item("pay", [0]), item("other", [])]
+    try:
+        async with _mock_transport(handler) as client:
+
+            async def execute():
+                return await execute_api_debug_session(
+                    session,
+                    steps=steps,
+                    target_step_uid="other",
+                    mode="through",
+                    env_vars={},
+                    db=db,
+                    http_client=client,
+                )
+
+            for schema in [{"schema_asset_id": 7}, {"schema": {"type": "invalid"}}]:
+                steps[2]["assertions"] = [{"target": "json_schema", **schema}]
+                with pytest.raises(ApiDebugSessionError):
+                    await execute()
+                assert not calls
+            steps[2] = item("other", [])
+            steps[0].update(disabled=True, assertions=[None])
+            result = await execute()
+            assert [r["status"] for r in result["executed"]] == ["skipped", "skipped", "passed"]
+            assert calls == ["/other"]
+            assert not session.responses.get("first") and not session.responses.get("pay")
+    finally:
+        delete_api_debug_session(session.session_id, user_id=11)

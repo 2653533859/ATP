@@ -95,7 +95,7 @@ def record_dispatch(
     """Add to the caller's transaction; never commit or publish here."""
     if not run.id or run.status != "pending":
         raise ValueError("dispatch requires a flushed pending run")
-    if not queue or len(queue) > 128:
+    if not queue or len(queue) > 128 or queue.strip().startswith("client:"):
         raise ValueError("invalid execution queue configuration")
     args: list[Any]
     if isinstance(run, MobileSpecialRun):
@@ -164,7 +164,7 @@ class _Publication:
 
 def _prepare(db: Session, intent: ExecutionDispatch) -> tuple[Any, ...]:
     model, _ = delivery_target(intent.task_name)
-    if not intent.queue or len(intent.queue) > 128:
+    if not intent.queue or len(intent.queue) > 128 or intent.queue.strip().startswith("client:"):
         raise _DispatchRejected("INVALID_QUEUE")
     run = db.get(model, intent.run_id)
     if run is None:

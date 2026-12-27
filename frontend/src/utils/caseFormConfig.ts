@@ -131,3 +131,48 @@ export function normalizeWsMessage(message: WsMessageInput): Record<string, unkn
   }
   return { action: message.action }
 }
+
+type Config = Record<string, unknown>
+
+export function cloneCaseConfig<T>(value: T): T {
+  // 持久层是 JSON，直接复制响应式表单会保留嵌套对象引用。
+  return JSON.parse(JSON.stringify(value))
+}
+
+function applyEditedFields(original: Config, initial: Config, current: Config): Config {
+  const result = { ...original }
+  for (const [key, value] of Object.entries(current)) {
+    if (JSON.stringify(value) === JSON.stringify(initial[key])) continue
+    // 清空、取消复选框和未触碰过的默认值有不同的保存语义。
+    if (value === undefined) delete result[key]
+    else result[key] = value
+  }
+  return result
+}
+
+/** 表单只负责其展示且被修改的字段，流水线编辑器则拥有整个步骤列表。 */
+export function mergeCaseConfigEdit(
+  original: Config,
+  initial: Config,
+  current: Config,
+  mode: 'first' | 'pipeline' | 'ios',
+): Config {
+  const { steps: before, ...initialFields } = initial
+  const { steps: after, ...currentFields } = current
+  const result = applyEditedFields(original, initialFields, currentFields)
+  if (mode === 'ios' && result.udid !== original.udid) {
+    // 路由优先使用数据库 ID，显式改换 UDID 时不能继续指向旧设备。
+    delete result.ios_device_id
+    delete result.device_id
+  }
+  if (JSON.stringify(before) === JSON.stringify(after)) return cloneCaseConfig(result)
+  if (mode !== 'first' || !Array.isArray(after) || !isRecord(after[0])) {
+    return cloneCaseConfig({ ...result, steps: after })
+  }
+  const initialStep = Array.isArray(before) && isRecord(before[0]) ? before[0] : {}
+  if (!Array.isArray(original.steps)) {
+    return cloneCaseConfig(applyEditedFields(result, initialStep, after[0]))
+  }
+  const first = applyEditedFields(getFirstStep(original), initialStep, after[0])
+  return cloneCaseConfig({ ...result, steps: [first, ...original.steps.slice(1)] })
+}

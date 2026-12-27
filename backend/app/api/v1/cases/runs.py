@@ -329,6 +329,9 @@ async def stage_case_run(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return run, job.target_client_id
     else:
+        from app.services.case_execution_binding import bind_case_execution
+
+        await bind_case_execution(db, run, case, module.project_id, dispatch_target=worker_meta)
         await stage_execution(
             db,
             task_name="run_test_case",
@@ -539,6 +542,13 @@ async def stop_web_run(
         .all()
     )
     label = _stoppable_run_label(case)
+    if (
+        label is None
+        and case is not None
+        and case.case_type == CaseType.ios
+        and (getattr(run, "result_summary", None) or {}).get("execution_target") == "client"
+    ):
+        label = "Desktop iOS "
     if label is None and dispatch_jobs:
         label = "Desktop iOS " if any(j.job_type == "ios_case_run" for j in dispatch_jobs) else "Desktop Android "
     if label is None:
@@ -562,6 +572,11 @@ async def stop_web_run(
     needs_commit = False
     for child in child_runs:
         if child.status in {RunStatus.pending, RunStatus.running}:
+            from app.services.mobile_case_dispatch import cancel_desktop_child
+
+            if (getattr(child, "result_summary", None) or {}).get("dispatch_job_id"):
+                await cancel_desktop_child(db, child)
+                continue
             try:
                 await asyncio.to_thread(request_cancel, child.id)
             except Exception as exc:

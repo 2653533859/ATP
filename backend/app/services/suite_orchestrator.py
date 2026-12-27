@@ -142,6 +142,8 @@ async def execute_case_run(
 
     try:
         from app.models.case import CaseType
+        from app.models.project import Module
+        from app.services.case_execution_binding import bind_case_execution, execution_case
         from app.services.device_resolution import DeviceResolutionError
         from app.services.execution_routing import enqueue_case_run, resolve_android_case_dispatch_target
 
@@ -169,17 +171,31 @@ async def execute_case_run(
                 }
 
         is_client_dispatch = bool(queue_override and queue_override.startswith("client:"))
+        module = None
+        if getattr(case, "module_id", None) is not None:
+            module = await db.get(Module, case.module_id)
+            if not module:
+                raise ValueError("套件用例所属模块不存在")
+            # 即使当前 Worker 直接执行，后续数据集或设备矩阵的子任务也会按根运行读取快照。
+            await bind_case_execution(db, case_run, case, module.project_id, dispatch_target=worker_meta)
+        # 套件本身就在 Worker 上，桌面数据集由当前编排进程展开，避免投回正在等待的队列。
+        if (
+            worker_meta.get("_target_client_id")
+            and not is_client_dispatch
+            and getattr(case, "dataset_id", None) is not None
+        ):
+            route_to_worker = False
+            extra_vars = dispatch_vars
+
         timed_out = False
         if route_to_worker or is_client_dispatch:
             if is_client_dispatch:
-                from app.models.project import Module
                 from app.models.user import User
                 from app.services.desktop_client_service import (
                     enqueue_client_case_dispatch,
                     request_cancel_dispatch_job,
                 )
 
-                module = await db.get(Module, getattr(case, "module_id", None))
                 actor = await db.get(User, getattr(suite_run, "triggered_by", None))
                 if actor is None:
                     raise RuntimeError("套件触发用户不存在，无法派发桌面端任务")
@@ -224,7 +240,8 @@ async def execute_case_run(
 
                     run_case_task = run_test_case
 
-                await db.commit()
+                if module is not None:
+                    await db.commit()
                 if queue_override:
                     enqueue_case_run(
                         run_case_task,
@@ -275,6 +292,10 @@ async def execute_case_run(
 
                 dispatch_case_fn = dispatch_case
 
+            case_run.status = RunStatus.running
+            await db.commit()
+            if module is not None:
+                case = await execution_case(db, case_run)
             if getattr(case, "dataset_id", None) is not None and getattr(case_run, "parent_run_id", None) is None:
                 from app.worker.tasks import _execute_parameterized
 
@@ -287,8 +308,6 @@ async def execute_case_run(
                     record_parent_outcome=False,
                 )
             else:
-                case_run.status = RunStatus.running
-                await db.commit()
                 await dispatch_case_fn(db, case_run, case, extra_vars)
         await db.refresh(case_run)
         # Celery 子任务在其 Worker 记录终态，父编排只记录本地、桌面或超时任务。

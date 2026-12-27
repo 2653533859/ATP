@@ -313,6 +313,10 @@ async def test_suite_execute_case_run_routes_client_owned_device_and_finishes(ph
                         )
                     ).scalar_one_or_none()
                     if job is not None and job.target_run_id:
+                        from app.models.case import StepResult, RunStatus
+
+                        d2.add(StepResult(run_id=job.target_run_id, step_index=0, name="wait", status=RunStatus.passed))
+                        await d2.flush()
                         await finish_client_run(
                             d2,
                             owner,

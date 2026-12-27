@@ -22,13 +22,13 @@ vi.mock('ant-design-vue', () => ({
   message: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }))
 vi.mock('@ant-design/icons-vue', () => ({
-  PlusOutlined: true,
-  MinusCircleOutlined: true,
-  FormatPainterOutlined: true,
-  ThunderboltOutlined: true,
-  ReloadOutlined: true,
-  ApiOutlined: true,
-  DownOutlined: true,
+  PlusOutlined: () => null,
+  MinusCircleOutlined: () => null,
+  FormatPainterOutlined: () => null,
+  ThunderboltOutlined: () => null,
+  ReloadOutlined: () => null,
+  ApiOutlined: () => null,
+  DownOutlined: () => null,
 }))
 vi.mock('@/api', () => ({
   caseApi: {
@@ -87,6 +87,7 @@ const globalStubs = {
   AMenuDivider: passthrough('AMenuDivider'),
   AMenuItem: passthrough('AMenuItem'),
   AModal: passthrough('AModal'),
+  APopconfirm: passthrough('APopconfirm'),
   APopover: passthrough('APopover'),
   ARadioButton: passthrough('ARadioButton'),
   ARadioGroup: passthrough('ARadioGroup'),
@@ -95,6 +96,7 @@ const globalStubs = {
   ASelectOption: passthrough('ASelectOption'),
   ASpace: passthrough('ASpace'),
   ASpin: passthrough('ASpin'),
+  ASwitch: passthrough('ASwitch'),
   ATabPane: passthrough('ATabPane'),
   ATabs: passthrough('ATabs'),
   ATag: passthrough('ATag'),
@@ -102,13 +104,6 @@ const globalStubs = {
   ATreeSelect: passthrough('ATreeSelect'),
   AUpload: passthrough('AUpload'),
   SmartJsonEditor: passthrough('SmartJsonEditor'),
-  DownOutlined: true,
-  PlusOutlined: true,
-  MinusCircleOutlined: true,
-  FormatPainterOutlined: true,
-  ThunderboltOutlined: true,
-  ReloadOutlined: true,
-  ApiOutlined: true,
 }
 
 beforeEach(() => {
@@ -117,6 +112,77 @@ beforeEach(() => {
 })
 
 describe('CaseFormDrawer', () => {
+  async function openConfiguredCase(caseType: 'api' | 'websocket' | 'grpc' | 'graphql' | 'ios', config: Record<string, unknown>) {
+    const wrapper = mount(CaseFormDrawer, {
+      props: {
+        open: false, projectId: 1, moduleId: 7,
+        editCase: { id: 55, name: '用例', case_type: caseType, priority: 'P1', case_level: 'core', tags: [], config },
+      },
+      global: { stubs: globalStubs },
+    })
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    return wrapper
+  }
+
+  it.each([
+    { kind: 'api', first: { method: 'POST', url: '/pay', retry_count: 2 }, extra: { require_assertions: true } },
+    { kind: 'graphql', first: { endpoint: '/graphql', query: '{ ok }' }, extra: {} },
+    { kind: 'websocket', first: { url: 'wss://demo.test', messages: [{ action: 'receive', extra: 8 }] }, extra: {} },
+    { kind: 'grpc', first: { target: 'demo.test:8080', proto_content: 'service A {}', service: 'A', method: 'Go' }, extra: {} },
+    { kind: 'ios', first: { action: 'wait' }, extra: { ios_device_id: 83, udid: 'dev', appium_server_url: 'http://localhost:4723' } },
+  ] as const)('preserves the complete $kind execution plan on description-only edits and reopen', async ({ kind, first, extra }) => {
+    const base = { ...first, uid: 'a', name: '第一步', extension: { flags: ['custom'] } }
+    const config = {
+      ...extra, failure_strategy: 'stop', custom: { enabled: true },
+      steps: [base, { ...base, uid: 'b', name: '第二步', depends_on: [0], retry_count: 1 }],
+    }
+    const original = JSON.parse(JSON.stringify(config))
+    for (let i = 0; i < 2; i++) {
+      const wrapper = await openConfiguredCase(kind, i === 0 ? config : caseUpdate.mock.calls[0][1].config)
+      const vm = wrapper.vm as any
+      vm.form.description = '新的描述' + i
+      await vm.handleSave()
+      expect(caseUpdate).toHaveBeenCalledTimes(i + 1)
+      expect(JSON.parse(JSON.stringify(caseUpdate.mock.calls[i][1].config))).toEqual(original)
+      expect(config).toEqual(original)
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps strict mode, retries and unknown fields while clearing assertions and disabling legacy reuse', async () => {
+    const first = { name: '支付', url: '/pay', method: 'POST', retry_count: 2, assertions: [{ target: 'status_code', expected: 201 }] }
+    const config = { require_assertions: true, session_lifecycle: 'reuse', reuse_api_session: true, steps: [first] }
+    const wrapper = await openConfiguredCase('api', config)
+    const vm = wrapper.vm as any
+    vm.cfg.assertions = []
+    vm.cfg.session_lifecycle = 'isolated'
+    vm.cfg.url = '/next'
+    await vm.handleSave()
+    expect(caseUpdate.mock.calls[0][1].config).toMatchObject({
+      require_assertions: true, reuse_api_session: false, session_lifecycle: 'isolated',
+      steps: [expect.objectContaining({ ...first, url: '/next', assertions: [] })],
+    })
+    expect(first.assertions).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('edits only the displayed protocol step, removes cleared fields and retains the trailing steps', async () => {
+    const first = { name: '第一步', target: 'old', proto_content: 'service A {}', service: 'A', method: 'Go', tls_server_name: 'test', capture: true }
+    const second = { ...first, name: '第二步', target: 'other' }
+    const wrapper = await openConfiguredCase('grpc', { steps: [first, second] })
+    const vm = wrapper.vm as any
+    vm.grpcCfg.target = 'new'
+    vm.grpcCfg.tls_server_name = ''
+    await vm.handleSave()
+    const saved = JSON.parse(JSON.stringify(caseUpdate.mock.calls[0][1].config))
+    expect(saved.steps).toHaveLength(2)
+    expect(saved.steps[0]).toMatchObject({ target: 'new', capture: true, name: '第一步' })
+    expect(saved.steps[0]).not.toHaveProperty('tls_server_name')
+    expect(saved.steps[1]).toEqual(second)
+    wrapper.unmount()
+  })
+
   function mountPinnedCase() {
     return mount(CaseFormDrawer, {
       props: {
@@ -298,7 +364,7 @@ describe('CaseFormDrawer', () => {
     {
       caseType: 'websocket', component: 'WebsocketCaseFields',
       config: { steps: [{ url: 'wss://example.com', messages: [{ action: 'send', data: 'hello' }] }] },
-      expected: { steps: [expect.objectContaining({ url: '/updated', messages: [{ action: 'send', data: 'hello', data_type: 'text' }] })] },
+      expected: { steps: [expect.objectContaining({ url: '/updated', messages: [{ action: 'send', data: 'hello' }] })] },
     },
     {
       caseType: 'grpc', component: 'GrpcCaseFields',

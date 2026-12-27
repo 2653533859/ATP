@@ -101,12 +101,12 @@
         </div>
 
         <draggable
-          v-model="steps"
+          :model-value="steps"
           item-key="uid"
           handle=".step-drag-handle"
           :animation="160"
           class="steps-list"
-          @end="markDirty"
+          @update:model-value="applyStepOrder"
         >
           <template #item="{ element: step, index }">
             <article
@@ -142,8 +142,17 @@
                   · {{ t('api_scenario.ui_extractions_count', { count: step.extractions.length }) }}
                 </span>
               </div>
-              <div v-if="stepDebugResults[step.uid]" class="step-card-status">
+              <div v-if="step.disabled || stepDebugResults[step.uid]" class="step-card-status">
+                <a-tag v-if="step.disabled" size="small">{{ t('api_scenario.ui_step_disabled') }}</a-tag>
                 <a-tag
+                  v-else-if="stepDebugResults[step.uid]?.skipped"
+                  size="small"
+                  :title="t('api_scenario.ui_dependency_skipped')"
+                >
+                  {{ t('api_workbench.run_status.skipped') }}
+                </a-tag>
+                <a-tag
+                  v-else
                   :color="stepDebugResults[step.uid]?.passed ? 'success' : 'error'"
                   size="small"
                 >
@@ -481,6 +490,19 @@
 
                 <a-tab-pane key="advanced" :tab="t('api_scenario.ui_advanced')">
                   <div class="auth-section">
+                    <a-checkbox v-model:checked="currentStep.disabled" :disabled="!canModify" @change="markDirty">
+                      {{ t('api_scenario.ui_disable_step') }}
+                    </a-checkbox>
+                    <label class="field-label">{{ t('api_scenario.ui_dependencies') }}</label>
+                    <a-select
+                      v-model:value="currentStep.depends_on"
+                      mode="multiple"
+                      size="small"
+                      allow-clear
+                      :disabled="!canModify || currentStepIndex === 0"
+                      :options="steps.slice(0, currentStepIndex).map((step, index) => ({ label: (index + 1) + '. ' + step.name, value: index }))"
+                      @change="markDirty"
+                    />
                     <label class="field-label">{{ t('api_scenario.ui_timeout_seconds_1_60') }}</label>
                     <a-input-number v-model:value="currentStep.timeout" :min="1" :max="60" size="small" @change="markDirty" />
                   </div>
@@ -645,7 +667,8 @@
         <div class="response-pane-bar">
           <div class="response-pane-bar-left">
             <span class="response-pane-title">{{ t('api_workbench.console.response') }}</span>
-            <template v-if="currentStep && stepDebugResults[currentStep.uid] && responsePaneCollapsed">
+            <span v-if="currentDebugResult?.skipped && responsePaneCollapsed">{{ t(currentStep?.disabled ? 'api_scenario.ui_step_disabled' : 'api_scenario.ui_dependency_skipped') }}</span>
+          <template v-else-if="currentStep && stepDebugResults[currentStep.uid] && responsePaneCollapsed">
               <a-tag :color="currentDebugResult?.status_code && currentDebugResult.status_code < 400 ? 'success' : 'error'">
                 HTTP {{ currentDebugResult?.status_code || 'ERR' }}
               </a-tag>
@@ -663,7 +686,8 @@
         </div>
 
         <div v-show="!responsePaneCollapsed" class="response-pane-body" data-test="response-pane-body">
-          <template v-if="currentStep && stepDebugResults[currentStep.uid]">
+          <a-alert v-if="currentDebugResult?.skipped" type="info" show-icon :message="t(currentStep?.disabled ? 'api_scenario.ui_step_disabled' : 'api_scenario.ui_dependency_skipped')" />
+        <template v-else-if="currentStep && stepDebugResults[currentStep.uid]">
             <div class="response-status-header">
               <div class="status-badges">
                 <a-tag :color="currentDebugResult?.status_code && currentDebugResult.status_code < 400 ? 'success' : 'error'">
@@ -1266,6 +1290,9 @@ import {
 } from '@/types/apiScenario'
 import {
   createOrchestratorStep,
+  hasValidDependencies,
+  remapScenarioSteps,
+  validRequestStep,
   normalizeAssertionForOrchestrator,
   type OrchestratorStep,
 } from './orchestratorStep'
@@ -1276,6 +1303,8 @@ import { useScenarioRequestEditor } from './useScenarioRequestEditor'
 export type { OrchestratorStep } from './orchestratorStep'
 
 interface StepDebugResult {
+  skipped?: boolean
+  revision?: number
   status_code: number
   elapsed_ms: number
   body: string
@@ -1705,6 +1734,12 @@ watch(
   { immediate: true },
 )
 
+// 新增请求默认串联。加载或编辑既有场景时保留显式的独立分支。
+function appendRequest(step: OrchestratorStep) {
+  step.depends_on = steps.value.length ? [steps.value.length - 1] : []
+  steps.value.push(step)
+}
+
 function addBlankStep() {
   const newStep = toOrchestratorStep({
     name: t('api_scenario.ui_request_step_n', { index: steps.value.length + 1 }),
@@ -1717,7 +1752,7 @@ function addBlankStep() {
     assertions: [{ target: 'status_code', operator: 'eq', expected: '200' }],
     extractions: [],
   })
-  steps.value.push(newStep)
+  appendRequest(newStep)
   selectStep(newStep.uid)
   markDirty()
 }
@@ -1745,14 +1780,14 @@ async function confirmAddSelectedLibraryCases() {
         if (props.projectId !== expectedProjectId) return
         const parsed = parseStepFromCase(detail)
         const step = toOrchestratorStep(parsed, id)
-        steps.value.push(step)
+        appendRequest(step)
         lastUid = step.uid
       } catch {
         if (props.projectId !== expectedProjectId) return
         const summary = props.cases.find((c) => c.id === id)
         if (summary) {
           const step = toOrchestratorStep({ name: summary.name, method: 'GET', url: '' }, id)
-          steps.value.push(step)
+          appendRequest(step)
           lastUid = step.uid
         }
       }
@@ -1768,32 +1803,38 @@ async function confirmAddSelectedLibraryCases() {
   }
 }
 
+function applyStepOrder(next: OrchestratorStep[]) {
+  const remapped = remapScenarioSteps(steps.value, next)
+  if (!remapped) {
+    message.warning(t('api_scenario.ui_dependency_in_use'))
+    // 拒绝拖动时让列表控件恢复受控顺序。
+    steps.value = [...steps.value]
+    return false
+  }
+  steps.value = remapped
+  markDirty()
+  return true
+}
+
 function handleStepAction(action: string, index: number) {
   const target = steps.value[index]
   if (!target) return
+  const next = [...steps.value]
   if (action === 'duplicate') {
     const clone: OrchestratorStep = JSON.parse(JSON.stringify(target))
     clone.uid = nextUid()
     clone.name = t('api_scenario.ui_step_copy', { name: target.name })
-    steps.value.splice(index + 1, 0, clone)
-    selectStep(clone.uid)
-    markDirty()
-  } else if (action === 'up' && index > 0) {
-    const tmp = steps.value[index - 1]
-    steps.value[index - 1] = target
-    steps.value[index] = tmp
-    markDirty()
-  } else if (action === 'down' && index < steps.value.length - 1) {
-    const tmp = steps.value[index + 1]
-    steps.value[index + 1] = target
-    steps.value[index] = tmp
-    markDirty()
+    next.splice(index + 1, 0, clone)
+    if (applyStepOrder(next)) selectStep(clone.uid)
   } else if (action === 'remove') {
-    steps.value.splice(index, 1)
-    if (selectedStepUid.value === target.uid) {
-      selectStep(steps.value[0]?.uid ?? '')
-    }
-    markDirty()
+    next.splice(index, 1)
+    if (applyStepOrder(next) && selectedStepUid.value === target.uid) selectStep(steps.value[0]?.uid ?? '')
+  } else if (action === 'up' || action === 'down') {
+    const dest = index + (action === 'up' ? -1 : 1)
+    if (dest < 0 || dest >= next.length) return
+    next.splice(index, 1)
+    next.splice(dest, 0, target)
+    applyStepOrder(next)
   }
 }
 
@@ -1912,7 +1953,7 @@ function resolveJsonPathValue(obj: unknown, expr: string): unknown {
 
 function evaluateStepAssertions(
   step: OrchestratorStep,
-  res: { status_code: number; body: string; body_json: unknown; headers: Record<string, string> },
+  res: { status_code: number; body: string; body_json: unknown; headers: Record<string, string>; duration_ms?: number },
 ) {
   const details: Array<{ label: string; passed: boolean; actual: string }> = []
   let allPassed = true
@@ -1922,6 +1963,8 @@ function evaluateStepAssertions(
     const expected = String(a.expected ?? '')
     if (a.target === 'status_code') {
       actualVal = String(res.status_code)
+    } else if (a.target === 'duration') {
+      actualVal = String(res.duration_ms)
     } else if (a.target === 'jsonpath') {
       const v = resolveJsonPathValue(res.body_json, a.expression || '')
       actualVal = v === undefined ? 'undefined' : typeof v === 'object' ? JSON.stringify(v) : String(v)
@@ -1934,7 +1977,10 @@ function evaluateStepAssertions(
     }
 
     if (a.operator === 'eq') passed = actualVal === expected
-    else if (a.operator === 'ne') passed = actualVal !== expected
+    else if (a.operator === 'ne' || a.operator === 'neq') passed = actualVal !== expected
+    else if (a.operator === 'gt') passed = Number(actualVal) > Number(expected)
+    else if (a.operator === 'lt') passed = Number(actualVal) < Number(expected)
+    else if (a.operator === 'not_exists') passed = actualVal === 'undefined' || actualVal === 'null' || actualVal === ''
     else if (a.operator === 'contains') passed = actualVal.includes(expected)
     else if (a.operator === 'not_empty') passed = actualVal !== '' && actualVal !== 'undefined' && actualVal !== 'null'
     else passed = actualVal === expected
@@ -1990,6 +2036,7 @@ function captureExecution(projectId: number, single = false) {
   const active = () => owner === projectEpoch && props.projectId === projectId && props.canModify
   return {
     projectId,
+    revision,
     steps: JSON.parse(JSON.stringify(steps.value)) as OrchestratorStep[],
     envId: selectedEnvId.value ?? null,
     baseUrl: selectedEnvBaseUrl.value,
@@ -2064,6 +2111,7 @@ async function executeSingleStepDebug(run: ScenarioExecution, step: Orchestrator
   }
 
   const evalPayload = {
+    duration_ms: res.duration_ms,
     status_code: res.status_code,
     body: res.body,
     body_json: parsedBodyJson,
@@ -2078,6 +2126,7 @@ async function executeSingleStepDebug(run: ScenarioExecution, step: Orchestrator
   if (!run.visible()) return passed
   runtimeVariables.value = { ...run.runtime }
   stepDebugResults.value[step.uid] = {
+    revision: run.revision,
     status_code: res.status_code,
     elapsed_ms: res.duration_ms,
     body: res.body,
@@ -2089,6 +2138,66 @@ async function executeSingleStepDebug(run: ScenarioExecution, step: Orchestrator
   return passed
 }
 
+function validateExecution(run: ScenarioExecution, end: number, strict: boolean) {
+  if (!hasValidDependencies(run.steps)) {
+    message.warning(t('api_scenario.ui_invalid_dependencies'))
+    return false
+  }
+  const invalid = run.steps.slice(0, end + 1).findIndex(step => !validRequestStep(step, strict))
+  if (invalid < 0) return true
+  message.warning(t('api_scenario.ui_invalid_plan_step', { index: invalid + 1 }))
+  return false
+}
+
+async function executeScenarioSteps(run: ScenarioExecution, end: number, single = false) {
+  let passedCount = 0
+  let executedCount = 0
+  let executionError: unknown
+  const passed = new Set<number>()
+  if (single) {
+    // 单步调试不自动重放有副作用的前置请求，也不信任编辑前的结果。
+    for (let i = 0; i < end; i++) {
+      const step = run.steps[i]
+      const prior = stepDebugResults.value[step.uid]
+      if (prior?.passed && prior.revision === run.revision && (step.depends_on ?? []).every(d => passed.has(d))) {
+        passed.add(i)
+      }
+    }
+  }
+  if (run.visible()) {
+    for (const step of run.steps.slice(single ? end : 0)) delete stepDebugResults.value[step.uid]
+  }
+  for (let i = single ? end : 0; i <= end; i++) {
+    if (!run.active()) break
+    const step = run.steps[i]
+    if (run.visible()) selectStep(step.uid)
+    const blocked = step.disabled || (step.depends_on ?? []).some(d => !passed.has(d))
+    let error = ''
+    if (blocked) {
+      error = t(step.disabled ? 'api_scenario.ui_step_disabled' : 'api_scenario.ui_dependency_skipped')
+      if (single && run.visible()) message.warning(error)
+    } else {
+      executedCount++
+      try {
+        if (await executeSingleStepDebug(run, step)) {
+          passed.add(i)
+          passedCount++
+        }
+      } catch (err: unknown) {
+        executionError ??= err
+        error = extractApiError(err, t('api_scenario.ui_check_url_or_network'))
+      }
+    }
+    if (error && run.visible()) {
+      stepDebugResults.value[step.uid] = {
+        revision: run.revision, skipped: blocked, passed: false, status_code: 0, elapsed_ms: 0,
+        headers: {}, body: error, body_json: null, assertionDetails: [],
+      }
+    }
+  }
+  return { passedCount, executedCount, executionError }
+}
+
 async function debugCurrentStep(mode: 'single' | 'through') {
   if (!currentStep.value || !props.canModify || executionBusy.value) return
   if (!props.projectId) {
@@ -2097,20 +2206,19 @@ async function debugCurrentStep(mode: 'single' | 'through') {
   }
   const run = captureExecution(props.projectId, mode === 'single')
   const targetIdx = currentStepIndex.value
+  if (!validateExecution(run, targetIdx, false)) return
   debugging.value = true
   responsePaneCollapsed.value = false
   try {
     if (mode === 'through') {
       runtimeVariables.value = {}
       pendingSuggestions.value = null
-      for (const step of run.steps.slice(0, targetIdx + 1)) {
-        if (!run.active()) return
-        if (run.visible()) selectStep(step.uid)
-        await executeSingleStepDebug(run, step)
-      }
-      if (run.visible()) message.success(t('api_scenario.ui_ran_to_step', { step: targetIdx + 1 }))
-    } else {
-      await executeSingleStepDebug(run, run.steps[targetIdx])
+    }
+    const { passedCount, executionError } = await executeScenarioSteps(run, targetIdx, mode === 'single')
+    if (executionError) throw executionError
+    if (mode === 'through' && run.visible()) {
+      if (passedCount === targetIdx + 1) message.success(t('api_scenario.ui_ran_to_step', { step: targetIdx + 1 }))
+      else message.warning(t('api_scenario.ui_debug_incomplete'))
     }
   } catch (err: unknown) {
     if (run.visible()) {
@@ -2571,6 +2679,10 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
     return null
   }
 
+  if (!hasValidDependencies(steps.value)) {
+    message.warning(t('api_scenario.ui_invalid_dependencies'))
+    return null
+  }
   saving.value = true
   try {
     const savedSteps: OrchestratorStep[] = JSON.parse(JSON.stringify(steps.value))
@@ -2586,7 +2698,9 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
       body: s.body ?? '',
       assertions: s.assertions || [],
       extractions: s.extractions || [],
-      depends_on: idx > 0 ? [idx - 1] : [],
+      depends_on: s.depends_on ?? [],
+      ...(s.disabled ? { disabled: true } : {}),
+      ...(s.require_assertions ? { require_assertions: true } : {}),
       timeout: Math.min(Math.max(Number(s.timeout || 30), 1), 60),
       retry_count: s.retry_count ?? 0,
       sourceCaseId: s.sourceCaseId,
@@ -2643,6 +2757,7 @@ async function handleRunScenario() {
 
   resetExecutionState()
   const run = captureExecution(props.projectId)
+  if (!validateExecution(run, run.steps.length - 1, true)) return
   runningScenario.value = true
   const startedAt = performance.now()
   try {
@@ -2653,24 +2768,14 @@ async function handleRunScenario() {
       if (!scenarioId || !run.visible()) return
     }
     const version = editingScenarioVersion.value
-    let passedCount = 0
-    let executionError: unknown
-    try {
-      for (const step of run.steps) {
-        if (!run.active()) return
-        if (run.visible()) selectStep(step.uid)
-        if (await executeSingleStepDebug(run, step)) passedCount++
-      }
-    } catch (err: unknown) {
-      executionError = err
-    }
+    const { passedCount, executedCount, executionError } = await executeScenarioSteps(run, run.steps.length - 1)
 
     if (!run.active()) return
     const durationMs = Math.round(performance.now() - startedAt)
-    const allPassed = passedCount === run.steps.length
+    const allPassed = executedCount > 0 && passedCount === executedCount
     // 只回写一次。版本冲突等持久化异常不能把原本通过的执行改报为失败。
     await apiScenarioApi.recordRun(scenarioId, {
-      status: allPassed ? 'passed' : 'failed',
+      status: !executedCount ? 'skipped' : allPassed ? 'passed' : 'failed',
       duration_ms: durationMs,
       version,
     })
@@ -2678,8 +2783,10 @@ async function handleRunScenario() {
     emit('refreshScenarios')
     if (!run.visible()) return
     if (executionError) throw executionError
-    const summary = { passed: passedCount, total: run.steps.length, duration: durationMs }
-    if (allPassed) {
+    const summary = { passed: passedCount, total: executedCount, duration: durationMs }
+    if (!executedCount) {
+      message.info(t('api_scenario.ui_all_steps_skipped'))
+    } else if (allPassed) {
       message.success(t('api_scenario.ui_run_all_passed', summary))
     } else {
       message.warning(t('api_scenario.ui_run_completed', summary))
@@ -2774,15 +2881,10 @@ function normalizeScenarioNodeBody(step: OrchestratorStep): unknown {
 }
 
 function buildScenarioDagNodes() {
+  if (!hasValidDependencies(steps.value)) throw new Error(t('api_scenario.ui_invalid_dependencies'))
   return steps.value.map((step, idx) => {
     const id = `step_${idx + 1}`
-    const explicitDeps = Array.isArray(step.depends_on)
-      ? step.depends_on
-          .map((d) => Number(d))
-          .filter((d) => Number.isInteger(d) && d >= 0 && d < steps.value.length && d !== idx)
-          .map((d) => `step_${d + 1}`)
-      : []
-    const dependsOn = explicitDeps.length ? explicitDeps : idx > 0 ? [`step_${idx}`] : []
+    const dependsOn = (step.depends_on ?? []).map(d => 'step_' + (d + 1))
     const extractions: Record<string, string> = {}
     for (const ex of step.extractions || []) {
       const varName = ex.variable?.trim()
@@ -3005,6 +3107,9 @@ function collectDownstreamReferencedPaths(step: OrchestratorStep, stepIdx: numbe
 
 function buildScenarioDebugStepsPayload(): Array<Record<string, unknown>> {
   return steps.value.map((step, idx) => ({
+    depends_on: step.depends_on ?? [],
+    require_assertions: Boolean(step.require_assertions),
+    ...(step.disabled ? { disabled: true } : {}),
     uid: step.uid,
     name: step.name || t('api_scenario.ui_step_n', { index: idx + 1 }),
     method: step.method || 'GET',

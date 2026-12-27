@@ -16,6 +16,7 @@ from atp_device_engine.lowcode_runner import (
 )
 from atp_device_engine.models import RunSummary, StepEvent
 from atp_device_engine.sink import ExecutionSink
+from atp_device_engine.visible_nodes import assert_count, assert_text, visible_nodes
 
 _WAIT_SLICE_MS = 500
 
@@ -73,7 +74,11 @@ def _execute_ios_step(
     *,
     cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    if action in {"click", "input", "assert_element"} and params.get("strategy"):
+    if action == "assert_element" and (params.get("strategy") or params.get("value")):
+        value = params.get("value") or params.get("accessibility_id") or params.get("text")
+        count = client.count_visible_elements(str(params.get("strategy") or "accessibility_id"), str(value or ""))
+        return assert_count(count, params)
+    if action in {"click", "input"} and params.get("strategy"):
         element = client.find_element(str(params["strategy"]), str(params.get("value") or ""))
         if action == "click":
             client.click_element(element)
@@ -147,21 +152,32 @@ def _execute_ios_step(
             return {"success": True}
         return {"success": False, "error": f"iOS WDA 暂不支持按键: {key}"}
 
-    if action == "assert_text":
-        expected = str(params.get("text", "") or "").strip()
-        if not expected:
-            return {"success": False, "error": "缺少断言文本"}
-        if expected in client.source():
-            return {"success": True}
-        return {"success": False, "error": f"iOS 页面未找到文本: {expected}"}
-
-    if action == "assert_element":
-        name = str(params.get("name") or params.get("resourceId") or params.get("resource_id") or "").strip()
-        if not name:
-            return {"success": False, "error": "缺少元素 name/resourceId"}
-        if name in client.source():
-            return {"success": True}
-        return {"success": False, "error": f"iOS 页面未找到元素: {name}"}
+    if action in {"assert_text", "assert_element"}:
+        try:
+            root = ET.fromstring(client.source())
+        except (ET.ParseError, TypeError, ValueError, LookupError):
+            return {"success": False, "error": "无法解析当前界面层级 XML"}
+        if action == "assert_text":
+            return assert_text(root, params, ios=True)
+        name = str(
+            params.get("name")
+            or params.get("resourceId")
+            or params.get("resource_id")
+            or params.get("accessibility_id")
+            or params.get("value")
+            or ""
+        ).strip()
+        label = str(params.get("label") or "").strip()
+        text = str(params.get("text") or "").strip()
+        if not (name or label or text):
+            return {"success": False, "error": "元素断言缺少定位条件"}
+        count = sum(
+            (not name or node.get("name", "").strip() == name)
+            and (not label or node.get("label", "").strip() == label)
+            and (not text or any(node.get(k, "").strip() == text for k in ("label", "value", "text")))
+            for node in visible_nodes(root)
+        )
+        return assert_count(count, params)
 
     if action == "wait":
         duration = float(params["seconds"]) * 1000 if params.get("seconds") is not None else params.get("ms", 1000)
@@ -196,6 +212,7 @@ def execute_ios_lowcode_case(
     started = time.monotonic()
     all_passed = True
     cancelled_at: int | None = None
+    reported_steps = 0
     executed_steps = 0
 
     try:
@@ -216,7 +233,7 @@ def execute_ios_lowcode_case(
                         idempotency_key=f"client-step:{run_id}:{idx}",
                     ),
                 )
-                executed_steps += 1
+                reported_steps += 1
                 continue
             step_def = resolved
             action = str(step_def.get("action") or "").strip().lower()
@@ -256,7 +273,9 @@ def execute_ios_lowcode_case(
                 all_passed = False
                 should_abort = error_strategy != "continue"
 
-            executed_steps += 1
+            reported_steps += 1
+            if step_status != "skipped":
+                executed_steps += 1
             screenshot_url: str | None = None
             if screenshot_uploader is not None:
                 try:
@@ -285,7 +304,7 @@ def execute_ios_lowcode_case(
                 break
 
         if cancelled_at is not None:
-            start_skip = cancelled_at if executed_steps <= cancelled_at else cancelled_at + 1
+            start_skip = cancelled_at if reported_steps <= cancelled_at else cancelled_at + 1
             for skip_idx in range(start_skip, len(steps)):
                 sdef = steps[skip_idx]
                 sname = str(sdef.get("name") or f"{sdef.get('action', 'step')}_{skip_idx}")
@@ -307,6 +326,12 @@ def execute_ios_lowcode_case(
     if cancelled_at is not None:
         final_status = "cancelled"
         final_error = f"用户取消执行（共 {len(steps)} 步，停止于第 {cancelled_at + 1} 步）"
+    elif not steps:
+        final_status = "error"
+        final_error = "低代码用例未配置任何步骤"
+    elif not executed_steps:
+        final_status = "skipped"
+        final_error = "全部步骤已跳过，没有执行有效步骤"
     else:
         final_status = "passed" if all_passed else "failed"
         final_error = None
@@ -318,6 +343,7 @@ def execute_ios_lowcode_case(
         summary={
             "device_udid": udid,
             "executed_steps": executed_steps,
+            **({"warning": "all_steps_skipped"} if final_status == "skipped" else {}),
             "total_steps": len(steps),
             "cancelled": cancelled_at is not None,
             "execution_mode": "desktop_ios_usb_local",

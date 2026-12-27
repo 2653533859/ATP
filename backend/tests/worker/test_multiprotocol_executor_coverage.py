@@ -337,17 +337,21 @@ def test_run_multiprotocol_dispatches_graphql_grpc_and_reports_unknown(monkeypat
         {"name": "unknown", "protocol": "smtp"},
     ]
     db, run, events = _run_case(monkeypatch, steps)
-
     assert run.status == RunStatus.failed
-    assert [item.status for item in db.added] == [RunStatus.passed, RunStatus.passed, RunStatus.error]
+    assert [item.status for item in db.added] == [RunStatus.skipped, RunStatus.skipped, RunStatus.failed]
     assert "未支持的多协议类型" in db.added[2].error_message
+    assert events[-1]["type"] == "completed" and events[-1]["status"] == "failed"
+
+    db, run, events = _run_case(monkeypatch, steps[:2])
+    assert run.status == RunStatus.passed
+    assert [item.status for item in db.added] == [RunStatus.passed, RunStatus.passed]
     assert db.added[0].response_data.get("assertions")
     assert not db.added[0].error_message
     assert any(event.get("type") == "step_result" and event["step"]["protocol"] == "grpc" for event in events)
-    assert events[-1]["type"] == "completed" and events[-1]["status"] == "failed"
+    assert events[-1]["type"] == "completed" and events[-1]["status"] == "passed"
 
 
-def test_run_multiprotocol_stop_strategy_breaks_after_failed_assertion(monkeypatch):
+def test_run_multiprotocol_stop_strategy_records_skips_after_failed_assertion(monkeypatch):
     async def _http(step, context):
         return {"status_code": 200, "body": {"ok": True}, "duration_ms": 1, "raw_request": {}}
 
@@ -362,7 +366,8 @@ def test_run_multiprotocol_stop_strategy_breaks_after_failed_assertion(monkeypat
     ]
     db, run, _events = _run_case(monkeypatch, steps, failure_strategy="stop")
 
-    assert [item.name for item in db.added] == ["fails"]
+    assert [item.name for item in db.added] == ["fails", "never"]
+    assert db.added[1].status == RunStatus.skipped
     assert db.added[0].status == RunStatus.failed
     assert "断言失败" in db.added[0].error_message
     assert run.status == RunStatus.failed

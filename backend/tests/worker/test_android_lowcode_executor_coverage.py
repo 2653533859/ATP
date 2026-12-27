@@ -368,13 +368,17 @@ def test_execute_step_sync_input_keys_apps(monkeypatch):
 
 def test_execute_step_sync_assertions_visual_misc(monkeypatch):
     monkeypatch.setattr(ale, "_adb_cmd", _AdbRecorder((True, "ok")))
-    monkeypatch.setattr(ale, "_uiautomator_dump", lambda serial, timeout=10: (True, "页面包含 OK 字样"))
+    xml = '<hierarchy><node text="页面包含 OK 字样" resource-id="OK" /></hierarchy>'
+    monkeypatch.setattr(ale, "_uiautomator_dump", lambda serial, timeout=10: (True, xml))
 
     assert ale._execute_step_sync("S1", "assert_text", {"text": "OK"}) == {"success": True}
     result = ale._execute_step_sync("S1", "assert_text", {"text": "缺失"})
     assert result["success"] is False and result["error"] == "页面中未找到文本: 缺失"
 
-    assert ale._execute_step_sync("S1", "assert_element", {"resourceId": "OK"}) == {"success": True}
+    assert ale._execute_step_sync("S1", "assert_element", {"resourceId": "OK"}) == {
+        "success": True,
+        "data": {"matched_count": 1},
+    }
     result = ale._execute_step_sync("S1", "assert_element", {"resourceId": "com.x:id/none"})
     assert result["success"] is False and result["error"] == "未找到元素: com.x:id/none"
 
@@ -383,9 +387,9 @@ def test_execute_step_sync_assertions_visual_misc(monkeypatch):
 
     monkeypatch.setattr(ale, "_uiautomator_dump", lambda serial, timeout=10: (False, ""))
     result = ale._execute_step_sync("S1", "assert_visual_element", {"expected_text": "OK"})
-    assert result["success"] is False and "未找到预期文本" in result["error"]
+    assert result["success"] is False and "XML" in result["error"]
 
-    monkeypatch.setattr(ale, "_uiautomator_dump", lambda serial, timeout=10: (True, "OK"))
+    monkeypatch.setattr(ale, "_uiautomator_dump", lambda serial, timeout=10: (True, xml))
     assert ale._execute_step_sync("S1", "assert_visual_element", {"expected_text": "OK"}) == {"success": True}
 
     monkeypatch.setattr(ale, "_adb_screenshot", lambda serial: None)

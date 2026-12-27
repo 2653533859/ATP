@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from atp_device_engine.lowcode_runner import replace_vars_in_params
+from atp_device_engine.lowcode_runner import replace_vars_in_params, resolve_device_step
 from atp_device_engine.models import RunSummary, StepEvent
 from atp_device_engine.sink import ExecutionSink
 
@@ -218,6 +218,19 @@ def _execute_single_web_step(
     return {"success": False, "error": f"未知操作类型: {action}"}
 
 
+def _asset_ready(params: dict[str, Any]) -> bool:
+    if params.get("element_asset_id") is None:
+        return True
+    selectors = params.get("_asset_selectors")
+    return bool(
+        params.get("element_asset_version")
+        and isinstance(selectors, list)
+        and selectors
+        and all(isinstance(item, str) and item.strip() for item in selectors)
+        and params.get("selector") == selectors[0]
+    )
+
+
 def _execute_step_with_fallbacks(
     page: Any,
     *,
@@ -226,6 +239,8 @@ def _execute_step_with_fallbacks(
     timeout_ms: int,
     cancel_check: Callable[[], bool] | None,
 ) -> dict[str, Any]:
+    if not _asset_ready(params):
+        return {"success": False, "error": "元素资产缺少有效的定位器快照"}
     selectors = params.get("_asset_selectors")
     try:
         first_res = _execute_single_web_step(
@@ -282,7 +297,7 @@ def _validate_local_web_capability(
             raise LocalWebUnavailableError(f"步骤动作 {action} 依赖服务端资源，已切换回服务端执行")
         raw_step_params = step.get("params")
         step_params: dict[str, Any] = raw_step_params if isinstance(raw_step_params, dict) else {}
-        if step_params.get("element_asset_id") is not None and not step_params.get("selector"):
+        if not _asset_ready(step_params):
             raise LocalWebUnavailableError("未展开的元素资产步骤需由服务端解析，已切换回服务端执行")
 
     available, exe_path, reason = check_playwright_runtime(browsers_dir)
@@ -309,7 +324,38 @@ def execute_web_lowcode_case(
         summary = RunSummary(status="cancelled", duration_ms=0, error_message="用户取消执行")
         sink.on_finish(run_id, summary)
         return summary
-    exe_path = _validate_local_web_capability(steps, cfg, browsers_path)
+    planned = [resolve_device_step(step, "web") for step in steps]
+    active = [step for step in planned if step is not None]
+
+    def skip(index: int) -> None:
+        sink.on_step(
+            run_id,
+            StepEvent(
+                step_index=index,
+                name=str(steps[index].get("name") or f"step_{index}"),
+                status="skipped",
+                error_message="步骤已禁用或未选择 Web 平台",
+                duration_ms=0,
+                idempotency_key=f"client-step:{run_id}:{index}",
+            ),
+        )
+
+    if not active:
+        for i in range(len(steps)):
+            skip(i)
+        summary = RunSummary(
+            status="skipped" if steps else "error",
+            duration_ms=0,
+            error_message="全部步骤已跳过，没有执行有效步骤" if steps else "低代码用例未配置任何步骤",
+            summary={
+                "executed_steps": 0,
+                "total_steps": len(steps),
+                **({"warning": "all_steps_skipped"} if steps else {}),
+            },
+        )
+        sink.on_finish(run_id, summary)
+        return summary
+    exe_path = _validate_local_web_capability(active, cfg, browsers_path)
 
     raw_viewport = cfg.get("viewport")
     viewport_cfg: dict[str, Any] = raw_viewport if isinstance(raw_viewport, dict) else {}
@@ -383,13 +429,16 @@ def execute_web_lowcode_case(
             page.on("response", _on_response)
             page.on("console", _on_console)
 
-        for idx, step_def in enumerate(steps):
+        for idx, step_def in enumerate(planned):
             if cancel_check is not None and cancel_check():
                 was_cancelled = True
                 all_passed = False
                 error_message = "用户取消执行"
                 break
 
+            if step_def is None:
+                skip(idx)
+                continue
             step_start = time.monotonic()
             action = str(step_def.get("action") or "").strip()
             step_name = str(step_def.get("name") or f"{action}_{idx}")

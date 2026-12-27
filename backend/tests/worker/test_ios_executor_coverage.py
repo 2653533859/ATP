@@ -562,6 +562,8 @@ def test_run_ios_case_tolerates_unsupported_recording_and_syslog(ios_env):
 def _appium_routes():
     return {
         ("POST", "/session/sid-1/element"): {"value": {"element-6066-11e4-a52e-4f735466cecf": "el1"}},
+        ("POST", "/session/sid-1/elements"): {"value": [{"ELEMENT": "el1"}]},
+        ("GET", "/session/sid-1/element/el1/displayed"): {"value": True},
         ("POST", "/session/sid-1/element/el1/click"): {"value": None},
         ("POST", "/session/sid-1/element/el1/clear"): {"value": None},
         ("POST", "/session/sid-1/element/el1/value"): {"value": None},
@@ -612,7 +614,7 @@ def test_execute_step_covers_all_actions():
     assert results[0] == {"success": True, "element_id": "el1"}
     assert results[1]["success"] is True and results[1]["element_id"] == "el1"
     assert results[2]["success"] is True and results[2]["element_id"] == "el1"
-    assert results[3] == {"success": True, "element_id": "el1"}
+    assert results[3] == {"success": True, "element_id": "el1", "data": {"matched_count": 1}}
     assert results[4]["success"] is True and results[4]["source_contains"] is True
     assert results[5] == {"success": False, "expected": "NOPE", "source_contains": False}
     assert results[6] == {"success": True, "wait_seconds": 0.0}

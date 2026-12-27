@@ -101,6 +101,10 @@ async def test_android_lowcode_all_disabled_steps_marks_warning(monkeypatch):
     monkeypatch.setattr(android_lowcode_executor, "_execute_step_sync", lambda *a, **kw: {"success": True})
     monkeypatch.setattr(android_lowcode_executor, "_safe_publish", AsyncMock())
 
+    prepare = AsyncMock(return_value=(None, None))
+    monkeypatch.setattr(android_lowcode_executor, "_prepare_android_run", prepare)
+    collect = AsyncMock(return_value={})
+    monkeypatch.setattr(android_lowcode_executor, "_collect_android_artifacts", collect)
     case = SimpleNamespace(
         id=102,
         project_id=1,
@@ -130,6 +134,12 @@ async def test_android_lowcode_all_disabled_steps_marks_warning(monkeypatch):
         control=_FakeControl(),  # type: ignore[arg-type]
     )
 
-    assert run.status == RunStatus.passed
+    assert run.status == RunStatus.skipped
+    assert android_lowcode_executor._safe_publish.await_args.args[1]["status"] == "skipped"
+    prepare.assert_not_awaited()
+    collect.assert_not_awaited()
+    events = [call.args[1] for call in android_lowcode_executor._safe_publish.await_args_list]
+    assert [event["type"] for event in events] == ["step_result", "completed"]
+    assert events[0]["step"]["status"] == "skipped"
     assert run.result_summary["warning"] == "all_steps_skipped"
     assert run.result_summary["execution_control"]["executed_steps"] == 0

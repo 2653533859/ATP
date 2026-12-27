@@ -11,7 +11,6 @@ Web UI 测试执行器（Playwright + pytest 脚本模式）
 """
 
 import asyncio
-import json
 import logging
 import os
 import re
@@ -30,6 +29,7 @@ from app.models.case import RunStatus, StepResult, TestCase, TestRun
 from app.services.ai_healing import apply_healing_hook, enqueue_diagnosis, maybe_enqueue_run_healing
 from app.services.script_dependencies import extend_pythonpath, prepare_script_dependencies
 from app.services.web_run_control import clear_cancel_request, is_cancel_requested
+from app.worker.executors._pytest_report import read_script_report
 from app.worker.executors.events import safe_publish_run_event as _safe_publish
 
 logger = logging.getLogger(__name__)
@@ -266,76 +266,18 @@ def browser_context_args(browser_context_args):
             await _safe_publish(run.id, {"type": "completed", "run_id": run.id, "status": "error"})
             return
 
-        # ── 4. 解析 pytest-json-report ────────────────────────────
-        all_passed = True
-        if report_file.exists():
-            report = json.loads(report_file.read_text(encoding="utf-8"))
-            tests = report.get("tests", [])
-        else:
-            # pytest 未能生成报告（语法错误等）
-            tests = []
-            all_passed = False
-
-        # 无测试函数（脚本无 test_ 函数）
-        if not tests:
-            error_msg = proc.stderr or proc.stdout or "没有找到测试函数（确保函数名以 test_ 开头）"
-            step_result = StepResult(
-                run_id=run.id,
-                step_index=0,
-                name="脚本执行",
-                status=RunStatus.error,
-                duration_ms=int((time.monotonic() - total_start) * 1000),
-                error_message=error_msg[:2000],
-            )
-            db.add(step_result)
-            await db.commit()
-            await _safe_publish(
-                run.id,
-                {
-                    "type": "step_result",
-                    "run_id": run.id,
-                    "step": {
-                        "step_index": 0,
-                        "name": "脚本执行",
-                        "status": RunStatus.error.value,
-                        "duration_ms": step_result.duration_ms,
-                        "request_data": None,
-                        "response_data": None,
-                        "error_message": step_result.error_message,
-                    },
-                },
-            )
-            run.status = RunStatus.error
-            run.error_message = error_msg[:500]
-            run.duration_ms = step_result.duration_ms
-            await db.commit()
-            await _safe_publish(run.id, {"type": "completed", "run_id": run.id, "status": "error"})
-            return
-
-        # ── 5. 每个 test_ 函数映射为一个 StepResult ──────────────
-        for idx, test in enumerate(tests):
-            outcome = test.get("outcome", "failed")
-            status = {
-                "passed": RunStatus.passed,
-                "failed": RunStatus.failed,
-                "skipped": RunStatus.skipped,
-            }.get(outcome, RunStatus.error)
-
-            if status != RunStatus.passed:
-                all_passed = False
-
-            phases = [test.get(phase) or {} for phase in ("setup", "call", "teardown")]
-            durations = [phase["duration"] for phase in phases if "duration" in phase]
-            duration_ms = int((sum(durations) if durations else test.get("duration", 0)) * 1000)
-            error_message = None
-            if outcome != "passed":
-                reason = next((phase["longrepr"] for phase in phases if phase.get("longrepr")), test.get("longrepr"))
-                if reason is not None:
-                    error_message = str(reason)
+        run.result_summary = {**(getattr(run, "result_summary", None) or {}), "pytest_exit_code": proc.returncode}
+        report = read_script_report(
+            report_file, proc.returncode, proc.stderr or proc.stdout or "", int((time.monotonic() - total_start) * 1000)
+        )
+        final_status = report.status
+        run.error_message = report.error
+        for idx, test in enumerate(report.steps):
+            status, duration_ms, error_message = test.status, test.duration_ms, test.error
 
             # 收集截图（playwright-pytest 放在 --output 下子目录中）
             screenshot_url = None
-            test_node = test.get("nodeid", "").split("::")[-1]
+            test_node = test.name.split("::")[-1]
             slug = re.sub(r"[^A-Za-z0-9]+", "-", test_node).strip("-").lower()
             png_candidates = list(screenshot_dir.rglob("*.png")) if screenshot_dir.exists() else []
             matched_pngs = [
@@ -350,7 +292,7 @@ def browser_context_args(browser_context_args):
             step_result = StepResult(
                 run_id=run.id,
                 step_index=idx,
-                name=test.get("nodeid", f"test_{idx}"),
+                name=test.name,
                 status=status,
                 duration_ms=duration_ms,
                 error_message=error_message,
@@ -381,11 +323,8 @@ def browser_context_args(browser_context_args):
                 },
             )
 
-        if proc.returncode not in (0, 1) or (proc.returncode == 1 and all_passed):
-            run.error_message = f"pytest 执行异常结束（退出码 {proc.returncode}）"
-        else:
-            final_status = RunStatus.passed if all_passed else RunStatus.failed
     except Exception as e:
+        final_status = RunStatus.error
         logger.exception(f"web_executor run {run.id} error: {e}")
         run.error_message = str(e)[:500]
 
@@ -425,6 +364,8 @@ def browser_context_args(browser_context_args):
             "type": "completed",
             "run_id": run.id,
             "status": run.status.value,
+            "pytest_exit_code": (getattr(run, "result_summary", None) or {}).get("pytest_exit_code"),
+            "error_message": getattr(run, "error_message", None),
             "duration_ms": total_ms,
             **({"video_url": video_url} if video_url else {}),
         },

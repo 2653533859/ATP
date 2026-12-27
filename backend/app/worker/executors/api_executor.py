@@ -18,7 +18,7 @@ from app.core.config import settings
 from app.core.otel import get_tracer
 from app.core.minio_client import read_bytes
 from app.models.case import TestRun, TestCase, StepResult, RunStatus
-from app.models.api_schema import ApiSchemaAsset
+from app.services.api_scenario import resolve_schema_assertions as _resolve_schema_assertions  # noqa: F401
 from app.models.project import Module
 from app.services.ai_healing import apply_healing_hook, enqueue_diagnosis, maybe_enqueue_run_healing
 from app.services.api_session import (
@@ -29,7 +29,6 @@ from app.services.api_session import (
 )
 from app.services.api_hooks import execute_api_hooks
 from app.services.api_auth import build_digest_auth, resolve_oauth2_client_credentials_token
-from app.services.api_scenario import ApiScenarioError, build_api_scenario_policy, step_dependencies
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.safe_expressions import SafeExpressionError, evaluate_safe_expression
 from app.services.execution_contract import assertion_result, extraction_result, response_contract
@@ -42,6 +41,7 @@ from app.worker.executors._assertion_helpers import (
     compare_assertion_operator,
 )
 from app.core.tracing import inject_w3c_trace_headers
+from app.worker.executors._protocol_plan import prepare_protocol_plan
 from app.worker.executors.events import safe_publish_run_event as _safe_publish_run_event
 
 _tracer = get_tracer("atp.executor.api")
@@ -139,88 +139,20 @@ async def _resolve_case_project_id(db: AsyncSession, case: TestCase) -> int | No
     return result.scalar_one_or_none()
 
 
-async def _resolve_schema_assertions(
-    db: AsyncSession,
-    assertions: object,
-    project_id: int | None,
-) -> list[dict]:
-    """Resolve optional schema asset references without trusting cross-project IDs."""
-    if not isinstance(assertions, list):
-        return []
-    resolved: list[dict] = []
-    for assertion in assertions:
-        if not isinstance(assertion, dict):
-            continue
-        item = dict(assertion)
-        asset_id = item.get("schema_asset_id")
-        if asset_id is not None:
-            if project_id is None:
-                raise ValueError("JSON Schema 资产缺少项目上下文")
-            try:
-                normalized_id = int(asset_id)
-            except (TypeError, ValueError) as exc:
-                raise ValueError("JSON Schema 资产 ID 无效") from exc
-            asset = await db.get(ApiSchemaAsset, normalized_id)
-            if asset is None or asset.project_id != project_id:
-                raise ValueError("JSON Schema 资产不存在或不属于当前项目")
-            item["schema"] = asset.definition
-        resolved.append(item)
-    return resolved
-
-
-async def _record_skipped_scenario_step(
-    db: AsyncSession,
-    run: TestRun,
-    index: int,
-    name: str,
-    reason: str,
-    collector: StepResultBatchCollector | None = None,
-) -> None:
-    result = StepResult(
-        run_id=run.id,
-        step_index=index,
-        name=name,
-        status=RunStatus.skipped,
-        duration_ms=0,
-        response_data={"orchestration": {"skipped": True, "reason": reason}},
-        error_message=reason,
-    )
-    if collector is not None:
-        await collector.add(result)
-    else:
-        db.add(result)
-        await db.commit()
-    await _safe_publish_run_event(
-        run.id,
-        {
-            "type": "step_result",
-            "run_id": run.id,
-            "step": {
-                "step_index": index,
-                "name": name,
-                "status": RunStatus.skipped.value,
-                "duration_ms": 0,
-                "response_data": result.response_data,
-                "error_message": reason,
-            },
-        },
-    )
-
-
 async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_vars: dict):
     evidence_redact_fields = (case.config or {}).get("dataset_redact_fields") or []
-    cfg = case.config  # 用例配置 JSON
-    steps = cfg.get("steps", [{"name": "主请求", **cfg}])
-    policy = build_api_scenario_policy(cfg)
-    if not isinstance(steps, list):
-        raise ApiScenarioError("API 场景 steps 必须是数组")
-
-    reuse_api_session = policy.session_lifecycle == "reuse"
+    cfg = case.config or {}
     project_id: int | None = None
     try:
         project_id = await _resolve_case_project_id(db, case)
     except Exception:
         project_id = None
+    plan = await prepare_protocol_plan(db, run, cfg, "http", _safe_publish_run_event, project_id=project_id)
+    if plan is None:
+        return
+    steps = plan.steps
+    policy = plan.policy
+    reuse_api_session = policy.session_lifecycle == "reuse"
     shared_client: httpx.AsyncClient | None = None
     if reuse_api_session:
         if project_id is not None:
@@ -237,10 +169,7 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
     context: dict = {**extra_vars}  # 变量上下文
     all_passed = True
     total_start = time.monotonic()
-    completed_status: dict[int, RunStatus] = {}
-    stop_remaining = False
     oauth_token_cache: dict[str, tuple[str, float]] = {}
-    require_assertions = bool(cfg.get("require_assertions", False))
     retried_step_count = 0
     unchecked_step_count = 0
 
@@ -248,21 +177,7 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
     try:
         for idx, step in enumerate(steps):
             step_name = step.get("name", f"Step {idx + 1}")
-            dependencies = step_dependencies(step, idx)
-            failed_dependencies = [
-                dependency
-                for dependency in dependencies
-                if completed_status.get(dependency) in {RunStatus.failed, RunStatus.error, RunStatus.skipped}
-            ]
-            if stop_remaining or failed_dependencies:
-                reason = (
-                    "场景失败策略已停止后续步骤"
-                    if stop_remaining
-                    else f"依赖步骤未通过: {', '.join(str(item + 1) for item in failed_dependencies)}"
-                )
-                await _record_skipped_scenario_step(db, run, idx, step_name, reason, collector=step_collector)
-                completed_status[idx] = RunStatus.skipped
-                all_passed = False
+            if await plan.skip(idx, step_collector, run, _safe_publish_run_event):
                 continue
             request_context = context if policy.context_scope == "scenario" else {**extra_vars}
             with _tracer.start_as_current_span(f"step.{idx}") as step_span:
@@ -286,103 +201,107 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                 step_redact_fields = list(evidence_redact_fields)
 
                 try:
-                    raw_assertions = step.get("assertions") or []
-                    if require_assertions and (not isinstance(raw_assertions, list) or len(raw_assertions) == 0):
-                        unchecked_step_count += 1
-                        step_status = RunStatus.failed
-                        all_passed = False
-                        error_msg = "步骤未配置任何断言，已按 require_assertions 策略在发送请求前拦截"
-                        response_data = {
-                            "verification_status": "unchecked",
-                            "assertions": [],
-                        }
-                    else:
-                        hook_summaries = execute_api_hooks(step.get("pre_actions"), request_context)
-                        # 变量替换与环境相对路径补全
-                        url = _render(step.get("url", ""), request_context)
-                        url = resolve_relative_url(
+                    hook_summaries = execute_api_hooks(step.get("pre_actions"), request_context)
+                    # 变量替换与环境相对路径补全
+                    url = _render(step.get("url", ""), request_context)
+                    url = resolve_relative_url(
+                        url,
+                        str(request_context.get("base_url") or request_context.get("BASE_URL") or ""),
+                    )
+                    method = step.get("method", "GET").upper()
+                    headers = {k: _render(v, request_context) for k, v in step.get("headers", {}).items()}
+                    params = {k: _render(v, request_context) for k, v in step.get("params", {}).items()}
+                    cookies = {k: _render(v, request_context) for k, v in step.get("cookies", {}).items()}
+                    env_auth_cookies = extra_vars.get("_env_auth_cookies")
+                    if isinstance(env_auth_cookies, dict) and env_auth_cookies:
+                        cookies = {**{str(k): str(v) for k, v in env_auth_cookies.items()}, **cookies}
+                        step_redact_fields.extend(str(k) for k in env_auth_cookies.keys() if k)
+                    timeout = step.get("timeout", 30)
+                    step_span.set_attribute("http.request.method", method)
+                    step_span.set_attribute("http.url", url)
+
+                    # 认证注入（使用 request_context 确保 step 作用域前置 Hook 变量也可注入认证头）
+                    auth_cfg = step.get("auth", {})
+                    auth_type = auth_cfg.get("type")
+                    env_auth_headers = extra_vars.get("_env_auth_headers")
+                    if isinstance(env_auth_headers, dict) and env_auth_headers and auth_type in {None, "", "none"}:
+                        existing_lower = {k.lower() for k in headers}
+                        for h_key, h_val in env_auth_headers.items():
+                            if str(h_key).lower() not in existing_lower:
+                                headers[str(h_key)] = str(h_val)
+                            if h_key:
+                                step_redact_fields.append(str(h_key))
+                    step_redact_fields.extend(
+                        collect_auth_redact_fields(auth_cfg, lambda value: _render(str(value), request_context))
+                    )
+                    if auth_type == "bearer":
+                        headers["Authorization"] = f"Bearer {_render(auth_cfg.get('token', ''), request_context)}"
+                    elif auth_type == "basic":
+                        headers["Authorization"] = build_basic_auth_header(
+                            auth_cfg, lambda value: _render(str(value), request_context)
+                        )
+                    elif auth_type == "apikey":
+                        header_name = _render(auth_cfg.get("header", "X-API-Key"), request_context).strip()
+                        header_value = _render(auth_cfg.get("value", ""), request_context)
+                        if header_name:
+                            headers[header_name] = header_value
+                    headers = inject_w3c_trace_headers(
+                        headers,
+                        run_id=getattr(run, "id", None),
+                        case_id=getattr(case, "id", None),
+                        trace_id=getattr(run, "trace_id", None),
+                    )
+
+                    request_kwargs, request_body_for_record = await _build_request_kwargs(
+                        step,
+                        request_context,
+                        headers=headers,
+                        params=params,
+                        cookies=cookies,
+                        project_id=project_id,
+                    )
+                    url = merge_url_query_params(url, request_kwargs)
+                    if auth_type == "digest":
+                        request_kwargs["auth"] = build_digest_auth(
+                            auth_cfg, lambda value: _render(value, request_context)
+                        )
+                    elif auth_type == "oauth2_client_credentials":
+                        headers["Authorization"] = await resolve_oauth2_client_credentials_token(
+                            auth_cfg,
+                            lambda value: _render(value, request_context),
+                            float(timeout),
+                            oauth_token_cache,
+                        )
+                    request_data = {
+                        "method": method,
+                        "url": url,
+                        "headers": headers,
+                        "params": params,
+                        "cookies": cookies,
+                        "body": request_body_for_record,
+                    }
+                    if shared_client is not None and cookies:
+                        shared_client.cookies.update(cookies)
+                        request_kwargs.pop("cookies", None)
+                    step_retry_count = parse_api_retry_count(step)
+                    if shared_client is not None:
+                        resp, streamed_body, retry_meta = await _send_request_with_write_safe_retry(
+                            shared_client,
+                            method,
                             url,
-                            str(request_context.get("base_url") or request_context.get("BASE_URL") or ""),
+                            timeout,
+                            request_kwargs,
+                            step.get("response_type"),
+                            step.get("sse_max_events", 100),
+                            retry_count=step_retry_count,
                         )
-                        method = step.get("method", "GET").upper()
-                        headers = {k: _render(v, request_context) for k, v in step.get("headers", {}).items()}
-                        params = {k: _render(v, request_context) for k, v in step.get("params", {}).items()}
-                        cookies = {k: _render(v, request_context) for k, v in step.get("cookies", {}).items()}
-                        env_auth_cookies = extra_vars.get("_env_auth_cookies")
-                        if isinstance(env_auth_cookies, dict) and env_auth_cookies:
-                            cookies = {**{str(k): str(v) for k, v in env_auth_cookies.items()}, **cookies}
-                            step_redact_fields.extend(str(k) for k in env_auth_cookies.keys() if k)
-                        timeout = step.get("timeout", 30)
-                        step_span.set_attribute("http.request.method", method)
-                        step_span.set_attribute("http.url", url)
-
-                        # 认证注入（使用 request_context 确保 step 作用域前置 Hook 变量也可注入认证头）
-                        auth_cfg = step.get("auth", {})
-                        auth_type = auth_cfg.get("type")
-                        env_auth_headers = extra_vars.get("_env_auth_headers")
-                        if isinstance(env_auth_headers, dict) and env_auth_headers and auth_type in {None, "", "none"}:
-                            existing_lower = {k.lower() for k in headers}
-                            for h_key, h_val in env_auth_headers.items():
-                                if str(h_key).lower() not in existing_lower:
-                                    headers[str(h_key)] = str(h_val)
-                                if h_key:
-                                    step_redact_fields.append(str(h_key))
-                        step_redact_fields.extend(
-                            collect_auth_redact_fields(auth_cfg, lambda value: _render(str(value), request_context))
-                        )
-                        if auth_type == "bearer":
-                            headers["Authorization"] = f"Bearer {_render(auth_cfg.get('token', ''), request_context)}"
-                        elif auth_type == "basic":
-                            headers["Authorization"] = build_basic_auth_header(
-                                auth_cfg, lambda value: _render(str(value), request_context)
-                            )
-                        elif auth_type == "apikey":
-                            header_name = _render(auth_cfg.get("header", "X-API-Key"), request_context).strip()
-                            header_value = _render(auth_cfg.get("value", ""), request_context)
-                            if header_name:
-                                headers[header_name] = header_value
-                        headers = inject_w3c_trace_headers(
-                            headers,
-                            run_id=getattr(run, "id", None),
-                            case_id=getattr(case, "id", None),
-                            trace_id=getattr(run, "trace_id", None),
-                        )
-
-                        request_kwargs, request_body_for_record = await _build_request_kwargs(
-                            step,
-                            request_context,
-                            headers=headers,
-                            params=params,
-                            cookies=cookies,
-                            project_id=project_id,
-                        )
-                        url = merge_url_query_params(url, request_kwargs)
-                        if auth_type == "digest":
-                            request_kwargs["auth"] = build_digest_auth(
-                                auth_cfg, lambda value: _render(value, request_context)
-                            )
-                        elif auth_type == "oauth2_client_credentials":
-                            headers["Authorization"] = await resolve_oauth2_client_credentials_token(
-                                auth_cfg,
-                                lambda value: _render(value, request_context),
-                                float(timeout),
-                                oauth_token_cache,
-                            )
-                        request_data = {
-                            "method": method,
-                            "url": url,
-                            "headers": headers,
-                            "params": params,
-                            "cookies": cookies,
-                            "body": request_body_for_record,
-                        }
-                        if shared_client is not None and cookies:
-                            shared_client.cookies.update(cookies)
-                            request_kwargs.pop("cookies", None)
-                        step_retry_count = parse_api_retry_count(step)
-                        if shared_client is not None:
+                    else:
+                        client_kwargs: dict[str, Any] = {"timeout": timeout}
+                        if settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS:
+                            client_kwargs["verify"] = False
+                        async with httpx.AsyncClient(**client_kwargs) as client:
                             resp, streamed_body, retry_meta = await _send_request_with_write_safe_retry(
-                                shared_client,
+                                client,
                                 method,
                                 url,
                                 timeout,
@@ -391,93 +310,76 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                                 step.get("sse_max_events", 100),
                                 retry_count=step_retry_count,
                             )
-                        else:
-                            client_kwargs: dict[str, Any] = {"timeout": timeout}
-                            if settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS:
-                                client_kwargs["verify"] = False
-                            async with httpx.AsyncClient(**client_kwargs) as client:
-                                resp, streamed_body, retry_meta = await _send_request_with_write_safe_retry(
-                                    client,
-                                    method,
-                                    url,
-                                    timeout,
-                                    request_kwargs,
-                                    step.get("response_type"),
-                                    step.get("sse_max_events", 100),
-                                    retry_count=step_retry_count,
-                                )
 
-                        if retry_meta.get("retried"):
-                            retried_step_count += 1
+                    if retry_meta.get("retried"):
+                        retried_step_count += 1
 
-                        duration = int((time.monotonic() - step_start) * 1000)
-                        resp_body = (
-                            streamed_body
-                            if streamed_body is not None
-                            else _parse_response_body(resp, step.get("response_type"))
+                    duration = int((time.monotonic() - step_start) * 1000)
+                    resp_body = (
+                        streamed_body
+                        if streamed_body is not None
+                        else _parse_response_body(resp, step.get("response_type"))
+                    )
+
+                    response_data = response_contract(
+                        "http",
+                        status_code=resp.status_code,
+                        headers=dict(resp.headers),
+                        body=resp_body,
+                        duration_ms=duration,
+                    )
+                    if retry_meta.get("attempts", 1) > 1 or step_retry_count > 0:
+                        response_data["retry"] = retry_meta
+                    step_span.set_attribute("http.response.status_code", resp.status_code)
+
+                    # 变量提取
+                    for extraction in step.get("extractions", []):
+                        val = _extract_value(
+                            resp_body,
+                            extraction.get("expression", ""),
+                            extraction.get("type", "jsonpath"),
+                            response_headers=dict(resp.headers),
                         )
-
-                        response_data = response_contract(
-                            "http",
-                            status_code=resp.status_code,
-                            headers=dict(resp.headers),
-                            body=resp_body,
-                            duration_ms=duration,
-                        )
-                        if retry_meta.get("attempts", 1) > 1 or step_retry_count > 0:
-                            response_data["retry"] = retry_meta
-                        step_span.set_attribute("http.response.status_code", resp.status_code)
-
-                        # 变量提取
-                        for extraction in step.get("extractions", []):
-                            val = _extract_value(
-                                resp_body,
-                                extraction.get("expression", ""),
-                                extraction.get("type", "jsonpath"),
-                                response_headers=dict(resp.headers),
-                            )
-                            if val is not None:
-                                request_context[extraction["variable"]] = val
-                            extraction_records.append(
-                                extraction_result(
-                                    extraction,
-                                    value=val,
-                                    success=val is not None,
-                                    error=None if val is not None else "未提取到值",
-                                )
-                            )
-                        response_data["extractions"] = extraction_records
-
-                        hook_summaries.extend(
-                            execute_api_hooks(
-                                step.get("post_actions"),
-                                request_context,
-                                response_body=resp_body,
-                                response_headers=dict(resp.headers),
+                        if val is not None:
+                            request_context[extraction["variable"]] = val
+                        extraction_records.append(
+                            extraction_result(
+                                extraction,
+                                value=val,
+                                success=val is not None,
+                                error=None if val is not None else "未提取到值",
                             )
                         )
-                        if hook_summaries:
-                            response_data["hook_actions"] = hook_summaries
+                    response_data["extractions"] = extraction_records
 
-                        # 断言
-                        assertions = await _resolve_schema_assertions(db, raw_assertions, project_id)
-                        if not assertions:
-                            unchecked_step_count += 1
-                            response_data["verification_status"] = "unchecked"
-                        else:
-                            response_data["verification_status"] = "verified"
-                            for assertion in assertions:
-                                rendered_assertion = _render_assertion(assertion, request_context)
-                                passed, msg = _assert(rendered_assertion, resp, resp_body, duration)
-                                assertion_records.append(
-                                    assertion_result(rendered_assertion, passed=passed, message=msg)
-                                )
-                                if not passed:
-                                    step_status = RunStatus.failed
-                                    all_passed = False
-                                    error_msg = msg
-                                    break
-                        response_data["assertions"] = assertion_records
+                    hook_summaries.extend(
+                        execute_api_hooks(
+                            step.get("post_actions"),
+                            request_context,
+                            response_body=resp_body,
+                            response_headers=dict(resp.headers),
+                        )
+                    )
+                    if hook_summaries:
+                        response_data["hook_actions"] = hook_summaries
+
+                    # 断言
+                    assertions = step.get("assertions", [])
+                    if not assertions:
+                        unchecked_step_count += 1
+                        response_data["verification_status"] = "unchecked"
+                    else:
+                        response_data["verification_status"] = "verified"
+                        for assertion in assertions:
+                            rendered_assertion = _render_assertion(assertion, request_context)
+                            passed, msg = _assert(rendered_assertion, resp, resp_body, duration)
+                            assertion_records.append(assertion_result(rendered_assertion, passed=passed, message=msg))
+                            if not passed:
+                                step_status = RunStatus.failed
+                                all_passed = False
+                                error_msg = msg
+                                break
+                    response_data["assertions"] = assertion_records
 
                 except Exception as e:
                     step_status = RunStatus.error
@@ -505,11 +407,8 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                 if step_status in (RunStatus.failed, RunStatus.error):
                     step_span.set_status(Status(StatusCode.ERROR, error_msg or step_status.value))
 
-                completed_status[idx] = step_status
-                if step_status in (RunStatus.failed, RunStatus.error) and policy.failure_strategy == "stop":
-                    stop_remaining = True
+                plan.completed[idx] = step_status
 
-                # 推送步骤结果
                 await _safe_publish_run_event(
                     run.id,
                     {
@@ -541,7 +440,7 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                     await shared_client.aclose()
 
     total_ms = int((time.monotonic() - total_start) * 1000)
-    run.status = RunStatus.passed if all_passed else RunStatus.failed
+    plan.finish(run, all_passed)
     run.duration_ms = total_ms
     if retried_step_count > 0 or unchecked_step_count > 0:
         run.result_summary = {

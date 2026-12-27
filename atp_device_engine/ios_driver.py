@@ -263,14 +263,44 @@ class IosWdaClient:
         val = res.get("value") if isinstance(res, dict) else ""
         return str(val or "")
 
-    def find_element(self, strategy: str, value: str) -> str:
+    @staticmethod
+    def _locator(strategy: str, value: str) -> dict[str, str]:
         if not value:
             raise IosWdaError("缺少 iOS 定位值")
-        using = {"accessibility_id": "accessibility id", "predicate": "predicate string", "class_chain": "class chain"}
+        using = {
+            "accessibility_id": "accessibility id",
+            "predicate": "predicate string",
+            "class_chain": "class chain",
+            "class_name": "class name",
+        }
+        return {"using": using.get(strategy, strategy), "value": value}
+
+    def count_visible_elements(self, strategy: str, value: str) -> int:
+        locator = self._locator(strategy, value)
         sid = self.ensure_session()
-        response = self._request(
-            "POST", f"/session/{sid}/element", {"using": using.get(strategy, strategy), "value": value}
-        )
+        response = self._request("POST", f"/session/{sid}/elements", locator)
+        items = response.get("value") if isinstance(response, dict) else None
+        if not isinstance(items, list):
+            raise IosWdaError("WDA 未返回有效的元素列表")
+        count = 0
+        for item in items:
+            key = (
+                (item.get("element-6066-11e4-a52e-4f735466cecf") or item.get("ELEMENT"))
+                if isinstance(item, dict)
+                else None
+            )
+            if not key:
+                raise IosWdaError("WDA 未返回有效的元素标识")
+            result = self._request("GET", f"/session/{sid}/element/{key}/displayed")
+            if not isinstance(result, dict) or not isinstance(result.get("value"), bool):
+                raise IosWdaError("WDA 可见性响应无效")
+            count += int(result["value"])
+        return count
+
+    def find_element(self, strategy: str, value: str) -> str:
+        locator = self._locator(strategy, value)
+        sid = self.ensure_session()
+        response = self._request("POST", f"/session/{sid}/element", locator)
         element = response.get("value") if isinstance(response, dict) else None
         if isinstance(element, dict):
             key = element.get("element-6066-11e4-a52e-4f735466cecf") or element.get("ELEMENT")

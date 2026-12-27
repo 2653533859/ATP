@@ -263,7 +263,7 @@ class ClientRunStepsOut(BaseModel):
 class ClientRunFinishIn(BaseModel):
     client_id: str = Field(..., min_length=1, max_length=128)
     idempotency_key: str = Field(..., min_length=1, max_length=128)
-    status: Literal["passed", "failed", "error", "cancelled"]
+    status: Literal["passed", "failed", "error", "skipped", "cancelled"]
     duration_ms: int | None = None
     error_message: str | None = None
     result_summary: dict[str, Any] = Field(default_factory=dict)

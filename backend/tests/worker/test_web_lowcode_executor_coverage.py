@@ -346,7 +346,7 @@ def test_locator_to_selector_variants():
         == 'role=button[name="Say \\"hi\\""]'
     )
     assert wlc._locator_to_selector({"strategy": "test_id", "value": 'a"b'}) == '[data-testid="a\\"b"]'
-    assert wlc._locator_to_selector({"strategy": "weird", "value": "raw"}) == "raw"
+    assert wlc._locator_to_selector({"strategy": "weird", "value": "raw"}) == ""
 
 
 def test_asset_selectors_collects_fallback_locators():
@@ -1716,3 +1716,24 @@ def test_run_web_lowcode_skips_tracing_stop_when_collect_trace_disabled(monkeypa
     asyncio.run(wlc.run_web_lowcode(db, run, case, {}))
     assert run.status == RunStatus.passed
     assert stop_calls == []
+
+
+@pytest.mark.parametrize(
+    "actions,expected",
+    [
+        ([None, "not-an-action"], RunStatus.error),
+        ([{"step": "click", "disabled": True}, {"step": "click", "execute_on": ["android"]}], RunStatus.skipped),
+        ([{"step": "click", "params": {"disabled": True}}], RunStatus.skipped),
+    ],
+)
+def test_no_browser_for_page_object_with_no_executable_actions(monkeypatch, actions, expected):
+    events, _page, _ctx = _install_web_env(monkeypatch)
+    db, run, case = _run_entities([{"action": "page_object", "params": {"page_object_id": 3}}])
+    db.page_object = types.SimpleNamespace(project_id=5, element_refs=[], actions=actions)
+    asyncio.run(wlc.run_web_lowcode(db, run, case, {}))
+    assert run.status == expected
+    assert events.acquire_kwargs is None
+    assert events.published[-1]["status"] == expected.value
+    if expected == RunStatus.skipped:
+        assert [step.status for step in db.added] == [RunStatus.skipped] * len(actions)
+        assert [event["step"]["status"] for event in events.published[:-1]] == ["skipped"] * len(actions)

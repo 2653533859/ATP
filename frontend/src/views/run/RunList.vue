@@ -269,7 +269,7 @@ const pagination = reactive({
 })
 
 const statusOptions = computed(() =>
-  ['pending', 'running', 'passed', 'failed', 'error', 'cancelled', 'stopped'].map((value) => ({
+  ['pending', 'running', 'passed', 'failed', 'error', 'skipped', 'cancelled', 'stopped'].map((value) => ({
     label: statusLabel(value),
     value,
   })),
@@ -487,7 +487,7 @@ function canDeleteRecord(record: Partial<RunListItem>) {
   return canDeleteRun.value && record.status !== 'running' && record.status !== 'pending'
 }
 
-const KNOWN_RUN_STATUSES = new Set(['pending', 'running', 'passed', 'failed', 'error', 'cancelled', 'stopped'])
+const KNOWN_RUN_STATUSES = new Set(['pending', 'running', 'passed', 'failed', 'error', 'skipped', 'cancelled', 'stopped'])
 
 function normalizedStatusKey(status: string) {
   const raw = String(status ?? '').trim().toLowerCase()

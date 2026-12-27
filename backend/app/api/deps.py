@@ -9,7 +9,8 @@ from app.core.config import settings
 from app.core.security import decode_token
 from app.models.project import Project
 from app.models.user import User, UserRole
-from app.models.user_project import ProjectRole, UserProject, role_satisfies
+from app.models.user_project import ProjectRole, role_satisfies
+from app.services.project_scope import get_project_role
 from app.services.audit import write_access_denied_audit
 
 bearer = HTTPBearer(auto_error=False)
@@ -81,21 +82,6 @@ def require_roles(*roles: UserRole):
 
 require_admin = require_roles(UserRole.admin)
 require_engineer = require_roles(UserRole.admin, UserRole.engineer)
-
-
-async def get_project_role(db: AsyncSession, user: User, project_id: int) -> ProjectRole | None:
-    """全局 admin → owner；否则查 user_projects；全局 viewer（含只读 API Key）最高封顶 viewer；缺则 None。"""
-    if user.role == UserRole.admin:
-        return ProjectRole.owner
-    result = await db.execute(
-        select(UserProject.role).where(UserProject.user_id == user.id, UserProject.project_id == project_id)
-    )
-    role = result.scalar_one_or_none()
-    if role is None:
-        return None
-    if user.role == UserRole.viewer:
-        return ProjectRole.viewer
-    return role
 
 
 def require_project_access(min_role: ProjectRole = ProjectRole.viewer):

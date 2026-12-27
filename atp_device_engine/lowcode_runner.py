@@ -12,6 +12,7 @@ from atp_device_engine.adb_driver import AdbDriver, parse_wm_size_output, saniti
 from atp_device_engine.mirror import capture_screenshot, dump_ui_hierarchy_xml, extract_hierarchy_xml, parse_bounds
 from atp_device_engine.models import RunSummary, StepEvent
 from atp_device_engine.sink import ExecutionSink
+from atp_device_engine.visible_nodes import assert_count, assert_text, visible_nodes
 
 _VAR_PATTERN = re.compile(r"\{\{(\w+)\}\}")
 _SAFE_KEY_RE = re.compile(r"^(?:[A-Z0-9_]{1,32}|\d{1,4})$")
@@ -103,8 +104,8 @@ def _iter_matching_nodes(root: ET.Element, params: dict[str, Any]) -> list[ET.El
         return []
 
     matches: list[ET.Element] = []
-    for node in root.iter("node"):
-        if node.attrib.get("visible-to-user") == "false":
+    for node in visible_nodes(root):
+        if node.tag != "node":
             continue
         if resource_id and node.attrib.get("resource-id", "").strip() != resource_id:
             continue
@@ -357,18 +358,10 @@ def _execute_adb_step(
         return {"success": ok, "error": None if ok else "切前台失败"}
 
     if action == "assert_text":
-        expected = str(params.get("text", "") or "")
-        if not expected.strip():
-            return {"success": False, "error": "文本断言缺少预期文本"}
         root = _parse_hierarchy_root(driver, serial)
         if root is None:
             return {"success": False, "error": "无法解析当前界面层级 XML"}
-        for node in root.iter("node"):
-            if node.attrib.get("visible-to-user") == "false":
-                continue
-            if expected in (node.attrib.get("text") or "") or expected in (node.attrib.get("content-desc") or ""):
-                return {"success": True}
-        return {"success": False, "error": f"页面中未找到文本: {expected}"}
+        return assert_text(root, params)
 
     if action == "assert_element":
         has_locator = any(
@@ -380,21 +373,7 @@ def _execute_adb_step(
         root = _parse_hierarchy_root(driver, serial)
         if root is None:
             return {"success": False, "error": "无法解析当前界面层级 XML"}
-        matches = _iter_matching_nodes(root, params)
-        expect = str(params.get("expect") or "present").strip().lower()
-        if expect == "absent":
-            if len(matches) == 0:
-                return {"success": True, "data": {"matched_count": 0}}
-            return {"success": False, "error": f"期望元素不存在，但实际匹配到 {len(matches)} 个"}
-        raw_count = params.get("count")
-        if raw_count is not None and not isinstance(raw_count, bool):
-            expected_count = _bounded_int(raw_count, -1, minimum=0, maximum=10000)
-            if len(matches) == expected_count:
-                return {"success": True, "data": {"matched_count": len(matches)}}
-            return {"success": False, "error": f"元素匹配数量不符合预期: 期望 {expected_count}，实际 {len(matches)}"}
-        if len(matches) > 0:
-            return {"success": True, "data": {"matched_count": len(matches)}}
-        return {"success": False, "error": "未找到满足定位条件的元素"}
+        return assert_count(len(_iter_matching_nodes(root, params)), params)
 
     if action == "wait_until":
         has_locator = any(
@@ -450,20 +429,46 @@ def execute_lowcode_case(
     cancel_check: Callable[[], bool] | None = None,
     screenshot_uploader: Callable[[int, bytes], str | None] | None = None,
     custom_step_executor: Callable[[str, str, dict[str, Any]], dict[str, Any]] | None = None,
+    config: dict[str, Any] | None = None,
 ) -> RunSummary:
     """Execute Android UI lowcode steps locally and report progress/results via ``ExecutionSink``."""
     context_vars = {**{str(k): str(v) for k, v in (extra_vars or {}).items()}, "DEVICE_SERIAL": serial}
     started = time.monotonic()
     all_passed = True
     cancelled_at: int | None = None
+    reported_steps = 0
     executed_steps = 0
+
+    # 旧服务端或离线任务可能未校验这些前置条件，不能静默使用旧 APK 或重放前置动作。
+    cfg = config or {}
+    start = (extra_vars or {}).get("start_step_index")
+    if start is None:
+        start = cfg.get("start_step_index")
+    if isinstance(start, str) and start.strip().isascii() and start.strip().isdigit() and len(start.strip()) <= 10:
+        start = int(start)
+    error = None
+    if cfg.get("apk_id") is not None or cfg.get("apk_object_name") or cfg.get("install_apk"):
+        error = "桌面直连尚不支持安装和校验指定 APK，已停止执行"
+    elif start is not None and (type(start) is not int or not 0 <= start < len(steps)):
+        error = "start_step_index 必须是用例范围内从 0 开始的整数，已停止执行"
+    if error:
+        summary = RunSummary(
+            status="error",
+            duration_ms=0,
+            error_message=error,
+            summary={"device_serial": serial, "executed_steps": 0, "total_steps": len(steps)},
+            idempotency_key=f"client-finish:{run_id}:error",
+        )
+        sink.on_finish(run_id, summary)
+        return summary
+    start = start or 0
 
     for idx, step_def in enumerate(steps):
         if cancel_check and cancel_check():
             cancelled_at = idx
             break
 
-        resolved = resolve_device_step(step_def, "android")
+        resolved = None if idx < start else resolve_device_step(step_def, "android")
         if resolved is None:
             sink.on_step(
                 run_id,
@@ -472,10 +477,11 @@ def execute_lowcode_case(
                     name=str(step_def.get("name") or f"step_{idx}"),
                     status="skipped",
                     duration_ms=0,
+                    error_message=f"从第 {start + 1} 步续跑，跳过前置步骤" if idx < start else None,
                     idempotency_key=f"client-step:{run_id}:{idx}",
                 ),
             )
-            executed_steps += 1
+            reported_steps += 1
             continue
         step_def = resolved
         action = str(step_def.get("action") or "").strip().lower()
@@ -537,7 +543,9 @@ def execute_lowcode_case(
                 all_passed = False
                 should_abort = error_strategy != "continue"
 
-        executed_steps += 1
+        reported_steps += 1
+        if step_status != "skipped":
+            executed_steps += 1
         screenshot_url: str | None = None
         if screenshot_uploader is not None:
             captured = capture_screenshot(driver, serial, max_width=720, fmt="png")
@@ -566,7 +574,7 @@ def execute_lowcode_case(
             break
 
     if cancelled_at is not None:
-        start_skip = cancelled_at if executed_steps <= cancelled_at else cancelled_at + 1
+        start_skip = cancelled_at if reported_steps <= cancelled_at else cancelled_at + 1
         for skip_idx in range(start_skip, len(steps)):
             sdef = steps[skip_idx]
             sname = str(sdef.get("name") or f"{sdef.get('action', 'step')}_{skip_idx}")
@@ -586,6 +594,12 @@ def execute_lowcode_case(
     if cancelled_at is not None:
         final_status = "cancelled"
         final_error = f"用户取消执行（共 {len(steps)} 步，停止于第 {cancelled_at + 1} 步）"
+    elif not steps:
+        final_status = "error"
+        final_error = "低代码用例未配置任何步骤"
+    elif not executed_steps:
+        final_status = "skipped"
+        final_error = "全部步骤已跳过，没有执行有效步骤"
     else:
         final_status = "passed" if all_passed else "failed"
         final_error = None
@@ -597,6 +611,7 @@ def execute_lowcode_case(
         summary={
             "device_serial": serial,
             "executed_steps": executed_steps,
+            **({"warning": "all_steps_skipped"} if final_status == "skipped" else {}),
             "total_steps": len(steps),
             "cancelled": cancelled_at is not None,
             "execution_mode": "desktop_usb_local",

@@ -188,6 +188,33 @@ async def _persist_special_telemetry(
             )
 
 
+async def _verified_case_outcome(
+    db: AsyncSession, run: TestRun, status: CaseRunStatus, error: str | None
+) -> tuple[CaseRunStatus, str | None]:
+    """旧客户端或离线补报也不能把空执行、全跳过、失败记录覆盖成通过。"""
+    if status not in {CaseRunStatus.passed, CaseRunStatus.skipped}:
+        return status, error
+    statuses = set(
+        (await db.execute(select(StepResult.status).where(StepResult.run_id == run.id).distinct())).scalars().all()
+    )
+    if not statuses:
+        return CaseRunStatus.error, "未收到任何步骤结果，无法确认执行成功"
+    if statuses == {CaseRunStatus.skipped}:
+        run.result_summary = {**(run.result_summary or {}), "warning": "all_steps_skipped", "executed_steps": 0}
+        return CaseRunStatus.skipped, "全部步骤已跳过，没有执行有效步骤"
+    if CaseRunStatus.error in statuses or statuses - {
+        CaseRunStatus.passed,
+        CaseRunStatus.failed,
+        CaseRunStatus.skipped,
+    }:
+        return CaseRunStatus.error, "步骤结果包含异常或未完成的步骤"
+    if CaseRunStatus.failed in statuses:
+        return CaseRunStatus.failed, "存在未通过的步骤"
+    if status == CaseRunStatus.skipped:
+        return CaseRunStatus.error, "跳过状态与已执行的步骤不一致"
+    return status, error
+
+
 async def recover_dispatch_job(
     db: AsyncSession, user: User, job_id: int, payload: ClientDispatchRecoverIn
 ) -> dict[str, Any]:
@@ -289,12 +316,16 @@ async def recover_dispatch_job(
                 if final_status == "completed"
                 else (CaseRunStatus.cancelled if final_status == "cancelled" else CaseRunStatus.failed)
             )
-            locked_run.status = case_status
-            locked_run.error_message = error_message
             if payload.duration_ms is not None:
                 locked_run.duration_ms = payload.duration_ms
             if payload.summary:
                 locked_run.result_summary = {**(locked_run.result_summary or {}), **payload.summary}
+            locked_run.status, locked_run.error_message = await _verified_case_outcome(
+                db, locked_run, case_status, error_message
+            )
+            if locked_run.status in {CaseRunStatus.error, CaseRunStatus.failed}:
+                job.status = ClientDispatchJobStatus.failed.value
+                job.error_message = locked_run.error_message
         elif special_run is not None:
             sp_status = (
                 MobileRunStatus.completed
@@ -587,13 +618,15 @@ async def finish_client_run(db: AsyncSession, user: User, run_id: int, payload: 
     if (job is not None and job.cancel_requested) or run.status == CaseRunStatus.cancelled:
         run_status = CaseRunStatus.cancelled
         error_message = run.error_message or "用户取消执行"
+    run.result_summary = {**(run.result_summary or {}), **payload.result_summary}
+    run_status, error_message = await _verified_case_outcome(db, run, run_status, error_message)
     run.status = run_status
     run.duration_ms = payload.duration_ms
     run.error_message = error_message
-    run.result_summary = {**(run.result_summary or {}), **payload.result_summary}
 
     final_job_status = {
         CaseRunStatus.passed: ClientDispatchJobStatus.completed.value,
+        CaseRunStatus.skipped: ClientDispatchJobStatus.completed.value,
         CaseRunStatus.cancelled: ClientDispatchJobStatus.cancelled.value,
     }.get(run_status, ClientDispatchJobStatus.failed.value)
     await _finalize_linked_job(

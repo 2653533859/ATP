@@ -23,20 +23,61 @@ from app.worker.executors._assertion_helpers import (
 )
 from app.core.config import settings
 from app.core.tracing import inject_w3c_trace_headers
+from app.worker.executors._protocol_plan import prepare_protocol_plan
 from app.worker.executors.events import safe_publish_run_event as _safe_publish_run_event
+
+
+def graphql_default_error(status_code: int, body, assertions: list[dict], records: list[dict]) -> str | None:
+    """业务 errors 仅由明确检查错误的断言接管，普通 data 断言不应屏蔽它。"""
+    expects_http_error = status_code >= 400 and any(
+        a.get("target") == "status_code"
+        and (a.get("operator") or "eq") == "eq"
+        and str(a.get("expected")) == str(status_code)
+        for a in assertions
+    )
+    checks_errors = any(
+        a.get("target") == "graphql_errors"
+        or (
+            a.get("target") == "body"
+            and (
+                str(a.get("expression") or "").removeprefix("$.").split(".")[0].split("[")[0] == "errors"
+                or (isinstance(a.get("expected"), dict) and "errors" in a["expected"])
+            )
+        )
+        for a in assertions
+    )
+    if status_code >= 400 and not expects_http_error:
+        message = f"GraphQL 请求失败: HTTP {status_code}"
+        default = {"target": "status_code", "operator": "lt", "expected": 400}
+    elif not isinstance(body, dict) and not expects_http_error:
+        message = f"GraphQL 响应不是有效的 JSON 对象 (HTTP {status_code})"
+        default = {"target": "body", "operator": "is_json_object", "expected": True}
+    elif isinstance(body, dict) and body.get("errors") and not checks_errors:
+        message = f"GraphQL 返回错误: {body.get('errors')}"
+        default = {"target": "graphql_errors", "operator": "not_exists"}
+    else:
+        return None
+    records.append(assertion_result({**default, "default": True}, passed=False, message=message))
+    return message
 
 
 async def run_graphql_case(db: AsyncSession, run: TestRun, case: TestCase, extra_vars: dict):
     cfg = case.config
     evidence_redact_fields = cfg.get("dataset_redact_fields") or []
-    steps = cfg.get("steps", [])
+    plan = await prepare_protocol_plan(db, run, cfg, "graphql", _safe_publish_run_event)
+    if plan is None:
+        return
+    steps = plan.steps
 
-    context: dict = {**extra_vars}
+    shared_context: dict = {**extra_vars}
     all_passed = True
     total_start = time.monotonic()
     oauth_token_cache: dict[str, tuple[str, float]] = {}
     step_collector = StepResultBatchCollector(db)
     for idx, step in enumerate(steps):
+        if await plan.skip(idx, step_collector, run, _safe_publish_run_event):
+            continue
+        context = shared_context if plan.policy.context_scope == "scenario" else dict(extra_vars)
         step_start = time.monotonic()
         step_result = StepResult(
             run_id=run.id,
@@ -149,12 +190,10 @@ async def run_graphql_case(db: AsyncSession, run: TestRun, case: TestCase, extra
                     resp = await client.post(endpoint, headers=headers, json=gql_body, auth=request_auth)
 
                 duration = int((time.monotonic() - step_start) * 1000)
-                json_parse_failed = False
                 try:
                     resp_body = resp.json()
                 except Exception:
                     resp_body = resp.text
-                    json_parse_failed = True
 
                 response_data = response_contract(
                     "graphql",
@@ -180,9 +219,8 @@ async def run_graphql_case(db: AsyncSession, run: TestRun, case: TestCase, extra
             response_data["extractions"] = extraction_records
 
             # 断言
-            assertions = step.get("assertions", [])
-            for assertion in assertions:
-                rendered_assertion = _render_assertion(assertion, context)
+            assertions = [_render_assertion(item, context) for item in step.get("assertions", [])]
+            for rendered_assertion in assertions:
                 passed, msg = _assert(rendered_assertion, resp, resp_body, duration)
                 assertion_records.append(assertion_result(rendered_assertion, passed=passed, message=msg))
                 if not passed:
@@ -191,51 +229,11 @@ async def run_graphql_case(db: AsyncSession, run: TestRun, case: TestCase, extra
                     error_msg = msg
                     break
 
-            # 默认协议校验：仅在显式断言全部通过（含零断言）且未显式接管对应字段时生效
             if step_status == RunStatus.passed and not is_subscription:
-                assertion_targets = {a.get("target") for a in assertions if isinstance(a, dict)}
-                if resp.status_code >= 400 and "status_code" not in assertion_targets:
-                    error_msg = f"GraphQL 请求失败: HTTP {resp.status_code}"
+                error_msg = graphql_default_error(resp.status_code, resp_body, assertions, assertion_records)
+                if error_msg:
                     step_status = RunStatus.failed
                     all_passed = False
-                    assertion_records.append(
-                        assertion_result(
-                            {"target": "status_code", "operator": "lt", "expected": 400, "default": True},
-                            passed=False,
-                            message=error_msg,
-                        )
-                    )
-                elif (
-                    (json_parse_failed or not isinstance(resp_body, dict))
-                    and not (resp.status_code >= 400 and "status_code" in assertion_targets)
-                    and "body" not in assertion_targets
-                ):
-                    error_msg = f"GraphQL 响应不是有效的 JSON 对象 (HTTP {resp.status_code})"
-                    step_status = RunStatus.failed
-                    all_passed = False
-                    assertion_records.append(
-                        assertion_result(
-                            {"target": "body", "operator": "is_json_object", "expected": True, "default": True},
-                            passed=False,
-                            message=error_msg,
-                        )
-                    )
-                elif (
-                    isinstance(resp_body, dict)
-                    and resp_body.get("errors")
-                    and "graphql_errors" not in assertion_targets
-                    and "body" not in assertion_targets
-                ):
-                    error_msg = f"GraphQL 返回错误: {resp_body.get('errors')}"
-                    step_status = RunStatus.failed
-                    all_passed = False
-                    assertion_records.append(
-                        assertion_result(
-                            {"target": "graphql_errors", "operator": "not_exists", "default": True},
-                            passed=False,
-                            message=error_msg,
-                        )
-                    )
 
             response_data["assertions"] = assertion_records
 
@@ -244,6 +242,7 @@ async def run_graphql_case(db: AsyncSession, run: TestRun, case: TestCase, extra
             all_passed = False
             error_msg = str(e)
 
+        plan.completed[idx] = step_status
         step_result.status = step_status
         step_result.duration_ms = int((time.monotonic() - step_start) * 1000)
         persisted_request_data = redact_execution_evidence(request_data, step_redact_fields)
@@ -272,7 +271,7 @@ async def run_graphql_case(db: AsyncSession, run: TestRun, case: TestCase, extra
 
     await step_collector.flush()
     total_ms = int((time.monotonic() - total_start) * 1000)
-    run.status = RunStatus.passed if all_passed else RunStatus.failed
+    plan.finish(run, all_passed)
     run.duration_ms = total_ms
     await db.commit()
 

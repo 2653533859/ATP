@@ -106,7 +106,14 @@ def _stub_group_execution_contracts(monkeypatch):
       test_group_execution_recovery 覆盖。
     """
 
-    from app.services import group_execution, suite_delivery
+    from app.models.case import TestCase
+    from app.services import case_execution_binding, group_execution, suite_delivery
+
+    async def frozen_case(db, run):
+        # 这些用例隔离投递和租约，只验证领取后的编排。真实快照由 test_queued_case_binding 覆盖。
+        return await db.get(TestCase, run.case_id)
+
+    monkeypatch.setattr(case_execution_binding, "execution_case", frozen_case)
 
     async def _noop_record_child(*_args, **_kwargs):
         return None

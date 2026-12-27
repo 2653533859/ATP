@@ -315,6 +315,9 @@ async def start_replay(
         triggered_by=user.id,
         trace_id=get_trace_id() or None,
     )
+    from app.services.case_execution_binding import bind_case_execution
+
+    await bind_case_execution(db, run, case, module.project_id, agent_replay=True)
     db.add(run)
     await db.flush()
 

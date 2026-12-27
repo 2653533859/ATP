@@ -360,6 +360,72 @@ def _run(db, run, case, extra_vars=None):
     asyncio.run(android_executor.run_android_case(db, run, case, extra_vars or {}))
 
 
+@pytest.mark.parametrize("phase", ["setup", "teardown"])
+def test_android_pytest_fixture_error_has_reason_and_total_time(
+    monkeypatch, chain_events, reachable, fake_minio, healing, quiet_heartbeat, phase
+):
+    test = {
+        "nodeid": "case.py::test_fixture",
+        "outcome": "error",
+        "setup": {"duration": 0.25},
+        "call": {"duration": 0.5},
+        "teardown": {"duration": 0.125},
+    }
+    test[phase].update({"outcome": "failed", "longrepr": f"{phase} failed"})
+    _install_exec(monkeypatch, report={"tests": [test]}, returncode=1)
+    db, run = _FakeDB(), _Obj(id=101, status=RunStatus.pending)
+    _run(db, run, _case_stub())
+    assert run.status is RunStatus.failed
+    assert db.added[0].status is RunStatus.error
+    assert db.added[0].duration_ms == 875
+    assert db.added[0].error_message == f"{phase} failed"
+    assert chain_events[-1]["pytest_exit_code"] == run.result_summary["pytest_exit_code"] == 1
+
+
+@pytest.mark.parametrize(
+    "report,code",
+    [
+        ({"tests": [{"outcome": "passed", "nodeid": "case.py::test_ok"}]}, 1),
+        ({"tests": [{"outcome": "passed", "nodeid": "case.py::test_ok"}]}, 2),
+        ({"tests": [{"outcome": "passed", "nodeid": "case.py::test_ok"}], "summary": {"collected": 2}}, 0),
+        ({"tests": [{"outcome": "passed", "nodeid": "case.py::test_ok"}], "exitcode": 4}, 0),
+        ({"tests": [{"outcome": "passed", "nodeid": "case.py::test_ok", "setup": {"outcome": "passed"}}]}, 0),
+        (None, 5),
+    ],
+)
+def test_android_pytest_rejects_missing_partial_or_interrupted_reports(
+    monkeypatch, chain_events, reachable, fake_minio, healing, quiet_heartbeat, report, code
+):
+    _install_exec(monkeypatch, report=report, returncode=code)
+    db, run = _FakeDB(), _Obj(id=102, status=RunStatus.pending)
+    _run(db, run, _case_stub())
+    assert run.status is RunStatus.error and run.error_message
+    assert chain_events[-1]["status"] == "error"
+    assert chain_events[-1]["pytest_exit_code"] == run.result_summary["pytest_exit_code"] == code
+
+
+def test_android_real_pytest_exit_does_not_turn_setup_only_item_into_a_pass(
+    monkeypatch, chain_events, reachable, fake_minio, healing, quiet_heartbeat
+):
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-p no:cacheprovider")
+    script = (
+        "import pytest, time\n"
+        "def test_done(): time.sleep(0.08)\n"
+        "def test_stop(): pytest.exit('interrupted',returncode=2)\n"
+        "def test_unreached(): assert False\n"
+    )
+    monkeypatch.setattr(
+        android_executor, "download_file", lambda obj, dst: Path(dst).write_text(script, encoding="utf-8")
+    )
+    db, run = _FakeDB(), _Obj(id=103, status=RunStatus.pending)
+    _run(db, run, _case_stub())
+    assert run.status == RunStatus.error
+    assert "退出码 2" in run.error_message
+    assert [s.status for s in db.added] == [RunStatus.passed, RunStatus.error]
+    assert db.added[0].duration_ms >= 65 and db.added[1].error_message
+    assert chain_events[-1]["status"] == "error" and chain_events[-1]["pytest_exit_code"] == 2
+
+
 def test_android_chain_maps_tests_to_steps(monkeypatch, chain_events, reachable, fake_minio, healing, quiet_heartbeat):
     report = {
         "tests": [

@@ -130,7 +130,8 @@ class IosAppiumClient:
             finally:
                 self.session_id = None
 
-    async def find_element(self, params: dict[str, Any]) -> str:
+    @staticmethod
+    def _locator(params: dict[str, Any]) -> dict[str, str]:
         strategy = str(params.get("strategy") or "accessibility_id")
         value = params.get("value") or params.get("accessibility_id") or params.get("text")
         if not value:
@@ -143,17 +144,49 @@ class IosAppiumClient:
             "predicate": "-ios predicate string",
             "class_chain": "-ios class chain",
         }
-        result = await self._request(
-            "POST",
-            self._session_path("/element"),
-            json_body={"using": strategies.get(strategy, strategy), "value": str(value)},
-        )
+        return {"using": strategies.get(strategy, strategy), "value": str(value)}
+
+    async def _assert_locator(self, params: dict[str, Any]) -> dict[str, Any]:
+        from app.services.mobile_assertions import assert_visible_count
+
+        locator = self._locator(params)
+        elements = await self._request("POST", self._session_path("/elements"), json_body=locator)
+        if not isinstance(elements, list):
+            raise AppiumProtocolError("Appium 元素列表格式无效")
+        visible = []
+        for item in elements:
+            element = (
+                (item.get("element-6066-11e4-a52e-4f735466cecf") or item.get("ELEMENT"))
+                if isinstance(item, dict)
+                else None
+            )
+            if not element:
+                raise AppiumProtocolError("Appium 元素标识无效")
+            displayed = await self._request("GET", self._session_path(f"/element/{element}/displayed"))
+            if not isinstance(displayed, bool):
+                raise AppiumProtocolError("Appium 可见性响应格式无效")
+            if displayed:
+                visible.append(element)
+        result = assert_visible_count(len(visible), params, locator["value"])
+        if visible and result["success"]:
+            result["element_id"] = visible[0]
+        return result
+
+    async def find_element(self, params: dict[str, Any]) -> str:
+        result = await self._request("POST", self._session_path("/element"), json_body=self._locator(params))
         if not isinstance(result, dict):
             raise AppiumProtocolError("Appium 元素响应格式无效")
         return str(result.get("element-6066-11e4-a52e-4f735466cecf") or result.get("ELEMENT") or "")
 
     async def execute_step(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
-        if action in {"click", "input", "assert_element"}:
+        if action == "assert_element" and (params.get("strategy") or params.get("value")):
+            return await self._assert_locator(params)
+        if action in {"assert_text", "assert_element"}:
+            from app.services.mobile_assertions import assert_mobile_source
+
+            source = await self._request("GET", self._session_path("/source"))
+            return assert_mobile_source(source if isinstance(source, str) else "", action, params, android=False)
+        if action in {"click", "input"}:
             element = await self.find_element(params)
             if action == "click":
                 await self._request("POST", self._session_path(f"/element/{element}/click"), json_body={})
@@ -166,10 +199,6 @@ class IosAppiumClient:
                     json_body={"text": str(params.get("text", "")), "value": list(str(params.get("text", "")))},
                 )
             return {"success": True, "element_id": element}
-        if action == "assert_text":
-            expected = str(params.get("text") or params.get("expected") or "")
-            source = str(await self._request("GET", self._session_path("/source")))
-            return {"success": expected in source, "expected": expected, "source_contains": expected in source}
         if action == "wait":
             raw_sec = params.get("seconds", params.get("timeout"))
             if raw_sec is not None:
@@ -635,7 +664,11 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                 )
         except AppiumProtocolError:
             pass
-        run.status = RunStatus.passed if passed else RunStatus.failed
+        if passed and not non_skipped_step_count:
+            run.status = RunStatus.skipped
+            run.error_message = "全部步骤已跳过，没有执行有效步骤"
+        else:
+            run.status = RunStatus.passed if passed else RunStatus.failed
     except Exception as exc:
         run.status = RunStatus.error
         run.error_message = str(exc)[:2000]

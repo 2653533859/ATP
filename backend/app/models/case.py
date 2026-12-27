@@ -138,6 +138,8 @@ class CaseStep(Base, TimestampMixin):
 
 class TestRun(Base, TimestampMixin):
     __tablename__ = "test_runs"
+    # 仅执行时显式读取，列表和详情无需加载加密配置。矩阵和数据集子运行沿用父快照。
+    execution_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True, deferred=True)
     # 旧记录不回填，不能为历史消息推断执行身份。
     identity_token: Mapped[str | None] = mapped_column(String(32), default=lambda: uuid4().hex, nullable=True)
     __table_args__ = (

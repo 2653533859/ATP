@@ -13,7 +13,6 @@ Android UI 测试执行器（uiautomator2 + pytest 脚本模式）
 """
 
 import asyncio
-import json
 import logging
 import shutil
 import subprocess
@@ -36,6 +35,7 @@ from app.services.adb_resilience import (
     safe_run_adb,
 )
 from app.services.ai_healing import apply_healing_hook, enqueue_diagnosis, maybe_enqueue_run_healing
+from app.worker.executors._pytest_report import read_script_report
 from app.worker.executors.events import safe_publish_run_event as _safe_publish
 
 logger = logging.getLogger(__name__)
@@ -196,7 +196,7 @@ async def run_android_case(
 
     tmpdir = Path(tempfile.mkdtemp(prefix=f"atp_android_{run.id}_"))
     total_start = time.monotonic()
-    all_passed = True
+    final_status = RunStatus.failed
 
     try:
         # ── 1. 可选：下载并安装 APK ─────────────────────────
@@ -462,82 +462,18 @@ def device_serial():
             await _safe_publish(run.id, {"type": "completed", "run_id": run.id, "status": "error"})
             return
 
-        # ── 5. 解析 pytest-json-report ──────────────────────
-        if report_file.exists():
-            report = json.loads(report_file.read_text(encoding="utf-8"))
-            tests = report.get("tests", [])
-        else:
-            tests = []
-            all_passed = False
-
-        if not tests:
-            error_msg = proc.stderr or proc.stdout or "没有找到测试函数（确保函数名以 test_ 开头）"
-            step_result = StepResult(
-                run_id=run.id,
-                step_index=0,
-                name="脚本执行",
-                status=RunStatus.error,
-                duration_ms=int((time.monotonic() - total_start) * 1000),
-                error_message=error_msg[:2000],
-            )
-            db.add(step_result)
-            await db.commit()
-            active_sink.on_step(
-                run.id,
-                StepEvent(
-                    step_index=0,
-                    name=step_result.name,
-                    status=RunStatus.error.value,
-                    duration_ms=step_result.duration_ms,
-                    error_message=step_result.error_message,
-                ),
-            )
-            await _safe_publish(
-                run.id,
-                {
-                    "type": "step_result",
-                    "run_id": run.id,
-                    "step": {
-                        "step_index": 0,
-                        "name": "脚本执行",
-                        "status": RunStatus.error.value,
-                        "duration_ms": step_result.duration_ms,
-                        "request_data": None,
-                        "response_data": None,
-                        "error_message": step_result.error_message,
-                    },
-                },
-            )
-            run.status = RunStatus.error
-            run.error_message = error_msg[:500]
-            run.duration_ms = step_result.duration_ms
-            await db.commit()
-            await _safe_publish(run.id, {"type": "completed", "run_id": run.id, "status": "error"})
-            return
-
-        # ── 6. 每个 test_ 函数映射为 StepResult ─────────────
-        for idx, test in enumerate(tests):
-            outcome = test.get("outcome", "failed")
-            status = {
-                "passed": RunStatus.passed,
-                "failed": RunStatus.failed,
-                "skipped": RunStatus.skipped,
-            }.get(outcome, RunStatus.error)
-
-            if status != RunStatus.passed:
-                all_passed = False
-
-            duration_ms = int(test.get("duration", 0) * 1000)
-            error_message = None
-            if outcome != "passed":
-                call = test.get("call") or {}
-                error_message = call.get("longrepr") or test.get("longrepr")
-                if isinstance(error_message, dict):
-                    error_message = str(error_message)
+        run.result_summary = {**(getattr(run, "result_summary", None) or {}), "pytest_exit_code": proc.returncode}
+        report = read_script_report(
+            report_file, proc.returncode, proc.stderr or proc.stdout or "", int((time.monotonic() - total_start) * 1000)
+        )
+        final_status = report.status
+        run.error_message = report.error
+        for idx, test in enumerate(report.steps):
+            status, duration_ms, error_message = test.status, test.duration_ms, test.error
 
             # 收集截图（uiautomator2 脚本可在 screenshots/ 目录输出截图）
             screenshot_url = None
-            test_node = test.get("nodeid", "").split("::")[-1]
+            test_node = test.name.split("::")[-1]
             for img_path in screenshot_dir.glob(f"*{test_node}*.png"):
                 obj_name = f"screenshots/runs/{run.id}/step_{idx}.png"
                 await asyncio.get_event_loop().run_in_executor(None, upload_file, obj_name, str(img_path), "image/png")
@@ -556,7 +492,7 @@ def device_serial():
             step_result = StepResult(
                 run_id=run.id,
                 step_index=idx,
-                name=test.get("nodeid", f"test_{idx}"),
+                name=test.name,
                 status=status,
                 duration_ms=duration_ms,
                 error_message=error_message,
@@ -601,7 +537,7 @@ def device_serial():
 
     except Exception as e:
         logger.exception("android_executor run %s error: %s", run.id, e)
-        all_passed = False
+        final_status = RunStatus.failed
         run.error_message = str(e)[:500]
 
     finally:
@@ -614,7 +550,7 @@ def device_serial():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
     total_ms = int((time.monotonic() - total_start) * 1000)
-    run.status = RunStatus.passed if all_passed else RunStatus.failed
+    run.status = final_status
     run.duration_ms = total_ms
     await db.commit()
     active_sink.on_finish(
@@ -636,6 +572,8 @@ def device_serial():
             "type": "completed",
             "run_id": run.id,
             "status": run.status.value,
+            "pytest_exit_code": (getattr(run, "result_summary", None) or {}).get("pytest_exit_code"),
+            "error_message": getattr(run, "error_message", None),
             "duration_ms": total_ms,
         },
     )

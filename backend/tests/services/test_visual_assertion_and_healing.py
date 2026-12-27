@@ -211,7 +211,7 @@ def test_android_lowcode_executor_assert_visual_element(monkeypatch):
     )
     monkeypatch.setattr(
         "app.worker.executors.android_lowcode_executor._uiautomator_dump",
-        lambda _serial, timeout: (True, "<node text='确定' />"),
+        lambda _serial, timeout: (True, "<hierarchy><node text='确定' /></hierarchy>"),
     )
 
     # 1. Pass visual and text

@@ -28,6 +28,7 @@ from app.services.execution_contract import assertion_result, extraction_result,
 from app.services.template_variables import render_template_string
 from app.services.url_resolver import resolve_relative_url
 from app.worker.executors._assertion_helpers import build_basic_auth_header
+from app.services.api_scenario import ApiScenarioError, step_dependencies, validate_api_assertions
 from app.worker.executors.api_executor import (
     _assert,
     _build_request_kwargs,
@@ -109,6 +110,9 @@ def _request_canonical_payload(step: dict[str, Any]) -> dict[str, Any]:
         "extractions": step.get("extractions") or [],
         "timeout": step.get("timeout", 30),
         "retry_count": parse_api_retry_count(step),
+        "depends_on": step.get("depends_on", []),
+        "disabled": bool(step.get("disabled")),
+        "require_assertions": bool(step.get("require_assertions")),
     }
 
 
@@ -280,21 +284,22 @@ def precheck_api_scenario_steps(
             )
         seen_uids.add(uid)
 
-        deps = step.get("depends_on") or []
-        if isinstance(deps, list):
-            for dep in deps:
-                if isinstance(dep, int) and (dep < 0 or dep >= idx):
-                    issues.append(
-                        {
-                            "step_uid": uid,
-                            "step_index": idx,
-                            "step_name": step_name,
-                            "section": "params",
-                            "field": "depends_on",
-                            "message": f"步骤只能依赖前序步骤，非法依赖索引: {dep}",
-                        }
-                    )
+        try:
+            step_dependencies(step, idx)
+        except ApiScenarioError as error:
+            issues.append(
+                {
+                    "step_uid": uid,
+                    "step_index": idx,
+                    "step_name": step_name,
+                    "section": "params",
+                    "field": "depends_on",
+                    "message": str(error),
+                }
+            )
 
+        if step.get("disabled"):
+            continue
         if mode in {"debug", "run"} and idx <= target_index:
             raw_url = str(step.get("url") or "").strip()
             if not raw_url:
@@ -413,9 +418,12 @@ def precheck_api_scenario_steps(
                                 }
                             )
 
-        if mode == "run":
-            assertions = step.get("assertions") or []
-            if not isinstance(assertions, list) or len(assertions) == 0:
+            try:
+                assertions = step.get("assertions", [])
+                validate_api_assertions(assertions, "http")
+                if (mode == "run" or step.get("require_assertions")) and not assertions:
+                    raise ApiScenarioError("正式运行前，每个接口步骤至少需要配置一条断言")
+            except ApiScenarioError as error:
                 issues.append(
                     {
                         "step_uid": uid,
@@ -423,7 +431,7 @@ def precheck_api_scenario_steps(
                         "step_name": step_name,
                         "section": "assertions",
                         "field": "assertions",
-                        "message": "正式运行前，每个接口步骤至少需要配置一条断言",
+                        "message": str(error),
                     }
                 )
 
@@ -687,16 +695,39 @@ async def execute_api_debug_session(
         if issues:
             raise ApiDebugSessionError(issues[0]["message"], status_code=422)
 
+        resolved_steps = list(steps)
+        for idx, step in enumerate(steps[: target_idx + 1]):
+            if step.get("disabled"):
+                continue
+            assertions = step.get("assertions", [])
+            if any(a.get("schema_asset_id") is not None for a in assertions):
+                try:
+                    resolved = await _resolve_schema_assertions(db, assertions, session.project_id)
+                except ApiScenarioError as exc:
+                    raise ApiDebugSessionError(str(exc), status_code=422) from exc
+                for check in resolved:
+                    check.pop("schema_asset_id", None)
+                resolved_steps[idx] = {**step, "assertions": resolved}
+
         _sync_session_fingerprints(session, steps, env_vars)
 
+        # 旧调试会话没有显式依赖时保持原先的串行/收集策略。
+        has_graph = any("depends_on" in step for step in steps)
+        parents = [step_dependencies(step, i) for i, step in enumerate(steps)]
         if mode == "single":
-            for prev_idx in range(target_idx):
+            required = set(parents[target_idx]) if has_graph else set(range(target_idx))
+            for i in reversed(range(target_idx)):
+                if i in required:
+                    required.update(parents[i])
+            for prev_idx in sorted(required):
                 prev_uid = _step_uid(steps[prev_idx], prev_idx)
                 prev_res = session.results.get(prev_uid)
-                if prev_res and (prev_res.get("assertions_pending") or prev_res.get("status") != "passed"):
+                if (has_graph and not prev_res) or (
+                    prev_res and (prev_res.get("assertions_pending") or prev_res.get("status") != "passed")
+                ):
                     prev_name = str(steps[prev_idx].get("name") or f"Step {prev_idx + 1}")
                     raise ApiDebugSessionError(
-                        f"请先通过或重新校验前序步骤「{prev_name}」（当前状态: {prev_res.get('status')}）",
+                        f"请先通过或重新校验前序步骤「{prev_name}」（当前状态: {(prev_res or {}).get('status', '未执行')}）",
                         status_code=409,
                     )
 
@@ -740,8 +771,30 @@ async def execute_api_debug_session(
             for idx in range(start_idx, target_idx + 1):
                 step = steps[idx]
                 uid = _step_uid(step, idx)
+                if step.get("disabled") or any(
+                    session.results.get(_step_uid(steps[p], p), {}).get("status") != "passed" for p in parents[idx]
+                ):
+                    skipped = {
+                        "step_uid": uid,
+                        "step_index": idx,
+                        "name": step.get("name") or uid,
+                        "status": "skipped",
+                        "assertions_pending": False,
+                        "duration_ms": 0,
+                        "request": {},
+                        "response": None,
+                        "assertions": [],
+                        "extractions": [],
+                        "retry": {},
+                        "error": "步骤已禁用" if step.get("disabled") else "依赖步骤未通过，已跳过请求",
+                    }
+                    session.results[uid] = skipped
+                    session.context_after[uid] = copy.deepcopy(context)
+                    session.cookies_after[uid] = serialize_cookies(client.cookies)
+                    executed_results.append(skipped)
+                    continue
                 step_res, cached_resp = await _execute_one_debug_step(
-                    step,
+                    resolved_steps[idx],
                     uid=uid,
                     step_index=idx,
                     client=client,
@@ -758,12 +811,10 @@ async def execute_api_debug_session(
                     session.cookies_after[uid] = serialize_cookies(client.cookies)
                 executed_results.append(step_res)
 
-                if mode == "collect":
-                    if step_res["status"] == "error":
-                        break
-                else:
-                    if step_res["status"] != "passed":
-                        break
+                if not has_graph and (
+                    step_res["status"] == "error" or (mode != "collect" and step_res["status"] != "passed")
+                ):
+                    break
         finally:
             if owns_client:
                 await client.aclose()

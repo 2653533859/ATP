@@ -583,6 +583,7 @@ class DesktopDispatchWorker:
                     cancel_check=cancel_event.is_set,
                     screenshot_uploader=lambda idx, raw: self._upload_step_screenshot(run_id, idx, raw),
                     custom_step_executor=step_executor,
+                    config=cfg,
                 )
             return {"claimed": True, "job_id": job_id, "run_id": run_id, "status": summary.status}
         except Exception as exc:

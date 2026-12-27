@@ -192,6 +192,9 @@ async def get_api_scenario(
 
 async def _definition_fields(db: AsyncSession, body: ApiScenarioSaveIn, *, updating: bool = False) -> dict[str, Any]:
     await store.validate_references(db, body.project_id, body.module_id, body.env_id)
+    issues = precheck_api_scenario_steps(body.steps, mode="save")
+    if issues:
+        raise HTTPException(status_code=422, detail=issues[0]["message"])
     steps = await _bind_source_cases(db, body.project_id, body.steps, preserve_existing=updating)
     return {
         "project_id": body.project_id,

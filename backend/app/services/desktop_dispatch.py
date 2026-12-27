@@ -34,6 +34,7 @@ from app.schemas.desktop_client import (
     ClientDispatchJobCreateIn,
     ClientDispatchProgressIn,
 )
+from app.services.case_execution_binding import ExecutionBindingError, bind_case_execution, execution_case
 from app.services.desktop_common import (
     _FINAL_JOB_STATUSES,
     CASE_JOB_TYPES,
@@ -120,6 +121,10 @@ async def _stage_client_job(db: AsyncSession, *, user: User, payload: ClientDisp
         if ios_dev is None or not str(ios_dev.appium_server_url or "").startswith("client://"):
             raise ClientConflictError("目标 iOS 设备未接入桌面客户端，无法下发任务")
         target_client_id = str(ios_dev.appium_server_url)[len("client://") :].split("/", 1)[0].strip()
+        if (payload.client_id and payload.client_id != target_client_id) or (
+            payload.device_serial and payload.device_serial != ios_dev.udid
+        ):
+            raise ClientConflictError("目标 iOS 设备归属已变更，已停止派发")
         node = (
             await db.execute(select(ClientNode).where(ClientNode.client_id == target_client_id))
         ).scalar_one_or_none()
@@ -157,6 +162,10 @@ async def _stage_client_job(db: AsyncSession, *, user: User, payload: ClientDisp
         device = await db.get(Device, payload.device_id) if payload.device_id is not None else None
         if device is None:
             raise ClientNotFoundError("目标设备不存在")
+        if (payload.client_id and payload.client_id != device.client_id) or (
+            payload.device_serial and payload.device_serial != device.serial
+        ):
+            raise ClientConflictError("目标 Android 设备归属已变更，已停止派发")
         if device.connection_mode != "client_owned" or not device.client_id:
             raise ClientConflictError("目标设备未接入桌面客户端，无法下发客户端任务")
 
@@ -202,6 +211,32 @@ async def _stage_client_job(db: AsyncSession, *, user: User, payload: ClientDisp
     db.add(job)
     await db.flush()
     return job
+
+
+async def _reject_stale_case_job(db: AsyncSession, job: ClientDispatchJob, run: TestRun) -> str | None:
+    """无权领取或无法安全回退时关闭同一运行，释放设备且不再发出任务明文。"""
+    try:
+        await execution_case(db, run)
+    except ExecutionBindingError as exc:
+        message = str(exc)
+        job.status = ClientDispatchJobStatus.failed.value
+        job.finished_at = _now()
+        job.error_message = message
+        job.payload_json = scrub_job_payload_secrets(job.payload_json)
+        run.status = CaseRunStatus.error
+        run.error_message = message
+        await _release_job_device_lease(db, job)
+        await db.commit()
+        try:
+            from app.core.redis_client import publish_run_event
+
+            await publish_run_event(
+                run.id, {"type": "completed", "run_id": run.id, "status": "error", "error_message": message}
+            )
+        except Exception:
+            logger.warning("无法通知已拒绝的桌面运行 %s", run.id, exc_info=True)
+        return message
+    return None
 
 
 async def claim_next_dispatch_job(
@@ -256,6 +291,8 @@ async def claim_next_dispatch_job(
                     job.payload_json = scrub_job_payload_secrets(job.payload_json)
                     await _release_job_device_lease(db, job)
                     await db.commit()
+                    continue
+                if await _reject_stale_case_job(db, job, linked_run):
                     continue
                 linked_run.status = CaseRunStatus.running
             if job.device_id and job.lease_token:
@@ -399,34 +436,45 @@ def _json_safe_dict(raw: dict[str, Any] | None) -> dict[str, Any]:
 
 async def _prepare_web_client_config(db: AsyncSession, project_id: int, cfg: dict[str, Any]) -> dict[str, Any]:
     """Expand page-object references and element-asset selectors for standalone desktop playback."""
+    from app.models.web_assets import WebElementAsset
+    from app.services.web_element_resolution import bind_web_element, parse_web_asset_id
+    from app.services.ios_step_autofill import resolve_step_for_platform
+
     prepared = dict(cfg)
     prepared.pop("_resolved_storage_state", None)
-    raw_steps = list(prepared.get("steps") or [])
+    raw_steps = []
+    for step in prepared.get("steps") or []:
+        if not isinstance(step, dict):
+            raise ClientConflictError("Web 步骤配置无效")
+        enabled, resolved = resolve_step_for_platform(step, "web")
+        resolved.pop("platform_overrides", None)
+        if (
+            not enabled
+            or step.get("disabled")
+            or (step.get("params") or {}).get("disabled")
+            or (resolved.get("params") or {}).get("disabled")
+        ):
+            resolved = {"disabled": True, "name": step.get("name")}
+        raw_steps.append(resolved)
     if any(isinstance(step, dict) and step.get("action") == "page_object" for step in raw_steps):
         from app.worker.executors.web_lowcode_executor import _expand_page_object_steps
 
         expanded, err = await _expand_page_object_steps(db, raw_steps, project_id)
-        if not err:
-            raw_steps = expanded
+        if err:
+            raise ClientConflictError(err)
+        raw_steps = expanded
 
     asset_ids: set[int] = set()
     for step in raw_steps:
-        if not isinstance(step, dict):
-            continue
-        raw_params = step.get("params")
-        step_params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
-        raw_aid = step_params.get("element_asset_id")
-        if raw_aid is not None:
+        raw_id = (step.get("params") or {}).get("element_asset_id")
+        if raw_id is not None:
             try:
-                asset_ids.add(int(raw_aid))
-            except (TypeError, ValueError):
-                pass
+                asset_ids.add(parse_web_asset_id(raw_id))
+            except ValueError as exc:
+                raise ClientConflictError(str(exc)) from exc
 
-    assets_by_id: dict[int, list[str]] = {}
+    assets_by_id: dict[int, WebElementAsset] = {}
     if asset_ids:
-        from app.models.web_assets import WebElementAsset
-        from app.worker.executors.web_lowcode_executor import _asset_selectors
-
         rows = (
             (
                 await db.execute(
@@ -439,25 +487,22 @@ async def _prepare_web_client_config(db: AsyncSession, project_id: int, cfg: dic
             .scalars()
             .all()
         )
-        for row in rows:
-            selectors = _asset_selectors(row)
-            if selectors:
-                assets_by_id[int(row.id)] = selectors
+        assets_by_id = {row.id: row for row in rows}
 
     resolved_steps: list[dict[str, Any]] = []
     for step in raw_steps:
-        if not isinstance(step, dict):
-            continue
         params = dict(step.get("params") or {})
+        params.pop("_asset_selectors", None)
+        params.pop("element_asset_version", None)
         raw_aid = params.get("element_asset_id")
         if raw_aid is not None:
+            asset = assets_by_id.get(parse_web_asset_id(raw_aid))
+            if asset is None:
+                raise ClientConflictError("元素资产不存在或不属于当前项目")
             try:
-                sels = assets_by_id.get(int(raw_aid))
-                if sels:
-                    params.setdefault("selector", sels[0])
-                    params["_asset_selectors"] = sels
-            except (TypeError, ValueError):
-                pass
+                params = bind_web_element(params, asset)
+            except ValueError as exc:
+                raise ClientConflictError(str(exc)) from exc
         resolved_steps.append({**step, "params": params})
     prepared["steps"] = resolved_steps
 
@@ -496,9 +541,17 @@ async def enqueue_client_case_dispatch(
     norm_platform = str(platform or "android").lower()
     is_ios = norm_platform == "ios"
     is_web = norm_platform == "web"
+    if getattr(case, "dataset_id", None) is not None and not run.parent_run_id:
+        raise ClientConflictError("绑定数据集的用例须先按行展开，不能直接派发父任务")
     if is_web:
         cfg = await _prepare_web_client_config(db, project_id, cfg)
+    elif not is_ios:
+        from app.services.execution_routing import android_case_client_incompatibility_reason
 
+        if reason := android_case_client_incompatibility_reason(case, extra_vars):
+            raise ClientConflictError(reason)
+
+    await bind_case_execution(db, run, case, project_id)
     job_type: Any = "web_case_run" if is_web else ("ios_case_run" if is_ios else "case_run")
     target_client_id = str((extra_vars or {}).get("_target_client_id") or "").strip() or None
     job_payload: dict[str, Any] = {
@@ -524,7 +577,7 @@ async def enqueue_client_case_dispatch(
         payload=ClientDispatchJobCreateIn(
             job_type=job_type,
             project_id=project_id,
-            client_id=target_client_id if is_web else None,
+            client_id=target_client_id,
             target_run_id=run.id,
             device_id=None if (is_ios or is_web) else device_id,
             device_serial=None if is_web else device_serial,
@@ -594,6 +647,8 @@ async def fallback_dispatch_job_to_server(
     # 已经执行过的步骤可能产生外部副作用，不能在服务端再跑一遍。
     if await db.scalar(select(StepResult.id).where(StepResult.run_id == run.id).limit(1)) is not None:
         raise ClientConflictError("桌面端已执行步骤，无法自动回退")
+    if reason := await _reject_stale_case_job(db, job, run):
+        raise ClientConflictError(reason)
     raw_extra_vars = dict(open_job_payload(job).get("extra_vars") or {})
     now = _now()
     job.status = ClientDispatchJobStatus.cancelled.value

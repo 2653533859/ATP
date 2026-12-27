@@ -4,11 +4,13 @@ import logging
 import time
 from typing import Any
 
+import httpx
 
 from app.core.otel import get_tracer
 from app.models.case import RunStatus, StepResult
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.execution_contract import assertion_result, extraction_result, response_contract
+from app.services.url_resolver import resolve_relative_url
 from app.services.step_result_collector import StepResultBatchCollector
 from app.services.template_variables import render_template_string
 from app.worker.executors._assertion_helpers import (
@@ -17,6 +19,8 @@ from app.worker.executors._assertion_helpers import (
     compare_assertion_operator,
 )
 from app.core.tracing import inject_w3c_trace_headers
+from app.worker.executors._protocol_plan import prepare_protocol_plan
+from app.worker.executors import api_executor, graphql_executor, websocket_executor
 from app.worker.executors.events import safe_publish_run_event as _safe_publish_run_event
 
 logger = logging.getLogger(__name__)
@@ -146,9 +150,9 @@ def _build_http_request_kwargs(
 
 
 async def _execute_http_step(step: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    import httpx
-
-    url = render_template(step.get("url", ""), context)
+    url = resolve_relative_url(
+        render_template(step.get("url", ""), context), str(context.get("base_url") or context.get("BASE_URL") or "")
+    )
     method = step.get("method", "GET").upper()
     headers = render_dict(step.get("headers", {}), context)
     params = render_dict(step.get("params", {}), context)
@@ -190,7 +194,10 @@ async def _execute_http_step(step: dict[str, Any], context: dict[str, Any]) -> d
 
 async def _execute_websocket_step(step: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     url = render_template(step.get("url", ""), context)
-    messages_cfg = render_dict(step.get("messages", []), context)
+    messages_cfg = step.get("messages", [])
+    frame_assertions: list[dict] = []
+    frame_extractions: list[dict] = []
+    frame_error = None
     headers = render_dict(step.get("headers") or {}, context)
     if not isinstance(headers, dict):
         headers = {}
@@ -206,7 +213,8 @@ async def _execute_websocket_step(step: dict[str, Any], context: dict[str, Any])
         connect_kwargs["additional_headers"] = headers
 
     async with websockets.connect(url, **connect_kwargs) as ws:
-        for msg in messages_cfg:
+        for index, message in enumerate(messages_cfg):
+            msg = render_dict(message, context)
             action = msg.get("action", "send")
             if action == "send":
                 payload = msg["data"] if "data" in msg else msg.get("payload", "")
@@ -224,6 +232,11 @@ async def _execute_websocket_step(step: dict[str, Any], context: dict[str, Any])
                 except Exception:
                     parsed = raw_recv
                 received_messages.append(parsed)
+                frame_error = websocket_executor.check_received_message(
+                    msg, parsed, index, context, frame_assertions, frame_extractions
+                )
+                if frame_error:
+                    break
             elif action == "disconnect":
                 await ws.close()
                 break
@@ -234,6 +247,9 @@ async def _execute_websocket_step(step: dict[str, Any], context: dict[str, Any])
         "status_code": 101,
         "body": last_body,
         "messages": received_messages,
+        "assertions": frame_assertions,
+        "extractions": frame_extractions,
+        "error": frame_error,
         "duration_ms": duration,
         "raw_request": {"url": url, "headers": headers, "messages_sent": messages_cfg},
     }
@@ -263,8 +279,18 @@ async def _execute_grpc_step(step: dict[str, Any], context: dict[str, Any]) -> d
         duration = int((time.monotonic() - start) * 1000)
         return {
             "status_code": 0,
+            "grpc_status": "OK",
             "body": resp_data,
             "duration_ms": duration,
+            "raw_request": {"target": target, "service": service, "method": method, "body": req_body},
+        }
+    except grpc.aio.AioRpcError as exc:
+        return {
+            "status_code": exc.code().value[0],
+            "grpc_status": exc.code().name,
+            "grpc_details": exc.details() or "",
+            "body": None,
+            "duration_ms": int((time.monotonic() - start) * 1000),
             "raw_request": {"target": target, "service": service, "method": method, "body": req_body},
         }
     finally:
@@ -272,12 +298,17 @@ async def _execute_grpc_step(step: dict[str, Any], context: dict[str, Any]) -> d
 
 
 async def _execute_graphql_step(step: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    import httpx
-
-    endpoint = render_template(step.get("endpoint", step.get("url", "")), context)
+    endpoint = resolve_relative_url(
+        render_template(step.get("endpoint", step.get("url", "")), context),
+        str(context.get("base_url") or context.get("BASE_URL") or ""),
+    )
     query = render_template(step.get("query", ""), context)
     variables = render_dict(step.get("variables", {}), context)
     headers = render_dict(step.get("headers", {}), context)
+    auth_kwargs = await _apply_http_auth(step, headers, context)
+    payload = {"query": query, "variables": variables}
+    if step.get("operation_name"):
+        payload["operationName"] = step["operation_name"]
     headers = inject_w3c_trace_headers(headers, trace_id=context.get("trace_id"))
     timeout = float(step.get("timeout", 15.0))
 
@@ -285,8 +316,9 @@ async def _execute_graphql_step(step: dict[str, Any], context: dict[str, Any]) -
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(
             endpoint,
-            json={"query": query, "variables": variables},
+            json=payload,
             headers=headers,
+            **auth_kwargs,
         )
 
     duration = int((time.monotonic() - start) * 1000)
@@ -304,6 +336,56 @@ async def _execute_graphql_step(step: dict[str, Any], context: dict[str, Any]) -
     }
 
 
+def _assert_response(protocol, assertion, result, response):
+    target = assertion["target"]
+    body = result.get("body")
+    duration = result.get("duration_ms", 0)
+    if protocol == "graphql" and target == "graphql_errors":
+        return graphql_executor._assert(assertion, response, body, duration)
+    if protocol == "grpc" and target == "grpc_status":
+        actual = result.get("grpc_status", "OK")
+    elif target in {
+        "status_code",
+        "duration",
+        "header",
+        "body",
+        "jsonpath",
+        "json_schema",
+        "schema",
+        "body_contains",
+        "response_header",
+        "expression",
+    }:
+        return api_executor._assert(assertion, response, body, duration)
+    elif protocol == "websocket" and target == "raw":
+        return websocket_executor._assert_ws(assertion, body)
+    else:
+        actual = extract_json_value(body, assertion.get("expression") or target)
+    return compare_assertion_operator(assertion.get("operator"), actual, assertion.get("expected"), target=target)
+
+
+def _check_response(protocol, result, data, assertions) -> tuple[RunStatus, str | None]:
+    records = data["assertions"] = list(result.get("assertions", []))
+    if result.get("error"):
+        return RunStatus.failed, result["error"]
+    response = httpx.Response(result.get("status_code", 200), headers=result.get("headers", {}))
+    for assertion in assertions:
+        passed, message = _assert_response(protocol, assertion, result, response)
+        records.append(assertion_result(assertion, passed=passed, message=message))
+        if not passed:
+            return RunStatus.failed, message
+    if protocol == "graphql":
+        error = graphql_executor.graphql_default_error(response.status_code, result.get("body"), assertions, records)
+        if error:
+            return RunStatus.failed, error
+    if protocol == "grpc" and (status := result.get("grpc_status", "OK")) != "OK":
+        from app.worker.executors.grpc_executor import expects_grpc_error
+
+        if not expects_grpc_error(assertions, status):
+            return RunStatus.error, f"gRPC 错误 [{status}]: {result.get('grpc_details', '')}"
+    return RunStatus.passed, None
+
+
 async def run_multiprotocol_case(
     db: Any,
     run: Any,
@@ -317,22 +399,24 @@ async def run_multiprotocol_case(
     """
     cfg = case.config or {}
     evidence_redact_fields = cfg.get("dataset_redact_fields") or []
-    steps = cfg.get("steps", [])
-    failure_strategy = cfg.get("failure_strategy", "continue")
+    project_id = await api_executor._resolve_case_project_id(db, case)
+    plan = await prepare_protocol_plan(db, run, cfg, "mixed", _safe_publish_run_event, project_id=project_id)
+    if plan is None:
+        return
+    steps = plan.steps
 
-    context: dict[str, Any] = {**extra_vars}
+    shared_context: dict[str, Any] = {**extra_vars}
     all_passed = True
     total_start = time.monotonic()
 
     step_collector = StepResultBatchCollector(db)
     try:
         for idx, step in enumerate(steps):
+            if await plan.skip(idx, step_collector, run, _safe_publish_run_event):
+                continue
+            context = shared_context if plan.policy.context_scope == "scenario" else dict(extra_vars)
             step_name = step.get("name", f"Step {idx + 1}")
-            protocol = step.get("protocol", "http").lower().strip()
-            if protocol in {"ws", "websocket"}:
-                protocol = "websocket"
-            elif protocol in {"rest", "http"}:
-                protocol = "http"
+            protocol = step["protocol"]
 
             step_start = time.monotonic()
             step_result = StepResult(
@@ -385,7 +469,10 @@ async def run_multiprotocol_case(
                     )
 
                     # 1. 跨协议参数池变量提取
-                    extraction_records: list[dict[str, Any]] = []
+                    for key in ("messages", "grpc_status", "grpc_details"):
+                        if key in exec_res:
+                            response_data[key] = exec_res[key]
+                    extraction_records: list[dict[str, Any]] = list(exec_res.get("extractions", []))
                     for ext in step.get("extractions", []):
                         var_name = ext.get("variable")
                         expr = ext.get("expression", "")
@@ -403,36 +490,10 @@ async def run_multiprotocol_case(
                     if extraction_records:
                         response_data["extractions"] = extraction_records
 
-                    # 2. 响应断言
-                    assertion_records: list[dict[str, Any]] = []
-                    for ass in step.get("assertions", []):
-                        target = ass.get("target", "status_code")
-                        expr = str(ass.get("expression") or "").strip()
-                        if target == "status_code":
-                            actual = exec_res.get("status_code")
-                        elif target == "body":
-                            actual = extract_json_value(resp_body, expr) if expr else resp_body
-                        elif target == "header":
-                            resp_headers = exec_res.get("headers") or {}
-                            actual = next(
-                                (v for k, v in resp_headers.items() if str(k).lower() == expr.lower()),
-                                None,
-                            )
-                        elif target == "duration":
-                            actual = duration_ms
-                        else:
-                            # 提取 body 字段值
-                            actual = extract_json_value(resp_body, expr or str(target))
-
-                        passed, msg = evaluate_assertion(ass, actual)
-                        assertion_records.append(assertion_result(ass, passed=passed, message=msg or ""))
-                        if not passed:
-                            step_status = RunStatus.failed
-                            all_passed = False
-                            error_msg = msg
-                            break
-                    if assertion_records:
-                        response_data["assertions"] = assertion_records
+                    assertions = [api_executor._render_assertion(item, context) for item in step.get("assertions", [])]
+                    step_status, error_msg = _check_response(protocol, exec_res, response_data, assertions)
+                    if step_status != RunStatus.passed:
+                        all_passed = False
 
                 except Exception as exc:
                     step_status = RunStatus.error
@@ -469,14 +530,12 @@ async def run_multiprotocol_case(
                     },
                 )
 
-                if step_status in (RunStatus.failed, RunStatus.error) and failure_strategy == "stop":
-                    break
-
+                plan.completed[idx] = step_status
     finally:
         await step_collector.flush()
 
     total_ms = int((time.monotonic() - total_start) * 1000)
-    run.status = RunStatus.passed if all_passed else RunStatus.failed
+    plan.finish(run, all_passed)
     run.duration_ms = total_ms
     await db.commit()
 

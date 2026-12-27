@@ -1028,7 +1028,7 @@ function formatDuration(value?: number | null) {
 
 function runStatusLabel(status?: string | null) {
   if (!status || status === 'none') return t('api_workbench.run_status.none')
-  const key = ['pending', 'running', 'passed', 'failed', 'error', 'cancelled', 'stopped'].includes(status) ? status : 'unknown'
+  const key = ['pending', 'running', 'passed', 'failed', 'error', 'cancelled', 'stopped', 'skipped'].includes(status) ? status : 'unknown'
   return t(`api_workbench.run_status.${key}`)
 }
 
