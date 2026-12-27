@@ -54,6 +54,8 @@ function commentFor(step: ScriptStep, index: number) {
 
 function webLocator(selector: unknown) {
   const value = stringValue(selector).trim()
+  if (value.startsWith('label=')) return `page.get_by_label(${pythonString(value.slice(6))}, exact=True)`
+  if (value.startsWith('placeholder=')) return `page.get_by_placeholder(${pythonString(value.slice(12))}, exact=True)`
   return value ? `page.locator(${pythonString(value)})` : 'page.locator("body")'
 }
 
@@ -91,9 +93,8 @@ function assetSelector(assetId: unknown, assets: WebScriptElementAsset[]) {
 
 function resolveStepParams(params: Record<string, unknown>, assets: WebScriptElementAsset[]) {
   const resolved = { ...params }
-  if (!stringValue(resolved.selector).trim() && resolved.element_asset_id != null) {
-    const selector = assetSelector(resolved.element_asset_id, assets)
-    if (selector) resolved.selector = selector
+  if (resolved.element_asset_id != null) {
+    resolved.selector = assetSelector(resolved.element_asset_id, assets)
   }
   return resolved
 }

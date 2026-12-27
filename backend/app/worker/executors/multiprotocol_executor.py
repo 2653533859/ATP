@@ -10,7 +10,8 @@ from app.core.otel import get_tracer
 from app.models.case import RunStatus, StepResult
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.execution_contract import assertion_result, extraction_result, response_contract
-from app.services.url_resolver import resolve_relative_url
+from app.services.url_resolver import resolve_http_target
+from app.services.execution_run_leases import check_case_action
 from app.services.step_result_collector import StepResultBatchCollector
 from app.services.template_variables import render_template_string
 from app.worker.executors._assertion_helpers import (
@@ -150,10 +151,8 @@ def _build_http_request_kwargs(
 
 
 async def _execute_http_step(step: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    url = resolve_relative_url(
-        render_template(step.get("url", ""), context), str(context.get("base_url") or context.get("BASE_URL") or "")
-    )
-    method = step.get("method", "GET").upper()
+    url = resolve_http_target(render_template(step.get("url", ""), context), context)
+    method = render_template(step.get("method", "GET"), context).upper()
     headers = render_dict(step.get("headers", {}), context)
     params = render_dict(step.get("params", {}), context)
     cookies = {key: render_template(value, context) for key, value in (step.get("cookies") or {}).items()}
@@ -162,12 +161,14 @@ async def _execute_http_step(step: dict[str, Any], context: dict[str, Any]) -> d
     extra_kwargs = await _apply_http_auth(step, headers, context)
     headers = inject_w3c_trace_headers(headers, trace_id=context.get("trace_id"))
     request_kwargs, record_body = _build_http_request_kwargs(step, context, headers, params)
+    url = api_executor.merge_url_query_params(url, request_kwargs)
     request_kwargs.update(extra_kwargs)
     if cookies:
         request_kwargs["cookies"] = cookies
 
     start = time.monotonic()
     async with httpx.AsyncClient(timeout=timeout) as client:
+        await check_case_action()
         resp = await client.request(method=method, url=url, **request_kwargs)
 
     duration = int((time.monotonic() - start) * 1000)
@@ -223,6 +224,7 @@ async def _execute_websocket_step(step: dict[str, Any], context: dict[str, Any])
                     if isinstance(payload, (dict, list))
                     else ("" if payload is None else str(payload))
                 )
+                await check_case_action()
                 await ws.send(data_str)
             elif action == "receive":
                 recv_timeout = float(msg.get("timeout", 5.0))
@@ -275,6 +277,7 @@ async def _execute_grpc_step(step: dict[str, Any], context: dict[str, Any]) -> d
             else str(x).encode("utf-8"),
             response_deserializer=lambda x: json.loads(x.decode("utf-8")) if x else {},
         )
+        await check_case_action()
         resp_data = await asyncio.wait_for(rpc_call(req_body), timeout=timeout)
         duration = int((time.monotonic() - start) * 1000)
         return {
@@ -298,22 +301,20 @@ async def _execute_grpc_step(step: dict[str, Any], context: dict[str, Any]) -> d
 
 
 async def _execute_graphql_step(step: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    endpoint = resolve_relative_url(
-        render_template(step.get("endpoint", step.get("url", "")), context),
-        str(context.get("base_url") or context.get("BASE_URL") or ""),
-    )
+    endpoint = resolve_http_target(render_template(step.get("endpoint", step.get("url", "")), context), context)
     query = render_template(step.get("query", ""), context)
     variables = render_dict(step.get("variables", {}), context)
     headers = render_dict(step.get("headers", {}), context)
     auth_kwargs = await _apply_http_auth(step, headers, context)
     payload = {"query": query, "variables": variables}
     if step.get("operation_name"):
-        payload["operationName"] = step["operation_name"]
+        payload["operationName"] = render_template(step["operation_name"], context)
     headers = inject_w3c_trace_headers(headers, trace_id=context.get("trace_id"))
     timeout = float(step.get("timeout", 15.0))
 
     start = time.monotonic()
     async with httpx.AsyncClient(timeout=timeout) as client:
+        await check_case_action()
         resp = await client.post(
             endpoint,
             json=payload,
@@ -400,7 +401,9 @@ async def run_multiprotocol_case(
     cfg = case.config or {}
     evidence_redact_fields = cfg.get("dataset_redact_fields") or []
     project_id = await api_executor._resolve_case_project_id(db, case)
-    plan = await prepare_protocol_plan(db, run, cfg, "mixed", _safe_publish_run_event, project_id=project_id)
+    plan = await prepare_protocol_plan(
+        db, run, cfg, "mixed", _safe_publish_run_event, project_id=project_id, context=extra_vars
+    )
     if plan is None:
         return
     steps = plan.steps
@@ -436,23 +439,30 @@ async def run_multiprotocol_case(
                 step_span.set_attribute("step.index", idx)
                 step_span.set_attribute("step.protocol", protocol)
 
-                rendered_step = render_dict(step, context)
+                # HTTP 和 GraphQL 适配器按字段渲染，不能再次解释数据行里形似模板的文本。
+                if protocol in {"http", "graphql"}:
+                    request_step = dict(step)
+                    for field in ("timeout", "body_type"):
+                        if field in step:
+                            request_step[field] = render_template(step[field], context)
+                else:
+                    request_step = render_dict(step, context)
                 step_redact_fields = list(evidence_redact_fields)
                 step_redact_fields.extend(
                     collect_auth_redact_fields(
-                        rendered_step.get("auth") or {},
+                        request_step.get("auth") or {},
                         lambda value: str(render_template(value, context)),
                     )
                 )
                 try:
                     if protocol == "http":
-                        exec_res = await _execute_http_step(rendered_step, context)
+                        exec_res = await _execute_http_step(request_step, context)
                     elif protocol == "websocket":
-                        exec_res = await _execute_websocket_step(rendered_step, context)
+                        exec_res = await _execute_websocket_step(request_step, context)
                     elif protocol == "grpc":
-                        exec_res = await _execute_grpc_step(rendered_step, context)
+                        exec_res = await _execute_grpc_step(request_step, context)
                     elif protocol == "graphql":
-                        exec_res = await _execute_graphql_step(rendered_step, context)
+                        exec_res = await _execute_graphql_step(request_step, context)
                     else:
                         raise ValueError(f"未支持的多协议类型: '{protocol}'")
 

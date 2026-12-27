@@ -656,3 +656,25 @@ def test_android_executor_coerces_extra_vars_to_str_and_strips_expected_routing_
     assert "os.environ['TIMEOUT_SEC'] = '30'" in conftest_text
     assert "_expected_worker_id" not in conftest_text
     assert "_expected_generation" not in conftest_text
+
+
+def test_script_stops_running_pytest_when_worker_lease_is_lost(
+    monkeypatch, chain_events, reachable, fake_minio, healing, quiet_heartbeat
+):
+    from app.services.execution_run_leases import ExecutionLeaseConflict, current_case_lease
+
+    procs = _install_exec(monkeypatch, report=None, hang=True)
+
+    class Guard:
+        def check_case_action(self):
+            if procs:
+                raise ExecutionLeaseConflict("timeout")
+
+    token = current_case_lease.set(Guard())
+    try:
+        with pytest.raises(ExecutionLeaseConflict, match="timeout"):
+            _run(_FakeDB(), _Obj(id=27, status=RunStatus.running), _case_stub(timeout=2))
+    finally:
+        current_case_lease.reset(token)
+    assert procs[0].killed
+    assert not [event for event in chain_events if event["type"] == "completed"]

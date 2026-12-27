@@ -42,7 +42,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.minio_client import download_file, read_bytes, upload_bytes, upload_file, presigned_url
 from app.services.gif_recorder import generate_and_upload_run_gif
+from app.services.web_locators import locator_action, web_locator
+from app.services.step_variables import render_step_params, render_step_text
 from app.models.case import RunStatus, StepResult, TestCase, TestRun
+from app.services.execution_run_leases import check_case_action
 from app.models.project import Module
 from app.models.web_assets import WebElementAsset, WebPageObject, WebVisualBaseline
 from app.services.web_element_resolution import (
@@ -67,8 +70,6 @@ from app.worker.executors.events import safe_publish_run_event as _safe_publish
 
 logger = logging.getLogger(__name__)
 
-# 变量占位符正则: {{VAR_NAME}}
-VAR_PATTERN = re.compile(r"\{\{(\w+)\}\}")
 WEB_FILE_PROJECT_PREFIX = "web-files/projects/"
 SAFE_FILE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -78,6 +79,7 @@ class WebRunCancelled(Exception):
 
 
 async def _raise_if_cancel_requested(run_id: int) -> None:
+    await check_case_action()
     if await asyncio.to_thread(is_cancel_requested, run_id):
         raise WebRunCancelled("用户取消执行")
 
@@ -125,24 +127,12 @@ def _format_exception_message(exc: Exception) -> str:
     return message if message else type(exc).__name__
 
 
-def _replace_vars(text: str, context: dict[str, str]) -> str:
-    """替换 {{VAR}} 占位符"""
-    if not text:
-        return text
-    return VAR_PATTERN.sub(lambda m: context.get(m.group(1), m.group(0)), text)
+def _replace_vars(text: str, context: dict[str, Any]) -> str:
+    return render_step_text(text, context)
 
 
-def _replace_vars_in_params(params: dict, context: dict[str, str]) -> dict:
-    """递归替换 params 中所有字符串值的变量"""
-    result = {}
-    for k, v in params.items():
-        if isinstance(v, str):
-            result[k] = _replace_vars(v, context)
-        elif isinstance(v, dict):
-            result[k] = _replace_vars_in_params(v, context)
-        else:
-            result[k] = v
-    return result
+def _replace_vars_in_params(params: dict, context: dict[str, Any]) -> dict:
+    return render_step_params(params, context)
 
 
 async def _resolve_element_asset(
@@ -151,8 +141,8 @@ async def _resolve_element_asset(
     """Resolve an optional project-scoped element asset without exposing internal fields."""
     raw_asset_id = params.get("element_asset_id")
     if raw_asset_id is None:
-        if "_asset_selectors" in params:
-            params = {k: v for k, v in params.items() if k != "_asset_selectors"}
+        if "_asset_selectors" in params or "_asset_locators" in params:
+            params = {k: v for k, v in params.items() if k not in {"_asset_selectors", "_asset_locators"}}
         return params, None, None
     try:
         asset_id = parse_web_asset_id(raw_asset_id)
@@ -169,6 +159,15 @@ async def _resolve_element_asset(
         return bind_web_element(params, asset), asset, None
     except ValueError as exc:
         return params, asset, str(exc)
+
+
+async def _prepare_web_params(db: AsyncSession, case: TestCase, raw_params: dict, context: dict):
+    """先查当前项目的资产，再一次性渲染原始输入和资产的定位文本。"""
+    asset_id = raw_params.get("element_asset_id")
+    if isinstance(asset_id, str):
+        raw_params = {**raw_params, "element_asset_id": _replace_vars(asset_id, context)}
+    bound, asset, error = await _resolve_element_asset(db, case, raw_params)
+    return _replace_vars_in_params(bound, context), asset, error
 
 
 _STORAGE_STATE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -238,14 +237,12 @@ async def _execute_step(
         return {"success": True, "data": {"url": page.url}}
 
     elif action == "click":
-        selector = params.get("selector", "")
-        await page.click(selector, timeout=timeout_ms)
+        await locator_action(page, params, "click", timeout=timeout_ms)
         return {"success": True}
 
     elif action == "fill":
-        selector = params.get("selector", "")
         value = params.get("value", "")
-        await page.fill(selector, value, timeout=timeout_ms)
+        await locator_action(page, params, "fill", value, timeout=timeout_ms)
         return {"success": True}
 
     elif action == "assert_text":
@@ -265,7 +262,7 @@ async def _execute_step(
     elif action == "assert_visible":
         selector = params.get("selector", "")
         try:
-            await page.locator(selector).wait_for(state="visible", timeout=timeout_ms)
+            await web_locator(page, params).wait_for(state="visible", timeout=timeout_ms)
             return {"success": True}
         except Exception:
             return {"success": False, "error": f"元素不可见: {selector}"}
@@ -283,7 +280,7 @@ async def _execute_step(
 
         if expected_text:
             try:
-                locator = page.locator(selector) if selector else page.locator("body")
+                locator = web_locator(page, params) if selector else page.locator("body")
                 await locator.wait_for(state="visible", timeout=timeout_ms)
                 txt = await locator.inner_text()
                 if expected_text not in txt:
@@ -296,7 +293,7 @@ async def _execute_step(
 
             try:
                 if selector:
-                    loc = page.locator(selector)
+                    loc = web_locator(page, params)
                     await loc.wait_for(state="visible", timeout=timeout_ms)
                     screenshot_bytes = await loc.screenshot(timeout=timeout_ms)
                 else:
@@ -322,23 +319,21 @@ async def _execute_step(
         return {"success": True, "data": {"manual_screenshot": True}}
 
     elif action == "select":
-        selector = params.get("selector", "")
         value = params.get("value", "")
-        await page.select_option(selector, value, timeout=timeout_ms)
+        await locator_action(page, params, "select_option", value, timeout=timeout_ms)
         return {"success": True}
 
     elif action == "press":
         key = params.get("key", "Enter")
         selector = params.get("selector", "")
         if selector:
-            await page.press(selector, key, timeout=timeout_ms)
+            await locator_action(page, params, "press", key, timeout=timeout_ms)
         else:
             await page.keyboard.press(key)
         return {"success": True}
 
     elif action == "hover":
-        selector = params.get("selector", "")
-        await page.hover(selector, timeout=timeout_ms)
+        await locator_action(page, params, "hover", timeout=timeout_ms)
         return {"success": True}
 
     elif action == "save_storage_state":
@@ -380,6 +375,7 @@ async def _execute_step_with_asset_fallback(
     if result.get("success"):
         return result
     for index, selector in enumerate(selectors[1:], start=1):
+        await check_case_action()
         retry_params = {**params, "selector": selector}
         try:
             retry_result = await _execute_step(page, action, retry_params, timeout_ms)
@@ -419,7 +415,7 @@ async def _execute_web_file_step(
         temp_path = Path(temp_file.name)
         try:
             await asyncio.to_thread(download_file, object_name, temp_path)
-            await page.set_input_files(selector, str(temp_path), timeout=timeout_ms)
+            await locator_action(page, params, "set_input_files", str(temp_path), timeout=timeout_ms)
             return {"success": True, "data": {"object_name": object_name}}
         except Exception as exc:
             return {"success": False, "error": _format_exception_message(exc)}
@@ -432,7 +428,7 @@ async def _execute_web_file_step(
             return {"success": False, "error": "当前浏览器页面不支持下载事件监听"}
         try:
             async with expect_download(timeout=timeout_ms) as download_info:
-                await page.click(selector, timeout=timeout_ms)
+                await locator_action(page, params, "click", timeout=timeout_ms)
             download = await download_info.value
             downloaded_path = await download.path()
             if not downloaded_path:
@@ -801,7 +797,7 @@ async def run_web_lowcode(
     step_timeout_ms = timeout_sec * 1000
 
     # 变量上下文
-    context_vars: dict[str, str] = {**extra_vars}
+    context_vars: dict[str, Any] = {**extra_vars}
 
     total_start = time.monotonic()
     all_passed = True
@@ -969,7 +965,7 @@ async def run_web_lowcode(
             action = step_def.get("action", "")
             step_name = step_def.get("name", f"{action}_{idx}")
             raw_params = step_def.get("params", {})
-            params = _replace_vars_in_params(raw_params, context_vars)
+            params, asset, asset_error = await _prepare_web_params(db, case, raw_params, context_vars)
             if action == "goto" and isinstance(params.get("url"), str):
                 params["url"] = resolve_relative_url(
                     params["url"],
@@ -978,7 +974,6 @@ async def run_web_lowcode(
                     or context_vars.get("base_url")
                     or context_vars.get("BASE_URL"),
                 )
-            params, asset, asset_error = await _resolve_element_asset(db, case, params)
             if case_project_id:
                 params["_project_id"] = case_project_id
             persisted_params = {key: value for key, value in params.items() if not key.startswith("_")}

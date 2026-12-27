@@ -14,6 +14,11 @@ SKIP_REASON_USER_CANCELLED = "用户取消执行"
 SKIP_REASON_LEASE_LOST = "设备租约丢失，中止执行"
 
 
+def screenshot_address(value: object) -> str | None:
+    """只将非空字符串视为已上传的截图地址。"""
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
 def normalize_error_strategy(step_or_raw: Any) -> ErrorStrategy:
     if isinstance(step_or_raw, dict):
         raw = step_or_raw.get("error_strategy", (step_or_raw.get("params") or {}).get("error_strategy", "abort"))

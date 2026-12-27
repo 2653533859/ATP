@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { generateAndroidPythonScript, generateWebPythonScript } from './pythonScriptGenerator'
 
 describe('python script generators', () => {
+  it('exports executable label and placeholder locators and respects the current asset', () => {
+    const script = generateWebPythonScript([
+      { action: 'fill', name: '用户名', params: { element_asset_id: 11, selector: '#old', value: 'demo' } },
+      { action: 'assert_visible', name: '密码', params: { selector: 'placeholder=密码' } },
+    ], { elementAssets: [{ id: 11, locator: { strategy: 'label', value: '账号 "A"' } }] })
+    expect(script).toContain('page.get_by_label("账号 \\"A\\"", exact=True).fill("demo")')
+    expect(script).toContain('page.get_by_placeholder("密码", exact=True)')
+    expect(script).not.toContain('#old')
+  })
+
   it('generates a Playwright pytest script from Web steps', () => {
     const script = generateWebPythonScript([
       { action: 'goto', name: '打开首页', params: { url: 'https://example.test' } },

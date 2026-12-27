@@ -4068,6 +4068,9 @@ export default {
       passed: '通过',
       failed: '失败',
       error: '异常',
+      skipped: '跳过',
+      cancelled: '已取消',
+      notStarted: '未开始',
     },
     investigation: {
       title: '排查工作台',

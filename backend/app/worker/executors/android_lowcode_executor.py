@@ -30,7 +30,9 @@ from app.services.visual_assertion import parse_image_template_bytes
 from app.services.adb_service import adb_subprocess_kwargs
 from app.services.gif_recorder import generate_and_upload_run_gif
 from app.models.apk import Apk
+from app.services.step_variables import render_step_params, render_step_text
 from app.models.case import RunStatus, TestCase, TestRun
+from app.services.execution_run_leases import current_case_lease
 from app.models.project import Module
 from app.schemas.android_precheck import PrecheckStatus
 from app.services.adb_service import sanitize_adb_input_text
@@ -55,10 +57,12 @@ from app.services.mobile_special.preflight import AndroidPreflightError, run_and
 from app.services.direct_server_sink import DirectServerSink, ExecutionSink, RunSummary, StepEvent
 from app.worker.executors.events import safe_publish_run_event as _safe_publish
 from app.services.step_outcome import (
+    normalize_error_strategy,
     SKIP_REASON_LEASE_LOST,
     SKIP_REASON_UPSTREAM_ABORTED,
     SKIP_REASON_USER_CANCELLED,
     build_synthetic_skipped_step,
+    screenshot_address,
 )
 from app.services.step_result_collector import StepResultBatchCollector
 from app.services.step_retry import execute_ui_step_with_retry, parse_ui_retry_count
@@ -66,7 +70,6 @@ from app.services.web_run_control import clear_cancel_request, is_cancel_request
 
 logger = logging.getLogger(__name__)
 
-VAR_PATTERN = re.compile(r"\{\{(\w+)\}\}")
 # 租约本地期限的安全余量：心跳之后在 TTL 到期前预留这段时间，避免边界上发出写操作。
 LEASE_SAFETY_MARGIN_SECONDS = 30
 CANCEL_POLL_INTERVAL_SECONDS = 0.5
@@ -88,7 +91,7 @@ class AndroidRunControl:
     """单次运行的执行控制：协作式取消 + 设备租约续期与写前复核。
 
     ``refresh`` 在事件循环中按步骤调用，负责续期并记录本地期限；
-    ``assert_write_allowed`` 在执行线程内、每次写设备前调用，只做本地判断，不访问数据库。
+    ``assert_write_allowed`` 在执行线程内、每次写设备前检查设备状态与 Worker 的运行租约。
     """
 
     def __init__(
@@ -127,6 +130,8 @@ class AndroidRunControl:
         self._cancel_checked_at = now
 
     def assert_write_allowed(self) -> None:
+        if guard := current_case_lease.get():
+            guard.check_case_action()
         self.check_cancel()
         if self._deadline is not None and time.monotonic() >= self._deadline:
             raise AndroidLeaseLost("设备租约已到期，未续期前禁止继续操作设备")
@@ -174,22 +179,12 @@ def _is_step_disabled(step: Any) -> bool:
     return isinstance(params, dict) and bool(params.get("disabled"))
 
 
-def _replace_vars(text: str, context: dict[str, str]) -> str:
-    if not text:
-        return text
-    return VAR_PATTERN.sub(lambda m: str(context.get(m.group(1), m.group(0))), text)
+def _replace_vars(text: str, context: dict[str, Any]) -> str:
+    return render_step_text(text, context)
 
 
-def _replace_vars_in_params(params: dict, context: dict[str, str]) -> dict:
-    result: dict[str, Any] = {}
-    for k, v in params.items():
-        if isinstance(v, str):
-            result[k] = _replace_vars(v, context)
-        elif isinstance(v, dict):
-            result[k] = _replace_vars_in_params(v, context)
-        else:
-            result[k] = v
-    return result
+def _replace_vars_in_params(params: dict, context: dict[str, Any]) -> dict:
+    return render_step_params(params, context)
 
 
 def _adb_screenshot(serial: str) -> bytes | None:
@@ -1150,7 +1145,7 @@ async def _execute_android_step(
     device_serial: str,
     step: dict,
     params: dict,
-    context_vars: dict[str, str],
+    context_vars: dict[str, Any],
     *,
     control: AndroidRunControl,
     strict_engine: StrictReplayEngine | None,
@@ -1351,7 +1346,7 @@ async def _run_android_lowcode_steps(
     strict_replay = cfg.get("strict_replay") is True
 
     # 变量上下文
-    context_vars: dict[str, str] = {**extra_vars, "DEVICE_SERIAL": device_serial}
+    context_vars: dict[str, Any] = {**extra_vars, "DEVICE_SERIAL": device_serial}
     total_start = time.monotonic()
     all_passed = True
     recording_process = None
@@ -1459,6 +1454,14 @@ async def _run_android_lowcode_steps(
                     outcome.status,
                     gif_frames,
                 )
+                screenshot_url = screenshot_address(screenshot_url)
+                if action == "screenshot" and outcome.status == RunStatus.passed and not screenshot_url:
+                    outcome = AndroidStepOutcome(
+                        RunStatus.failed,
+                        error="截图采集或上传失败，未获得图片地址",
+                        affects_pass=True,
+                        abort=normalize_error_strategy(resolved) != "continue",
+                    )
             except (AndroidRunCancelled, AndroidLeaseLost) as exc:
                 # 执行前中止时本步补 SKIP，执行中中止时记录中断，截图前中止时保留本步结果。
                 if isinstance(exc, AndroidRunCancelled):

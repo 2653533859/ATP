@@ -854,3 +854,16 @@ def test_run_ios_case_click_image_scales_retina_pixels_to_logical_points(ios_env
     assert run.status == RunStatus.passed
     assert taps == [(100, 200)]
     assert db.added[0].response_data["image_match"]["logical_point"] == [100, 200]
+
+
+def test_required_screenshot_upload_failure_is_not_success(ios_env, monkeypatch):
+    async def upload_failed(*args):
+        return None
+
+    _FakeAppiumClient.step_hook = lambda *a: {"success": True, "screenshot_base64": base64.b64encode(b"png").decode()}
+    monkeypatch.setattr(ios, "_upload_artifact", upload_failed)
+    db, run, case = _env([{"action": "screenshot"}], config={"ios_device_id": 3}, device=DEVICE)
+    asyncio.run(ios.run_ios_case(db, run, case, {}))
+    assert run.status == db.added[0].status == RunStatus.failed
+    assert "截图" in db.added[0].error_message
+    assert "screenshot_base64" not in (db.added[0].response_data or {})

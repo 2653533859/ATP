@@ -30,3 +30,31 @@ def resolve_relative_url(raw_url: str, base_url: str | None) -> str:
         if normalized_base:
             return f"{normalized_base}{candidate}"
     return candidate
+
+
+def resolve_http_target(raw_url: str, context: dict, *, subscription: bool = False) -> str:
+    """普通 HTTP、混合步骤和 GraphQL 共用，保留环境路径前缀与请求查询串。"""
+    candidate = str(raw_url or "").strip()
+    if candidate.startswith("/") and not candidate.startswith("//"):
+        base = str(context.get("base_url") or context.get("BASE_URL") or "").strip()
+        if not base or "?" in base or "#" in base:
+            raise ValueError("相对地址需要配置不含查询串和片段的环境基础地址")
+        candidate = resolve_relative_url(candidate, base)
+    try:
+        parsed = urlsplit(candidate)
+        port = parsed.port
+    except ValueError:
+        # 不把原始 URL（可能包含口令或令牌）带入步骤错误。
+        raise ValueError("请求地址格式或端口无效") from None
+    schemes = {"http", "https", "ws", "wss"} if subscription else {"http", "https"}
+    if (
+        parsed.scheme not in schemes
+        or not parsed.hostname
+        or port == 0
+        or parsed.username is not None
+        or any(char in parsed.netloc for char in "{}\\")
+        or any(char.isspace() for char in parsed.netloc)
+        or any(ord(char) < 32 for char in candidate)
+    ):
+        raise ValueError("请求地址缺少有效协议或主机，或包含无效字符或内嵌凭据")
+    return candidate

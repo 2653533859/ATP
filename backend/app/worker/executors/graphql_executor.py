@@ -13,8 +13,10 @@ from app.models.case import TestRun, TestCase, StepResult, RunStatus
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.api_auth import build_digest_auth, resolve_oauth2_client_credentials_token
 from app.services.execution_contract import assertion_result, extraction_result, response_contract
+from app.services.execution_run_leases import check_case_action
 from app.services.step_result_collector import StepResultBatchCollector
 from app.services.template_variables import render_template_string, render_template_value
+from app.services.url_resolver import resolve_http_target
 from app.worker.executors._assertion_helpers import (
     build_basic_auth_header,
     collect_auth_redact_fields,
@@ -64,7 +66,7 @@ def graphql_default_error(status_code: int, body, assertions: list[dict], record
 async def run_graphql_case(db: AsyncSession, run: TestRun, case: TestCase, extra_vars: dict):
     cfg = case.config
     evidence_redact_fields = cfg.get("dataset_redact_fields") or []
-    plan = await prepare_protocol_plan(db, run, cfg, "graphql", _safe_publish_run_event)
+    plan = await prepare_protocol_plan(db, run, cfg, "graphql", _safe_publish_run_event, context=extra_vars)
     if plan is None:
         return
     steps = plan.steps
@@ -96,7 +98,12 @@ async def run_graphql_case(db: AsyncSession, run: TestRun, case: TestCase, extra
         step_redact_fields = list(evidence_redact_fields)
 
         try:
-            endpoint = _render(step.get("endpoint", ""), context)
+            operation_type = str(step.get("operation_type") or "query").lower()
+            is_subscription = operation_type == "subscription"
+            target = step.get("endpoint", step.get("url", ""))
+            if is_subscription:
+                target = step.get("subscription_url") or target
+            endpoint = resolve_http_target(_render(target, context), context, subscription=is_subscription)
             query = _render(step.get("query", ""), context)
             variables = step.get("variables") or {}
             # 变量值递归模板替换（保留非字符串基本类型）
@@ -146,8 +153,6 @@ async def run_graphql_case(db: AsyncSession, run: TestRun, case: TestCase, extra
             if operation_name:
                 gql_body["operationName"] = operation_name
 
-            operation_type = str(step.get("operation_type") or "query").lower()
-            is_subscription = operation_type == "subscription"
             request_data = {
                 "method": "WS" if is_subscription else "POST",
                 "url": endpoint,
@@ -158,8 +163,7 @@ async def run_graphql_case(db: AsyncSession, run: TestRun, case: TestCase, extra
             if is_subscription:
                 if request_auth is not None:
                     raise ValueError("GraphQL Subscription 暂不支持 Digest 认证")
-                raw_sub_url = _render(str(step.get("subscription_url") or endpoint), context)
-                subscription_url = _subscription_url(raw_sub_url)
+                subscription_url = _subscription_url(endpoint)
                 request_data["url"] = subscription_url
                 rendered_sub_step = {
                     **step,
@@ -187,6 +191,7 @@ async def run_graphql_case(db: AsyncSession, run: TestRun, case: TestCase, extra
                 if settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS:
                     gql_client_kwargs["verify"] = False
                 async with httpx.AsyncClient(**gql_client_kwargs) as client:
+                    await check_case_action()
                     resp = await client.post(endpoint, headers=headers, json=gql_body, auth=request_auth)
 
                 duration = int((time.monotonic() - step_start) * 1000)
@@ -314,6 +319,7 @@ async def _run_subscription(url: str, headers: dict, gql_body: dict, step: dict,
                 open_timeout=timeout,
                 close_timeout=5,
             ) as ws:
+                await check_case_action()
                 await ws.send(
                     json.dumps({"type": "connection_init", "payload": connection_payload}, ensure_ascii=False)
                 )
@@ -321,6 +327,7 @@ async def _run_subscription(url: str, headers: dict, gql_body: dict, step: dict,
                 if ack.get("type") != "connection_ack":
                     raise RuntimeError(f"GraphQL Subscription 握手失败: {ack.get('type', 'unknown')}")
                 operation_id = str(step.get("subscription_id") or "1")
+                await check_case_action()
                 await ws.send(
                     json.dumps(
                         {"id": operation_id, "type": "subscribe", "payload": gql_body},

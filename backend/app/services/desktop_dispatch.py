@@ -493,6 +493,7 @@ async def _prepare_web_client_config(db: AsyncSession, project_id: int, cfg: dic
     for step in raw_steps:
         params = dict(step.get("params") or {})
         params.pop("_asset_selectors", None)
+        params.pop("_asset_locators", None)
         params.pop("element_asset_version", None)
         raw_aid = params.get("element_asset_id")
         if raw_aid is not None:

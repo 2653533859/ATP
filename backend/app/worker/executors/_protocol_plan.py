@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 
 from app.models.case import RunStatus, StepResult
+from app.services.execution_run_leases import check_case_action
 from app.services.api_scenario import (
     ApiScenarioError,
     ApiScenarioPolicy,
@@ -12,9 +13,11 @@ from app.services.api_scenario import (
     validate_api_assertions,
 )
 from app.services.step_result_collector import StepResultBatchCollector
+from app.services.template_variables import render_template_string
+from app.services.url_resolver import resolve_http_target
 
 
-def _check_assertion_policy(step: dict, kind: str, strict: bool) -> None:
+def _check_assertion_policy(step: dict, kind: str, strict: bool) -> str:
     protocol = kind
     if kind in {"http", "mixed"}:
         raw = step.get("protocol", "http")
@@ -47,6 +50,54 @@ def _check_assertion_policy(step: dict, kind: str, strict: bool) -> None:
                 break
     if (strict or step.get("require_assertions")) and not checked:
         raise ApiScenarioError("步骤未配置任何断言，已按 require_assertions 策略在发送请求前拦截")
+    return protocol
+
+
+def _normalize_http_request(step: dict) -> None:
+    """兼容历史 step.request。显式顶层地址是独立请求，不能继承旧正文或凭据。"""
+    request = step.get("request")
+    if "url" in step or not isinstance(request, dict):
+        return
+    for key in ("url", "method", "headers", "cookies", "params", "auth", "body_type", "body", "multipart", "timeout"):
+        if key in request:
+            step.setdefault(key, request[key])
+    if "json" in request and "body_type" not in step and "body" not in step:
+        step["body_type"] = "json"
+        step["body"] = request["json"]
+
+
+def _preview_variables(actions: object, context: dict) -> None:
+    """仅在预检副本中展开静态赋值，不执行提取、断言或动态函数。"""
+    if not isinstance(actions, list):
+        return
+    for action in actions:
+        if not isinstance(action, dict):
+            continue
+        key = str(action.get("variable") or "").strip()
+        kind = str(action.get("action") or "").strip()
+        if kind == "set_variable":
+            value = action.get("value", "")
+            context[key] = (
+                render_template_string(value, context, resolve_dynamic=False) if isinstance(value, str) else value
+            )
+        elif kind == "delete_variable":
+            context.pop(key, None)
+
+
+def _check_request_address(step: dict, protocol: str, kind: str, context: dict) -> None:
+    if protocol not in {"http", "graphql"}:
+        return
+    subscription = kind == "graphql" and str(step.get("operation_type")).lower() == "subscription"
+    raw = step.get("url")
+    if protocol == "graphql":
+        raw = step.get("endpoint", raw)
+        if subscription:
+            raw = step.get("subscription_url") or raw
+    rendered = render_template_string(str(raw or ""), context, resolve_dynamic=False)
+    try:
+        resolve_http_target(rendered, context, subscription=subscription)
+    except ValueError as exc:
+        raise ApiScenarioError(str(exc)) from exc
 
 
 @dataclass
@@ -68,6 +119,7 @@ class ProtocolPlan:
             run.status = RunStatus.passed if all_passed else RunStatus.failed
 
     async def skip(self, idx, collector, run, publish) -> bool:
+        await check_case_action()
         step = self.steps[idx]
         blocked = [d for d in step["depends_on"] if self.completed.get(d) != RunStatus.passed]
         if step.get("disabled"):
@@ -99,7 +151,7 @@ async def _record_blocked(collector, run_id, idx, step, reason, publish, *, inva
 
 
 async def prepare_protocol_plan(
-    db, run, config: dict, kind: str, publish, *, project_id: int | None = None
+    db, run, config: dict, kind: str, publish, *, project_id: int | None = None, context: dict | None = None
 ) -> ProtocolPlan | None:
     raw = config.get("steps")
     if kind == "http" and "steps" not in config and config.get("url"):
@@ -114,13 +166,22 @@ async def prepare_protocol_plan(
         run.status = RunStatus.error
         run.error_message = str(exc)
     else:
+        preview = dict(context or {})
         for idx, item in enumerate(raw):
             step = dict(item) if isinstance(item, dict) else {}
             steps.append(step)
             try:
                 step["depends_on"] = step_dependencies(item, idx)
                 if not step.get("disabled"):
-                    _check_assertion_policy(step, kind, bool(config.get("require_assertions")))
+                    protocol = _check_assertion_policy(step, kind, bool(config.get("require_assertions")))
+                    if protocol == "http":
+                        _normalize_http_request(step)
+                    step_context = preview if policy.context_scope == "scenario" else dict(context or {})
+                    if kind == "http":
+                        _preview_variables(step.get("pre_actions"), step_context)
+                    _check_request_address(step, protocol, kind, step_context)
+                    if kind == "http":
+                        _preview_variables(step.get("post_actions"), step_context)
                     assertions = step.get("assertions", [])
                     if any(a.get("schema_asset_id") is not None for a in assertions):
                         step["assertions"] = await resolve_schema_assertions(db, assertions, project_id)

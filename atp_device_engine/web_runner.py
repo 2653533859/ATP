@@ -9,9 +9,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from atp_device_engine.web_locators import locator_action, web_locator
 from atp_device_engine.lowcode_runner import replace_vars_in_params, resolve_device_step
 from atp_device_engine.models import RunSummary, StepEvent
 from atp_device_engine.sink import ExecutionSink
+from atp_device_engine.step_screenshot import screenshot_address
 
 _SERVER_ONLY_ACTIONS = frozenset(
     {"visual_assert", "assert_visual_element", "upload", "download", "save_storage_state", "page_object"}
@@ -142,7 +144,7 @@ def _execute_single_web_step(
         selector = str(params.get("selector") or "").strip()
         if not selector:
             return {"success": False, "error": "点击步骤缺少选择器"}
-        page.click(selector, timeout=timeout_ms)
+        locator_action(page, params, "click", timeout=timeout_ms)
         return {"success": True}
 
     if action == "fill":
@@ -150,7 +152,7 @@ def _execute_single_web_step(
         value = str(params.get("value") or "")
         if not selector:
             return {"success": False, "error": "输入步骤缺少选择器"}
-        page.fill(selector, value, timeout=timeout_ms)
+        locator_action(page, params, "fill", value, timeout=timeout_ms)
         return {"success": True}
 
     if action == "assert_text":
@@ -171,7 +173,7 @@ def _execute_single_web_step(
         if not selector:
             return {"success": False, "error": "可见断言步骤缺少选择器"}
         try:
-            page.locator(selector).wait_for(state="visible", timeout=timeout_ms)
+            web_locator(page, params).wait_for(state="visible", timeout=timeout_ms)
             return {"success": True}
         except Exception:
             return {"success": False, "error": f"元素不可见: {selector}"}
@@ -194,16 +196,15 @@ def _execute_single_web_step(
         return {"success": True, "data": {"manual_screenshot": True}}
 
     if action == "select":
-        selector = str(params.get("selector") or "").strip()
         value = str(params.get("value") or "")
-        page.select_option(selector, value, timeout=timeout_ms)
+        locator_action(page, params, "select_option", value, timeout=timeout_ms)
         return {"success": True}
 
     if action == "press":
         key = str(params.get("key") or "Enter")
         selector = str(params.get("selector") or "").strip()
         if selector:
-            page.press(selector, key, timeout=timeout_ms)
+            locator_action(page, params, "press", key, timeout=timeout_ms)
         else:
             page.keyboard.press(key)
         return {"success": True}
@@ -212,7 +213,7 @@ def _execute_single_web_step(
         selector = str(params.get("selector") or "").strip()
         if not selector:
             return {"success": False, "error": "悬停步骤缺少选择器"}
-        page.hover(selector, timeout=timeout_ms)
+        locator_action(page, params, "hover", timeout=timeout_ms)
         return {"success": True}
 
     return {"success": False, "error": f"未知操作类型: {action}"}
@@ -259,6 +260,8 @@ def _execute_step_with_fallbacks(
         return first_res
 
     for idx, fallback_sel in enumerate(selectors[1:], start=1):
+        if cancel_check is not None and cancel_check():
+            raise WebRunCancelledError("用户取消执行")
         retry_params = {**params, "selector": fallback_sel}
         try:
             retry_res = _execute_single_web_step(
@@ -367,7 +370,7 @@ def execute_web_lowcode_case(
         timeout_sec = 60
     step_timeout_ms = timeout_sec * 1000
     headless = bool(cfg.get("headless", True))
-    context_vars = {str(k): str(v) for k, v in (extra_vars or {}).items() if v is not None}
+    context_vars = {str(k): v for k, v in (extra_vars or {}).items()}
 
     if playwright_factory is None:
         try:
@@ -480,7 +483,7 @@ def execute_web_lowcode_case(
                 try:
                     png_bytes = page.screenshot(type="png")
                     if png_bytes:
-                        screenshot_url = screenshot_uploader(idx, png_bytes)
+                        screenshot_url = screenshot_address(screenshot_uploader(idx, png_bytes))
                 except Exception:
                     screenshot_url = None
             if action == "screenshot" and step_status == "passed" and not screenshot_url:

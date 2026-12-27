@@ -24,11 +24,14 @@ def test_legacy_reuse_flag_maps_to_session_lifecycle():
     assert build_api_scenario_policy({"reuse_api_session": True}).session_lifecycle == "reuse"
 
 
-def test_legacy_reuse_flag_wins_over_default_isolated_lifecycle():
-    assert (
-        build_api_scenario_policy({"reuse_api_session": True, "session_lifecycle": "isolated"}).session_lifecycle
-        == "reuse"
-    )
+@pytest.mark.parametrize("explicit,legacy", [("isolated", True), ("reuse", False), (" ISOLATED ", True)])
+def test_explicit_session_lifecycle_overrides_legacy_flag(explicit, legacy):
+    policy = build_api_scenario_policy({"reuse_api_session": legacy, "session_lifecycle": explicit})
+    assert policy.session_lifecycle == explicit.strip().lower()
+
+
+def test_legacy_reuse_must_be_an_explicit_boolean():
+    assert build_api_scenario_policy({"reuse_api_session": "false"}).session_lifecycle == "isolated"
 
 
 def test_step_dependencies_only_allow_previous_steps_and_deduplicate():

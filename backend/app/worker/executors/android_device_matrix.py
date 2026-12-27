@@ -334,6 +334,14 @@ async def _dispatch_remote_children(
 
     for cid, result in pending.items():
         child = await db.get(TestRun, cid)
+        if child is not None and cid not in desktop_jobs and not cancelled:
+            from app.services.worker_child_control import timeout_worker_child
+
+            await timeout_worker_child(db, child, "专用 Worker 执行矩阵子任务超时")
+            result.update(
+                status=RunStatus(child.status).value, error=child.error_message, duration_ms=child.duration_ms
+            )
+            continue
         target_name = "桌面客户端" if cid in desktop_jobs else "专用 Worker"
         reason = "用户取消执行" if cancelled else f"{target_name} 执行矩阵子任务超时，请检查目标节点是否在线"
         try:

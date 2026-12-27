@@ -27,7 +27,7 @@ OK = {"target": "status_code", "expected": 200}
 @pytest.fixture
 def service(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "*")
-    calls, events = [], []
+    calls, events, cookies, payloads = [], [], [], []
 
     async def emit(_, payload):
         events.append(payload)
@@ -42,9 +42,13 @@ def service(monkeypatch):
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            payloads.append((self.headers.get("X-Test-Id"), raw))
             calls.append((self.command, self.path))
+            cookies.append(self.headers.get("Cookie"))
             self.send_response(200)
+            if self.path == "/cookie":
+                self.send_header("Set-Cookie", "fresh=test; Path=/")
             self.end_headers()
             self.wfile.write(
                 {
@@ -62,13 +66,19 @@ def service(monkeypatch):
         thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
         thread.start()
         try:
-            yield SimpleNamespace(url=f"http://127.0.0.1:{server.server_port}", calls=calls, events=events)
+            yield SimpleNamespace(
+                url=f"http://127.0.0.1:{server.server_port}",
+                calls=calls,
+                events=events,
+                cookies=cookies,
+                payloads=payloads,
+            )
         finally:
             server.shutdown()
             thread.join(timeout=2)
 
 
-async def execute(service, config, kind=CaseType.api):
+async def execute(service, config, kind=CaseType.api, *, variables=None, project_id=None):
     service.calls.clear()
     service.events.clear()
     steps = []
@@ -78,8 +88,8 @@ async def execute(service, config, kind=CaseType.api):
 
     db = SimpleNamespace(add=steps.append, commit=commit)
     run = SimpleNamespace(id=9, status=RunStatus.running, result_summary={}, trace_id=None)
-    case = SimpleNamespace(id=7, case_type=kind, config=config, module_id=None)
-    await dispatch_case(db, run, case, {"base_url": service.url})
+    case = SimpleNamespace(id=7, case_type=kind, config=config, module_id=None, project_id=project_id)
+    await dispatch_case(db, run, case, {"base_url": service.url} if variables is None else variables)
     if service.events:
         assert service.events[-1]["status"] == run.status.value
         assert [event["step"]["status"] for event in service.events if event["type"] == "step_result"] == [
@@ -310,3 +320,162 @@ async def test_disabled_malformed_assertions_and_valid_schema(service, mixed):
     assert service.calls == [("GET", "/read")]
     assert run.status == RunStatus.passed
     assert [r.status.value for r in records] == ["skipped", "passed"]
+
+
+@pytest.mark.parametrize("legacy_only", [True, False])
+async def test_isolated_session_never_reads_writes_or_forwards_cookies(service, monkeypatch, legacy_only):
+    loaded, saved = [], []
+
+    async def load(pid):
+        loaded.append(pid)
+        return [{"name": "legacy", "value": "test", "domain": "127.0.0.1", "path": "/"}]
+
+    async def save(pid, values):
+        saved.append(pid)
+
+    monkeypatch.setattr(api_executor, "load_project_api_session", load)
+    monkeypatch.setattr(api_executor, "save_project_api_session", save)
+    config = {"reuse_api_session": True, "steps": [{"url": "/cookie"}, {"url": "/check"}]}
+    if not legacy_only:
+        config["session_lifecycle"] = "isolated"
+    run, steps = await execute(service, config, project_id=77)
+    assert run.status == RunStatus.passed and len(steps) == 2
+    assert loaded == saved == ([77] if legacy_only else [])
+    if legacy_only:
+        assert "legacy=test" in service.cookies[0] and "fresh=test" in service.cookies[1]
+    else:
+        assert service.cookies == [None, None]
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize(
+    "params,query", [({}, "fixed=1&empty="), ({"fixed": "2", "id": "{{id}}"}, "empty=&fixed=2&id=42")]
+)
+async def test_mixed_and_http_preserve_base_prefix_and_query(service, mixed, params, query):
+    steps = [
+        {"url": "/item/{{id}}?fixed=1&empty=", "params": params},
+        {"url": service.url + "/absolute?x=2"},
+    ]
+    if mixed:
+        steps.append({"protocol": "graphql", "endpoint": "/graphql", "query": "{id}"})
+    run, records = await execute(service, {"steps": steps}, variables={"BASE_URL": service.url + "/api/v1/", "id": 42})
+    assert run.status == RunStatus.passed
+    expected_path = "/api/v1/item/42?" + query
+    assert service.calls == [("GET", expected_path), ("GET", "/absolute?x=2")] + (
+        [("POST", "/api/v1/graphql")] if mixed else []
+    )
+    assert records[0].request_data["url"] == service.url + expected_path
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize(
+    "target", ["/no-base", "//elsewhere.test/path", "http://", "http://invalid.test:99999/path", "", "{{missing}}/x"]
+)
+async def test_known_invalid_target_blocks_the_entire_scenario_before_writes(service, mixed, target):
+    cfg = {
+        "multi_protocol": mixed,
+        "steps": [{"url": service.url + "/must-not-write", "method": "POST"}, {"url": target}],
+    }
+    run, records = await execute(service, cfg, variables={})
+    assert not service.calls
+    assert run.status == RunStatus.failed
+    assert [row.status for row in records] == [RunStatus.skipped, RunStatus.failed]
+    assert "地址" in records[-1].error_message
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_graphql_endpoint_and_disabled_http_follow_same_resolution(service, mixed):
+    graphql = {"endpoint": "/graph?key=1", "query": "{id}"}
+    steps = [{"url": "//bad", "disabled": True}, {**graphql, "protocol": "graphql"}] if mixed else [graphql]
+    run, _ = await execute(
+        service,
+        {"steps": steps},
+        CaseType.api if mixed else CaseType.graphql,
+        variables={"base_url": service.url + "/prefix", "BASE_URL": "https://unused.invalid"},
+    )
+    assert run.status == RunStatus.passed and service.calls == [("POST", "/prefix/graph?key=1")]
+
+
+@pytest.mark.parametrize("kind", [CaseType.api, CaseType.websocket])
+async def test_websocket_rechecks_worker_ownership_before_each_message(service, monkeypatch, kind):
+    from app.services.execution_run_leases import ExecutionLeaseConflict, current_case_lease
+
+    sent = []
+
+    class Guard:
+        def check_case_action(self):
+            if sent:
+                raise ExecutionLeaseConflict("stopped")
+
+    class Connection:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def send(self, value):
+            sent.append(value)
+
+    monkeypatch.setattr(websockets, "connect", lambda *args, **kw: Connection())
+    step = {
+        "protocol": "websocket",
+        "url": "ws://localhost/test",
+        "messages": [{"action": "send", "data": "first"}, {"action": "send", "data": "second"}],
+    }
+    token = current_case_lease.set(Guard())
+    try:
+        run, _ = await execute(service, {"steps": [step]}, kind)
+    finally:
+        current_case_lease.reset(token)
+    assert sent == ["first"]
+    assert run.status != RunStatus.passed
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_http_does_not_evaluate_dataset_text_as_another_template(service, mixed):
+    variables = {"base_url": service.url, "raw": "{{other}}", "other": "unexpected"}
+    config = {"multi_protocol": mixed, "steps": [{"url": "/x/{{raw}}", "params": {"k": "{{raw}}"}}]}
+    run, _ = await execute(service, config, variables=variables)
+    assert run.status == RunStatus.passed
+    assert service.calls == [("GET", "/x/%7B%7Bother%7D%7D?k=%7B%7Bother%7D%7D")]
+
+
+async def test_http_preflight_respects_a_base_defined_in_pre_actions(service):
+    config = {
+        "steps": [
+            {
+                "url": "/check",
+                "pre_actions": [{"action": "set_variable", "variable": "base_url", "value": service.url + "/v1"}],
+            }
+        ]
+    }
+    run, _ = await execute(service, config, variables={})
+    assert run.status == RunStatus.passed
+    assert service.calls == [("GET", "/v1/check")]
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_legacy_request_steps_keep_payload_but_do_not_override_flat_requests(service, mixed):
+    request = {
+        "method": "POST",
+        "url": "/legacy?fixed=1",
+        "params": {"q": "{{id}}"},
+        "headers": {"X-Test-Id": "row-{{id}}"},
+        "json": {"id": 42, "tag": "item-{{id}}"},
+        "disabled": True,
+        "protocol": "unrelated",
+        "assertions": [],
+    }
+    steps = [{"request": request, "assertions": [OK]}, {"url": "/fresh", "request": request, "assertions": [OK]}]
+    run, results = await execute(
+        service,
+        {"multi_protocol": mixed, "steps": steps, "require_assertions": True},
+        variables={"base_url": service.url + "/v1", "id": 42},
+    )
+    assert run.status == RunStatus.passed
+    assert service.calls == [("POST", "/v1/legacy?fixed=1&q=42"), ("GET", "/v1/fresh")]
+    assert service.payloads[0][0] == "row-42"
+    assert json.loads(service.payloads[0][1]) == results[0].request_data["body"] == {"id": 42, "tag": "item-42"}
+    assert service.payloads[1] == (None, b"")
+    assert "url" not in steps[0] and "body" not in request

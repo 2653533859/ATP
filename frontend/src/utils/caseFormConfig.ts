@@ -160,6 +160,10 @@ export function mergeCaseConfigEdit(
   const { steps: before, ...initialFields } = initial
   const { steps: after, ...currentFields } = current
   const result = applyEditedFields(original, initialFields, currentFields)
+  // 即使这次只改了描述，也要让旧客户端读到与场景选项一致的复用开关。
+  if ('reuse_api_session' in original && typeof currentFields.session_lifecycle === 'string') {
+    result.reuse_api_session = currentFields.session_lifecycle === 'reuse'
+  }
   if (mode === 'ios' && result.udid !== original.udid) {
     // 路由优先使用数据库 ID，显式改换 UDID 时不能继续指向旧设备。
     delete result.ios_device_id

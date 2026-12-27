@@ -16,6 +16,7 @@ from atp_device_engine.lowcode_runner import (
 )
 from atp_device_engine.models import RunSummary, StepEvent
 from atp_device_engine.sink import ExecutionSink
+from atp_device_engine.step_screenshot import upload_step_screenshot
 from atp_device_engine.visible_nodes import assert_count, assert_text, visible_nodes
 
 _WAIT_SLICE_MS = 500
@@ -208,8 +209,9 @@ def execute_ios_lowcode_case(
     screenshot_uploader: Callable[[int, bytes], str | None] | None = None,
 ) -> RunSummary:
     """Execute iOS UI lowcode steps over desktop USB WDA and publish via ``ExecutionSink``."""
-    context_vars = {**{str(k): str(v) for k, v in (extra_vars or {}).items()}, "DEVICE_UDID": udid}
+    context_vars = {**{str(k): v for k, v in (extra_vars or {}).items()}, "DEVICE_UDID": udid}
     started = time.monotonic()
+    first_evidence_error: str | None = None
     all_passed = True
     cancelled_at: int | None = None
     reported_steps = 0
@@ -276,14 +278,16 @@ def execute_ios_lowcode_case(
             reported_steps += 1
             if step_status != "skipped":
                 executed_steps += 1
-            screenshot_url: str | None = None
-            if screenshot_uploader is not None:
-                try:
-                    png_bytes = client.screenshot()
-                    if png_bytes:
-                        screenshot_url = screenshot_uploader(idx, png_bytes)
-                except Exception:
-                    screenshot_url = None
+            required = action == "screenshot" and step_status == "passed"
+            screenshot_url, evidence_error = upload_step_screenshot(
+                idx, lambda: client.screenshot(), screenshot_uploader, required=required
+            )
+            if evidence_error:
+                step_status = "failed"
+                error_msg = evidence_error
+                first_evidence_error = first_evidence_error or evidence_error
+                all_passed = False
+                should_abort = error_strategy != "continue"
 
             duration_ms = max(0, int((time.monotonic() - step_start) * 1000))
             sink.on_step(
@@ -334,7 +338,7 @@ def execute_ios_lowcode_case(
         final_error = "全部步骤已跳过，没有执行有效步骤"
     else:
         final_status = "passed" if all_passed else "failed"
-        final_error = None
+        final_error = first_evidence_error
 
     summary = RunSummary(
         status=final_status,

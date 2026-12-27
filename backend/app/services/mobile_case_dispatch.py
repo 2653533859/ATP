@@ -113,8 +113,10 @@ async def execute_mobile_iteration(
         await asyncio.sleep(0.2)
     await db.refresh(child)
     if child.status in {RunStatus.pending, RunStatus.running}:
-        await request_cancel_dispatch_job(db, job.id)
-        await db.refresh(child)
+        if not cancel_sent:
+            cancel_sent = await asyncio.to_thread(cancelled, child.parent_run_id)
+            await request_cancel_dispatch_job(db, job.id)
+        await db.refresh(child, with_for_update=True)
         if child.status in {RunStatus.pending, RunStatus.running, RunStatus.cancelled}:
             child.status = RunStatus.cancelled if cancel_sent else RunStatus.error
             child.error_message = "父运行已取消" if cancel_sent else "桌面数据迭代超时，已请求停止设备任务"

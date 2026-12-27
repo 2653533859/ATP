@@ -14,7 +14,12 @@ from app.core.tracing import (
     set_trace_id,
 )
 from app.worker.async_runner import run_async
-from app.services.execution_run_leases import ExecutionLeaseConflict, execution_run_lease
+from app.services.execution_run_leases import (
+    ExecutionLeaseConflict,
+    check_case_action,
+    current_case_lease,
+    execution_run_lease,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +129,7 @@ def run_test_case(self, run_id: int, extra_vars: dict, trace_id: str | None = No
     async def _execute():
         token = set_trace_id(trace_id or generate_trace_id())
         attach_app_trace_id_to_current_span()
+        lease_context = current_case_lease.set(guard)
         try:
             async with AsyncSessionLocal() as db:
                 run = await db.get(TestRun, run_id)
@@ -246,13 +252,14 @@ def run_test_case(self, run_id: int, extra_vars: dict, trace_id: str | None = No
                 finally:
                     await _safe_invalidate_stats_cache()
         finally:
+            current_case_lease.reset(lease_context)
             reset_trace_id(token)
 
     try:
         with execution_run_lease("case", run_id, self, run_identity=run_identity) as guard:
             run_async(_execute())
     except ExecutionLeaseConflict as exc:
-        logger.warning("Skipped duplicate case run delivery %s: %s", run_id, exc)
+        logger.warning("Stopped case run delivery %s: %s", run_id, exc)
 
 
 async def _execute_parameterized(
@@ -461,16 +468,13 @@ async def _execute_parameterized(
         },
     )
 
-    summary_counts = {"passed": 0, "failed": 0, "error": 0, "skipped": 0}
+    summary_counts = {"passed": 0, "failed": 0, "error": 0, "skipped": 0, "cancelled": 0}
     redact_fields = case_config.get("dataset_redact_fields") or []
 
     for idx, row in enumerate(rows):
+        await check_case_action()
         if await asyncio.to_thread(is_cancel_requested, parent_run.id):
             parent_run.status = RunStatus.cancelled
-            parent_run.result_summary = {
-                **(parent_run.result_summary or {}),
-                "iteration_cancelled": True,
-            }
             break
         raw_iteration_data = row if isinstance(row, dict) else {"value": row}
         persisted_iteration_data = redact_dataset_row(raw_iteration_data, redact_fields)
@@ -503,6 +507,8 @@ async def _execute_parameterized(
                 await dispatch_case(db, child, case, merged_vars)
             await db.refresh(child)
             status_str = child.status.value if hasattr(child.status, "value") else str(child.status)
+        except ExecutionLeaseConflict:
+            raise
         except Exception as exc:
             logger.exception(f"Parameterized child run {child.id} failed: {exc}")
             child.status = RunStatus.error
@@ -511,26 +517,17 @@ async def _execute_parameterized(
             status_str = "error"
         _record_run_outcome("case", child.status)
 
-        if status_str == "cancelled" or (
-            idx == len(rows) - 1 and await asyncio.to_thread(is_cancel_requested, parent_run.id)
-        ):
+        summary_counts[status_str if status_str in summary_counts else "error"] += 1
+        if status_str == "cancelled":
             parent_run.status = RunStatus.cancelled
-            parent_run.result_summary = {**(parent_run.result_summary or {}), "iteration_cancelled": True}
-            if status_str == "cancelled":
-                break
-        if status_str == "passed":
-            summary_counts["passed"] += 1
-        elif status_str == "failed":
-            summary_counts["failed"] += 1
-        elif status_str == "skipped":
-            summary_counts["skipped"] += 1
-        else:
-            summary_counts["error"] += 1
-        if parent_run.status == RunStatus.cancelled:
             break
 
-    # 聚合 parent 状态；用户中途取消时保留 cancelled，不被分项统计覆盖。
-    if parent_run.status != RunStatus.cancelled:
+    # 末行可能先写入自己的终态，随后才收到父运行停止信号。保留已完成的真实统计。
+    if parent_run.status == RunStatus.cancelled or await asyncio.to_thread(is_cancel_requested, parent_run.id):
+        parent_run.status = RunStatus.cancelled
+        parent_run.result_summary = {**(parent_run.result_summary or {}), "iteration_cancelled": True}
+        parent_run.error_message = "用户取消执行"
+    else:
         if summary_counts["error"] > 0:
             parent_run.status = RunStatus.error
         elif summary_counts["failed"] > 0:
@@ -548,6 +545,8 @@ async def _execute_parameterized(
         "iteration_failed": summary_counts["failed"],
         "iteration_error": summary_counts["error"],
         "iteration_skipped": summary_counts["skipped"],
+        "iteration_cancelled_count": summary_counts["cancelled"],
+        "iteration_not_started": len(rows) - sum(summary_counts.values()),
     }
     await finish_parent()
 

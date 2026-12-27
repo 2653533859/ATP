@@ -344,6 +344,9 @@ export interface IterationStats {
   passed: number
   failed: number
   error: number
+  skipped: number
+  cancelled: number
+  notStarted: number
 }
 
 export function readIterationStats(summary: Record<string, unknown> | null | undefined): IterationStats {
@@ -353,6 +356,9 @@ export function readIterationStats(summary: Record<string, unknown> | null | und
     passed: Number(data.iteration_passed ?? 0),
     failed: Number(data.iteration_failed ?? 0),
     error: Number(data.iteration_error ?? 0),
+    skipped: Number(data.iteration_skipped ?? 0),
+    cancelled: Number(data.iteration_cancelled_count ?? 0),
+    notStarted: Number(data.iteration_not_started ?? 0),
   }
 }
 

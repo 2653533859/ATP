@@ -24,19 +24,10 @@ def build_api_scenario_policy(config: dict[str, Any]) -> ApiScenarioPolicy:
     failure_strategy = str(config.get("failure_strategy", "continue")).strip().lower()
     context_scope = str(config.get("context_scope", "scenario")).strip().lower()
     raw_session_lifecycle = config.get("session_lifecycle")
-    session_lifecycle = (
-        str(
-            raw_session_lifecycle
-            if raw_session_lifecycle is not None
-            else "reuse"
-            if config.get("reuse_api_session")
-            else "isolated"
-        )
-        .strip()
-        .lower()
-    )
-    if session_lifecycle == "isolated" and config.get("reuse_api_session"):
-        session_lifecycle = "reuse"
+    if raw_session_lifecycle is None:
+        session_lifecycle = "reuse" if config.get("reuse_api_session") is True else "isolated"
+    else:
+        session_lifecycle = str(raw_session_lifecycle).strip().lower()
     if failure_strategy not in {"continue", "stop", "skip_dependents"}:
         raise ApiScenarioError("failure_strategy 必须是 continue、stop 或 skip_dependents")
     if context_scope not in {"scenario", "step"}:

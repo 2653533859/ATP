@@ -28,6 +28,7 @@ from app.core.minio_client import download_file, upload_file, presigned_url
 from app.models.case import RunStatus, StepResult, TestCase, TestRun
 from app.services.ai_healing import apply_healing_hook, enqueue_diagnosis, maybe_enqueue_run_healing
 from app.services.script_dependencies import extend_pythonpath, prepare_script_dependencies
+from app.services.execution_run_leases import ExecutionLeaseConflict, check_case_action
 from app.services.web_run_control import clear_cancel_request, is_cancel_requested
 from app.worker.executors._pytest_report import read_script_report
 from app.worker.executors.events import safe_publish_run_event as _safe_publish
@@ -155,6 +156,7 @@ def browser_context_args(browser_context_args):
             "--tb=short",
         ]
 
+        await check_case_action()
         if await asyncio.to_thread(is_cancel_requested, run.id):
             cancel_msg = "用户取消执行"
             run.status = RunStatus.cancelled
@@ -200,6 +202,7 @@ def browser_context_args(browser_context_args):
                     run_deadline = time.monotonic() + timeout_sec
                     try:
                         while popen.poll() is None:
+                            await check_case_action()
                             if await asyncio.to_thread(is_cancel_requested, run.id):
                                 _terminate_popen_tree(popen, force=False)
                                 try:
@@ -323,6 +326,8 @@ def browser_context_args(browser_context_args):
                 },
             )
 
+    except ExecutionLeaseConflict:
+        raise
     except Exception as e:
         final_status = RunStatus.error
         logger.exception(f"web_executor run {run.id} error: {e}")

@@ -229,10 +229,14 @@ async def execute_case_run(
                     }:
                         break
                 else:
-                    timed_out = True
-                    await request_cancel_dispatch_job(db, job.id)
-                    case_run.status = RunStatus.error
-                    case_run.error_message = "桌面端执行超时，请检查目标电脑 ATP-Desktop 是否在线"
+                    if not cancel_sent:
+                        await request_cancel_dispatch_job(db, job.id)
+                    await db.refresh(case_run, with_for_update=True)
+                    if case_run.status in {RunStatus.pending, RunStatus.running, RunStatus.cancelled}:
+                        case_run.status = RunStatus.cancelled if cancel_sent else RunStatus.error
+                        case_run.error_message = (
+                            "套件已取消" if cancel_sent else "桌面端执行超时，已请求停止，请确认执行端已停止后再重试"
+                        )
                     await db.commit()
             else:
                 if run_case_task is None:
@@ -282,10 +286,9 @@ async def execute_case_run(
                     }:
                         break
                 else:
-                    case_run.status = RunStatus.error
-                    case_run.error_message = "专用 Worker 执行超时，请检查设备 Worker 是否在线并监听正确队列"
-                    timed_out = True
-                    await db.commit()
+                    from app.services.worker_child_control import timeout_worker_child
+
+                    timed_out = await timeout_worker_child(db, case_run, "专用 Worker 执行超时")
         else:
             if dispatch_case_fn is None:
                 from app.worker.case_dispatch import dispatch_case

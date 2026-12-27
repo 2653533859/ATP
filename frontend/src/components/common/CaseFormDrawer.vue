@@ -1480,6 +1480,7 @@ watch([() => props.open, () => props.projectId, () => props.editCase?.id], async
     } else {
       apiConfigTab.value = 'request'
     }
+    const lifecycle = c.config?.session_lifecycle ?? (c.config?.reuse_api_session === true ? 'reuse' : 'isolated')
     const bodyType = step.body_type ?? 'none'
     formBody.value = bodyType === 'form' ? parseFormBody(step.body) : {}
 
@@ -1495,7 +1496,7 @@ watch([() => props.open, () => props.projectId, () => props.editCase?.id], async
       auth: createAuthConfig(step.auth),
       failure_strategy: c.config?.failure_strategy ?? 'continue',
       context_scope: c.config?.context_scope ?? 'scenario',
-      session_lifecycle: c.config?.reuse_api_session ? 'reuse' : (c.config?.session_lifecycle ?? 'isolated'),
+      session_lifecycle: String(lifecycle).trim().toLowerCase() === 'reuse' ? 'reuse' : 'isolated',
       timeout: step.timeout ?? 30,
       response_type: step.response_type ?? 'auto',
       sse_max_events: step.sse_max_events ?? 100,

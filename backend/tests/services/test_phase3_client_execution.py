@@ -91,6 +91,7 @@ def test_lowcode_runner_and_local_wal_http_sink_reconnect_flush(tmp_path: Path) 
         serial="USB-EXEC-01",
         run_id=502,
         steps=[{"action": "screenshot", "name": "截图"}],
+        screenshot_uploader=lambda idx, raw: f"/api/v1/storage/media/screenshots/runs/502/step_{idx}.png",
         sink=wal_sink,
     )
     assert summary2.status == "passed"
@@ -258,3 +259,35 @@ def test_wal_sink_drops_progress_from_outbox_clears_legacy_progress_and_dead_let
     for _ in range(_MAX_RETRY_ATTEMPTS):
         outbox.mark_failed("round-transient", "timeout")
     assert outbox.pending_count() == 0
+
+
+def test_gateway_only_accepts_text_screenshot_url_in_success_response(tmp_path: Path) -> None:
+    responses = [
+        (200, True, None),
+        (200, {"error": "unavailable"}, None),
+        (200, "   ", None),
+        (302, "/login", None),
+        (503, "/error", None),
+        (201, " /media/a.png ", "/media/a.png"),
+    ]
+    cfg = GatewayConfig(
+        client_id="desktop-upload",
+        machine_name="QA",
+        platform="windows",
+        server_url="https://atp.example.com",
+        config_path=tmp_path / "config.json",
+        outbox_db_path=tmp_path / "outbox.db",
+        frontend_dist_dir=tmp_path,
+    )
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/client-runs/42/steps/0/screenshot"
+        return httpx.Response(status, json={"url": value})
+
+    service = DesktopDeviceSyncService(cfg, driver=FakeExecAdbDriver(), remote_transport=httpx.MockTransport(reply))
+    worker = DesktopDispatchWorker(service)
+    try:
+        for status, value, expected in responses:
+            assert worker._upload_step_screenshot(42, 0, b"png") == expected
+    finally:
+        worker.close()

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import runpy
+import sys
 import tomllib
 from pathlib import Path
 
@@ -394,3 +396,27 @@ def test_wal_outbox_mark_failed_rolls_back_on_error_so_next_local_run_id_succeed
         assert outbox.next_local_run_id() == -1
     finally:
         outbox.close()
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "api/v1/web_recordings.py",
+        "worker/executors/android_lowcode_executor.py",
+        "worker/executors/ios_executor.py",
+        "worker/executors/web_lowcode_executor.py",
+    ],
+)
+def test_backend_ui_modules_load_without_desktop_engine(repo_root: Path, monkeypatch, module: str):
+    # Docker 的构建上下文只有 backend/。即使其他测试提前加载过桌面包，也要模拟缺包。
+    for name in list(sys.modules):
+        if name == "atp_device_engine" or name.startswith("atp_device_engine."):
+            monkeypatch.setitem(sys.modules, name, None)
+    runpy.run_path(str(repo_root / "backend" / "app" / module))
+
+
+@pytest.mark.parametrize("module", ["step_variables.py", "web_locators.py"])
+def test_standalone_ui_helpers_stay_in_sync(repo_root: Path, module: str):
+    desktop = repo_root / "atp_device_engine" / module
+    server = repo_root / "backend" / "app" / "services" / module
+    assert server.read_text(encoding="utf-8") == desktop.read_text(encoding="utf-8")

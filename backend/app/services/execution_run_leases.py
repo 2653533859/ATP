@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import socket
 import threading
 import uuid
 from contextlib import AbstractContextManager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
@@ -538,6 +540,30 @@ class ExecutionRunLeaseGuard(AbstractContextManager["ExecutionRunLeaseGuard"]):
                 if current is None:
                     raise ExecutionLeaseConflict(f"case run {self.run_id} was replaced or already finished")
 
+    def check_case_action(self) -> None:
+        """用独立的读事务检查编排器终态和当前投递租约，不沿用执行器的 ORM 缓存。"""
+        from app.core.database import sync_session_factory
+        from app.models.case import RunStatus, TestRun
+
+        if self._lost.is_set():
+            raise ExecutionLeaseConflict(f"case run {self.run_id} lost its lease")
+        with sync_session_factory() as db:
+            expires_at = db.scalar(
+                select(ExecutionRunLease.expires_at)
+                .join(TestRun, TestRun.id == ExecutionRunLease.run_id)
+                .where(
+                    ExecutionRunLease.task_type == "case",
+                    ExecutionRunLease.run_id == self.run_id,
+                    ExecutionRunLease.run_identity == self.run_identity,
+                    ExecutionRunLease.lease_token == self.lease_token,
+                    ExecutionRunLease.status == "active",
+                    TestRun.identity_token == self.run_identity,
+                    TestRun.status == RunStatus.running,
+                )
+            )
+        if expires_at is None or _as_utc(expires_at) <= _utcnow():
+            raise ExecutionLeaseConflict(f"case run {self.run_id} stopped or lost its lease before action")
+
     def _heartbeat_loop(self) -> None:
         from app.core.database import sync_session_factory
 
@@ -583,3 +609,13 @@ def execution_run_lease(
     task_type: str, run_id: int, celery_task: Any = None, *, run_identity: str | None = None
 ) -> ExecutionRunLeaseGuard:
     return ExecutionRunLeaseGuard(task_type, run_id, celery_task, run_identity=run_identity)
+
+
+# 仅在领取用例的 Worker 协程中绑定，数据集、并发变体和 to_thread 自动继承所属的根租约。
+current_case_lease: ContextVar[ExecutionRunLeaseGuard | None] = ContextVar("current_case_lease", default=None)
+
+
+async def check_case_action() -> None:
+    guard = current_case_lease.get()
+    if guard is not None:
+        await asyncio.to_thread(guard.check_case_action)

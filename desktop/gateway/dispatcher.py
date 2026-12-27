@@ -26,6 +26,7 @@ from atp_device_engine import (
     execute_web_lowcode_case,
 )
 from atp_device_engine.sink import ScheduledRunAlreadyClaimed
+from atp_device_engine.step_screenshot import screenshot_address
 from desktop.gateway.sync import DesktopDeviceSyncService, _NoOpCookieJar
 
 logger = logging.getLogger(__name__)
@@ -277,11 +278,10 @@ class DesktopDispatchWorker:
                 headers=headers,
                 timeout=30.0,
             )
-            if resp.status_code >= 400:
+            if not 200 <= resp.status_code < 300:
                 return None
             payload = resp.json()
-            url = payload.get("url") if isinstance(payload, dict) else None
-            return str(url) if url else None
+            return screenshot_address(payload.get("url")) if isinstance(payload, dict) else None
 
     def flush_outbox_due(self, *, dispatch_job_id: int | None = None, lease_token: str | None = None) -> int:
         if not self.sync_service.config.server_url or not self.sync_service._has_auth_credentials():

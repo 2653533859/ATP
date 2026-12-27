@@ -62,8 +62,21 @@ describe('run detail helpers', () => {
       passed: 3,
       failed: 1,
       error: 1,
+      cancelled: 0,
+      skipped: 0,
+      notStarted: 0,
     })
-    expect(readIterationStats(undefined)).toEqual({ total: 0, passed: 0, failed: 0, error: 0 })
+    expect(readIterationStats(undefined)).toEqual({
+      total: 0, passed: 0, failed: 0, error: 0, cancelled: 0, skipped: 0, notStarted: 0,
+    })
+  })
+
+  it('keeps an old parent cancellation flag separate from cancelled row counts', () => {
+    const legacy = { iteration_total: 4, iteration_cancelled: true }
+    expect(readIterationStats(legacy).cancelled).toBe(0)
+    expect(readIterationStats({
+      ...legacy, iteration_cancelled_count: 1, iteration_skipped: 2, iteration_not_started: 1,
+    })).toEqual({ total: 4, passed: 0, failed: 0, error: 0, cancelled: 1, skipped: 2, notStarted: 1 })
   })
 
   it('maps status and healing colors', () => {

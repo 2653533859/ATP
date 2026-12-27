@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.direct_server_sink import DirectServerSink, ExecutionSink, RunSummary, StepEvent
 from app.core.minio_client import download_file, upload_file, presigned_url
+from app.services.execution_run_leases import ExecutionLeaseConflict, check_case_action, current_case_lease
 from app.services.adb_service import adb_subprocess_env
 from app.services.script_dependencies import extend_pythonpath, prepare_script_dependencies
 from app.models.case import RunStatus, StepResult, TestCase, TestRun
@@ -61,6 +62,28 @@ def _install_apk(serial: str, apk_path: str, timeout: int = 120) -> tuple[bool, 
 def _check_device_reachable(serial: str, timeout: int = 10) -> tuple[bool, str]:
     """执行前校验设备是否可达；包装 ensure_reachable 以保留旧 API。"""
     return ensure_reachable(serial, timeout=timeout)
+
+
+async def _communicate_with_lease(proc: asyncio.subprocess.Process) -> tuple[bytes, bytes]:
+    """持续读取管道，编排器先结束运行或租约失效时停止脚本。"""
+    if current_case_lease.get() is None:
+        return await proc.communicate()
+    reader = asyncio.create_task(proc.communicate())
+    try:
+        while not reader.done():
+            await asyncio.wait({reader}, timeout=0.25)
+            if not reader.done():
+                await check_case_action()
+        return reader.result()
+    finally:
+        if not reader.done():
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
 
 
 async def run_android_case(
@@ -211,6 +234,7 @@ async def run_android_case(
                 },
             )
             await asyncio.get_event_loop().run_in_executor(None, download_file, apk_object_name, str(apk_local))
+            await check_case_action()
             success, install_msg = await asyncio.get_event_loop().run_in_executor(
                 None, _install_apk, device_serial, str(apk_local)
             )
@@ -295,6 +319,7 @@ def device_serial():
 
         try:
             async with HeartbeatMonitor(device_serial, on_lost=_on_device_lost, executor_label="android"):
+                await check_case_action()
                 pytest_proc = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
@@ -303,7 +328,9 @@ def device_serial():
                     cwd=str(tmpdir),
                 )
                 try:
-                    stdout_b, stderr_b = await asyncio.wait_for(pytest_proc.communicate(), timeout=timeout_sec)
+                    stdout_b, stderr_b = await asyncio.wait_for(
+                        _communicate_with_lease(pytest_proc), timeout=timeout_sec
+                    )
                 except asyncio.TimeoutError:
                     try:
                         pytest_proc.kill()
@@ -347,6 +374,8 @@ def device_serial():
                     await db.commit()
                     await _safe_publish(run.id, {"type": "completed", "run_id": run.id, "status": "error"})
                     return
+        except ExecutionLeaseConflict:
+            raise
         except Exception as exec_err:
             logger.exception("android pytest subprocess error: %s", exec_err)
             subprocess_error_msg = f"pytest 子进程启动失败：{exec_err}"[:500]
@@ -535,6 +564,8 @@ def device_serial():
                 },
             )
 
+    except ExecutionLeaseConflict:
+        raise
     except Exception as e:
         logger.exception("android_executor run %s error: %s", run.id, e)
         final_status = RunStatus.failed

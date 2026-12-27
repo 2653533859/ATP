@@ -31,6 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.web_locators import locator_action, web_locator
 from app.api.deps import assert_project_access, get_current_user
 from app.core.config import settings
 from app.core.database import get_db
@@ -357,23 +358,25 @@ class WebRecordingSession:
         if action == "goto" and (url := str(params.get("url") or "").strip()):
             await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         elif action == "click" and selector:
-            await page.click(selector, timeout=timeout_ms)
+            await locator_action(page, params, "click", timeout=timeout_ms)
         elif action == "fill" and selector:
-            await page.fill(selector, str(params.get("value") or ""), timeout=timeout_ms)
+            await locator_action(page, params, "fill", str(params.get("value") or ""), timeout=timeout_ms)
         elif action == "select" and selector:
-            await page.select_option(selector, value=str(params.get("value") or ""), timeout=timeout_ms)
+            await locator_action(
+                page, params, "select_option", value=str(params.get("value") or ""), timeout=timeout_ms
+            )
         elif action == "wait":
             ms = min(max(int(params.get("ms", 1000)), 0), _REPLAY_MAX_WAIT_MS)
             await asyncio.sleep(ms / 1000)
         elif action == "hover" and selector:
-            await page.hover(selector, timeout=timeout_ms)
+            await locator_action(page, params, "hover", timeout=timeout_ms)
         elif action == "press" and (key := str(params.get("key") or "").strip()):
             if selector:
-                await page.press(selector, key, timeout=timeout_ms)
+                await locator_action(page, params, "press", key, timeout=timeout_ms)
             else:
                 await page.keyboard.press(key)
         elif action == "assert_visible" and selector:
-            await page.locator(selector).wait_for(state="visible", timeout=min(timeout_ms, 5_000))
+            await web_locator(page, params).wait_for(state="visible", timeout=min(timeout_ms, 5_000))
         elif action == "assert_text" and (value := str(params.get("text") or "").strip()):
             await page.get_by_text(value).first.wait_for(state="visible", timeout=min(timeout_ms, 5_000))
         else:

@@ -115,6 +115,9 @@
             <a-tag color="green">{{ t('run.iteration.passed') }}: {{ iterationStats.passed }}</a-tag>
             <a-tag color="red">{{ t('run.iteration.failed') }}: {{ iterationStats.failed }}</a-tag>
             <a-tag v-if="iterationStats.error > 0" color="orange">{{ t('run.iteration.error') }}: {{ iterationStats.error }}</a-tag>
+            <a-tag v-if="iterationStats.skipped">{{ t('run.iteration.skipped') }}: {{ iterationStats.skipped }}</a-tag>
+            <a-tag v-if="iterationStats.cancelled">{{ t('run.iteration.cancelled') }}: {{ iterationStats.cancelled }}</a-tag>
+            <a-tag v-if="iterationStats.notStarted">{{ t('run.iteration.notStarted') }}: {{ iterationStats.notStarted }}</a-tag>
             <a-tag>{{ t('run.iteration.total') }}: {{ iterationStats.total }}</a-tag>
           </a-descriptions-item>
           <a-descriptions-item v-if="safeRunError" :label="t('run.labels.error_message')" :span="2">

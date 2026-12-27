@@ -4063,6 +4063,9 @@ export default {
       passed: 'Passed',
       failed: 'Failed',
       error: 'Error',
+      skipped: 'Skipped',
+      cancelled: 'Cancelled',
+      notStarted: 'Not started',
     },
     investigation: {
       title: 'Investigation workspace',

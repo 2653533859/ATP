@@ -4,6 +4,8 @@ import asyncio
 import sys
 import types
 
+import pytest
+
 
 # stub celery_app 防真依赖
 class _FakeCelery:
@@ -28,6 +30,12 @@ from app.models.dataset import TestDataset, TestDatasetVersion
 from app.worker import tasks as worker_tasks
 
 load_all_models()
+
+
+@pytest.fixture(autouse=True)
+def _no_external_stop_signal(monkeypatch):
+    # 这些单元测试各自控制停止时点，不依赖本机 Redis 和同号任务。
+    monkeypatch.setattr(worker_tasks, "is_cancel_requested", lambda _: False)
 
 
 class _FakeDB:
@@ -348,3 +356,23 @@ def test_parameterized_soft_policy_records_schema_issues_but_runs(monkeypatch):
 
 async def _async_noop(*_a, **_kw):
     return None
+
+
+@pytest.mark.parametrize("last", ["passed", "error", "failed", "skipped"])
+def test_stop_after_last_child_commit_keeps_real_row_outcome(monkeypatch, last):
+    case, parent, db = _setup([{"x": 1}, {"x": 2}])
+    stopped = False
+    monkeypatch.setattr(worker_tasks, "is_cancel_requested", lambda _: stopped)
+    monkeypatch.setattr(worker_tasks, "_safe_publish_run_event", _async_noop)
+    monkeypatch.setattr(worker_tasks, "_safe_invalidate_stats_cache", _async_noop)
+
+    async def finish(_db, child, _case, _vars):
+        nonlocal stopped
+        child.status = RunStatus(last) if child.iteration_index == 1 else RunStatus.passed
+        stopped = child.iteration_index == 1
+
+    asyncio.run(worker_tasks._execute_parameterized(db, parent, case, {}, dispatch_case_fn=finish))
+    assert parent.status == RunStatus.cancelled
+    assert parent.result_summary["iteration_cancelled_count"] == 0
+    assert parent.result_summary["iteration_not_started"] == 0
+    assert parent.result_summary[f"iteration_{last}"] == (2 if last == "passed" else 1)

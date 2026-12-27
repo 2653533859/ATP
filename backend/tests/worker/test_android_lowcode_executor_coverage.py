@@ -1430,3 +1430,18 @@ def test_finish_screen_recording_unlink_failure(monkeypatch):
     url = asyncio.run(ale._finish_screen_recording("S1", process, "/sdcard/a.mp4", 6))
     assert url == "https://minio/android-artifacts/runs/6/screen-recording.mp4"
     assert events.uploads[0][0] == "android-artifacts/runs/6/screen-recording.mp4"
+
+
+def test_explicit_screenshot_must_produce_evidence(monkeypatch):
+    events, db, run, case = _android_steps_env(
+        monkeypatch, {"steps": [{"action": "screenshot"}], "device_serial": "S1", "collect_device_artifacts": False}
+    )
+    _fast_android_steps(monkeypatch)
+
+    async def no_image(*args):
+        return None, None
+
+    monkeypatch.setattr(ale, "_take_screenshot", no_image)
+    asyncio.run(ale._run_android_lowcode_steps(db, run, case, {}))
+    assert run.status == db.added[0].status == RunStatus.failed
+    assert "截图" in db.added[0].error_message

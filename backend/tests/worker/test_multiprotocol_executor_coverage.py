@@ -331,6 +331,7 @@ def test_run_multiprotocol_dispatches_graphql_grpc_and_reports_unknown(monkeypat
         {
             "name": "gql",
             "protocol": "graphql",
+            "endpoint": "https://api.test/graphql",
             "assertions": [{"target": "body", "operator": "contains", "expected": "ok"}],
         },
         {"name": "grpc", "protocol": "grpc"},
@@ -360,9 +361,10 @@ def test_run_multiprotocol_stop_strategy_records_skips_after_failed_assertion(mo
         {
             "name": "fails",
             "protocol": "http",
+            "url": "https://api.test/fails",
             "assertions": [{"target": "status_code", "operator": "eq", "expected": 500}],
         },
-        {"name": "never", "protocol": "http"},
+        {"name": "never", "protocol": "http", "url": "https://api.test/never"},
     ]
     db, run, _events = _run_case(monkeypatch, steps, failure_strategy="stop")
 
@@ -386,7 +388,7 @@ def test_run_multiprotocol_ws_alias_extractions_and_field_assertions(monkeypatch
         }
 
     async def _http(step, context):
-        seen_steps.append(step)
+        seen_steps.append({**step, "url": mp.render_template(step["url"], context)})
         return {"status_code": 200, "body": {"ok": True}, "duration_ms": 1, "raw_request": {}}
 
     monkeypatch.setattr(mp, "_execute_websocket_step", _ws)

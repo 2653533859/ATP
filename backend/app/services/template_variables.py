@@ -114,7 +114,9 @@ def _resolve_placeholder(expr: str, context: dict[str, Any] | None) -> tuple[boo
     return False, None
 
 
-def render_template_string(template: str, context: dict[str, Any] | None = None) -> str:
+def render_template_string(
+    template: str, context: dict[str, Any] | None = None, *, resolve_dynamic: bool = True
+) -> str:
     """Replace `{{var}}` and `{{$dynamic}}` placeholders in a string.
 
     Explicit `context` values take precedence over built-in dynamic variables.
@@ -126,6 +128,9 @@ def render_template_string(template: str, context: dict[str, Any] | None = None)
         return template
 
     def _replace(match: re.Match[str]) -> str:
+        if not resolve_dynamic:
+            # 场景预检仅展开已知变量，避免提前消耗随机值或读取时间。
+            return str((context or {}).get(match.group(1).strip(), match.group(0)))
         found, resolved = _resolve_placeholder(match.group(1), context)
         if found:
             return str(resolved)

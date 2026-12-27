@@ -152,6 +152,8 @@ async def test_api_executor_success_and_assertion_failure_evidence(monkeypatch):
             pass
 
     monkeypatch.setattr(api_executor, "StepResultBatchCollector", FakeCollector)
+    monkeypatch.setattr(api_executor, "_safe_publish_run_event", AsyncMock())
+    monkeypatch.setattr(api_executor, "enqueue_diagnosis", MagicMock())
 
     # 1. 成功场景：返回状态码 200，code 0，token 正常提取
     fake_success_resp = MagicMock()
@@ -171,7 +173,10 @@ async def test_api_executor_success_and_assertion_failure_evidence(monkeypatch):
         async def __aexit__(self, *args):
             pass
 
-        async def request(self, *args, **kwargs):
+        async def request(self, method, url, **kwargs):
+            request = case.config["steps"][0]["request"]
+            assert (method, url) == ("POST", request["url"])
+            assert kwargs["json"] == request["json"]
             return fake_success_resp
 
         async def aclose(self):

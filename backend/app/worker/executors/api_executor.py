@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.core.otel import get_tracer
 from app.core.minio_client import read_bytes
 from app.models.case import TestRun, TestCase, StepResult, RunStatus
+from app.services.execution_run_leases import check_case_action
 from app.services.api_scenario import resolve_schema_assertions as _resolve_schema_assertions  # noqa: F401
 from app.models.project import Module
 from app.services.ai_healing import apply_healing_hook, enqueue_diagnosis, maybe_enqueue_run_healing
@@ -32,7 +33,7 @@ from app.services.api_auth import build_digest_auth, resolve_oauth2_client_crede
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.safe_expressions import SafeExpressionError, evaluate_safe_expression
 from app.services.execution_contract import assertion_result, extraction_result, response_contract
-from app.services.url_resolver import resolve_relative_url
+from app.services.url_resolver import resolve_http_target
 from app.services.step_result_collector import StepResultBatchCollector
 from app.services.template_variables import render_template_string, render_template_value
 from app.worker.executors._assertion_helpers import (
@@ -86,6 +87,7 @@ async def _send_request_with_write_safe_retry(
     history: list[dict[str, Any]] = []
     for attempt in range(1, max_retries + 2):
         try:
+            await check_case_action()
             resp, streamed = await _send_request(
                 client,
                 method,
@@ -147,7 +149,9 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
         project_id = await _resolve_case_project_id(db, case)
     except Exception:
         project_id = None
-    plan = await prepare_protocol_plan(db, run, cfg, "http", _safe_publish_run_event, project_id=project_id)
+    plan = await prepare_protocol_plan(
+        db, run, cfg, "http", _safe_publish_run_event, project_id=project_id, context=extra_vars
+    )
     if plan is None:
         return
     steps = plan.steps
@@ -203,11 +207,7 @@ async def run_api_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                 try:
                     hook_summaries = execute_api_hooks(step.get("pre_actions"), request_context)
                     # 变量替换与环境相对路径补全
-                    url = _render(step.get("url", ""), request_context)
-                    url = resolve_relative_url(
-                        url,
-                        str(request_context.get("base_url") or request_context.get("BASE_URL") or ""),
-                    )
+                    url = resolve_http_target(_render(step.get("url", ""), request_context), request_context)
                     method = step.get("method", "GET").upper()
                     headers = {k: _render(v, request_context) for k, v in step.get("headers", {}).items()}
                     params = {k: _render(v, request_context) for k, v in step.get("params", {}).items()}

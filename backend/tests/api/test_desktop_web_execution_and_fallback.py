@@ -898,3 +898,26 @@ async def test_desktop_claim_and_expiry_only_update_bound_run(web_dispatch_env, 
             assert stats["expired_jobs"] == 1
             await db.refresh(run)
             assert run.status == RunStatus.error and "expired" in run.error_message
+
+
+@pytest.mark.parametrize(
+    ("uploaded", "expected"),
+    [(None, None), ("", None), ("  ", None), (True, None), ({"error": "no upload"}, None), ("  /a.png  ", "/a.png")],
+)
+def test_web_manual_screenshot_requires_an_uploaded_address(tmp_path, monkeypatch, uploaded, expected):
+    monkeypatch.setattr(
+        "atp_device_engine.web_runner.importlib.util.find_spec", lambda name: object() if name == "playwright" else None
+    )
+    sink = InMemorySink()
+    summary = execute_web_lowcode_case(
+        run_id=42,
+        steps=[{"action": "screenshot", "params": {}}],
+        config={"browser": "chromium", "headless": True},
+        sink=sink,
+        screenshot_uploader=lambda *_: uploaded,
+        browsers_path=_make_fake_browsers_dir(tmp_path),
+        playwright_factory=lambda: _FakeSyncPlaywrightCM([]),
+    )
+    step = sink.steps[0][1]
+    assert step.screenshot_url == expected
+    assert summary.status == step.status == ("passed" if expected else "failed")

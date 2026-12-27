@@ -167,6 +167,27 @@ describe('CaseFormDrawer', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['isolated', true, 'isolated'],
+    ['reuse', false, 'reuse'],
+    [undefined, true, 'reuse'],
+    [undefined, 'false', 'isolated'],
+  ])('uses explicit lifecycle %s ahead of legacy reuse %s when reopened', async (current, legacy, expected) => {
+    const first = { url: 'https://example.test/one', method: 'GET' }
+    const config = { session_lifecycle: current, reuse_api_session: legacy, steps: [first, { ...first }] }
+    const wrapper = await openConfiguredCase('api', config)
+    const vm = wrapper.vm as any
+    expect(vm.cfg.session_lifecycle).toBe(expected)
+    await vm.handleSave()
+    const saved = caseUpdate.mock.calls[0][1].config
+    expect(saved.reuse_api_session).toBe(expected === 'reuse')
+    expect(saved.steps).toEqual(config.steps)
+    wrapper.unmount()
+    const reopened = await openConfiguredCase('api', saved)
+    expect((reopened.vm as any).cfg.session_lifecycle).toBe(expected)
+    reopened.unmount()
+  })
+
   it('edits only the displayed protocol step, removes cleared fields and retains the trailing steps', async () => {
     const first = { name: '第一步', target: 'old', proto_content: 'service A {}', service: 'A', method: 'Go', tls_server_name: 'test', capture: true }
     const second = { ...first, name: '第二步', target: 'other' }

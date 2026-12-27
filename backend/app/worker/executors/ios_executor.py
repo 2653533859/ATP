@@ -27,7 +27,9 @@ from app.services.strict_image_matcher import (
     validate_visual_template_object_name,
 )
 from app.services.visual_assertion import parse_image_template_bytes
+from app.services.step_variables import render_step_params as _render_params
 from app.models.case import RunStatus, StepResult, TestCase, TestRun
+from app.services.execution_run_leases import check_case_action
 from app.models.ios import IosApp, IosDevice
 from app.models.project import Module
 from app.services.ios_device_leases import (
@@ -42,6 +44,7 @@ from app.services.step_outcome import (
     build_synthetic_skipped_step,
     evaluate_step_failure_outcome,
     normalize_error_strategy,
+    screenshot_address,
 )
 from app.services.step_retry import execute_ui_step_with_retry, parse_ui_retry_count
 from app.services.step_result_collector import StepResultBatchCollector
@@ -380,6 +383,7 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
     await db.commit()
     try:
         app_url = presigned_url(app.object_name, expires_seconds=900) if app is not None else cfg.get("app")
+        await check_case_action()
         await client.start_session(
             udid=udid,
             device_name=device.name if device else cfg.get("device_name"),
@@ -448,6 +452,7 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
             image_deadline = (time.monotonic() + image_budget) if is_image_step else None
 
             async def _ios_attempt() -> dict[str, Any]:
+                await check_case_action()
                 try:
                     if is_image_step:
                         obj_name = str(params.get("image_object_name") or params.get("image_path") or "").strip()
@@ -511,6 +516,7 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                                         tap_y = int(round(pt[1] * win_h / pix_h))
                             diag["pixel_point"] = pt
                             diag["logical_point"] = [tap_x, tap_y]
+                            await check_case_action()
                             diag["tap_submitted"] = True
                             await client.execute_step("tap", {"x": tap_x, "y": tap_y})
                             return {"success": True, "data": {"image_match": diag, "clicked_point": [tap_x, tap_y]}}
@@ -544,6 +550,7 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
                         if rec.get("recovered"):
                             client.session_id = rec.get("session_id")
                             try:
+                                await check_case_action()
                                 out = await client.execute_step(action, params)
                                 if out.get("success") is False:
                                     return {"success": False, "error": f"iOS 断言失败: {out}", "data": out}
@@ -584,12 +591,19 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
 
             if cfg.get("capture_screenshot", True) or action == "screenshot":
                 try:
-                    screenshot = (response_data or {}).get("screenshot_base64") or await client.screenshot()
-                    screenshot_url = await _upload_artifact(
-                        run.id, f"step_{index}.png", base64.b64decode(screenshot), "image/png"
-                    )
+                    screenshot = response_data.pop("screenshot_base64", None) or await client.screenshot()
+                    image = base64.b64decode(screenshot)
+                    if image:
+                        screenshot_url = screenshot_address(
+                            await _upload_artifact(run.id, f"step_{index}.png", image, "image/png")
+                        )
                 except Exception:
                     logger.debug("iOS screenshot unavailable for run %s step %s", run.id, index, exc_info=True)
+                if action == "screenshot" and status == RunStatus.passed and not screenshot_url:
+                    status = RunStatus.failed
+                    passed = False
+                    error_message = "截图采集或上传失败，未获得图片地址"
+                    should_abort = error_strategy != "continue"
             if lease_token and device is not None:
                 await heartbeat_ios_device_lease(db, device.id, lease_token)
             result = StepResult(
@@ -704,35 +718,3 @@ async def run_ios_case(db: AsyncSession, run: TestRun, case: TestCase, extra_var
         await _safe_publish(
             run.id, {"type": "completed", "run_id": run.id, "status": run.status.value, "duration_ms": run.duration_ms}
         )
-
-
-def _escape_predicate_value(value: str) -> str:
-    return str(value or "").replace("\\", "\\\\").replace('"', '\\"').replace("\r", " ").replace("\n", " ")
-
-
-def _render_predicate_str(template: str, context: dict[str, Any]) -> str:
-    rendered = template
-    for key, item in context.items():
-        token = "{{" + str(key) + "}}"
-        if token in rendered:
-            rendered = rendered.replace(token, _escape_predicate_value(str(item)))
-    return rendered
-
-
-def _render_params(value: Any, context: dict[str, Any]) -> Any:
-    if isinstance(value, str):
-        for key, item in context.items():
-            value = value.replace("{{" + str(key) + "}}", str(item))
-        return value
-    if isinstance(value, dict):
-        is_predicate = str(value.get("strategy") or "").strip().lower() == "predicate"
-        rendered_dict: dict[str, Any] = {}
-        for key, item in value.items():
-            if is_predicate and key == "value" and isinstance(item, str):
-                rendered_dict[key] = _render_predicate_str(item, context)
-            else:
-                rendered_dict[key] = _render_params(item, context)
-        return rendered_dict
-    if isinstance(value, list):
-        return [_render_params(item, context) for item in value]
-    return value

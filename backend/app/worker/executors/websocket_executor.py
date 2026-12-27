@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.case import TestRun, TestCase, StepResult, RunStatus
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.execution_contract import assertion_result, extraction_result, response_contract
+from app.services.execution_run_leases import check_case_action
 from app.services.step_result_collector import StepResultBatchCollector
 from app.worker.executors._assertion_helpers import (
     build_basic_auth_header,
@@ -131,6 +132,7 @@ async def run_websocket_case(db: AsyncSession, run: TestRun, case: TestCase, ext
                             except json.JSONDecodeError:
                                 pass
 
+                        await check_case_action()
                         await ws.send(data)
                         message_log.append(
                             {

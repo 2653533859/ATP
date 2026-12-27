@@ -49,6 +49,7 @@ async def _finish(client, job):
     "multi,kinds,mode",
     [
         (True, ["worker"], "execute"),
+        (True, ["worker"], "timeout"),
         (True, ["client"], "execute"),
         (True, ["client", "worker"], "execute"),
         (False, ["local", "client"], "execute"),
@@ -76,7 +77,8 @@ async def test_matrix_uses_the_owner_and_exactly_one_transport(web_dispatch_env,
 
     def submit(task, rid, variables, trace_id, case_type, *, queue_override):
         queues.append((queue_override, rid, variables))
-        consumers.append(asyncio.create_task(set_passed(rid)))
+        if mode != "timeout":
+            consumers.append(asyncio.create_task(set_passed(rid)))
 
     async def local_run(**kw):
         local.append(kw["child_id"])
@@ -165,12 +167,18 @@ async def test_matrix_uses_the_owner_and_exactly_one_transport(web_dispatch_env,
                 assert jobs[0].target_run_id == children[kinds.index("client")].id
                 assert jobs[0].target_client_id == CLIENT and jobs[0].device_id == phone_id
             if mode in ("timeout", "cancel"):
-                assert jobs[0].status == "cancelled" and jobs[0].cancel_requested
+                if "client" in kinds:
+                    assert jobs[0].status == "cancelled" and jobs[0].cancel_requested
                 assert parent.status == (RunStatus.failed if mode == "timeout" else RunStatus.cancelled)
                 assert children[0].status == (RunStatus.error if mode == "timeout" else RunStatus.cancelled)
             else:
                 assert parent.status == RunStatus.passed and all(child.status == RunStatus.passed for child in children)
-            assert not signals
+            if mode == "timeout" and "worker" in kinds:
+                assert signals == [children[0].id]
+                assert children[0].status == RunStatus.error and parent.status == RunStatus.failed
+                assert children[0].result_summary["stop_signal"] == "requested"
+            else:
+                assert not signals
             assert completed == [parent.status.value]
 
 

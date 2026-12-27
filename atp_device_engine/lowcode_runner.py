@@ -12,9 +12,10 @@ from atp_device_engine.adb_driver import AdbDriver, parse_wm_size_output, saniti
 from atp_device_engine.mirror import capture_screenshot, dump_ui_hierarchy_xml, extract_hierarchy_xml, parse_bounds
 from atp_device_engine.models import RunSummary, StepEvent
 from atp_device_engine.sink import ExecutionSink
+from atp_device_engine.step_screenshot import upload_step_screenshot
 from atp_device_engine.visible_nodes import assert_count, assert_text, visible_nodes
+from atp_device_engine.step_variables import render_step_params as replace_vars_in_params
 
-_VAR_PATTERN = re.compile(r"\{\{(\w+)\}\}")
 _SAFE_KEY_RE = re.compile(r"^(?:[A-Z0-9_]{1,32}|\d{1,4})$")
 _SAFE_PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$")
 _SAFE_ACTIVITY_RE = re.compile(r"^[A-Za-z0-9_.$/]+$")
@@ -37,24 +38,6 @@ _KEY_MAP = {
 
 class AndroidRunCancelledError(Exception):
     """Raised when collaborative run cancellation is signaled."""
-
-
-def _replace_vars(text: str, context: dict[str, str]) -> str:
-    if not text:
-        return text
-    return _VAR_PATTERN.sub(lambda m: context.get(m.group(1), m.group(0)), text)
-
-
-def replace_vars_in_params(params: dict[str, Any], context: dict[str, str]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, val in params.items():
-        if isinstance(val, str):
-            out[key] = _replace_vars(val, context)
-        elif isinstance(val, dict):
-            out[key] = replace_vars_in_params(val, context)
-        else:
-            out[key] = val
-    return out
 
 
 def resolve_device_step(step: dict[str, Any], platform: str) -> dict[str, Any] | None:
@@ -432,8 +415,9 @@ def execute_lowcode_case(
     config: dict[str, Any] | None = None,
 ) -> RunSummary:
     """Execute Android UI lowcode steps locally and report progress/results via ``ExecutionSink``."""
-    context_vars = {**{str(k): str(v) for k, v in (extra_vars or {}).items()}, "DEVICE_SERIAL": serial}
+    context_vars = {**{str(k): v for k, v in (extra_vars or {}).items()}, "DEVICE_SERIAL": serial}
     started = time.monotonic()
+    first_evidence_error: str | None = None
     all_passed = True
     cancelled_at: int | None = None
     reported_steps = 0
@@ -546,14 +530,19 @@ def execute_lowcode_case(
         reported_steps += 1
         if step_status != "skipped":
             executed_steps += 1
-        screenshot_url: str | None = None
-        if screenshot_uploader is not None:
-            captured = capture_screenshot(driver, serial, max_width=720, fmt="png")
-            if captured is not None:
-                try:
-                    screenshot_url = screenshot_uploader(idx, captured[0])
-                except Exception:
-                    screenshot_url = None
+        required = action == "screenshot" and step_status == "passed"
+        screenshot_url, evidence_error = upload_step_screenshot(
+            idx,
+            lambda: (capture_screenshot(driver, serial, max_width=720, fmt="png") or (None,))[0],
+            screenshot_uploader,
+            required=required,
+        )
+        if evidence_error:
+            step_status = "failed"
+            error_msg = evidence_error
+            first_evidence_error = first_evidence_error or evidence_error
+            all_passed = False
+            should_abort = error_strategy != "continue"
 
         duration_ms = max(0, int((time.monotonic() - step_start) * 1000))
         sink.on_step(
@@ -602,7 +591,7 @@ def execute_lowcode_case(
         final_error = "全部步骤已跳过，没有执行有效步骤"
     else:
         final_status = "passed" if all_passed else "failed"
-        final_error = None
+        final_error = first_evidence_error
 
     summary = RunSummary(
         status=final_status,

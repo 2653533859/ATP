@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.dataset_execution import redact_execution_evidence
 from app.services.execution_contract import assertion_result, extraction_result, response_contract
 from app.models.case import RunStatus, StepResult, TestCase, TestRun
+from app.services.execution_run_leases import check_case_action
 from app.services.step_result_collector import StepResultBatchCollector
 from app.worker.executors._assertion_helpers import compare_assertion_operator
 from app.core.tracing import inject_w3c_trace_headers
@@ -88,6 +89,7 @@ async def _invoke_grpc_call(
 ) -> list:
     """Invoke the RPC shape declared by ``method_desc`` and return response messages."""
 
+    await check_case_action()
     mode = _grpc_mode(method_desc)
     request_serializer = req_class.SerializeToString
     response_deserializer = resp_class.FromString
@@ -115,6 +117,7 @@ async def _invoke_grpc_call(
 
     async def request_iterator():
         for request_message in request_messages:
+            await check_case_action()
             yield request_message
 
     if mode == "client_stream":
