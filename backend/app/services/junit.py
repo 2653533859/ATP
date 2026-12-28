@@ -32,19 +32,26 @@ def count_cases(suite: ET.Element) -> None:
         suite.set(key, str(len(suite.findall(f"testcase/{tag}"))))
 
 
+def run_time_attributes(run: Any) -> dict[str, str]:
+    # 历史父执行可能未计时。省略可选的 time，保留真实的零耗时及已清理记录的兼容行为。
+    duration = getattr(run, "duration_ms", 0)
+    if duration is None:
+        return {}
+    return {"time": f"{duration / 1000:.3f}"}
+
+
 def append_suite(root: ET.Element, name: str, run: Any, runs: dict) -> None:
     safe_suite_name = sanitize_xml_text(name)
     suite = ET.SubElement(root, "testsuite", {"name": safe_suite_name, "time": f"{(run.duration_ms or 0) / 1000:.3f}"})
     for item in run.case_run_ids or []:
         actual = runs.get(item.get("run_id"))
-        duration = (actual.duration_ms or 0) if actual else 0
         tc = ET.SubElement(
             suite,
             "testcase",
             {
                 "name": sanitize_xml_text(item.get("case_name") or f"Case-{item.get('case_id', '?')}"),
                 "classname": safe_suite_name,
-                "time": f"{duration / 1000:.3f}",
+                **run_time_attributes(actual),
             },
         )
         write_outcome(tc, item.get("status") or "error", item.get("error") or item.get("error_message"))

@@ -30,12 +30,14 @@ import shutil
 import tempfile
 import time
 import uuid
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from PIL import Image
 from playwright.async_api import async_playwright, Page, Browser, BrowserContext
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -72,6 +74,9 @@ logger = logging.getLogger(__name__)
 
 WEB_FILE_PROJECT_PREFIX = "web-files/projects/"
 SAFE_FILE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+# 与独立打包的 atp_device_engine.web_runner 保持一致，只为导航首帧留出绘制时间。
+_NAVIGATION_RETRY_SECONDS = 2.0
+_NAVIGATION_RETRY_DELAYS = (0.08, 0.16, 0.25, 0.25, 0.25, 0.25, 0.25)
 
 
 class WebRunCancelled(Exception):
@@ -84,7 +89,13 @@ async def _raise_if_cancel_requested(run_id: int) -> None:
         raise WebRunCancelled("用户取消执行")
 
 
-async def _await_with_cancel(run_id: int, operation: Coroutine[Any, Any, Any], browser: Browser | None = None) -> Any:
+async def _await_with_cancel(
+    run_id: int,
+    operation: Coroutine[Any, Any, Any],
+    browser: Browser | None = None,
+    *,
+    on_wait: Callable[[], Awaitable[None]] | None = None,
+) -> Any:
     try:
         await _raise_if_cancel_requested(run_id)
     except BaseException:
@@ -98,23 +109,17 @@ async def _await_with_cancel(run_id: int, operation: Coroutine[Any, Any, Any], b
                 break
             is_connected = getattr(browser, "is_connected", None)
             if callable(is_connected) and not is_connected():
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
                 raise RuntimeError("浏览器进程已断开")
-            if await asyncio.to_thread(is_cancel_requested, run_id):
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-                raise WebRunCancelled("用户取消执行")
+            await _raise_if_cancel_requested(run_id)
+            # 复用首次慢操作轮询，避免为每一步启动并发使用同一会话的定时器。
+            if on_wait is not None:
+                await on_wait()
+                on_wait = None
         return await task
     except BaseException:
         if not task.done():
             task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
         raise
 
 
@@ -210,18 +215,62 @@ async def _clear_element_asset_failure(db: AsyncSession, asset: WebElementAsset 
     await db.commit()
 
 
-async def _take_screenshot(page: Page, run_id: int, step_index: int) -> tuple[str | None, bytes | None]:
-    """截图并上传到 MinIO，返回 (预签名 URL, 截图字节)"""
+def _looks_unpainted(data: bytes) -> bool:
+    """单色背景或仅有细加载条时再取一帧。遇到复杂图像就停止统计颜色。"""
     try:
-        screenshot_bytes = await page.screenshot(type="png")
-        if not screenshot_bytes:
-            return None, None
-        obj_name = f"screenshots/runs/{run_id}/step_{step_index}.png"
-        await asyncio.get_event_loop().run_in_executor(None, upload_bytes, obj_name, screenshot_bytes, "image/png")
-        return presigned_url(obj_name), screenshot_bytes
-    except Exception as e:
-        logger.warning("Screenshot failed for run %s step %s: %s", run_id, step_index, e)
+        with Image.open(BytesIO(data), formats=["PNG"]) as frame:
+            colors = frame.getcolors(maxcolors=256)
+            return colors is not None and any(count >= frame.width * frame.height * 0.995 for count, _ in colors)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return False
+
+
+async def _take_screenshot(
+    page: Page, run_id: int, step_index: int, *, after_navigation: bool = False
+) -> tuple[str | None, bytes | None]:
+    """导航后仅重取未绘制的帧。页面本身为纯色时仍保留最后一张有效截图。"""
+
+    async def capture(**options: Any) -> bytes | None:
+        try:
+            frame = await page.screenshot(type="png", **options)
+            if frame:
+                return frame
+            logger.warning("Empty screenshot for run %s step %s", run_id, step_index)
+        except Exception as exc:
+            logger.warning("Screenshot capture failed for run %s step %s: %s", run_id, step_index, type(exc).__name__)
+        return None
+
+    # 首次采集保留 Playwright 本身的超时，冷启动和字体加载不占用补拍时间。
+    screenshot_bytes = await capture()
+    if after_navigation:
+        deadline = time.monotonic() + _NAVIGATION_RETRY_SECONDS
+        for delay in _NAVIGATION_RETRY_DELAYS:
+            if screenshot_bytes and not await asyncio.to_thread(_looks_unpainted, screenshot_bytes):
+                break
+            if time.monotonic() + delay >= deadline:
+                break
+            await asyncio.sleep(delay)
+            await _raise_if_cancel_requested(run_id)
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                break
+            screenshot_bytes = await capture(timeout=remaining_ms) or screenshot_bytes
+
+    if not screenshot_bytes:
         return None, None
+    obj_name = f"screenshots/runs/{run_id}/step_{step_index}.png"
+    upload_deadline = time.monotonic() + _NAVIGATION_RETRY_SECONDS
+    for attempt in range(2 if after_navigation else 1):
+        if attempt:
+            if time.monotonic() >= upload_deadline:
+                break
+            await _raise_if_cancel_requested(run_id)
+        try:
+            await asyncio.to_thread(upload_bytes, obj_name, screenshot_bytes, "image/png")
+            return presigned_url(obj_name), screenshot_bytes
+        except Exception as exc:
+            logger.warning("Screenshot upload failed for run %s step %s: %s", run_id, step_index, type(exc).__name__)
+    return None, screenshot_bytes
 
 
 async def _execute_step(
@@ -983,6 +1032,10 @@ async def run_web_lowcode(
             screenshot_url = None
             response_data: dict | None = None
 
+            # 显式等待前让详情轮询能读到已完成步骤。视觉断言自身也使用 db，须串行提交。
+            if action == "wait" or action in visual_actions:
+                await step_collector.flush()
+
             try:
                 if asset_error:
                     result = {"success": False, "error": asset_error}
@@ -991,6 +1044,7 @@ async def run_web_lowcode(
                         run.id,
                         _execute_web_file_step(page, action, params, step_timeout_ms, case_project_id, run.id),
                         browser,
+                        on_wait=step_collector.flush,
                     )
                 elif action in visual_actions:
                     result = await _await_with_cancel(
@@ -998,7 +1052,10 @@ async def run_web_lowcode(
                     )
                 else:
                     result = await _await_with_cancel(
-                        run.id, _execute_step_with_asset_fallback(page, action, params, step_timeout_ms), browser
+                        run.id,
+                        _execute_step_with_asset_fallback(page, action, params, step_timeout_ms),
+                        browser,
+                        on_wait=step_collector.flush,
                     )
                 is_connected = getattr(browser, "is_connected", None)
                 if callable(is_connected) and not is_connected():
@@ -1014,6 +1071,7 @@ async def run_web_lowcode(
                         and params.get("element_asset_id") is None
                         and is_locator_failure(result.get("error"))
                     ):
+                        await step_collector.flush()
                         healed_res = await _await_with_cancel(
                             run.id,
                             runtime_locator_healer.attempt_heal_and_retry(
@@ -1046,7 +1104,9 @@ async def run_web_lowcode(
                 await _mark_element_asset_failed(db, asset, error_message)
 
             # 每步都截图（失败时特别重要）
-            screenshot_url, screenshot_bytes = await _take_screenshot(page, run.id, idx)
+            screenshot_url, screenshot_bytes = await _take_screenshot(
+                page, run.id, idx, after_navigation=action == "goto" and status == RunStatus.passed
+            )
             if action == "screenshot" and status == RunStatus.passed and not screenshot_url:
                 status = RunStatus.failed
                 error_message = "截图生成或保存失败"

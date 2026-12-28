@@ -1,8 +1,10 @@
 """工作台聚合与统一任务操作的边界测试。"""
 
 import asyncio
+import importlib.util
 import types
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -271,7 +273,7 @@ def test_collect_performance_tasks_uses_test_executor_metadata():
         duration_ms=None,
         error_message="timeout",
     )
-    db = _FakeDB([_FakeResult([(run, "压测场景", "locust", 1, "项目 A")])])
+    db = _FakeDB([_FakeResult([(run, "压测场景", "locust", 1, "项目 A", "active")])])
     user = types.SimpleNamespace(id=7, role=UserRole.tester)
 
     items, has_more = asyncio.run(workbench._collect_performance_tasks(db, user, 1, None, 10))
@@ -362,15 +364,20 @@ def test_collect_performance_tasks_uses_test_executor_metadata():
         ),
     ],
 )
-def test_collect_task_detail_paths_preserve_project_and_run_context(collector_name, row, expected_path):
+@pytest.mark.parametrize("project_status", ["active", "archived"])
+def test_collect_task_detail_paths_preserve_project_and_run_context(collector_name, row, expected_path, project_status):
     collector = getattr(workbench, f"_collect_{collector_name}_tasks")
-    db = _FakeDB([_FakeResult([row])])
+    db = _FakeDB([_FakeResult([(*row, project_status)])])
     user = types.SimpleNamespace(id=7, role=UserRole.tester)
 
     items, has_more = asyncio.run(collector(db, user, None, None, 10))
 
     assert has_more is False
     assert items[0].detail_path == expected_path
+    assert items[0].project_archived is (project_status == "archived")
+    assert items[0].is_archived is False
+    if project_status == "archived":
+        assert not items[0].can_retry and not items[0].can_stop
 
 
 def test_retry_endpoint_does_not_dispatch_passed_run(monkeypatch):
@@ -562,6 +569,33 @@ def test_unexpected_dispatch_failure_is_marked_indeterminate(monkeypatch):
 
     assert marked["command"] is command
     assert marked["username"] == "tester"
+
+
+def test_archived_project_blocks_case_diagnosis_before_it_can_write(monkeypatch):
+    # 根 conftest 默认跳过鉴权，只对该路由临时绑定真实权限检查。
+    path = Path(__file__).resolve().parents[2] / "app" / "api" / "deps.py"
+    spec = importlib.util.spec_from_file_location("_workbench_access_deps", path)
+    assert spec and spec.loader
+    deps = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(deps)
+    monkeypatch.setattr(workbench, "assert_project_access", deps.assert_project_access)
+    db = _FakeDB(
+        objects={
+            ("TestRun", 10): types.SimpleNamespace(case_id=20),
+            ("TestCase", 20): types.SimpleNamespace(module_id=30),
+            ("Module", 30): types.SimpleNamespace(project_id=40),
+            ("Project", 40): types.SimpleNamespace(status="archived"),
+        }
+    )
+    user = types.SimpleNamespace(id=1, role=UserRole.admin)
+
+    async def unexpected_diagnosis(*_args):
+        pytest.fail("a saved diagnosis would change the archived run")
+
+    monkeypatch.setattr(workbench, "generate_workbench_failure_diagnosis", unexpected_diagnosis)
+    with pytest.raises(HTTPException) as blocked:
+        asyncio.run(workbench.diagnose_workbench_task_failure("case", 10, db, user))
+    assert blocked.value.status_code == 409
 
 
 def test_diagnosis_endpoint_scopes_and_dispatches_non_case_task(monkeypatch):

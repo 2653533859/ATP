@@ -167,6 +167,20 @@ class _ExecRows:
         return self._rows[0]
 
 
+def test_run_detail_orders_redacted_steps_by_index_then_id_without_mutating_source():
+    markers = _markers()
+    run = _persisted_run_with_markers(markers)
+    source = run.steps[0]
+    run.steps = [
+        SimpleNamespace(**{**vars(source), "step_index": index, "id": step_id})
+        for index, step_id in [(2, 503), (0, 502), (1, 504), (0, 501)]
+    ]
+    detail = runs_mod._serialize_redacted_run_out(run)
+    assert [step.id for step in detail.steps] == [501, 502, 504, 503]
+    assert [step.id for step in run.steps] == [503, 502, 504, 501]
+    assert markers["password"] not in detail.model_dump_json()
+
+
 def test_get_run_and_list_runs_redact_historical_records_without_mutating_source(monkeypatch):
     markers = _markers()
     run = _persisted_run_with_markers(markers)

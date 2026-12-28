@@ -31,6 +31,7 @@ class WorkbenchTaskItem(BaseModel):
     source_id: int
     project_id: int | None = None
     project_name: str | None = None
+    project_archived: bool = False
     name: str
     status: str
     created_at: datetime | None = None

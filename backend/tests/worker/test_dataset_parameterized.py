@@ -97,6 +97,66 @@ def _setup(rows, case_dataset_id=42):
     return case, parent, _FakeDB(store)
 
 
+@pytest.mark.parametrize("outcome", ["passed", "failed", "error", "cancelled"])
+def test_parameterized_parent_records_elapsed_time_before_completion(monkeypatch, outcome):
+    case, parent, db = _setup([{"x": 1}, {"x": 2}])
+    clock = [50.0]
+    completed = []
+    monkeypatch.setattr(worker_tasks, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(worker_tasks, "is_cancel_requested", lambda _: outcome == "cancelled" and bool(db.added))
+    monkeypatch.setattr(worker_tasks, "_safe_invalidate_stats_cache", _async_noop)
+
+    async def dispatch(_db, child, _case, _vars):
+        clock[0] += 0.25
+        child.status = RunStatus.passed if outcome == "cancelled" else RunStatus(outcome)
+        child.duration_ms = 17
+
+    async def capture(_run_id, payload):
+        if payload["type"] == "completed":
+            completed.append((parent.duration_ms, payload.get("duration_ms"), payload["status"]))
+
+    monkeypatch.setattr(worker_tasks, "_safe_publish_run_event", capture)
+    asyncio.run(worker_tasks._execute_parameterized(db, parent, case, {}, dispatch_case_fn=dispatch))
+    elapsed = 250 if outcome == "cancelled" else 500
+    assert parent.duration_ms == elapsed
+    assert completed == [(elapsed, elapsed, outcome)]
+    assert all(child.duration_ms == 17 for child in db.added)
+
+
+def test_parameterized_missing_version_records_duration_without_starting_children(monkeypatch):
+    case, parent, db = _setup([{"x": 1}])
+    case.dataset_version = 3
+    version_db = _VersionDB(db.store, None)
+    ticks = iter([10.0, 10.125])
+    monkeypatch.setattr(worker_tasks, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(worker_tasks, "_safe_publish_run_event", _async_noop)
+    monkeypatch.setattr(worker_tasks, "_safe_invalidate_stats_cache", _async_noop)
+    asyncio.run(worker_tasks._execute_parameterized(version_db, parent, case, {}))
+    assert parent.status == RunStatus.error
+    assert parent.duration_ms == 125
+    assert not version_db.added
+
+
+def test_parameterized_storage_error_records_time_without_dispatch(monkeypatch):
+    from app.services.dataset_storage import DatasetStorageError
+
+    case, parent, db = _setup([{"x": 1}])
+    ticks = iter([10.0, 10.375])
+
+    def unavailable(_source):
+        raise DatasetStorageError("object unavailable")
+
+    monkeypatch.setattr("app.services.dataset_storage.rows_from_source", unavailable)
+    monkeypatch.setattr(worker_tasks, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(worker_tasks, "_safe_publish_run_event", _async_noop)
+    monkeypatch.setattr(worker_tasks, "_safe_invalidate_stats_cache", _async_noop)
+    asyncio.run(worker_tasks._execute_parameterized(db, parent, case, {}))
+    assert parent.status == RunStatus.error
+    assert parent.duration_ms == 375
+    assert parent.error_message == "object unavailable"
+    assert not db.added
+
+
 def test_parameterized_creates_one_child_per_row(monkeypatch):
     case, parent, db = _setup([{"x": 1}, {"x": 2}, {"x": 3}])
 
@@ -131,8 +191,11 @@ def test_parameterized_runs_dataset_preparation_once_and_shares_context(monkeypa
     case.config = {"dataset_prepare_actions": [{"action": "set_variable", "variable": "seed_id"}]}
     dispatched_args: list[dict] = []
     prepare_calls: list[dict] = []
+    clock = [10.0]
+    monkeypatch.setattr(worker_tasks, "monotonic", lambda: clock[0])
 
     async def fake_prepare(actions, context):
+        clock[0] += 0.25
         prepare_calls.append({"actions": actions, "context": dict(context)})
         context["seed_id"] = "seed-1"
         return [{"action": "set_variable", "variable": "seed_id"}]
@@ -152,6 +215,7 @@ def test_parameterized_runs_dataset_preparation_once_and_shares_context(monkeypa
     assert prepare_calls == [{"actions": case.config["dataset_prepare_actions"], "context": {"env": "stg"}}]
     assert dispatched_args == [{"env": "stg", "seed_id": "seed-1", "x": 1}, {"env": "stg", "seed_id": "seed-1", "x": 2}]
     assert parent.result_summary["dataset_preparation"]["status"] == "passed"
+    assert parent.duration_ms == 250
 
 
 def test_parameterized_stops_before_children_when_dataset_preparation_fails(monkeypatch):
@@ -279,6 +343,7 @@ def test_parameterized_falls_back_to_single_run_when_dataset_empty(monkeypatch):
     async def fake_dispatch(_db, run, _case, _vars):
         dispatched_runs.append(run.id)
         run.status = RunStatus.passed
+        run.duration_ms = 731
         return True
 
     monkeypatch.setattr(worker_tasks, "dispatch_case", fake_dispatch)
@@ -288,6 +353,7 @@ def test_parameterized_falls_back_to_single_run_when_dataset_empty(monkeypatch):
 
     # 仅 parent 本身被 dispatch，无 child 入库
     assert dispatched_runs == [parent.id]
+    assert parent.duration_ms == 731
     assert not any(isinstance(a, TestRun) and a is not parent for a in db.added)
 
 

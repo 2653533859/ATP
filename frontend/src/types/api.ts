@@ -1923,6 +1923,7 @@ export interface WorkbenchTaskItem {
   source_id: number
   project_id?: number | null
   project_name?: string | null
+  project_archived?: boolean
   name: string
   status: string
   created_at?: string | null

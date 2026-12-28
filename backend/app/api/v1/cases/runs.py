@@ -130,12 +130,13 @@ def _redact_step_out(step: StepResultOut) -> StepResultOut:
 
 def _serialize_redacted_run_out(run: Any) -> TestRunOut:
     out = TestRunOut.model_validate(run)
+    steps = sorted(out.steps, key=lambda step: (step.step_index, step.id))
     return out.model_copy(
         update={
             "error_message": redact_sensitive_text(out.error_message),
             "result_summary": redact_sensitive_data(out.result_summary),
             "iteration_data": redact_sensitive_data(out.iteration_data),
-            "steps": [_redact_step_out(step) for step in out.steps],
+            "steps": [_redact_step_out(step) for step in steps],
         }
     )
 

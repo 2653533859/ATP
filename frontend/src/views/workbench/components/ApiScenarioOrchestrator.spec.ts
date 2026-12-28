@@ -237,6 +237,60 @@ describe('ApiScenarioOrchestrator regressions', () => {
     wrapper.unmount()
   })
 
+  it('retires failed and skipped results on save and shows only the new version after rerun', async () => {
+    const { wrapper, vm } = await mountBranching()
+    previewRequest.mockResolvedValueOnce({ status_code: 409, body: 'old', headers: {}, duration_ms: 3 })
+    await vm.handleRunScenario()
+    vm.selectStep('read')
+    await flushPromises()
+    expect(vm.stepDebugResults.read.passed).toBe(false)
+    expect(vm.stepDebugResults.submit.skipped).toBe(true)
+    expect(wrapper.findAll('.step-card-status')).toHaveLength(4)
+    vm.runtimeVariables = { previous: 'old' }
+    vm.steps[0].url = '/corrected'
+    vm.markDirty()
+    await flushPromises()
+    // 编辑期间允许从旧响应取值，但不把它当作草稿的校验结果。
+    expect(wrapper.findAll('.step-card-status')).toHaveLength(0)
+    expect(vm.currentDebugResult.body).toBe('old')
+    expect(wrapper.get('[data-test="step-response-pane"]').text()).toContain('api_scenario.ui_previous_response')
+    apiScenarioUpdate.mockResolvedValueOnce({ id: 1, version: 8 })
+    await vm.handleSaveScenario()
+    expect(vm.currentDebugResult).toBeNull()
+    expect(vm.stepDebugResults).toEqual({})
+    expect(vm.runtimeVariables).toEqual({})
+    expect(vm.selectedStepUid).toBe('read')
+    expect(apiScenarioRecordRun).toHaveBeenCalledTimes(1)
+    await vm.handleRunScenario()
+    expect(apiScenarioRecordRun).toHaveBeenLastCalledWith(1, expect.objectContaining({ status: 'passed', version: 8 }))
+    expect(vm.stepDebugResults.submit.passed).toBe(true)
+    expect(wrapper.findAll('.step-card-status')).toHaveLength(4)
+    wrapper.unmount()
+  })
+
+  it('preserves cached response tools on failed save and ignores a late response after a manual save', async () => {
+    const { wrapper, vm } = await mountBranching()
+    await vm.handleRunScenario()
+    vm.markDirty()
+    apiScenarioUpdate.mockRejectedValueOnce(new Error('conflict'))
+    await vm.handleSaveScenario()
+    expect(vm.isDirty).toBe(true)
+    expect(vm.currentDebugResult).not.toBeNull()
+
+    let complete!: (value: { executed: unknown[] }) => void
+    createDebugSession.mockResolvedValueOnce({ session_id: 'draft-session' })
+    executeDebugSession.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    const batch = vm.runBatchAiSuggest()
+    await flushPromises()
+    apiScenarioUpdate.mockResolvedValueOnce({ id: 1, version: 8 })
+    await vm.handleSaveScenario()
+    complete({ executed: [{ step_uid: 'read', status: 'passed', response: { status_code: 200 } }] })
+    await batch
+    expect(vm.stepDebugResults).toEqual({})
+    expect(suggestScenarioAssertions).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('preserves disabled steps without sending them or dependent writes', async () => {
     const { wrapper, vm, original } = await mountBranching()
     const steps = original.steps.map((s, i) => i ? s : { ...s, disabled: true, assertions: [] })
@@ -479,6 +533,7 @@ describe('ApiScenarioOrchestrator regressions', () => {
     await vm.handleRunScenario()
     expect(apiScenarioUpdate).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ version: 7 }))
     expect(apiScenarioRecordRun).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ status: 'passed', version: 8 }))
+    expect(Object.keys(vm.stepDebugResults)).toHaveLength(2)
     expect(vm.isDirty).toBe(false)
     wrapper.unmount()
   })

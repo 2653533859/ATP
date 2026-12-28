@@ -136,6 +136,79 @@ class _FakeSyncPlaywrightCM:
         return None
 
 
+@pytest.mark.parametrize("first", ["blank", "loading", "empty", "error", "upload", "ready"])
+def test_local_navigation_persists_one_painted_frame(tmp_path, monkeypatch, web_screenshot_frames, first):
+    blank, loading, painted = web_screenshot_frames
+    captured, uploaded, ops = [], [], []
+
+    def capture(_page, **kwargs):
+        captured.append(kwargs)
+        if len(captured) == 1:
+            if first == "error":
+                raise RuntimeError("frame replaced")
+            if first == "empty":
+                return b""
+            if first == "blank":
+                return blank
+            if first == "loading":
+                return loading
+        return painted
+
+    def upload(index, data):
+        uploaded.append((index, data))
+        if first == "upload" and len(uploaded) == 1:
+            return None
+        return "/step_0.png"
+
+    monkeypatch.setattr(_FakePage, "screenshot", capture)
+    sink = InMemorySink()
+    summary = execute_web_lowcode_case(
+        run_id=704,
+        steps=[{"action": "goto", "params": {"url": "https://example.test/login"}}],
+        config={},
+        sink=sink,
+        screenshot_uploader=upload,
+        browsers_path=_make_fake_browsers_dir(tmp_path),
+        playwright_factory=lambda: _FakeSyncPlaywrightCM(ops),
+    )
+    assert summary.status == "passed"
+    assert [o[0] for o in ops].count("goto") == 1
+    assert captured[0].get("timeout") is None  # 冷启动时首次截图沿用 Playwright 原超时
+    if len(captured) > 1:
+        assert 0 < captured[1]["timeout"] <= 2000
+    assert len(captured) == (2 if first in {"blank", "loading", "empty", "error"} else 1)
+    assert uploaded == [(0, painted)] * (2 if first == "upload" else 1)
+    assert len(sink.steps) == 1 and sink.steps[0][1].screenshot_url == "/step_0.png"
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_local_navigation_keeps_last_frame_unless_cancelled(tmp_path, monkeypatch, web_screenshot_frames, cancelled):
+    from atp_device_engine import web_runner
+
+    blank, _, _ = web_screenshot_frames
+    captured, uploaded = [], []
+
+    def capture(_page, **kwargs):
+        captured.append(kwargs)
+        return blank if len(captured) == 1 else b""
+
+    monkeypatch.setattr(_FakePage, "screenshot", capture)
+    monkeypatch.setattr(web_runner, "_NAVIGATION_RETRY_DELAYS", (0.001, 0.001))
+    summary = execute_web_lowcode_case(
+        run_id=705,
+        steps=[{"action": "goto", "params": {"url": "https://example.test/solid"}}],
+        config={},
+        sink=InMemorySink(),
+        screenshot_uploader=lambda idx, data: uploaded.append((idx, data)) or "/step_0.png",
+        cancel_check=lambda: cancelled and bool(captured),
+        browsers_path=_make_fake_browsers_dir(tmp_path),
+        playwright_factory=lambda: _FakeSyncPlaywrightCM([]),
+    )
+    assert summary.status == ("cancelled" if cancelled else "passed")
+    assert len(captured) == (1 if cancelled else 3)
+    assert uploaded == ([] if cancelled else [(0, blank)])
+
+
 def test_local_web_runner_executes_and_validates_fallback(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(
         "atp_device_engine.web_runner.importlib.util.find_spec", lambda name: object() if name == "playwright" else None

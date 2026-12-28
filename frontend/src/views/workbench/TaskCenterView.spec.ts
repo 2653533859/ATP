@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { message } from 'ant-design-vue'
 
 import { formatLocalDateTime } from '@/utils/dateTime'
 import TaskCenterView from './TaskCenterView.vue'
@@ -11,6 +12,8 @@ const {
   retryTask,
   stopTask,
   batchAction,
+  archiveTasks,
+  unarchiveTasks,
   failureDiagnosis,
   caseDiagnosis,
   envList,
@@ -30,6 +33,8 @@ const {
   retryTask: vi.fn(),
   stopTask: vi.fn(),
   batchAction: vi.fn(),
+  archiveTasks: vi.fn(),
+  unarchiveTasks: vi.fn(),
   failureDiagnosis: vi.fn(),
   caseDiagnosis: vi.fn(),
   envList: vi.fn(),
@@ -75,6 +80,8 @@ vi.mock('@/api', () => ({
     retry: retryTask,
     stop: stopTask,
     batchAction,
+    archiveTasks,
+    unarchiveTasks,
     failureDiagnosis,
   },
 }))
@@ -212,6 +219,8 @@ beforeEach(() => {
   retryTask.mockReset()
   stopTask.mockReset()
   batchAction.mockReset()
+  archiveTasks.mockReset()
+  unarchiveTasks.mockReset()
   failureDiagnosis.mockReset()
   caseDiagnosis.mockReset()
   envList.mockReset()
@@ -272,6 +281,104 @@ describe('TaskCenterView role and deep-link contract', () => {
     expect(labels).not.toContain('task_center.stop')
     expect(retryTask).not.toHaveBeenCalled()
     expect(stopTask).not.toHaveBeenCalled()
+  })
+
+  it('keeps archived projects readable but excludes their rows from both row and batch writes', async () => {
+    const items = [
+      task({ project_archived: true, can_retry: true }),
+      task({ id: 'suite:12', task_type: 'suite', run_id: 12, project_archived: true, is_archived: true, can_stop: true }),
+      task({ id: 'case:13', run_id: 13, project_id: 8, project_archived: false, is_archived: true }),
+    ]
+    taskList.mockResolvedValue({ items, total: 3 })
+    const wrapper = mountPage()
+    await flushPromises()
+    const rows = wrapper.findAll('.task-row')
+    for (const row of rows.slice(0, 2)) {
+      expect(row.text()).toContain('task_center.project_archived')
+    }
+    expect(rows[0].findAll('button').map(b => b.text())).toEqual(['task_center.view'])
+    expect(rows[1].findAll('button').map(b => b.text())).toEqual(['task_center.view', 'task_center.diagnose'])
+    await rows[0].get('button').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith('/runs/11?project_id=7')
+    const selection = wrapper.getComponent(tableStub).props('rowSelection')
+    expect(items.map(item => selection.getCheckboxProps(item).disabled)).toEqual([true, true, false])
+    selection.onChange(items.map(item => item.id))
+    await flushPromises()
+    expect(wrapper.getComponent(tableStub).props('rowSelection').selectedRowKeys).toEqual(['case:13'])
+    await rows[2].findAll('button').find(b => b.text() === 'task_center.unarchive')!.trigger('click')
+    expect(unarchiveTasks).toHaveBeenCalledExactlyOnceWith([{ task_type: 'case', run_id: 13 }])
+    expect(archiveTasks).not.toHaveBeenCalled()
+  })
+
+  it('drops a newly read-only selection on polling and restores dispatch when the project reopens', async () => {
+    route.query = { project_id: '7' }
+    taskList.mockResolvedValueOnce({ items: [task()], total: 1 })
+      .mockResolvedValueOnce({ items: [task({ project_archived: true })], total: 1 })
+      .mockResolvedValue({ items: [task({ project_archived: false })], total: 1 })
+    const wrapper = mountPage()
+    await flushPromises()
+    wrapper.getComponent(tableStub).props('rowSelection').onChange(['case:11'])
+    await flushPromises()
+    expect(wrapper.find('[data-test="batch-action-bar"]').exists()).toBe(true)
+    await pollingCallbacks[0]()
+    await flushPromises()
+    expect(wrapper.find('[data-test="batch-action-bar"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="quick-dispatch-btn"]').attributes('disabled')).toBeDefined()
+    await pollingCallbacks[0]()
+    await flushPromises()
+    expect(wrapper.get('[data-test="quick-dispatch-btn"]').attributes('disabled')).toBeUndefined()
+    wrapper.getComponent(tableStub).props('rowSelection').onChange(['case:11'])
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === 'task_center.archive_selected')!.trigger('click')
+    expect(archiveTasks).toHaveBeenCalledExactlyOnceWith([{ task_type: 'case', run_id: 11 }])
+  })
+
+  it('keeps the latest observed archive status when a filter hides every row', async () => {
+    route.query = { project_id: '7' }
+    taskList.mockResolvedValueOnce({ items: [task({ project_archived: true })], total: 1 })
+    const wrapper = mountPage()
+    await flushPromises()
+    const dispatch = wrapper.get('[data-test="quick-dispatch-btn"]')
+    expect(dispatch.attributes('disabled')).toBeDefined()
+    const vm = wrapper.vm as unknown as { handleFilterChange: () => void; statusFilter: string }
+    vm.statusFilter = 'running'
+    vm.handleFilterChange()
+    await flushPromises()
+    expect(wrapper.findAll('.task-row')).toHaveLength(0)
+    expect(dispatch.attributes('disabled')).toBeDefined()
+    vm.statusFilter = ''
+    vm.handleFilterChange()
+    await flushPromises()
+    expect(wrapper.get('[data-test="task-empty-first-use"]').text()).toContain('task_center.project_archived_hint')
+    expect(wrapper.find('[data-test="empty-dispatch-btn"]').exists()).toBe(false)
+  })
+
+  it('uses project status with older servers and defaults cross-project dispatch to an active project', async () => {
+    projectList.mockResolvedValue([{ id: 7, name: 'ATP', status: 'archived' }, { id: 8, name: 'Checkout', status: 'active' }])
+    taskList.mockResolvedValue({ items: [task()], total: 1 })
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.get('.task-row').text()).toContain('task_center.project_archived')
+    await wrapper.get('[data-test="quick-dispatch-btn"]').trigger('click')
+    expect(caseList).toHaveBeenCalledWith({ project_id: 8 })
+  })
+
+  it.each([true, false])('distinguishes an archive race from another 409 (archived = %s)', async archived => {
+    const detail = 'Project is archived; restore it before writing or executing'
+    archiveTasks.mockRejectedValueOnce(archived ? detail : { response: { status: 409, data: { detail: 'Conflict' } } })
+    taskList.mockResolvedValueOnce({ items: [task()], total: 1 })
+      .mockResolvedValue({ items: [task({ project_archived: archived })], total: 1 })
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === 'task_center.archive')!.trigger('click')
+    await flushPromises()
+    if (archived) {
+      expect(message.warning).toHaveBeenCalledWith('task_center.project_archived_hint')
+      expect(wrapper.get('.task-row').text()).toContain('task_center.project_archived')
+    } else {
+      expect(message.error).toHaveBeenCalledWith('task_center.action_failed')
+      expect(message.warning).not.toHaveBeenCalled()
+    }
   })
 
   it('renders and executes only an action explicitly enabled by the server', async () => {

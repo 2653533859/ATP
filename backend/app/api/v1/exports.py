@@ -52,7 +52,14 @@ from app.services.group_reports import (
 from app.services.group_reports import (
     load_by_ids as _load_by_ids,
 )
-from app.services.junit import append_group_outcome, append_suite, count_cases, sanitize_xml_text, write_outcome
+from app.services.junit import (
+    append_group_outcome,
+    append_suite,
+    count_cases,
+    run_time_attributes,
+    sanitize_xml_text,
+    write_outcome,
+)
 from app.services.sensitive_data_redactor import redact_sensitive_text
 
 _extract_minio_object = extract_object_name
@@ -207,7 +214,7 @@ async def export_run_junit(
         "testsuite",
         {
             "name": f"TestRun-{run.id}",
-            "time": f"{(run.duration_ms or 0) / 1000:.3f}",
+            **run_time_attributes(run),
         },
     )
 
@@ -218,7 +225,7 @@ async def export_run_junit(
             {
                 "name": f"Run-{run.id}",
                 "classname": f"TestRun-{run.id}",
-                "time": f"{(run.duration_ms or 0) / 1000:.3f}",
+                **run_time_attributes(run),
             },
         )
         message = redact_sensitive_text(run.error_message) or f"Run status: {run_status}"

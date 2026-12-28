@@ -13,6 +13,7 @@
           >
             {{ scopeLabel }}
           </span>
+          <a-tag v-if="scopeArchived" :title="t('task_center.project_archived_hint')">{{ t('task_center.project_archived') }}</a-tag>
         </div>
         <p class="heading-subtitle" data-test="sync-status-note">
           <span class="live-dot" aria-hidden="true" />
@@ -24,7 +25,7 @@
         </p>
       </div>
       <div class="view-actions heading-actions">
-        <a-button type="primary" data-test="quick-dispatch-btn" @click="openQuickDispatch">
+        <a-button type="primary" data-test="quick-dispatch-btn" :disabled="scopeArchived" @click="openQuickDispatch">
           <PlusOutlined /> {{ t('task_center.quick_dispatch') }}
         </a-button>
         <a-button :loading="loading" data-test="refresh-btn" @click="handleManualRefresh">
@@ -112,7 +113,7 @@
           v-if="archivedFilter !== 'only'"
           size="small"
           :loading="archiveSubmitting"
-          @click="handleBatchArchive"
+          @click="setTasksArchived(true)"
         >
           {{ t('task_center.archive_selected') }}
         </a-button>
@@ -120,7 +121,7 @@
           v-if="archivedFilter === 'only'"
           size="small"
           :loading="archiveSubmitting"
-          @click="handleBatchUnarchive"
+          @click="setTasksArchived(false)"
         >
           {{ t('task_center.unarchive_selected') }}
         </a-button>
@@ -186,21 +187,23 @@
           <template v-else-if="column.key === 'action'">
             <div class="atp-row-actions">
               <a-button type="link" size="small" @click="router.push(record.detail_path)">{{ t('task_center.view') }}</a-button>
-              <a-button v-if="isFailureStatus(record.status)" type="link" size="small" @click="openFailureDiagnosis(asTask(record))">
+              <a-button v-if="canDiagnose(asTask(record))" type="link" size="small" @click="openFailureDiagnosis(asTask(record))">
                 {{ t('task_center.diagnose') }}
               </a-button>
-              <a-button v-if="record.can_retry" type="link" size="small" :loading="actionKey === record.id" @click="handleAction(asTask(record), 'retry')">
-                {{ t('task_center.retry') }}
-              </a-button>
-              <a-button v-if="record.can_stop" type="link" size="small" danger :loading="actionKey === record.id" @click="handleAction(asTask(record), 'stop')">
-                {{ t('task_center.stop') }}
-              </a-button>
-              <a-button v-if="!record.is_archived" type="link" size="small" @click="handleRowArchive(asTask(record))">
-                {{ t('task_center.archive') }}
-              </a-button>
-              <a-button v-else type="link" size="small" @click="handleRowUnarchive(asTask(record))">
-                {{ t('task_center.unarchive') }}
-              </a-button>
+              <a-tag v-if="isReadOnly(asTask(record))" :title="t('task_center.project_archived_hint')">
+                {{ t('task_center.project_archived') }}
+              </a-tag>
+              <template v-else>
+                <a-button v-if="record.can_retry" type="link" size="small" :loading="actionKey === record.id" @click="handleAction(asTask(record), 'retry')">
+                  {{ t('task_center.retry') }}
+                </a-button>
+                <a-button v-if="record.can_stop" type="link" size="small" danger :loading="actionKey === record.id" @click="handleAction(asTask(record), 'stop')">
+                  {{ t('task_center.stop') }}
+                </a-button>
+                <a-button type="link" size="small" @click="setTasksArchived(!record.is_archived, asTask(record))">
+                  {{ t(record.is_archived ? 'task_center.unarchive' : 'task_center.archive') }}
+                </a-button>
+              </template>
             </div>
           </template>
         </template>
@@ -219,8 +222,8 @@
             </a-empty>
           </div>
           <div v-else-if="viewState === 'empty-first-use'" class="task-empty-state" data-test="task-empty-first-use">
-            <a-empty :description="t('task_center.empty')">
-              <a-button type="primary" data-test="empty-dispatch-btn" @click="openQuickDispatch">
+            <a-empty :description="t(scopeArchived ? 'task_center.project_archived_hint' : 'task_center.empty')">
+              <a-button v-if="!scopeArchived" type="primary" data-test="empty-dispatch-btn" @click="openQuickDispatch">
                 <PlusOutlined /> {{ t('task_center.quick_dispatch') }}
               </a-button>
             </a-empty>
@@ -305,10 +308,12 @@
       v-model:open="dispatchModalVisible"
       :title="t('task_center.quick_dispatch_title')"
       :confirm-loading="dispatchSubmitting"
+      :ok-button-props="{ disabled: dispatchArchived }"
       destroy-on-close
       @ok="handleDispatchSubmit"
       @cancel="closeDispatchModal"
     >
+      <a-alert v-if="dispatchArchived" type="info" :message="t('task_center.project_archived_hint')" />
       <a-form layout="vertical">
         <a-form-item :label="t('task_center.quick_dispatch_project')" required>
           <a-select
@@ -316,7 +321,9 @@
             :placeholder="t('task_center.quick_dispatch_project')"
             @change="onDispatchProjectChange"
           >
-            <a-select-option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</a-select-option>
+            <a-select-option v-for="p in projects" :key="p.id" :value="p.id" :disabled="archivedProjects.has(p.id)">
+              {{ p.name }}{{ archivedProjects.has(p.id) ? ' · ' + t('task_center.project_archived') : '' }}
+            </a-select-option>
           </a-select>
         </a-form-item>
         <a-form-item :label="t('task_center.quick_dispatch_type')" required>
@@ -360,6 +367,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatLocalDateTime } from '@/utils/dateTime'
+import { extractApiError } from '@/utils/apiError'
 import { useRoute, useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
 import { PlusOutlined, ReloadOutlined, ScheduleOutlined } from '@ant-design/icons-vue'
@@ -430,6 +438,19 @@ let diagnosisSequence = 0
 const selectedProject = computed(() =>
   projectId.value ? projects.value.find((project) => project.id === projectId.value) : undefined,
 )
+
+// 保留轮询到的项目状态，筛选、翻页或清空任务时不能回退到打开页面时的状态。
+const archivedProjects = ref(new Set<number>())
+const scopeArchived = computed(() => projectId.value != null && archivedProjects.value.has(projectId.value))
+
+function isReadOnly(task: WorkbenchTaskItem) {
+  return task.project_id != null && archivedProjects.value.has(task.project_id)
+}
+
+function selectableKeys(keys: (string | number)[]) {
+  const wanted = new Set(keys.map(String))
+  return tasks.value.filter(task => wanted.has(task.id) && !isReadOnly(task)).map(task => task.id)
+}
 
 const scopeLabel = computed(() => {
   if (!projectId.value) {
@@ -516,8 +537,9 @@ const tableScroll = computed(() => (tasks.value.length ? { x: 1000 } : undefined
 
 const rowSelection = computed(() => ({
   selectedRowKeys: selectedRowKeys.value,
+  getCheckboxProps: (task: WorkbenchTaskItem) => ({ disabled: isReadOnly(task) }),
   onChange: (keys: (string | number)[]) => {
-    selectedRowKeys.value = keys.map(String)
+    selectedRowKeys.value = selectableKeys(keys)
   },
 }))
 
@@ -589,11 +611,17 @@ function isFailureStatus(status: string) {
   return ['failed', 'error', 'cancelled', 'stopped'].includes(status)
 }
 
+function canDiagnose(task: WorkbenchTaskItem) {
+  // 用例诊断会写入运行记录，其他类型只读取已有证据。
+  return isFailureStatus(task.status) && (task.task_type !== 'case' || !isReadOnly(task))
+}
+
 function diagnosisSourceLabel(source: FailureDiagnosisResult['source']) {
   return t(`task_center.diagnosis_sources.${source}`)
 }
 
 async function openFailureDiagnosis(task: WorkbenchTaskItem) {
+  if (!canDiagnose(task)) return
   const requestSequence = ++diagnosisSequence
   diagnosis.value = null
   diagnosisError.value = false
@@ -605,8 +633,13 @@ async function openFailureDiagnosis(task: WorkbenchTaskItem) {
       : await workbenchApi.failureDiagnosis(task.task_type, task.run_id)
     if (requestSequence !== diagnosisSequence) return
     diagnosis.value = result
-  } catch {
+  } catch (error) {
     if (requestSequence !== diagnosisSequence) return
+    if (isArchiveConflict(error)) {
+      closeDiagnosis()
+      await reportActionError(error)
+      return
+    }
     diagnosisError.value = true
     message.error(t('task_center.diagnosis_failed'))
   } finally {
@@ -620,13 +653,17 @@ function closeDiagnosis() {
   diagnosisLoading.value = false
 }
 
+let projectLoadSeq = 0
+
 async function loadProjects() {
+  const seq = ++projectLoadSeq
   try {
     const list = await projectApi.list()
-    if (unmounted) return
+    if (unmounted || seq !== projectLoadSeq) return
     projects.value = list
+    archivedProjects.value = new Set(list.filter(p => p.status === 'archived').map(p => p.id))
   } catch {
-    if (unmounted) return
+    if (unmounted || seq !== projectLoadSeq) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
       projects.value = [
         { id: 1, name: 'LexGuard Mobile Clean' } as unknown as ProjectItem,
@@ -683,13 +720,18 @@ async function loadTasks(options: { silent?: boolean } = {}) {
     }
     const result = await workbenchApi.tasks(params)
     if (requestSequence !== loadSeq) return
+    for (const task of result.items) {
+      if (task.project_id == null || task.project_archived == null) continue
+      if (task.project_archived) archivedProjects.value.add(task.project_id)
+      else archivedProjects.value.delete(task.project_id)
+    }
     tasks.value = result.items
     total.value = result.total
     generatedAt.value = result.generated_at
     hasMore.value = result.has_more
     hasLoaded.value = true
     loadError.value = false
-    selectedRowKeys.value = selectedRowKeys.value.filter((key) => tasks.value.some((task) => task.id === key))
+    selectedRowKeys.value = selectableKeys(selectedRowKeys.value)
   } catch {
     if (requestSequence !== loadSeq) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
@@ -751,8 +793,9 @@ async function loadTasks(options: { silent?: boolean } = {}) {
   }
 }
 
-function handleManualRefresh() {
-  void loadTasks()
+async function handleManualRefresh() {
+  await loadProjects()
+  if (!unmounted) await loadTasks()
 }
 
 function handleFilterChange() {
@@ -791,7 +834,22 @@ function handlePageChange(nextPage: number) {
   void loadTasks()
 }
 
+function isArchiveConflict(error: unknown) {
+  return /^Project is archived\b/i.test(extractApiError(error, ''))
+}
+
+async function reportActionError(error: unknown, fallback = t('task_center.action_failed')) {
+  if (!isArchiveConflict(error)) {
+    message.error(fallback)
+    return
+  }
+  // 打开页面到提交之间项目可能被归档，保留服务端的写保护并刷新只读状态。
+  message.warning(t('task_center.project_archived_hint'))
+  await handleManualRefresh()
+}
+
 async function executeAction(task: WorkbenchTaskItem, action: WorkbenchAction) {
+  if (isReadOnly(task)) return
   if (action === 'retry' && !task.can_retry) return
   if (action === 'stop' && !task.can_stop) return
   actionKey.value = task.id
@@ -801,14 +859,15 @@ async function executeAction(task: WorkbenchTaskItem, action: WorkbenchAction) {
       : await workbenchApi.stop(task.task_type, task.run_id)
     message.success(result.message)
     await loadTasks()
-  } catch {
-    message.error(t('task_center.action_failed'))
+  } catch (error) {
+    await reportActionError(error)
   } finally {
     actionKey.value = null
   }
 }
 
 function handleAction(task: WorkbenchTaskItem, action: WorkbenchAction) {
+  if (isReadOnly(task)) return
   if (action === 'retry' && !task.can_retry) return
   if (action === 'stop' && !task.can_stop) return
   if (action === 'stop') {
@@ -826,6 +885,10 @@ function handleAction(task: WorkbenchTaskItem, action: WorkbenchAction) {
 }
 
 async function executeBatch(action: WorkbenchAction, eligible: WorkbenchTaskItem[]) {
+  if (eligible.some(isReadOnly)) {
+    message.warning(t('task_center.project_archived_hint'))
+    return
+  }
   try {
     const result = await workbenchApi.batchAction(action, eligible.map((task) => ({
       task_type: task.task_type,
@@ -834,13 +897,16 @@ async function executeBatch(action: WorkbenchAction, eligible: WorkbenchTaskItem
     })))
     if (result.failures.length) {
       message.warning(t('task_center.batch_partial', { processed: result.processed, failed: result.failures.length }))
+      if (result.failures.some(failure => isArchiveConflict(failure.detail))) {
+        message.warning(t('task_center.project_archived_hint'))
+      }
     } else {
       message.success(t('task_center.batch_success', { count: result.processed }))
     }
     selectedRowKeys.value = []
     await loadTasks()
-  } catch {
-    message.error(t('task_center.action_failed'))
+  } catch (error) {
+    await reportActionError(error)
   }
 }
 
@@ -887,59 +953,25 @@ onBeforeUnmount(() => {
 
 const archiveSubmitting = ref(false)
 
-async function handleBatchArchive() {
-  const selectedTasks = tasks.value
-    .filter((task) => selectedRowKeys.value.includes(task.id))
-    .map((task) => ({ task_type: task.task_type, run_id: task.run_id }))
-  if (!selectedTasks.length) return
+async function setTasksArchived(archive: boolean, row?: WorkbenchTaskItem) {
+  const selected = row ? [row] : tasks.value.filter(task => selectedRowKeys.value.includes(task.id))
+  if (!selected.length || archiveSubmitting.value) return
+  if (selected.some(isReadOnly)) {
+    message.warning(t('task_center.project_archived_hint'))
+    return
+  }
+  const refs = selected.map(({ task_type, run_id }) => ({ task_type, run_id }))
   archiveSubmitting.value = true
   try {
-    await workbenchApi.archiveTasks(selectedTasks)
-    message.success(t('task_center.archive_success'))
-    selectedRowKeys.value = []
+    if (archive) await workbenchApi.archiveTasks(refs)
+    else await workbenchApi.unarchiveTasks(refs)
+    message.success(t(archive ? 'task_center.archive_success' : 'task_center.unarchive_success'))
+    if (!row) selectedRowKeys.value = []
     await loadTasks()
-  } catch {
-    message.error(t('task_center.action_failed'))
+  } catch (error) {
+    await reportActionError(error)
   } finally {
     archiveSubmitting.value = false
-  }
-}
-
-async function handleBatchUnarchive() {
-  const selectedTasks = tasks.value
-    .filter((task) => selectedRowKeys.value.includes(task.id))
-    .map((task) => ({ task_type: task.task_type, run_id: task.run_id }))
-  if (!selectedTasks.length) return
-  archiveSubmitting.value = true
-  try {
-    await workbenchApi.unarchiveTasks(selectedTasks)
-    message.success(t('task_center.unarchive_success'))
-    selectedRowKeys.value = []
-    await loadTasks()
-  } catch {
-    message.error(t('task_center.action_failed'))
-  } finally {
-    archiveSubmitting.value = false
-  }
-}
-
-async function handleRowArchive(task: WorkbenchTaskItem) {
-  try {
-    await workbenchApi.archiveTasks([{ task_type: task.task_type, run_id: task.run_id }])
-    message.success(t('task_center.archive_success'))
-    await loadTasks()
-  } catch {
-    message.error(t('task_center.action_failed'))
-  }
-}
-
-async function handleRowUnarchive(task: WorkbenchTaskItem) {
-  try {
-    await workbenchApi.unarchiveTasks([{ task_type: task.task_type, run_id: task.run_id }])
-    message.success(t('task_center.unarchive_success'))
-    await loadTasks()
-  } catch {
-    message.error(t('task_center.action_failed'))
   }
 }
 
@@ -963,8 +995,13 @@ const environmentOptions = ref<Array<{ id: number; name: string }>>([])
 let dispatchEnvSeq = 0
 let dispatchTargetSeq = 0
 
+const dispatchArchived = computed(() =>
+  dispatchForm.value.projectId != null && archivedProjects.value.has(dispatchForm.value.projectId),
+)
+
 function openQuickDispatch() {
-  dispatchForm.value.projectId = projectId.value || (projects.value[0]?.id)
+  if (scopeArchived.value) return
+  dispatchForm.value.projectId = projectId.value ?? projects.value.find(p => !archivedProjects.value.has(p.id))?.id
   dispatchForm.value.taskType = 'case'
   dispatchForm.value.targetId = undefined
   dispatchForm.value.environmentId = undefined
@@ -1068,6 +1105,10 @@ function filterTargetOption(input: string, option: any) {
 }
 
 async function handleDispatchSubmit() {
+  if (dispatchArchived.value) {
+    message.warning(t('task_center.project_archived_hint'))
+    return
+  }
   if (!dispatchForm.value.projectId || !dispatchForm.value.targetId) {
     message.warning(t('task_center.quick_dispatch_target'))
     return
@@ -1091,8 +1132,8 @@ async function handleDispatchSubmit() {
     message.success(t('task_center.quick_dispatch_success', { id: runId ?? '' }))
     closeDispatchModal()
     await loadTasks()
-  } catch (err: any) {
-    message.error(err?.message || t('task_center.action_failed'))
+  } catch (error) {
+    await reportActionError(error, extractApiError(error, t('task_center.action_failed')))
   } finally {
     dispatchSubmitting.value = false
   }

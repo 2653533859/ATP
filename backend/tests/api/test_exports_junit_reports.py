@@ -5,6 +5,7 @@ suite/plan 聚合报告构建、HTML 缓存命中路径与 PDF 路由。
 """
 
 import asyncio
+from datetime import datetime, timezone
 import sys
 import types
 import xml.etree.ElementTree as ET
@@ -190,6 +191,28 @@ def test_export_suite_run_junit_404():
     assert exc.value.status_code == 404
 
 
+@pytest.mark.parametrize(
+    ("duration_ms", "html_duration", "junit_seconds"),
+    [(None, "-", None), (0, "0.0s", "0.000"), (43, "43 ms", "0.043"), (1500, "1.5s", "1.500")],
+)
+def test_dataset_parent_duration_survives_individual_and_group_exports(duration_ms, html_duration, junit_seconds):
+    parent = _Obj(id=11, status=RunStatus.passed, duration_ms=duration_ms, result_summary={"iteration_total": 2})
+    suite = _Obj(
+        id=5,
+        status=RunStatus.passed,
+        duration_ms=5000,
+        case_run_ids=[{"case_id": 1, "status": "passed", "run_id": 11}],
+    )
+    db = _FakeDB({("TestRun", 11): parent, ("SuiteRun", 5): suite})
+    single = asyncio.run(exports_mod._build_report_html(parent, [], "双行参数", case_type="api"))
+    grouped = asyncio.run(exports_mod._build_suite_run_report_html(db, suite))
+    assert f"<th>耗时</th><td>{html_duration}</td>" in single
+    assert f"<td>{html_duration}</td>" in grouped
+    actual = ET.fromstring(asyncio.run(exports_mod.export_run_junit(11, db=db)).body).find("testsuite")
+    included = ET.fromstring(asyncio.run(exports_mod.export_suite_run_junit(5, db=db)).body).find("testsuite/testcase")
+    assert actual.get("time") == included.get("time") == junit_seconds
+
+
 def test_export_suite_run_junit_uses_summary_and_actual_durations():
     suite_run = _Obj(
         id=5,
@@ -322,6 +345,7 @@ def test_normalize_status_format_duration_and_merge_summary():
     assert group_reports.normalize_status(RunStatus.passed) == "passed"
     assert group_reports.normalize_status(None) == "pending"
     assert group_reports.format_duration(None) == "-"
+    assert group_reports.format_duration(42) == "42 ms"
     assert group_reports.format_duration(2500) == "2.5s"
     assert group_reports.format_duration("oops") == "-"
     assert group_reports.merge_summary(None, 4) == {"total": 4, "passed": 0, "failed": 0, "error": 0, "skipped": 0}
@@ -352,9 +376,26 @@ def test_report_cache_read_write_swallow_storage_errors(monkeypatch):
 
 
 def _dt():
-    from datetime import datetime, timezone
-
     return datetime(2026, 7, 10, 8, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("scope", ["suite", "plan"])
+@pytest.mark.parametrize(
+    "created_at",
+    [
+        datetime.fromisoformat("2026-12-26T16:30:11+00:00"),
+        datetime.fromisoformat("2026-12-27T00:30:11+08:00"),
+        datetime.fromisoformat("2026-12-26T11:30:11-05:00"),
+        datetime(2026, 12, 26, 16, 30, 11),
+    ],
+)
+def test_group_report_labels_trigger_and_generation_in_utc8(scope, created_at):
+    run = _Obj(id=24, plan_id=16, suite_id=14, status="passed", duration_ms=43, created_at=created_at)
+    build = exports_mod._build_suite_run_report_html if scope == "suite" else exports_mod._build_plan_run_report_html
+    html = asyncio.run(build(_FakeDB(), run))
+    assert "2026-12-27 00:30:11 (UTC+8)" in html
+    assert html.count("(UTC+8)") == 2
+    assert "43 ms" in html
 
 
 def test_build_suite_run_report_html_renders_case_rows():

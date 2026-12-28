@@ -46,6 +46,25 @@ def repo_root() -> Path:
 
 
 @pytest.fixture(scope="session")
+def web_screenshot_frames() -> tuple[bytes, bytes, bytes]:
+    """两端共用真实 PNG，分别模拟纯色、仅有顶部加载条和已绘制的页面。"""
+    from io import BytesIO
+
+    from PIL import Image
+
+    with Image.new("RGB", (320, 200), (250, 250, 250)) as frame:
+        blank = BytesIO()
+        frame.save(blank, "PNG")
+        frame.paste((72, 138, 220), (0, 0, 128, 2))
+        loading = BytesIO()
+        frame.save(loading, "PNG")
+        frame.paste((27, 117, 195), (60, 80, 260, 120))
+        painted = BytesIO()
+        frame.save(painted, "PNG")
+    return blank.getvalue(), loading.getvalue(), painted.getvalue()
+
+
+@pytest.fixture(scope="session")
 def repo_file(repo_root: Path):
     """读取仓库内相对路径文件的文本内容，替代各测试文件重复的 _read 帮助函数。"""
 

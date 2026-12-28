@@ -10,6 +10,7 @@ from app.models.suite import SuiteRun
 from app.services.sensitive_data_redactor import redact_sensitive_text
 
 _TEMPLATE_ENV = Environment(autoescape=select_autoescape(["html", "xml"]))
+_REPORT_TZ = timezone(timedelta(hours=8))
 
 _AGGREGATE_REPORT_TEMPLATE = _TEMPLATE_ENV.from_string("""\
 <!DOCTYPE html>
@@ -121,11 +122,21 @@ def normalize_status(value: object) -> str:
     return value.value if hasattr(value, "value") else str(value or "pending")
 
 
+def _report_time(value: datetime | None) -> str:
+    if value is None:
+        return "-"
+    # 无时区的存储值沿用平台的 UTC 约定，不依赖渲染进程所在的时区。
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(_REPORT_TZ).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
+
+
 def format_duration(duration_ms: object) -> str:
     if not isinstance(duration_ms, (int, float, str)):
         return "-"
     try:
-        return f"{int(duration_ms) / 1000:.1f}s"
+        ms = int(duration_ms)
+        return f"{ms} ms" if 0 < ms < 100 else f"{ms / 1000:.1f}s"
     except (TypeError, ValueError, OverflowError):
         return "-"
 
@@ -174,7 +185,6 @@ def _suite_rows_and_summary(suite_run: SuiteRun | None, runs_by_id: dict) -> tup
 async def build_suite_run_report_html(db: AsyncSession, suite_run: SuiteRun) -> str:
     runs_by_id = await load_by_ids(db, TestRun, (item.get("run_id") for item in suite_run.case_run_ids or []))
     case_rows, summary = _suite_rows_and_summary(suite_run, runs_by_id)
-    tz_cst = timezone(timedelta(hours=8))
     return _AGGREGATE_REPORT_TEMPLATE.render(
         title=f"套件执行报告 #{suite_run.id}",
         meta_rows=[
@@ -184,10 +194,7 @@ async def build_suite_run_report_html(db: AsyncSession, suite_run: SuiteRun) -> 
                 {"label": "耗时", "value": format_duration(suite_run.duration_ms)},
             ],
             [
-                {
-                    "label": "触发时间",
-                    "value": suite_run.created_at.strftime("%Y-%m-%d %H:%M:%S") if suite_run.created_at else "-",
-                },
+                {"label": "触发时间", "value": _report_time(suite_run.created_at)},
                 {"label": "备注", "value": "按用例执行结果聚合"},
             ],
         ],
@@ -203,7 +210,7 @@ async def build_suite_run_report_html(db: AsyncSession, suite_run: SuiteRun) -> 
                 "rows": case_rows,
             }
         ],
-        now=datetime.now(tz_cst).strftime("%Y-%m-%d %H:%M:%S (UTC+8)"),
+        now=_report_time(datetime.now(_REPORT_TZ)),
     )
 
 
@@ -250,7 +257,6 @@ async def build_plan_run_report_html(db: AsyncSession, plan_run: PlanRun) -> str
         )
 
     summary = {"total": total_cases, "passed": passed, "failed": failed, "error": error, "skipped": skipped}
-    tz_cst = timezone(timedelta(hours=8))
     return _AGGREGATE_REPORT_TEMPLATE.render(
         title=f"计划执行报告 #{plan_run.id}",
         meta_rows=[
@@ -260,14 +266,11 @@ async def build_plan_run_report_html(db: AsyncSession, plan_run: PlanRun) -> str
                 {"label": "耗时", "value": format_duration(plan_run.duration_ms)},
             ],
             [
-                {
-                    "label": "触发时间",
-                    "value": plan_run.created_at.strftime("%Y-%m-%d %H:%M:%S") if plan_run.created_at else "-",
-                },
+                {"label": "触发时间", "value": _report_time(plan_run.created_at)},
                 {"label": "备注", "value": "按套件与用例结果聚合"},
             ],
         ],
         summary=summary,
         sections=sections,
-        now=datetime.now(tz_cst).strftime("%Y-%m-%d %H:%M:%S (UTC+8)"),
+        now=_report_time(datetime.now(_REPORT_TZ)),
     )

@@ -14,7 +14,7 @@ from jinja2 import Environment, select_autoescape
 from app.core.minio_client import read_bytes
 from app.core.object_refs import extract_object_name
 from app.models.case import StepResult, TestRun
-from app.services.group_reports import normalize_status
+from app.services.group_reports import format_duration, normalize_status
 from app.services.sensitive_data_redactor import redact_sensitive_text, redact_url_credentials
 
 logger = logging.getLogger(__name__)
@@ -67,7 +67,7 @@ h2{font-size:18px;margin:24px 0 12px}
 {% endif %}
 <table class="meta-table">
 <tr><th>执行 ID</th><td>{{ run.id }}</td><th>状态</th><td><span class="badge badge-{{ run_status }}">{{ run_status }}</span></td></tr>
-<tr><th>用例类型</th><td>{{ case_type or '-' }}</td><th>耗时</th><td>{{ '%.1fs' % ((run.duration_ms or 0) / 1000) }}</td></tr>
+<tr><th>用例类型</th><td>{{ case_type or '-' }}</td><th>耗时</th><td>{{ run_duration }}</td></tr>
 <tr><th>生成时间</th><td>{{ now }}</td><th>错误信息</th><td>{% if run_error_message %}<span class="error-box">{{ run_error_message }}</span>{% else %}<span class="muted">-</span>{% endif %}</td></tr>
 </table>
 {% if device_matrix %}
@@ -264,6 +264,7 @@ async def build_report_html(
     run_error_message = redact_sensitive_text(getattr(run, "error_message", None))
     html = _REPORT_TEMPLATE.render(
         run=run,
+        run_duration=format_duration(getattr(run, "duration_ms", None)),
         run_error_message=run_error_message,
         run_status=run_status,
         steps=rendered_steps,

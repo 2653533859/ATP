@@ -1,5 +1,7 @@
 import asyncio
 import logging
+from time import monotonic
+
 from app.services.local_group_control import is_group_cancelled
 from app.services.web_run_control import is_cancel_requested
 
@@ -279,7 +281,11 @@ async def _execute_parameterized(
     from sqlalchemy import select
     from app.services.dataset_schema import DatasetSchemaField, validate_dataset_rows
 
+    # 从 Worker 接手数据集开始计时，包含数据准备和迭代，不计入排队等待。
+    started = monotonic()
+
     async def finish_parent() -> None:
+        parent_run.duration_ms = int((monotonic() - started) * 1000)
         await db.commit()
         if record_parent_outcome:
             _record_run_outcome("case", parent_run.status)
@@ -294,6 +300,7 @@ async def _execute_parameterized(
                 "type": "completed",
                 "run_id": parent_run.id,
                 "status": parent_run.status.value,
+                "duration_ms": parent_run.duration_ms,
             },
         )
         await _safe_invalidate_stats_cache()

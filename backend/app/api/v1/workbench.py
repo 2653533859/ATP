@@ -132,6 +132,7 @@ def _task_item(
     source_id: int,
     project_id: int | None,
     project_name: str | None,
+    project_archived: bool = False,
     name: str,
     status_value: Any,
     created_at: datetime | None,
@@ -143,8 +144,8 @@ def _task_item(
     metadata: dict | None = None,
 ) -> WorkbenchTaskItem:
     status = _enum_value(status_value)
-    can_retry = can_execute_action(task_type, status, "retry")
-    can_stop = can_execute_action(task_type, status, "stop")
+    can_retry = not project_archived and can_execute_action(task_type, status, "retry")
+    can_stop = not project_archived and can_execute_action(task_type, status, "stop")
 
     return WorkbenchTaskItem(
         id=f"{task_type}:{run_id}",
@@ -153,6 +154,7 @@ def _task_item(
         source_id=source_id,
         project_id=project_id,
         project_name=project_name,
+        project_archived=project_archived,
         name=name,
         status=status,
         created_at=created_at,
@@ -180,7 +182,7 @@ async def _collect_case_tasks(
     if only_run_ids is not None and not only_run_ids:
         return [], False
     stmt = (
-        select(TestRun, TestCase.name, Module.project_id, Project.name)
+        select(TestRun, TestCase.name, Module.project_id, Project.name, Project.status)
         .join(TestCase, TestRun.case_id == TestCase.id)
         .join(Module, TestCase.module_id == Module.id)
         .join(Project, Module.project_id == Project.id)
@@ -201,6 +203,7 @@ async def _collect_case_tasks(
             source_id=run.case_id,
             project_id=case_project_id,
             project_name=project_name,
+            project_archived=project_status == "archived",
             name=case_name,
             status_value=run.status,
             created_at=run.created_at,
@@ -209,7 +212,7 @@ async def _collect_case_tasks(
             detail_path=f"/runs/{run.id}?project_id={case_project_id}",
             metadata={"case_id": run.case_id},
         )
-        for run, case_name, case_project_id, project_name in rows[:limit]
+        for run, case_name, case_project_id, project_name, project_status in rows[:limit]
     ]
     return items, has_more
 
@@ -227,7 +230,7 @@ async def _collect_suite_tasks(
     if only_run_ids is not None and not only_run_ids:
         return [], False
     stmt = (
-        select(SuiteRun, TestSuite.name, TestSuite.project_id, Project.name)
+        select(SuiteRun, TestSuite.name, TestSuite.project_id, Project.name, Project.status)
         .join(TestSuite, SuiteRun.suite_id == TestSuite.id)
         .join(Project, TestSuite.project_id == Project.id)
     )
@@ -247,6 +250,7 @@ async def _collect_suite_tasks(
             source_id=run.suite_id,
             project_id=suite_project_id,
             project_name=project_name,
+            project_archived=project_status == "archived",
             name=suite_name,
             status_value=run.status,
             created_at=run.created_at,
@@ -255,7 +259,7 @@ async def _collect_suite_tasks(
             detail_path=f"/suites?project_id={suite_project_id}&run_id={run.id}",
             metadata={"suite_id": run.suite_id},
         )
-        for run, suite_name, suite_project_id, project_name in rows[:limit]
+        for run, suite_name, suite_project_id, project_name, project_status in rows[:limit]
     ]
     return items, has_more
 
@@ -273,7 +277,7 @@ async def _collect_plan_tasks(
     if only_run_ids is not None and not only_run_ids:
         return [], False
     stmt = (
-        select(PlanRun, TestPlan.name, TestPlan.project_id, Project.name)
+        select(PlanRun, TestPlan.name, TestPlan.project_id, Project.name, Project.status)
         .join(TestPlan, PlanRun.plan_id == TestPlan.id)
         .join(Project, TestPlan.project_id == Project.id)
     )
@@ -293,6 +297,7 @@ async def _collect_plan_tasks(
             source_id=run.plan_id,
             project_id=plan_project_id,
             project_name=project_name,
+            project_archived=project_status == "archived",
             name=plan_name,
             status_value=run.status,
             created_at=run.created_at,
@@ -301,7 +306,7 @@ async def _collect_plan_tasks(
             detail_path=f"/plans?project_id={plan_project_id}&run_id={run.id}",
             metadata={"plan_id": run.plan_id},
         )
-        for run, plan_name, plan_project_id, project_name in rows[:limit]
+        for run, plan_name, plan_project_id, project_name, project_status in rows[:limit]
     ]
     return items, has_more
 
@@ -319,7 +324,7 @@ async def _collect_android_tasks(
     if only_run_ids is not None and not only_run_ids:
         return [], False
     stmt = (
-        select(MobileSpecialRun, MobileSpecialTask.name, MobileSpecialTask.project_id, Project.name)
+        select(MobileSpecialRun, MobileSpecialTask.name, MobileSpecialTask.project_id, Project.name, Project.status)
         .join(MobileSpecialTask, MobileSpecialRun.task_id == MobileSpecialTask.id)
         .join(Project, MobileSpecialTask.project_id == Project.id)
     )
@@ -341,6 +346,7 @@ async def _collect_android_tasks(
             source_id=run.task_id,
             project_id=task_project_id,
             project_name=project_name,
+            project_archived=project_status == "archived",
             name=task_name,
             status_value=run.status,
             created_at=run.created_at,
@@ -351,7 +357,7 @@ async def _collect_android_tasks(
             detail_path=f"/mobile-special/reports/{run.id}?project_id={task_project_id}",
             metadata={"task_id": run.task_id, "task_type": _enum_value(run.task_type)},
         )
-        for run, task_name, task_project_id, project_name in rows[:limit]
+        for run, task_name, task_project_id, project_name, project_status in rows[:limit]
     ]
     return items, has_more
 
@@ -375,6 +381,7 @@ async def _collect_performance_tasks(
             PerformanceTest.executor,
             PerformanceRun.project_id,
             Project.name,
+            Project.status,
         )
         .join(PerformanceTest, PerformanceRun.performance_test_id == PerformanceTest.id)
         .join(Project, PerformanceRun.project_id == Project.id)
@@ -397,6 +404,7 @@ async def _collect_performance_tasks(
             source_id=run.performance_test_id,
             project_id=run_project_id,
             project_name=project_name,
+            project_archived=project_status == "archived",
             name=test_name,
             status_value=run.status,
             created_at=run.created_at,
@@ -407,7 +415,7 @@ async def _collect_performance_tasks(
             detail_path=f"/system/performance?project_id={run_project_id}&run_id={run.id}",
             metadata={"performance_test_id": run.performance_test_id, "executor": test_executor},
         )
-        for run, test_name, test_executor, run_project_id, project_name in rows[:limit]
+        for run, test_name, test_executor, run_project_id, project_name, project_status in rows[:limit]
     ]
     return items, has_more
 
@@ -1035,7 +1043,10 @@ async def diagnose_workbench_task_failure(
     project_id = await _workbench_task_project_id(db, task_type, run_id)
     if project_id is None:
         raise HTTPException(status_code=404, detail="任务不存在")
-    await assert_project_access(db, current_user, project_id, ProjectRole.viewer)
+    # 用例诊断会回写运行结果，与 /runs/{run_id}/failure-diagnosis 使用同一权限。
+    # 其他任务只从已有证据生成规则诊断，仍允许只读查看。
+    required_role = ProjectRole.editor if task_type == "case" else ProjectRole.viewer
+    await assert_project_access(db, current_user, project_id, required_role)
     diagnosis = await generate_workbench_failure_diagnosis(db, task_type, run_id)
     if diagnosis is None:
         raise HTTPException(status_code=404, detail="任务不存在")

@@ -269,6 +269,30 @@ async function chooseProject(wrapper: ReturnType<typeof mountSuiteList>) {
 }
 
 describe('SuiteList mount', () => {
+  it('opens a child run in the desktop workbench with the suite project, without a new window', async () => {
+    vi.stubGlobal('__ATP_DESKTOP__', { isDesktop: true })
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    reactiveSuiteRouteQuery.project_id = '10'
+    reactiveSuiteRouteQuery.run_id = '66'
+    const wrapper = mountSuiteList()
+    try {
+      await flushPromises()
+      const vm = wrapper.vm as any
+      expect(vm.expandedSuiteRunKeys).toEqual([66])
+      vm.goToRunDetail(88)
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(routerPush).toHaveBeenCalledExactlyOnceWith({
+        name: 'run-detail',
+        params: { runId: 88 },
+        query: { project_id: '10' },
+      })
+    } finally {
+      wrapper.unmount()
+      openSpy.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it.each(['selection', 'project', 'unmount'])('discards stale delete confirmation after %s', async change => {
     const wrapper = mountSuiteList()
     await chooseProject(wrapper)

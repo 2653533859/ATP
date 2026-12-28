@@ -1237,7 +1237,8 @@ let wsHandle: ReturnType<typeof createRunWebSocket> | null = null
 const fallbackImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjEyMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMjAwIiBoZWlnaHQ9IjEyMCIgZmlsbD0iI2Y1ZjVmNSIvPjx0ZXh0IHg9IjUwJSIgeT0iNTAlIiBkb21pbmFudC1iYXNlbGluZT0ibWlkZGxlIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjOTk5IiBmb250LXNpemU9IjE0Ij7miKrlm77liqDovb3lpLHotKU8L3RleHQ+PC9zdmc+'
 
 const projectRole = ref<ProjectRole | undefined>(undefined)
-const canEditProject = computed(() => canEditProjectByRole(auth.user?.role, projectRole.value))
+const projectArchived = ref(false)
+const canEditProject = computed(() => !projectArchived.value && canEditProjectByRole(auth.user?.role, projectRole.value))
 const isAdmin = computed(() => auth.user?.role === 'admin')
 const promotingExampleStepId = ref<number | null>(null)
 const isRunning = computed(() => run.value?.status === 'running' || run.value?.status === 'pending')
@@ -1269,6 +1270,7 @@ async function loadProjectRole(runData: RunDetailItem, seq = loadRunSeq) {
         ? projects[0]
         : undefined
     const role = matched?.current_user_role
+    projectArchived.value = matched?.status === 'archived'
     projectRole.value = role === 'owner' || role === 'editor' || role === 'viewer' ? role : undefined
   } catch {
     if (!runDetailUnmounted && seq === loadRunSeq) {
@@ -2138,6 +2140,14 @@ async function refreshBugStatus() {
   }
 }
 
+function compareRunSteps(a: RunStepItem, b: RunStepItem) {
+  return a.step_index - b.step_index || (a.id ?? 0) - (b.id ?? 0)
+}
+
+function orderedRunDetail(data: RunDetailItem) {
+  return { ...data, steps: [...(data.steps ?? [])].sort(compareRunSteps) }
+}
+
 async function refreshRunDetail() {
   const targetId = runId.value
   const seq = loadRunSeq
@@ -2148,8 +2158,8 @@ async function refreshRunDetail() {
     // 停止请求或完成事件可能先于旧的运行中响应返回，不能覆盖终态。
     if (!isRunning.value && (data.status === 'pending' || data.status === 'running')) return
     const firstSteps = !steps.value.length
-    run.value = data
-    steps.value = data.steps ?? []
+    run.value = orderedRunDetail(data)
+    steps.value = run.value.steps
     if (firstSteps || !isRunning.value) expandedKeys.value = computeExpandedKeys(steps.value)
   } catch {
     // 保留 WebSocket 已推送的状态，详情刷新失败不影响当前结果展示。
@@ -2169,7 +2179,7 @@ function applyWsMessage(msg: WsMessage) {
       steps.value[idx] = { ...steps.value[idx], ...msg.step }
     } else {
       steps.value.push(msg.step)
-      steps.value.sort((a, b) => a.step_index - b.step_index)
+      steps.value.sort(compareRunSteps)
     }
     expandedKeys.value = computeExpandedKeys(steps.value)
     return
@@ -2230,6 +2240,7 @@ async function loadCurrentRun() {
   steps.value = []
   internalDefects.value = []
   projectRole.value = undefined
+  projectArchived.value = false
   expandedKeys.value = []
   investigationExpanded.value = false
 
@@ -2244,8 +2255,8 @@ async function loadCurrentRun() {
   try {
     const data = await runApi.get(targetId) as RunDetailItem
     if (runDetailUnmounted || seq !== loadRunSeq) return
-    run.value = data
-    steps.value = data.steps ?? []
+    run.value = orderedRunDetail(data)
+    steps.value = run.value.steps
     expandedKeys.value = computeExpandedKeys(steps.value)
     await loadProjectRole(data, seq)
     if (runDetailUnmounted || seq !== loadRunSeq) return

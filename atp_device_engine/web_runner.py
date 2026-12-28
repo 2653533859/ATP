@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import logging
 import os
 import sys
 import time
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable
 
@@ -15,10 +17,15 @@ from atp_device_engine.models import RunSummary, StepEvent
 from atp_device_engine.sink import ExecutionSink
 from atp_device_engine.step_screenshot import screenshot_address
 
+logger = logging.getLogger(__name__)
+
 _SERVER_ONLY_ACTIONS = frozenset(
     {"visual_assert", "assert_visual_element", "upload", "download", "save_storage_state", "page_object"}
 )
 _WAIT_SLICE_MS = 250
+# 与独立部署的 web_lowcode_executor 保持一致，只为导航首帧留出绘制时间。
+_NAVIGATION_RETRY_SECONDS = 2.0
+_NAVIGATION_RETRY_DELAYS = (0.08, 0.16, 0.25, 0.25, 0.25, 0.25, 0.25)
 
 
 class LocalWebUnavailableError(RuntimeError):
@@ -309,6 +316,74 @@ def _validate_local_web_capability(
     return Path(exe_path)
 
 
+def _looks_unpainted(data: bytes) -> bool:
+    """单色背景或仅有细加载条时再取一帧。遇到复杂图像就停止统计颜色。"""
+    try:
+        from PIL import Image
+    except ImportError:
+        return False
+    try:
+        with Image.open(BytesIO(data), formats=["PNG"]) as frame:
+            colors = frame.getcolors(maxcolors=256)
+            return colors is not None and any(count >= frame.width * frame.height * 0.995 for count, _ in colors)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return False
+
+
+def _take_screenshot(
+    page: Any,
+    run_id: int,
+    step_index: int,
+    uploader: Callable[[int, bytes], str | None],
+    *,
+    after_navigation: bool,
+    cancel_check: Callable[[], bool] | None,
+) -> str | None:
+    """导航后仅重取未绘制的帧，上传重试复用原图和步骤编号。"""
+
+    def capture(**options: Any) -> bytes | None:
+        try:
+            frame = page.screenshot(type="png", **options)
+            if frame:
+                return frame
+            logger.warning("Empty screenshot for run %s step %s", run_id, step_index)
+        except Exception as exc:
+            logger.warning("Screenshot capture failed for run %s step %s: %s", run_id, step_index, type(exc).__name__)
+        return None
+
+    # 首次采集保留 Playwright 本身的超时，冷启动和字体加载不占用补拍时间。
+    screenshot_bytes = capture()
+    if after_navigation:
+        deadline = time.monotonic() + _NAVIGATION_RETRY_SECONDS
+        for delay in _NAVIGATION_RETRY_DELAYS:
+            if screenshot_bytes and not _looks_unpainted(screenshot_bytes):
+                break
+            if time.monotonic() + delay >= deadline:
+                break
+            time.sleep(delay)
+            if cancel_check is not None and cancel_check():
+                return None
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                break
+            screenshot_bytes = capture(timeout=remaining_ms) or screenshot_bytes
+
+    if not screenshot_bytes:
+        return None
+    upload_deadline = time.monotonic() + _NAVIGATION_RETRY_SECONDS
+    for attempt in range(2 if after_navigation else 1):
+        if attempt and (time.monotonic() >= upload_deadline or (cancel_check is not None and cancel_check())):
+            break
+        try:
+            url = screenshot_address(uploader(step_index, screenshot_bytes))
+            if url:
+                return url
+            logger.warning("Screenshot upload returned no URL for run %s step %s", run_id, step_index)
+        except Exception as exc:
+            logger.warning("Screenshot upload failed for run %s step %s: %s", run_id, step_index, type(exc).__name__)
+    return None
+
+
 def execute_web_lowcode_case(
     *,
     run_id: int,
@@ -480,12 +555,14 @@ def execute_web_lowcode_case(
 
             screenshot_url: str | None = None
             if screenshot_uploader is not None:
-                try:
-                    png_bytes = page.screenshot(type="png")
-                    if png_bytes:
-                        screenshot_url = screenshot_address(screenshot_uploader(idx, png_bytes))
-                except Exception:
-                    screenshot_url = None
+                screenshot_url = _take_screenshot(
+                    page,
+                    run_id,
+                    idx,
+                    screenshot_uploader,
+                    after_navigation=action == "goto" and step_status == "passed",
+                    cancel_check=cancel_check,
+                )
             if action == "screenshot" and step_status == "passed" and not screenshot_url:
                 step_status = "failed"
                 step_error = "截图生成或保存失败"

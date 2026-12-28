@@ -1333,6 +1333,128 @@ def test_run_web_lowcode_fails_only_required_screenshot(monkeypatch, action, exp
         assert "截图生成或保存失败" in db.added[0].error_message
 
 
+@pytest.mark.parametrize("first", ["blank", "loading", "empty", "error", "upload", "ready"])
+def test_server_navigation_persists_one_painted_frame(monkeypatch, web_screenshot_frames, first):
+    blank, loading, painted = web_screenshot_frames
+    events, page, _ = _install_web_env(monkeypatch)
+    captured = []
+
+    async def capture(**kwargs):
+        captured.append(kwargs)
+        if len(captured) == 1:
+            if first == "error":
+                raise RuntimeError("frame replaced")
+            if first == "empty":
+                return b""
+            if first == "blank":
+                return blank
+            if first == "loading":
+                return loading
+        return painted
+
+    def upload(name, data, content_type):
+        events.uploaded.append((name, data, content_type))
+        if first == "upload" and len(events.uploaded) == 1:
+            raise OSError("transient storage failure")
+
+    monkeypatch.setattr(page, "screenshot", capture)
+    monkeypatch.setattr(wlc, "upload_bytes", upload)
+    url = "https://example.test/login"
+    db, run, case = _run_entities([{"action": "goto", "params": {"url": url}}])
+    asyncio.run(wlc.run_web_lowcode(db, run, case, {}))
+
+    assert run.status == RunStatus.passed and page.gotos == [url]
+    assert captured[0].get("timeout") is None  # 冷启动时首次截图沿用 Playwright 原超时
+    if len(captured) > 1:
+        assert 0 < captured[1]["timeout"] <= 2000
+    assert len(captured) == (2 if first in {"blank", "loading", "empty", "error"} else 1)
+    name = "screenshots/runs/99/step_0.png"
+    assert events.uploaded == [(name, painted, "image/png")] * (2 if first == "upload" else 1)
+    assert len(db.added) == 1 and db.added[0].screenshot_url == f"https://minio/{name}"
+    assert sum(e["type"] == "step_result" for e in events.published) == 1
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_server_navigation_keeps_last_frame_unless_cancelled(monkeypatch, web_screenshot_frames, cancelled):
+    blank, _, _ = web_screenshot_frames
+    events, page, _ = _install_web_env(monkeypatch)
+    captured = []
+
+    async def capture(**kwargs):
+        captured.append(kwargs)
+        return blank if len(captured) == 1 else b""
+
+    monkeypatch.setattr(page, "screenshot", capture)
+    monkeypatch.setattr(wlc, "_NAVIGATION_RETRY_DELAYS", (0.001, 0.001))
+    monkeypatch.setattr(wlc, "is_cancel_requested", lambda _rid: cancelled and bool(captured))
+    db, run, case = _run_entities([{"action": "goto", "params": {"url": "https://example.test/solid"}}])
+    asyncio.run(wlc.run_web_lowcode(db, run, case, {}))
+    assert run.status == (RunStatus.cancelled if cancelled else RunStatus.passed)
+    assert len(captured) == (1 if cancelled else 3)
+    assert [data for _, data, _ in events.uploaded] == ([] if cancelled else [blank])
+
+
+@pytest.mark.parametrize("slow_action", ["wait", "assert_visible"])
+def test_web_progress_visible_before_slow_step_returns(monkeypatch, slow_action):
+    _install_web_env(monkeypatch)
+    # 隔离按时间触发的自动提交，只观察执行器遇到慢步骤时的显式提交。
+    collector = wlc.StepResultBatchCollector
+    monkeypatch.setattr(wlc, "StepResultBatchCollector", lambda db: collector(db, flush_interval=60))
+    db, run, case = _run_entities(
+        [
+            {"action": "click", "params": {"selector": "#one"}},
+            {"action": "click", "params": {"selector": "#two"}},
+            {"action": slow_action, "params": {"ms": 16000, "selector": "#late"}},
+        ]
+    )
+    snapshots = []
+    original_commit = db.commit
+    committed = asyncio.Event()
+    observed = []
+
+    async def commit():
+        snapshots.append([step.step_index for step in db.added])
+        if len(db.added) == 2:
+            committed.set()
+        await original_commit()
+
+    async def action(_page, name, _params, _timeout):
+        if name == slow_action:
+            if name != "wait":
+                await asyncio.wait_for(committed.wait(), timeout=1.5)
+            observed.extend(snapshots)
+        return {"success": True}
+
+    monkeypatch.setattr(db, "commit", commit)
+    monkeypatch.setattr(wlc, "_execute_step_with_asset_fallback", action)
+    asyncio.run(wlc.run_web_lowcode(db, run, case, {}))
+
+    assert observed == [[0, 1]]
+    assert snapshots[-1] == [0, 1, 2]
+    assert run.status == RunStatus.passed
+
+
+def test_web_progress_flush_error_drains_the_browser_operation(monkeypatch):
+    monkeypatch.setattr(wlc, "is_cancel_requested", lambda _rid: False)
+    stopped = []
+
+    async def pending():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.append(True)
+
+    async def fail_flush():
+        raise RuntimeError("database unavailable")
+
+    async def check():
+        with pytest.raises(RuntimeError, match="database unavailable"):
+            await wlc._await_with_cancel(1, pending(), on_wait=fail_flush)
+        assert stopped == [True]
+
+    asyncio.run(check())
+
+
 def test_take_screenshot_handles_failure():
     class _Page:
         async def screenshot(self, type="png"):

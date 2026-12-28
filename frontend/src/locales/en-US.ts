@@ -858,6 +858,7 @@ export default {
     ui_assertions_count: '{count} assertion(s)',
     ui_extractions_count: '{count} extraction(s)',
     ui_verify_passed: 'Passed',
+    ui_previous_response: 'Response before edits',
     ui_verify_failed: 'Not passed',
     ui_sync_conflict_update: 'Source API has conflicting updates',
     ui_sync_has_update: 'Source API updated',
@@ -2046,6 +2047,8 @@ export default {
     },
   },
   task_center: {
+    project_archived: 'Archived project',
+    project_archived_hint: 'Tasks in this archived project are read-only. Restore the project to make changes.',
     title: 'Task center',
     all_projects: 'All projects',
     status_filter: 'Filter by status',

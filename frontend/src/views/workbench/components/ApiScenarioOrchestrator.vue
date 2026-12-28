@@ -142,7 +142,7 @@
                   · {{ t('api_scenario.ui_extractions_count', { count: step.extractions.length }) }}
                 </span>
               </div>
-              <div v-if="step.disabled || stepDebugResults[step.uid]" class="step-card-status">
+              <div v-if="step.disabled || (stepDebugResults[step.uid] && !stepDebugResults[step.uid].stale)" class="step-card-status">
                 <a-tag v-if="step.disabled" size="small">{{ t('api_scenario.ui_step_disabled') }}</a-tag>
                 <a-tag
                   v-else-if="stepDebugResults[step.uid]?.skipped"
@@ -666,9 +666,9 @@
       >
         <div class="response-pane-bar">
           <div class="response-pane-bar-left">
-            <span class="response-pane-title">{{ t('api_workbench.console.response') }}</span>
+            <span class="response-pane-title">{{ t(currentDebugResult?.stale ? 'api_scenario.ui_previous_response' : 'api_workbench.console.response') }}</span>
             <span v-if="currentDebugResult?.skipped && responsePaneCollapsed">{{ t(currentStep?.disabled ? 'api_scenario.ui_step_disabled' : 'api_scenario.ui_dependency_skipped') }}</span>
-          <template v-else-if="currentStep && stepDebugResults[currentStep.uid] && responsePaneCollapsed">
+            <template v-else-if="currentDebugResult && responsePaneCollapsed">
               <a-tag :color="currentDebugResult?.status_code && currentDebugResult.status_code < 400 ? 'success' : 'error'">
                 HTTP {{ currentDebugResult?.status_code || 'ERR' }}
               </a-tag>
@@ -1304,6 +1304,7 @@ export type { OrchestratorStep } from './orchestratorStep'
 
 interface StepDebugResult {
   skipped?: boolean
+  stale?: boolean
   revision?: number
   status_code: number
   elapsed_ms: number
@@ -1458,8 +1459,7 @@ watch(
     const seq = ++envVarsLoadSeq
     editRevision++
     loadedEnvVariables.value = []
-    runtimeVariables.value = {}
-    stepDebugResults.value = {}
+    clearDebugResults()
     loadingEnvVariables.value = false
     if (!envId || typeof environmentApi?.getVariables !== 'function') return
     loadingEnvVariables.value = true
@@ -1578,6 +1578,8 @@ const libraryColumns = [
 function markDirty() {
   editRevision++
   isDirty.value = true
+  // 草稿仍可从旧响应提取字段和离线复核，步骤卡片只显示本次编辑后的执行结果。
+  for (const result of Object.values(stepDebugResults.value)) result.stale = true
   precheckIssues.value = []
   saveDraftToStorage()
 }
@@ -1591,12 +1593,16 @@ function selectStep(uid: string) {
   loadStepIntoEditor(steps.value.find((s) => s.uid === uid) ?? null)
 }
 
-function resetExecutionState() {
-  editorEpoch++
-  stepSyncSeq += 1
+function clearDebugResults() {
   runtimeVariables.value = {}
   stepDebugResults.value = {}
   pendingSuggestions.value = null
+}
+
+function resetExecutionState() {
+  editorEpoch++
+  stepSyncSeq += 1
+  clearDebugResults()
   precheckIssues.value = []
   stepSyncDiffs.value = {}
   lastAppliedAiSnapshot.value = null
@@ -2733,6 +2739,8 @@ async function handleSaveScenario(silent = false): Promise<number | null> {
       emit('refreshScenarios')
       return null
     }
+    // 已保存的版本尚未执行。不能重置 editorEpoch，否则运行前自动保存会取消本次执行。
+    clearDebugResults()
     if (!silent) {
       message.success(id ? t('api_scenario.ui_saved_scenarios') : t('api_scenario.ui_saved_scenarios_code', { code: saved.scenario_code }))
     }
@@ -2819,8 +2827,7 @@ function handleMoreMenu({ key }: { key: string | number }) {
     message.success(t('api_scenario.ui_new_blank_scenario_done'))
   } else if (key === 'clear_debug') {
     editRevision++
-    stepDebugResults.value = {}
-    runtimeVariables.value = {}
+    clearDebugResults()
     message.info(t('api_scenario.ui_debug_cleared'))
   }
 }
@@ -3233,7 +3240,12 @@ function toggleBatchChoice(mapObj: Record<string, number[]>, uid: string, idx: n
 
 async function runBatchAiSuggest() {
   const expectedProjectId = props.projectId
-  if (!steps.value.length || !props.canModify || !expectedProjectId) return
+  if (!steps.value.length || !props.canModify || !expectedProjectId || batchSuggestLoading.value) return
+  const editor = editorEpoch
+  const revision = editRevision
+  const results = stepDebugResults.value
+  const current = () => props.projectId === expectedProjectId && props.canModify && editor === editorEpoch
+    && revision === editRevision && results === stepDebugResults.value
   batchSuggestLoading.value = true
   batchAiDrawerOpen.value = true
   batchAiPhase.value = 'running'
@@ -3242,7 +3254,7 @@ async function runBatchAiSuggest() {
   try {
     if (apiDebugSessionId.value && typeof apiScenarioApi.deleteDebugSession === 'function') {
       await apiScenarioApi.deleteDebugSession(apiDebugSessionId.value).catch(() => undefined)
-      if (props.projectId !== expectedProjectId) return
+      if (!current()) return
       apiDebugSessionId.value = null
     }
     const created = await apiScenarioApi.createDebugSession({
@@ -3250,7 +3262,7 @@ async function runBatchAiSuggest() {
       editor_id: `scenario-${editingCaseId.value ?? 'draft'}`,
       env_id: selectedEnvId.value,
     })
-    if (props.projectId !== expectedProjectId) {
+    if (!current()) {
       if (typeof apiScenarioApi.deleteDebugSession === 'function') {
         void apiScenarioApi.deleteDebugSession(created.session_id).catch(() => undefined)
       }
@@ -3263,7 +3275,7 @@ async function runBatchAiSuggest() {
       mode: 'collect',
       extra_vars: buildInitialScenarioContext(),
     })
-    if (props.projectId !== expectedProjectId) return
+    if (!current()) return
     for (const stepRes of execRes.executed || []) {
       const uid = String(stepRes.step_uid || '')
       const resp = stepRes.response as Record<string, unknown> | null | undefined
@@ -3286,7 +3298,7 @@ async function runBatchAiSuggest() {
       debug_session_id: created.session_id,
       steps: debugSteps,
     })
-    if (props.projectId !== expectedProjectId) return
+    if (!current()) return
     batchAiItems.value = batch.items || []
     const nextA: Record<string, number[]> = {}
     const nextE: Record<string, number[]> = {}
@@ -3298,10 +3310,11 @@ async function runBatchAiSuggest() {
     batchChosenExtractions.value = nextE
     batchAiPhase.value = 'review'
   } catch (err: unknown) {
-    if (props.projectId !== expectedProjectId) return
+    if (!current()) return
     batchAiPhase.value = 'review'
     message.error(extractApiError(err, t('api_scenario.ui_batch_generate_failed')))
   } finally {
+    if (!current()) batchAiDrawerOpen.value = false
     batchSuggestLoading.value = false
   }
 }

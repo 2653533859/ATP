@@ -129,6 +129,39 @@ beforeEach(() => {
 })
 
 describe('RunDetail mount', () => {
+  it('orders desktop steps on load and polling without reordering the response object', async () => {
+    vi.stubGlobal('__ATP_DESKTOP__', { isDesktop: true })
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const active = { id: 42, case_id: 10, case_type: 'web', status: 'running', result_summary: {} }
+    const received = [2, 4, 0, 3, 1].map(step_index => ({
+      id: 50 + step_index,
+      step_index,
+      name: `step-${step_index}`,
+      status: 'passed',
+      screenshot_url: `/shot-${step_index}.png`,
+    }))
+    runGet.mockResolvedValueOnce({ ...active, steps: [received[4], received[2]] })
+      .mockResolvedValueOnce({ ...active, status: 'passed', steps: received })
+    const wrapper = mountRunDetail()
+    try {
+      await flushPromises()
+      const vm = wrapper.vm as any
+      expect(vm.steps.map((s: { step_index: number }) => s.step_index)).toEqual([0, 1])
+      await vi.advanceTimersByTimeAsync(3000)
+      await flushPromises()
+      expect(vm.run.status).toBe('passed')
+      expect(vm.steps.map((s: { step_index: number }) => s.step_index)).toEqual([0, 1, 2, 3, 4])
+      expect(vm.steps.map((s: { screenshot_url: string }) => s.screenshot_url))
+        .toEqual([0, 1, 2, 3, 4].map(i => `/shot-${i}.png`))
+      expect(received.map(s => s.step_index)).toEqual([2, 4, 0, 3, 1])
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+      runGet.mockReset()
+    }
+  })
+
   it.each(['desktop', 'disconnected browser'])('follows a long Web run to completion on %s', async mode => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     if (mode === 'desktop') vi.stubGlobal('__ATP_DESKTOP__', { isDesktop: true })
@@ -590,6 +623,20 @@ describe('RunDetail mount', () => {
     expect(vm.traceDetail.total_runs).toBe(1)
     expect(vm.flattenedTraceSpans).toHaveLength(2)
     expect(vm.flattenedTraceSpans[1]).toMatchObject({ depth: 1, span: { span_id: 'sp-2', service_name: 'auth-service' } })
+    wrapper.unmount()
+  })
+
+  it('keeps a failed run readable without offering write actions in an archived project', async () => {
+    const apiMod = await import('@/api')
+    vi.mocked(apiMod.projectApi.list).mockResolvedValueOnce([
+      { id: 1, status: 'archived', current_user_role: 'owner' } as any,
+    ])
+    const wrapper = mountRunDetail()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { canEditProject: boolean; canGenerateFailureDiagnosis: boolean; steps: unknown[] }
+    expect(vm.steps).toHaveLength(1)
+    expect(vm.canEditProject).toBe(false)
+    expect(vm.canGenerateFailureDiagnosis).toBe(false)
     wrapper.unmount()
   })
 

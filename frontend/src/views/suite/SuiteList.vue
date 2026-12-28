@@ -418,6 +418,7 @@
       @close="() => {
         runsDrawerOpen = false
         activeRunsSuiteId = null
+        activeRunsProjectId = undefined
         stopSuiteRunsRefresh()
       }"
     >
@@ -605,6 +606,7 @@ import { useAuthStore } from '@/stores/auth'
 import { extractApiError } from '@/utils/apiError'
 import { downloadBlob } from '@/utils/download'
 import { canEditProjectByRole } from '@/utils/permissions'
+import { useClientApp } from '@/composables/useClientApp'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { buildRunPayload } from '@/utils/caseExecution'
 import BatchOperationBar from '@/components/common/BatchOperationBar.vue'
@@ -713,6 +715,7 @@ const totalCoveredCaseCount = computed(() => {
 })
 const route = useRoute()
 const router = useRouter()
+const { isClientMode } = useClientApp()
 // a-table #bodyCell 的 record 是 Record<string, any>；三张表的数据源类型在此断言收窄
 const asSuite = (record: unknown) => record as SuiteItem
 const asCaseRow = (record: unknown) => record as CaseSummaryItem
@@ -761,6 +764,7 @@ const exportingSuiteRunHtmlId = ref<number | null>(null)
 const exportingSuiteRunPdfId = ref<number | null>(null)
 const exportingSuiteRunJunitId = ref<number | null>(null)
 const activeRunsSuiteId = ref<number | null>(null)
+const activeRunsProjectId = ref<number>()
 // 运行记录抽屉内存在未结束运行时轮询；标签页隐藏时暂停，上一轮未结束时不叠加请求
 const suiteRunsPolling = useVisiblePolling(() => loadSuiteRuns(activeRunsSuiteId.value, false), 3000)
 
@@ -1429,6 +1433,7 @@ async function viewRuns(record: SuiteItem) {
   runsDrawerTitle.value = record.name
   runsDrawerOpen.value = true
   activeRunsSuiteId.value = record.id
+  activeRunsProjectId.value = record.project_id
   expandedSuiteRunKeys.value = []
   runsPage.value = 1
   await loadSuiteRuns(record.id, true)
@@ -1482,6 +1487,16 @@ function onSuiteRunExpand(expanded: boolean, record: SuiteRunItem) {
 }
 
 function goToRunDetail(runId: number) {
+  // 桌面端复用已初始化本地网关的主窗口，保留记录所属项目。
+  if (isClientMode.value) {
+    const projectId = activeRunsProjectId.value ?? projectFilter.value
+    void router.push({
+      name: 'run-detail',
+      params: { runId },
+      query: projectId ? { project_id: String(projectId) } : undefined,
+    })
+    return
+  }
   window.open(`/runs/${runId}`, '_blank', 'noopener,noreferrer')
 }
 

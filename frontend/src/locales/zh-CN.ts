@@ -858,6 +858,7 @@ export default {
     ui_assertions_count: '{count} 条校验',
     ui_extractions_count: '{count} 项取值',
     ui_verify_passed: '校验通过',
+    ui_previous_response: '编辑前的响应',
     ui_verify_failed: '校验未通过',
     ui_sync_conflict_update: '接口有冲突更新',
     ui_sync_has_update: '接口有更新',
@@ -2047,6 +2048,8 @@ export default {
   },
   task_center: {
     title: '任务中心',
+    project_archived: '项目已归档',
+    project_archived_hint: '项目已归档，任务只读。请先恢复项目再操作。',
     all_projects: '全部项目',
     status_filter: '按状态筛选',
     type_filter: '按类型筛选',
