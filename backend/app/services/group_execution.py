@@ -56,7 +56,7 @@ async def request_cancel(db: AsyncSession, kind: GroupKind, run: Any) -> bool:
         .where(model.id == run.id, model.identity_token == run.identity_token, model.status == "pending")
         .values(
             cancel_requested_at=func.coalesce(model.cancel_requested_at, now),
-            status="error",
+            status="cancelled",
             error_message="用户取消了排队执行；未继续启动子任务",
         )
         .execution_options(synchronize_session=False)
@@ -224,8 +224,10 @@ async def execution_state(
             reconcile = dispatch.status not in {"pending", "publishing", "submitted"}
     if status == "error" and lease is not None and lease.status == "expired":
         reason, reconcile = "worker_unverified", True
-    if run.cancel_requested_at is not None:
-        reason = "cancelled" if status not in {"pending", "running"} else "cancelling"
+    if status == "cancelled":
+        reason = "cancelled"
+    elif run.cancel_requested_at is not None and status in {"pending", "running"}:
+        reason = "cancelling"
     if status not in {"pending", "running"} and any(
         c.verified and c.status in {"pending", "running"} for c in children
     ):

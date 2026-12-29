@@ -19,8 +19,12 @@ const { createRunWebSocket, defectCreateFromRun, messageError, messageInfo, mess
   tracingGetConfig: vi.fn(),
 }))
 
+const route = vi.hoisted(() => ({
+  params: { runId: '42' },
+  query: {} as Record<string, string | string[]>,
+}))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: { runId: '42' } }),
+  useRoute: () => route,
   useRouter: () => ({ back: routerBack }),
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -50,10 +54,19 @@ const menuItemStub = defineComponent({
 type TestWsMessage = { type: string; status?: string; duration_ms?: number }
 let wsMessageHandler: ((message: TestWsMessage) => void) | null = null
 
+const routerLinkStub = defineComponent({
+  name: 'RouterLink',
+  props: ['to'],
+  setup(props, { slots }) {
+    return () => h('a', { 'data-to': JSON.stringify(props.to) }, slots.default?.())
+  },
+})
+
 function mountRunDetail() {
   return mount(RunDetail, {
     global: {
       stubs: {
+        RouterLink: routerLinkStub,
         A: passthrough('A'),
         AButton: defineComponent({ name: 'AButton', emits: ['click'], setup: (_p, { slots, emit }) => () => h('button', { onClick: (e: MouseEvent) => emit('click', e) }, slots.default?.()) }),
         ACard: passthrough('ACard'),
@@ -105,6 +118,7 @@ function mountRunDetail() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  route.query = {}
   wsMessageHandler = null
   tracingGetConfig.mockResolvedValue({ jaeger_ui_url: 'http://jaeger' })
   runGet.mockResolvedValue({
@@ -640,6 +654,28 @@ describe('RunDetail mount', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { project: 124, query: '124', expected: '124' },
+    { project: 124, query: '999', expected: '124' },
+    { project: null, query: ['124', '999'], expected: '124' },
+    { project: null, query: '-1', expected: undefined },
+    { project: null, query: '', expected: undefined },
+  ])('preserves just the project on parent and matrix run links ($project, $query)', async ({ project, query, expected }) => {
+    route.query = { project_id: query, resume_step: '8' }
+    runGet.mockResolvedValueOnce({
+      id: 42, project_id: project, parent_run_id: 452, case_id: 154, status: 'passed',
+      result_summary: { device_matrix_results: [{ run_id: 454, status: 'passed', serial: 'device-1' }] },
+      steps: [],
+    })
+    const wrapper = mountRunDetail()
+    await flushPromises()
+    const links = wrapper.findAll('a[data-to]').map(link => JSON.parse(link.attributes('data-to')!))
+    expect(links).toEqual([452, 454].map(runId => ({
+      name: 'run-detail', params: { runId }, ...(expected ? { query: { project_id: expected } } : {}),
+    })))
+    wrapper.unmount()
+  })
+
   it('links internal defects to their detail query instead of create-from-run form', async () => {
     const apiMod = await import('@/api')
     runGet.mockResolvedValueOnce({
@@ -655,14 +691,6 @@ describe('RunDetail mount', () => {
       items: [{ id: 7, project_id: 111, title: 'Sample defect', run_links: [{ id: 1, run_type: 'case', run_id: 273 }] }],
       total: 1,
     } as any)
-
-    const routerLinkStub = defineComponent({
-      name: 'RouterLink',
-      props: ['to'],
-      setup(props, { slots }) {
-        return () => h('a', { 'data-to': JSON.stringify(props.to) }, slots.default?.())
-      },
-    })
 
     const wrapper = mount(RunDetail, {
       global: {

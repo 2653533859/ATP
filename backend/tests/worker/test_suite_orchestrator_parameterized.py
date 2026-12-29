@@ -59,14 +59,24 @@ class _FakeSuiteDB:
         self.commits += 1
 
     async def flush(self):
+        for obj in self.added:
+            if type(obj).__name__ == "TestRun" and not obj.identity_token:
+                obj.identity_token = f"test-run-{obj.id}"
         return None
 
-    async def refresh(self, _obj):
+    async def scalar(self, _stmt):
+        return next(obj for obj in self.added if type(obj).__name__ == "TestRun")
+
+    async def refresh(self, _obj, **_kwargs):
         return None
 
     async def execute(self, _stmt, _params=None):
         if self._execute_results:
             return self._execute_results.pop(0)
+        if getattr(_stmt, "is_update", False):
+            child = await self.scalar(None)
+            child.suite_cancel_requested = True
+            return types.SimpleNamespace(rowcount=1)
         if _params is not None:
             return _FakeScalarResult([datetime.now(timezone.utc)])
         return _FakeScalarResult([])
@@ -111,6 +121,8 @@ def test_suite_execute_case_run_runs_parameterized_iterations(monkeypatch):
     monkeypatch.setattr(tasks, "_safe_publish_run_event", lambda *_args, **_kwargs: asyncio.sleep(0))
     monkeypatch.setattr(tasks, "_safe_invalidate_stats_cache", lambda *_args, **_kwargs: asyncio.sleep(0))
     monkeypatch.setattr(tasks, "_record_run_outcome", lambda *_args, **_kwargs: None)
+    # 本用例只验证参数展开，避免用模拟的运行编号查询本机 Redis 停止标记。
+    monkeypatch.setattr(tasks, "is_cancel_requested", lambda _run_id: False)
 
     outcome = asyncio.run(
         suite_orchestrator.execute_case_run(

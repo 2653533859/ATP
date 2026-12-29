@@ -24,13 +24,13 @@ def _terminal_test_run_statuses():
 def _terminal_plan_run_statuses():
     from app.models.plan import PlanRunStatus
 
-    return (PlanRunStatus.passed, PlanRunStatus.failed, PlanRunStatus.error)
+    return (PlanRunStatus.passed, PlanRunStatus.failed, PlanRunStatus.error, PlanRunStatus.cancelled)
 
 
 def _terminal_suite_run_statuses():
     from app.models.suite import SuiteRunStatus
 
-    return (SuiteRunStatus.passed, SuiteRunStatus.failed, SuiteRunStatus.error)
+    return (SuiteRunStatus.passed, SuiteRunStatus.failed, SuiteRunStatus.error, SuiteRunStatus.cancelled)
 
 
 def _terminal_mobile_run_statuses():

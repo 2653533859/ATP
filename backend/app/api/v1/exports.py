@@ -10,7 +10,7 @@ POST /runs/export/zip         批量导出多个 run 的 HTML 报告为 ZIP
 
 E.1 模板可选：?template=summary|full（默认 full；summary 不渲染步骤请求/响应）
 E.1 自定义封面：?cover_title=xxx&cover_logo_url=https://...
-E.1 报告缓存：MinIO key reports/run-{id}/{template}-{updated_at}.html，命中直接返回
+E.1 报告缓存：MinIO key reports/run-{id}/{template}-{版本摘要}.html，校验父子运行版本后返回
 """
 
 import asyncio
@@ -28,21 +28,23 @@ import httpx
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import Response
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.api.deps import assert_project_access, get_current_user
 from app.core.database import get_db
 from app.core.minio_client import read_bytes
 from app.core.object_refs import extract_object_name
 from app.core.url_security import resolve_public_http_url, validate_public_http_url
-from app.models.case import StepResult, TestCase, TestRun
+from app.models.case import TestCase, TestRun
 from app.models.plan import PlanRun, TestPlan
 from app.models.project import Module
 from app.models.suite import SuiteRun, TestSuite
 from app.models.user import User
 from app.models.user_project import ProjectRole
 from app.services.case_reports import build_report_html as _build_report_html
+from app.services.case_reports import iteration_summary, load_report_details, load_report_details_batch
 from app.services.group_reports import (
     build_plan_run_report_html as _build_plan_run_report_html,
 )
@@ -60,7 +62,6 @@ from app.services.junit import (
     sanitize_xml_text,
     write_outcome,
 )
-from app.services.sensitive_data_redactor import redact_sensitive_text
 
 _extract_minio_object = extract_object_name
 router = APIRouter(tags=["导出"])
@@ -198,14 +199,14 @@ async def export_run_junit(
         raise HTTPException(status_code=404, detail="执行记录不存在")
     await _assert_test_run_access(db, user, run)
 
-    result = await db.execute(select(StepResult).where(StepResult.run_id == run_id).order_by(StepResult.step_index))
-    steps = result.scalars().all()
+    steps, iterations = await load_report_details(db, run)
     run_status = getattr(run.status, "value", str(run.status))
     run_summary = getattr(run, "result_summary", None) or {}
     matrix_results = run_summary.get("device_matrix_results") if isinstance(run_summary, dict) else None
     has_matrix_results = isinstance(matrix_results, list) and bool(matrix_results)
-    has_run_level_issue = (
-        not steps and not has_matrix_results and run_status in {"failed", "error", "skipped", "cancelled"}
+    totals = None if steps or has_matrix_results else iteration_summary(run, len(iterations))
+    export_parent = not (steps or iterations or has_matrix_results) and (
+        run_status in {"failed", "error", "skipped", "cancelled"} or (totals is not None and run_status == "passed")
     )
 
     root = ET.Element("testsuites")
@@ -218,7 +219,10 @@ async def export_run_junit(
         },
     )
 
-    if has_run_level_issue:
+    if totals and totals.missing:
+        props = ET.SubElement(suite_el, "properties")
+        ET.SubElement(props, "property", {"name": "iteration_details_missing", "value": str(totals.missing)})
+    if export_parent:
         tc = ET.SubElement(
             suite_el,
             "testcase",
@@ -228,8 +232,7 @@ async def export_run_junit(
                 **run_time_attributes(run),
             },
         )
-        message = redact_sensitive_text(run.error_message) or f"Run status: {run_status}"
-        write_outcome(tc, run_status, message)
+        write_outcome(tc, run_status, getattr(run, "error_message", None) or f"Run status: {run_status}")
     elif has_matrix_results:
         for index, item in enumerate(matrix_results):
             item = item if isinstance(item, dict) else {}
@@ -246,6 +249,19 @@ async def export_run_junit(
                 },
             )
             write_outcome(tc, status, item.get("error"))
+    elif iterations:
+        for child in iterations:
+            tc = ET.SubElement(
+                suite_el,
+                "testcase",
+                {
+                    "name": f"Iteration-{child.iteration_index + 1} (Run-{child.id})",
+                    "classname": f"TestRun-{run.id}-Dataset",
+                    **run_time_attributes(child),
+                },
+            )
+            write_outcome(tc, child.status, child.error_message)
+        append_group_outcome(suite_el, run, f"Run-{run.id}", cancel_as_skip=False)
     else:
         for step in steps:
             tc = ET.SubElement(
@@ -258,7 +274,7 @@ async def export_run_junit(
                 },
             )
             write_outcome(tc, getattr(step.status, "value", step.status), step.error_message)
-    if run_status == "cancelled" and not has_run_level_issue and suite_el.find("testcase/error") is None:
+    if run_status == "cancelled" and not export_parent and suite_el.find("testcase/error") is None:
         tc = ET.SubElement(suite_el, "testcase", {"name": f"Run-{run.id}", "classname": f"TestRun-{run.id}"})
         write_outcome(tc, run_status, run.error_message)
     count_cases(suite_el)
@@ -325,7 +341,7 @@ async def export_plan_run_junit(
         if not suite_run_id:
             ts = ET.SubElement(root, "testsuite", {"name": suite_name, "time": "0"})
             tc = ET.SubElement(ts, "testcase", {"name": suite_name, "classname": f"PlanRun-{run_id}"})
-            skipped = item.get("status") == "skipped"
+            skipped = item.get("status") in {"skipped", "cancelled"}
             write_outcome(
                 tc,
                 "skipped" if skipped else "error",
@@ -352,12 +368,12 @@ logger = logging.getLogger(__name__)
 
 
 def _report_cache_object_name(run: TestRun, template_mode: str, cover_signature: str) -> str:
-    """构造 MinIO 缓存 key。包含 updated_at（毫秒）+ template + cover hash，保证内容变化即失效。"""
+    """按运行更新时间、模板、封面和迭代版本生成 MinIO 缓存键。"""
     ts = ""
     if run.updated_at:
         ts = run.updated_at.strftime("%Y%m%d%H%M%S%f")
     suffix = hashlib.md5(
-        f"s01-v1|{template_mode}|{cover_signature}|{ts}".encode(),
+        f"s01-v3|{template_mode}|{cover_signature}|{ts}".encode(),
         usedforsecurity=False,
     ).hexdigest()[:12]
     return f"reports/run-{run.id}/{template_mode}-{suffix}.html"
@@ -441,7 +457,7 @@ async def export_run_html(
     """导出执行报告为 HTML（截图内嵌 base64）。
 
     E.1: template=summary 不渲染请求/响应/截图；cover_title/cover_logo_url 自定义封面；
-    use_cache=True 时命中 MinIO 缓存直接返回，缓存 key 含 updated_at 自动失效。
+    use_cache=True 时可直接返回 MinIO 缓存。数据集父报告同时校验子运行版本。
     """
     run = await db.get(TestRun, run_id)
     if not run:
@@ -452,6 +468,16 @@ async def export_run_html(
     cover_sig = f"{cover_title or ''}|{cover_logo_url or ''}"
     run_status_val = getattr(run.status, "value", run.status)
     cacheable = run_status_val in {"passed", "failed", "error", "skipped", "cancelled"} and run.updated_at is not None
+    dataset_parent = iteration_summary(run) is not None
+    if cacheable and dataset_parent:
+        # 单独删除或更新迭代不会改变父运行的 updated_at。只读取同用例明细的版本信息。
+        revision = await db.execute(
+            select(func.count(TestRun.id), func.max(TestRun.id), func.max(TestRun.updated_at)).where(
+                TestRun.parent_run_id == run.id, TestRun.case_id == run.case_id, TestRun.iteration_index.is_not(None)
+            )
+        )
+        count, last_id, updated = revision.one()
+        cover_sig += f"|iterations:{count}:{last_id}:{updated}"
     cache_obj = _report_cache_object_name(run, template, cover_sig) if cacheable else ""
     if use_cache and cacheable:
         cached = await asyncio.to_thread(_try_read_cached_report, cache_obj)
@@ -465,8 +491,7 @@ async def export_run_html(
                 },
             )
 
-    result = await db.execute(select(StepResult).where(StepResult.run_id == run_id).order_by(StepResult.step_index))
-    steps = result.scalars().all()
+    steps, iterations = await load_report_details(db, run)
 
     case = await db.get(TestCase, run.case_id)
     case_name = case.name if case else f"Case-{run.case_id}"
@@ -474,14 +499,16 @@ async def export_run_html(
 
     html = await _build_report_html(
         run,
-        list(steps),
+        steps,
         case_name,
         case_type,
+        iterations=iterations,
         template_mode=template,
         cover_title=cover_title,
         cover_logo_url=cover_logo_url,
     )
-    if cacheable:
+    # 历史数据缺少迭代摘要，无法在读取缓存之前识别依赖关系，按实际明细渲染。
+    if cacheable and (dataset_parent or not iterations):
         await asyncio.to_thread(_try_write_cached_report, cache_obj, html)
     return Response(
         content=html,
@@ -509,8 +536,7 @@ async def export_run_pdf(
     await _assert_test_run_access(db, user, run)
     cover_logo_url = await _inline_cover_logo_for_pdf(cover_logo_url)
 
-    result = await db.execute(select(StepResult).where(StepResult.run_id == run_id).order_by(StepResult.step_index))
-    steps = result.scalars().all()
+    steps, iterations = await load_report_details(db, run)
 
     case = await db.get(TestCase, run.case_id)
     case_name = case.name if case else f"Case-{run.case_id}"
@@ -518,9 +544,10 @@ async def export_run_pdf(
 
     html = await _build_report_html(
         run,
-        list(steps),
+        steps,
         case_name,
         case_type,
+        iterations=iterations,
         template_mode=template,
         cover_title=cover_title,
         cover_logo_url=cover_logo_url,
@@ -535,6 +562,53 @@ async def export_run_pdf(
     )
 
 
+def _parse_zip_run_id(value: object) -> int | None:
+    # 与 test_runs.id 的有符号 INTEGER 一致。禁止 int(True)、int(1.9) 意外选中其他报告。
+    if isinstance(value, str):
+        digits = value.strip().lstrip("0")
+        if not (digits.isascii() and digits.isdecimal() and len(digits) <= 10):
+            return None
+        value = int(digits)
+    return value if type(value) is int and 0 < value <= 2_147_483_647 else None
+
+
+async def _load_zip_runs(db: AsyncSession, user: User, ids: list[int]) -> dict[int, tuple[TestRun, str, str]]:
+    """批次内每个项目只鉴权一次，全部通过后才读取步骤和渲染报告。"""
+    if not ids:
+        return {}
+    result = await db.execute(
+        select(TestRun, TestCase.name, TestCase.case_type, Module.project_id)
+        .outerjoin(TestCase, TestCase.id == TestRun.case_id)
+        .outerjoin(Module, Module.id == TestCase.module_id)
+        .options(
+            load_only(
+                TestRun.id,
+                TestRun.case_id,
+                TestRun.parent_run_id,
+                TestRun.status,
+                TestRun.duration_ms,
+                TestRun.error_message,
+                TestRun.result_summary,
+            )
+        )
+        .where(TestRun.id.in_(ids))
+    )
+    rows = {row[0].id: row for row in result.all()}
+    reports = {}
+    authorized = set()
+    for run_id in ids:
+        if run_id not in rows:
+            continue
+        run, name, case_type, project_id = rows[run_id]
+        if project_id is None:
+            raise HTTPException(status_code=404, detail="用例所属模块不存在")
+        if project_id not in authorized:
+            await assert_project_access(db, user, project_id, ProjectRole.viewer)
+            authorized.add(project_id)
+        reports[run_id] = (run, name, case_type.value)
+    return reports
+
+
 @router.post("/runs/export/zip")
 async def export_runs_zip(
     payload: dict = Body(...),
@@ -544,7 +618,7 @@ async def export_runs_zip(
     """批量导出多个执行记录的 HTML 报告为 ZIP（E.1）。
 
     body: {"run_ids": [int], "template": "full"|"summary", "cover_title": str?, "cover_logo_url": str?}
-    最多 50 个 run_id；逐个生成 HTML 后打包，缺失的 run 跳过并在 _missing.txt 中记录。
+    最多 50 个 run_id，按首次出现顺序打包，缺失和无效编号记入 _missing.txt。
     """
     run_ids = payload.get("run_ids") or []
     if not isinstance(run_ids, list) or not run_ids:
@@ -558,41 +632,30 @@ async def export_runs_zip(
     cover_title = payload.get("cover_title")
     cover_logo_url = await _validate_cover_logo_url(payload.get("cover_logo_url"))
 
+    parsed = [(_parse_zip_run_id(raw), raw) for raw in run_ids]
+    ids = list(dict.fromkeys(rid for rid, _ in parsed if rid is not None))
+    reports = await _load_zip_runs(db, user, ids)
+    missing = dict.fromkeys(str(raw if rid is None else rid) for rid, raw in parsed if rid not in reports)
+    details = await load_report_details_batch(db, [report[0] for report in reports.values()])
     buf = io.BytesIO()
-    missing: list[int] = []
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for rid in run_ids:
-            try:
-                rid_int = int(rid)
-            except (TypeError, ValueError):
-                missing.append(rid)
-                continue
-            run = await db.get(TestRun, rid_int)
-            if not run:
-                missing.append(rid_int)
-                continue
-            await _assert_test_run_access(db, user, run)
-            result = await db.execute(
-                select(StepResult).where(StepResult.run_id == rid_int).order_by(StepResult.step_index)
-            )
-            steps = result.scalars().all()
-            case = await db.get(TestCase, run.case_id)
-            case_name = case.name if case else f"Case-{run.case_id}"
-            case_type = case.case_type.value if case else ""
+        for run_id, (run, case_name, case_type) in reports.items():
+            steps, iterations = details[run_id]
             html = await _build_report_html(
                 run,
-                list(steps),
+                steps,
                 case_name,
                 case_type,
+                iterations=iterations,
                 template_mode=template_mode,
                 cover_title=cover_title,
                 cover_logo_url=cover_logo_url,
             )
-            zf.writestr(f"run-{rid_int}-report.html", html)
+            zf.writestr(f"run-{run_id}-report.html", html)
         if missing:
             zf.writestr(
                 "_missing.txt",
-                "以下 run_id 未找到或无效：\n" + "\n".join(str(m) for m in missing),
+                "以下 run_id 未找到或无效：\n" + "\n".join(missing),
             )
 
     buf.seek(0)

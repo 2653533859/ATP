@@ -6,6 +6,24 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.functions import FunctionElement
 
 
+class _BeijingTime(FunctionElement):
+    inherit_cache = True
+
+
+@compiles(_BeijingTime)
+def _compile_beijing_time(element: _BeijingTime, compiler: Any, **kw: Any) -> str:
+    col_sql = compiler.process(list(element.clauses)[0], **kw)
+    # created_at 是 timestamptz，先转北京时间再取日期，避免依赖 PostgreSQL 会话时区。
+    return f"({col_sql} AT TIME ZONE 'Asia/Shanghai')"
+
+
+@compiles(_BeijingTime, "sqlite")
+def _compile_beijing_time_sqlite(element: _BeijingTime, compiler: Any, **kw: Any) -> str:
+    col_sql = compiler.process(list(element.clauses)[0], **kw)
+    # SQLite 存储 UTC 无时区时间。截去秒以下精度，防止 59.999999 被日期函数进位到次日。
+    return f"datetime(substr({col_sql}, 1, 19), '+8 hours')"
+
+
 class _DailyDateBucket(FunctionElement):
     inherit_cache = True
 
@@ -55,7 +73,9 @@ def _compile_weekly_sqlite(element: _WeeklyDateBucket, compiler: Any, **kw: Any)
     return f"date({col_sql}, 'weekday 0', '-6 days')"
 
 
-def date_bucket(created_at_column: Any, aggregate: str) -> FunctionElement:
+def date_bucket(created_at_column: Any, aggregate: str, *, beijing_time: bool = False) -> FunctionElement:
+    if beijing_time:
+        created_at_column = _BeijingTime(created_at_column)
     if aggregate == "monthly":
         return _MonthlyDateBucket(created_at_column)
     if aggregate == "weekly":

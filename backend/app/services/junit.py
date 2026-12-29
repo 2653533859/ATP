@@ -54,7 +54,12 @@ def append_suite(root: ET.Element, name: str, run: Any, runs: dict) -> None:
                 **run_time_attributes(actual),
             },
         )
-        write_outcome(tc, item.get("status") or "error", item.get("error") or item.get("error_message"))
+        status = item.get("status") or "error"
+        write_outcome(
+            tc,
+            "skipped" if status == "cancelled" and item.get("suite_cancel_requested") else status,
+            item.get("error") or item.get("error_message"),
+        )
     fixtures = (getattr(run, "result_summary", None) or {}).get("fixtures") or {}
     if fixtures.get("status") == "failed":
         tc = ET.SubElement(suite, "testcase", {"name": "fixtures", "classname": safe_suite_name})
@@ -64,12 +69,17 @@ def append_suite(root: ET.Element, name: str, run: Any, runs: dict) -> None:
     count_cases(suite)
 
 
-def append_group_outcome(root: ET.Element, run: Any, name: str) -> None:
+def append_group_outcome(root: ET.Element, run: Any, name: str, *, cancel_as_skip: bool = True) -> None:
     """保留未体现在明细中的组级失败，如计划在两批之间被取消。"""
     raw_status = getattr(run, "status", None)
     status = getattr(raw_status, "value", raw_status)
     if status not in {"failed", "error", "cancelled"}:
         return
+    if status == "cancelled" and cancel_as_skip:
+        # 主动停止在 JUnit 中用 skipped 表示，已有跳过明细时不再追加一条组级记录。
+        if root.find(".//testcase/skipped") is not None:
+            return
+        status = "skipped"
     if root.find(".//testcase/error") is not None or (
         status == "failed" and root.find(".//testcase/failure") is not None
     ):

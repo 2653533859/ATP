@@ -611,13 +611,16 @@ def run_test_suite(self, suite_run_id: int, extra_vars: dict, trace_id: str | No
                     await db.commit()
 
                 total_start = time.monotonic()
-                await _execute_suite_cases(
+                completed = await _execute_suite_cases(
                     db,
                     suite_run,
                     suite,
                     extra_vars,
                     execution_queue=_celery_task_queue(self),
                 )
+                if completed is False:
+                    await db.rollback()
+                    return
                 suite_run.duration_ms = int((time.monotonic() - total_start) * 1000)
                 await db.commit()
                 _record_run_outcome("suite", suite_run.status)
@@ -735,6 +738,9 @@ def run_test_plan(self, plan_run_id: int, extra_vars: dict, trace_id: str | None
                     execute_plan_suite_fn=_execute_plan_suite,
                     is_cancelled_fn=is_group_cancelled,
                 )
+                if plan_result is None:
+                    await db.rollback()
+                    return
                 counts = plan_result["counts"]
                 plan_config = plan_result["plan_config"]
                 suite_run_results = plan_result["suite_run_results"]

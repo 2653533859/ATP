@@ -541,19 +541,11 @@ async def _finalize_client_run_notifications(db: AsyncSession, run: TestRun) -> 
         report_html: str | None = None
         if await email_html_report_enabled(db, module.project_id):
             try:
-                from app.services.case_reports import build_report_html
+                from app.services.case_reports import build_report_html, load_report_details
 
-                steps = list(
-                    (
-                        await db.execute(
-                            select(StepResult).where(StepResult.run_id == run.id).order_by(StepResult.step_index.asc())
-                        )
-                    )
-                    .scalars()
-                    .all()
-                )
+                steps, iterations = await load_report_details(db, run)
                 case_type_val = getattr(case.case_type, "value", str(case.case_type))
-                report_html = await build_report_html(run, steps, case.name, case_type_val)
+                report_html = await build_report_html(run, steps, case.name, case_type_val, iterations=iterations)
             except Exception as exc:
                 logger.warning("Desktop client run HTML report build failed for run %s: %s", run.id, exc)
 

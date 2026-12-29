@@ -62,7 +62,7 @@
     </header>
 
     <div
-      v-if="!workbenchLoading && !loading"
+      v-if="!verdictPending"
       class="workbench-verdict"
       :class="'workbench-verdict-' + workbenchVerdict.tone"
       role="status"
@@ -109,8 +109,8 @@
           <button type="button" class="text-action" @click="goToRuns">{{ t('dashboard.workbench.open_runs') }} <ArrowRightOutlined /></button>
         </div>
       </div>
-      <a-skeleton v-if="workbenchLoading" active :paragraph="{ rows: 3 }" />
-      <a-empty v-else-if="recentRuns.length === 0" :description="t(workbenchLoadFailed ? 'dashboard.workbench.verdict_unavailable' : 'dashboard.workbench.no_recent_runs')" />
+      <a-skeleton v-if="recentRunsLoading" active :paragraph="{ rows: 3 }" />
+      <a-empty v-else-if="recentRuns.length === 0" :description="t(recentRunsLoadFailed ? 'dashboard.workbench.verdict_unavailable' : 'dashboard.workbench.no_recent_runs')" />
       <table v-else class="runs-table" :aria-label="t('dashboard.workbench.recent_runs')">
         <thead>
           <tr>
@@ -127,13 +127,13 @@
             :key="run.id"
             tabindex="0"
             class="run-row"
-            @click="goToRunDetail(run.id)"
-            @keydown.enter.prevent="goToRunDetail(run.id)"
-            @keydown.space.prevent="goToRunDetail(run.id)"
+            @click="goToRunDetail(run)"
+            @keydown.enter.prevent="goToRunDetail(run)"
+            @keydown.space.prevent="goToRunDetail(run)"
           >
             <td class="run-id">#{{ run.id }}</td>
             <td class="run-name">
-              <button type="button" class="run-link" tabindex="-1" @click.stop="goToRunDetail(run.id)">
+              <button type="button" class="run-link" tabindex="-1" @click.stop="goToRunDetail(run)">
                 {{ recentRunCaseLabel(run) }}
               </button>
               <div v-if="recentRunMeta(run)" class="run-meta">
@@ -181,7 +181,7 @@
           <div v-else class="service-unavailable">{{ t('dashboard.workbench.services_unavailable') }}</div>
           <button type="button" class="service-row alert-link" @click="goToDashboardAlerts">
             <span>{{ t('dashboard.workbench.active_alerts') }}</span>
-            <span>{{ !effectiveProjectId ? t('dashboard.workbench.alerts_select_project') : alertsLoadFailed ? '—' : workbench.alertCount }}</span>
+            <span>{{ !effectiveProjectId ? t('dashboard.workbench.alerts_select_project') : alertsLoading || alertsLoadFailed ? '—' : dashboardAlertEvents.length }}</span>
           </button>
         </aside>
 
@@ -209,7 +209,7 @@
             <LazyChartCard
               :title="chart.title"
               :min-height="index === 0 ? 210 : 280"
-              @visible="onChartVisible(chart.lazyKey, chart.loader)"
+              @visible="onChartVisible(chart.lazyKey)"
             >
               <template #extra>
                 <a-dropdown>
@@ -273,7 +273,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch, type ComponentPublicInstance } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch, type ComponentPublicInstance } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
@@ -289,10 +289,13 @@ import { useThemeStore } from '@/stores/theme'
 import { hasAnyRole } from '@/utils/permissions'
 import { supportsFeature } from '@/runtimeMode'
 import { formatLocalDateTime } from '@/utils/dateTime'
+import { buildRunDetailLocation } from '@/utils/caseExecution'
 import { downloadBlob } from '@/utils/download'
 import {
   cloneDefaultDashboardLayout,
+  dashboardDateKey,
   fillTrendGaps,
+  msUntilDashboardMidnight,
   normalizeDashboardLayout,
   type DashboardLayoutItem,
 } from '@/utils/dashboardView'
@@ -353,7 +356,6 @@ type WorkbenchData = {
   todayRuns: number
   todayFailed: number
   pendingReviews: number
-  alertCount: number
 }
 
 type PassRateTrendItem = {
@@ -508,9 +510,11 @@ const days = ref(initialDays())
 const caseType = ref<DashboardCaseType | undefined>(initialCaseType())
 const loading = ref(false)
 const workbenchLoading = ref(false)
+const recentRunsLoading = ref(false)
+const recentRunsLoadFailed = ref(false)
+const alertsLoading = ref(false)
 const workbenchUpdatedAt = ref('')
-// 加载失败时 resetWorkbench() 会把计数归零，若不单独标记，结论会显示「一切正常」——
-// 那是假报平安。这个标记让结论退化成「数据不可用」而不是宣称没有失败。
+// 区分真实零值和加载失败，防止数据不可用时给出正常结论。
 const workbenchLoadFailed = ref(false)
 const overviewLoadFailed = ref(false)
 const alertsLoadFailed = ref(false)
@@ -589,12 +593,6 @@ const emptyDescription = computed(() => {
 
 function createEmptyOverview(): OverviewData {
   return { total_cases: 0, total_runs: 0, pass_rate: 0, recent_runs_7d: 0 }
-}
-
-function resetWorkbench() {
-  workbench.todayRuns = 0
-  workbench.todayFailed = 0
-  workbench.alertCount = dashboardAlertEvents.value.length
 }
 
 function fillPassRateGaps(data: PassRateTrendItem[], numDays: number): PassRateTrendItem[] {
@@ -919,9 +917,9 @@ function syncFiltersToRoute() {
   }
 }
 
-function goToRunDetail(runId: number) {
+function goToRunDetail(run: RunListItem) {
   syncFiltersToRoute()
-  void router.push({ name: 'run-detail', params: { runId: String(runId) } })
+  void router.push(buildRunDetailLocation(run.id, run.project_id ?? effectiveProjectId.value))
 }
 
 function goToPendingReviews() {
@@ -958,11 +956,6 @@ function formatDuration(value?: number | null) {
   if (value == null) return '—'
   if (value < 1000) return `${value} ms`
   return `${(value / 1000).toFixed(2)} s`
-}
-
-function isToday(value: string) {
-  const today = new Date().toISOString().slice(0, 10)
-  return value === today
 }
 
 function handleFailureClick(params: unknown) {
@@ -1111,7 +1104,6 @@ const workbench = reactive<WorkbenchData>({
   todayRuns: 0,
   todayFailed: 0,
   pendingReviews: 0,
-  alertCount: 0,
 })
 const passRateOption = ref(buildPassRateOption())
 const durationOption = ref(buildDurationOption())
@@ -1123,9 +1115,8 @@ const suiteTrendOption = ref(buildAggregateTrendOption([], t('dashboard.charts.s
 const caseTypeDistributionOption = ref(buildCaseTypeDistributionOption())
 const moduleDefectsOption = ref(buildModuleDefectsOption())
 
-const loadedCharts = ref(new Set<string>())
-
-type ChartKey = 'passRate' | 'duration' | 'failure' | 'executor' | 'trigger' | 'plan' | 'suite' | 'caseTypeDist' | 'moduleDefects'
+type ChartKey = keyof typeof chartLoaders
+const loadedCharts = ref(new Set<ChartKey>())
 
 function resetOverview() {
   Object.assign(overview, createEmptyOverview())
@@ -1151,21 +1142,22 @@ function currentAggregateParams(): AggregateParams {
   }
 }
 
-function onChartVisible(key: ChartKey, loader: () => Promise<void>) {
+function onChartVisible(key: ChartKey | 'passRate') {
+  // 通过率已经随首屏加载，无需在图表进入视口时再次拉取。
+  if (key === 'passRate' || loadedCharts.value.has(key)) return
   loadedCharts.value.add(key)
-  void loader()
+  void chartLoaders[key]()
 }
 
-const chartLoaders: Record<ChartKey, (generation?: number) => Promise<void>> = {
-  passRate: (generation) => loadPassRateTrend(generation),
-  duration: (generation) => loadDurationTrend(generation),
-  failure: (generation) => loadFailureTop(generation),
-  executor: (generation) => loadExecutorTop(generation),
-  trigger: (generation) => loadTriggerTypeStats(generation),
-  plan: (generation) => loadPlanTrend(generation),
-  suite: (generation) => loadSuiteTrend(generation),
-  caseTypeDist: (generation) => loadCaseTypeDistribution(generation),
-  moduleDefects: (generation) => loadModuleDefects(generation),
+const chartLoaders = {
+  duration: loadDurationTrend,
+  failure: loadFailureTop,
+  executor: loadExecutorTop,
+  trigger: loadTriggerTypeStats,
+  plan: loadPlanTrend,
+  suite: loadSuiteTrend,
+  caseTypeDist: loadCaseTypeDistribution,
+  moduleDefects: loadModuleDefects,
 }
 
 function chartTitle(key: LayoutChartKey): string {
@@ -1188,7 +1180,6 @@ const chartDefinitions = computed(() => ({
     title: `${chartTitle('pass_rate_trend')} · ${selectedPeriodLabel.value}`,
     dataAttr: 'pass_rate_trend',
     lazyKey: 'passRate' as const,
-    loader: loadPassRateTrend,
     exportKey: 'pass_rate_trend' as const,
     option: passRateOption,
     span: 24,
@@ -1198,7 +1189,6 @@ const chartDefinitions = computed(() => ({
     title: chartTitle('duration_trend'),
     dataAttr: 'duration_trend',
     lazyKey: 'duration' as const,
-    loader: loadDurationTrend,
     exportKey: 'duration_trend' as const,
     option: durationOption,
     span: 12,
@@ -1208,7 +1198,6 @@ const chartDefinitions = computed(() => ({
     title: chartTitle('failure_top'),
     dataAttr: 'failure_top',
     lazyKey: 'failure' as const,
-    loader: loadFailureTop,
     exportKey: 'failure_top' as const,
     option: failureTopOption,
     span: 12,
@@ -1218,7 +1207,6 @@ const chartDefinitions = computed(() => ({
     title: chartTitle('executor_top'),
     dataAttr: 'executor_top',
     lazyKey: 'executor' as const,
-    loader: loadExecutorTop,
     exportKey: 'executor_top' as const,
     option: executorTopOption,
     span: 12,
@@ -1228,7 +1216,6 @@ const chartDefinitions = computed(() => ({
     title: chartTitle('trigger_type'),
     dataAttr: 'trigger_type',
     lazyKey: 'trigger' as const,
-    loader: loadTriggerTypeStats,
     exportKey: 'trigger_type' as const,
     option: triggerTypeOption,
     span: 12,
@@ -1238,7 +1225,6 @@ const chartDefinitions = computed(() => ({
     title: chartTitle('plan_trend'),
     dataAttr: 'plan_trend',
     lazyKey: 'plan' as const,
-    loader: loadPlanTrend,
     exportKey: 'plan_trend' as const,
     option: planTrendOption,
     span: 12,
@@ -1248,7 +1234,6 @@ const chartDefinitions = computed(() => ({
     title: chartTitle('suite_trend'),
     dataAttr: 'suite_trend',
     lazyKey: 'suite' as const,
-    loader: loadSuiteTrend,
     exportKey: 'suite_trend' as const,
     option: suiteTrendOption,
     span: 12,
@@ -1258,7 +1243,6 @@ const chartDefinitions = computed(() => ({
     title: chartTitle('module_defects'),
     dataAttr: 'module_defects',
     lazyKey: 'moduleDefects' as const,
-    loader: loadModuleDefects,
     exportKey: 'module_defects' as const,
     option: moduleDefectsOption,
     span: 12,
@@ -1268,7 +1252,6 @@ const chartDefinitions = computed(() => ({
     title: chartTitle('case_type_distribution'),
     dataAttr: 'case_type_distribution',
     lazyKey: 'caseTypeDist' as const,
-    loader: loadCaseTypeDistribution,
     exportKey: 'case_type_distribution' as const,
     option: caseTypeDistributionOption,
     span: 12,
@@ -1294,16 +1277,20 @@ async function loadProjects() {
   }
 }
 
-async function loadFirstScreen(generation = loadGeneration) {
-  loading.value = true
-  try {
-    await Promise.all([
-      loadOverview(generation),
-      loadPassRateTrend(generation),
-    ])
-  } finally {
-    if (isCurrentLoad(generation)) loading.value = false
-  }
+async function loadFirstScreen(generation: number) {
+  const params = currentTrendParams()
+  const trend = statisticsApi.passRateTrend(params)
+  // 同一轮首页刷新共享日趋势。周、月图另查今天，避免用整周或整月的汇总作今日计数。
+  const daily = params.aggregate === 'daily'
+    ? trend
+    : statisticsApi.passRateTrend({ ...params, days: 1, aggregate: 'daily' })
+  await Promise.all([
+    loadOverview(generation),
+    loadPassRateTrend(generation, trend, params.days),
+    loadDashboardAlerts(generation),
+    loadTodayCounts(generation, daily),
+    loadRecentRuns(generation),
+  ])
 }
 
 const canSeeServices = computed(() => hasAnyRole(auth.user?.role, ['admin', 'engineer']))
@@ -1311,15 +1298,19 @@ const canSeeServices = computed(() => hasAnyRole(auth.user?.role, ['admin', 'eng
 const { serviceChecks, serviceOverviewStatus, servicesLoading, registrationPending, isSyncing, degradedServiceCount } =
   useDashboardServices(canSeeServices)
 
-// 历史事件只供查看，不能据此判定当前仍有故障。
+// 已确认的失败可立即显示，其余结论等待各项检查完成。
+const verdictPending = computed(() =>
+  workbenchLoading.value || (workbench.todayFailed === 0 && (loading.value || recentRunsLoading.value || alertsLoading.value)),
+)
+
 const workbenchVerdict = computed(() => {
-  if (workbenchLoadFailed.value || workbenchLoading.value || loading.value) {
+  if (workbenchLoadFailed.value || verdictPending.value) {
     return { tone: 'warning', text: t('dashboard.workbench.verdict_unavailable') }
   }
   if (workbench.todayFailed > 0) {
     return { tone: 'error', text: t('dashboard.workbench.verdict_failed', { count: workbench.todayFailed }) }
   }
-  if (overviewLoadFailed.value || alertsLoadFailed.value) {
+  if (overviewLoadFailed.value || recentRunsLoadFailed.value || alertsLoadFailed.value) {
     return { tone: 'warning', text: t('dashboard.workbench.verdict_unavailable') }
   }
   if (servicesLoading.value) {
@@ -1337,56 +1328,59 @@ const workbenchVerdict = computed(() => {
   return { tone: 'ok', text: t('dashboard.workbench.verdict_ok') }
 })
 
-async function loadWorkbench(generation = loadGeneration) {
+async function loadTodayCounts(generation: number, daily: Promise<PassRateTrendItem[]>) {
   workbenchLoading.value = true
   workbenchLoadFailed.value = false
+  workbenchUpdatedAt.value = ''
   try {
-    const params = currentTrendParams()
-    const [trend, runs] = await Promise.all([
-      statisticsApi.passRateTrend({ ...params, days: Math.min(params.days, 7), aggregate: 'daily' }),
-      runApi.list({ page: 1, page_size: 5, project_id: params.project_id, case_type: params.case_type }),
-    ])
+    const trend = await daily
     if (!isCurrentLoad(generation)) return
-    const today = trend.find(item => isToday(item.date))
+    const date = dashboardDateKey()
+    const today = trend.find(item => item.date === date)
     workbench.todayRuns = today?.total ?? 0
     workbench.todayFailed = today ? Math.max(today.total - today.passed, 0) : 0
-    workbench.alertCount = dashboardAlertEvents.value.length
-    recentRuns.value = runs.items
-    workbenchUpdatedAt.value = new Date().toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
+  } catch {
+    if (!isCurrentLoad(generation)) return
+    workbenchLoadFailed.value = import.meta.env.VITE_ENABLE_PROTOTYPE_DATA !== 'true'
+    workbench.todayRuns = workbenchLoadFailed.value ? 0 : 18
+    workbench.todayFailed = 0
+  } finally {
+    if (isCurrentLoad(generation)) {
+      workbenchLoading.value = false
+      if (!workbenchLoadFailed.value) {
+        workbenchUpdatedAt.value = new Date().toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
+      }
+    }
+  }
+}
+
+async function loadRecentRuns(generation: number) {
+  recentRunsLoading.value = true
+  recentRunsLoadFailed.value = false
+  try {
+    const { project_id, case_type } = currentDashboardParams()
+    const runs = await runApi.list({ page: 1, page_size: 5, project_id, case_type })
+    if (isCurrentLoad(generation)) recentRuns.value = runs.items
   } catch {
     if (!isCurrentLoad(generation)) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
-      workbench.todayRuns = 18
-      workbench.todayFailed = 0
-      workbench.pendingReviews = 2
-      workbench.alertCount = 0
       recentRuns.value = [
         { id: 104, case_id: 12, case_title: '用户登录流程 - 账密正常鉴权', status: 'passed', created_at: new Date(Date.now() - 1000 * 60 * 15).toISOString(), duration_ms: 1840 },
         { id: 103, case_id: 15, case_title: '商品详情页加载与结算校验', status: 'passed', created_at: new Date(Date.now() - 1000 * 60 * 42).toISOString(), duration_ms: 3210 },
         { id: 102, case_id: 8, case_title: 'API 契约测试 - /v1/auth/token', status: 'passed', created_at: new Date(Date.now() - 1000 * 60 * 78).toISOString(), duration_ms: 450 },
       ] as unknown as RunListItem[]
-      workbenchUpdatedAt.value = new Date().toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
       return
     }
-    workbenchLoadFailed.value = true
+    recentRunsLoadFailed.value = true
     recentRuns.value = []
-    resetWorkbench()
   } finally {
-    if (isCurrentLoad(generation)) workbenchLoading.value = false
+    if (isCurrentLoad(generation)) recentRunsLoading.value = false
   }
-}
-
-async function refreshLoadedCharts(generation = loadGeneration) {
-  const tasks: Promise<void>[] = []
-  for (const key of loadedCharts.value) {
-    const loader = chartLoaders[key as ChartKey]
-    if (loader) tasks.push(loader(generation))
-  }
-  if (tasks.length) await Promise.all(tasks)
 }
 
 async function loadOverview(generation = loadGeneration) {
   const params = currentDashboardParams()
+  loading.value = true
   try {
     const data = await statisticsApi.overview(params)
     if (!isCurrentLoad(generation)) return
@@ -1396,6 +1390,8 @@ async function loadOverview(generation = loadGeneration) {
   } catch {
     if (!isCurrentLoad(generation)) return
     if (import.meta.env.VITE_ENABLE_PROTOTYPE_DATA === 'true') {
+      workbench.pendingReviews = 2
+      overviewLoadFailed.value = false
       Object.assign(overview, {
         total_cases: 128,
         total_runs: 1420,
@@ -1406,15 +1402,16 @@ async function loadOverview(generation = loadGeneration) {
     }
     overviewLoadFailed.value = true
     resetOverview()
+  } finally {
+    if (isCurrentLoad(generation)) loading.value = false
   }
 }
 
-async function loadPassRateTrend(generation = loadGeneration) {
-  const params = currentTrendParams()
+async function loadPassRateTrend(generation: number, trend: Promise<PassRateTrendItem[]>, numDays: number) {
   try {
-    const data = await statisticsApi.passRateTrend(params)
+    const data = await trend
     if (!isCurrentLoad(generation)) return
-    const filled = fillPassRateGaps(data, params.days)
+    const filled = fillPassRateGaps(data, numDays)
     passRateOption.value = buildPassRateOption(filled)
   } catch {
     if (isCurrentLoad(generation)) passRateOption.value = buildPassRateOption()
@@ -1509,13 +1506,10 @@ async function loadModuleDefects(generation = loadGeneration) {
 
 async function refreshDashboard() {
   const generation = ++loadGeneration
-  await loadFirstScreen(generation)
-  if (!isCurrentLoad(generation)) return
-  await loadDashboardAlerts(generation)
-  if (!isCurrentLoad(generation)) return
-  await loadWorkbench(generation)
-  if (!isCurrentLoad(generation)) return
-  await refreshLoadedCharts(generation)
+  await Promise.all([
+    loadFirstScreen(generation),
+    ...Array.from(loadedCharts.value, key => chartLoaders[key](generation)),
+  ])
 }
 
 watch(
@@ -1604,23 +1598,28 @@ watch(dashboardLayout, (layout) => {
 }, { deep: true })
 
 // 语言切换：重新拉取数据以让 echarts 配置中的 t() 文案刷新
-watch(locale, async () => {
-  const generation = ++loadGeneration
-  await loadFirstScreen(generation)
-  if (!isCurrentLoad(generation)) return
-  await refreshLoadedCharts(generation)
+watch(locale, refreshDashboard)
+
+let midnightTimer: ReturnType<typeof setTimeout> | undefined
+function scheduleMidnightRefresh() {
+  midnightTimer = setTimeout(() => {
+    scheduleMidnightRefresh()
+    void refreshDashboard()
+  }, msUntilDashboardMidnight())
+}
+
+onUnmounted(() => {
+  clearTimeout(midnightTimer)
+  loadGeneration++
 })
 
 onMounted(() => {
+  scheduleMidnightRefresh()
   syncFiltersToRoute()
   void loadDashboardLayoutSetting()
   void loadProjects()
-  void loadFirstScreen()
+  void refreshDashboard()
   void loadStorageAlert()
-  const generation = loadGeneration
-  void loadDashboardAlerts(generation).then(() => {
-    if (isCurrentLoad(generation)) void loadWorkbench(generation)
-  })
 })
 
 async function loadStorageAlert() {
@@ -1634,25 +1633,21 @@ async function loadStorageAlert() {
 
 async function loadDashboardAlerts(generation = loadGeneration) {
   alertsLoadFailed.value = false
-  if (!canSeeServices.value || dashboardScope.value !== 'project' || !projectId.value) {
-    if (!isCurrentLoad(generation)) return
-    dashboardAlertEvents.value = []
-    workbench.alertCount = 0
-    return
-  }
+  dashboardAlertEvents.value = []
+  alertsLoading.value = true
   try {
+    if (!canSeeServices.value || dashboardScope.value !== 'project' || !projectId.value) return
     const data = await dashboardAlertApi.listEvents({
       project_id: projectId.value,
       limit: 3,
     })
     if (!isCurrentLoad(generation)) return
     dashboardAlertEvents.value = data
-    workbench.alertCount = dashboardAlertEvents.value.length
   } catch {
     if (!isCurrentLoad(generation)) return
     alertsLoadFailed.value = true
-    dashboardAlertEvents.value = []
-    workbench.alertCount = 0
+  } finally {
+    if (isCurrentLoad(generation)) alertsLoading.value = false
   }
 }
 

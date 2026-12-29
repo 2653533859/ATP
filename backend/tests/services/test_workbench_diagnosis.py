@@ -3,6 +3,13 @@
 from app.services.workbench_diagnosis import build_rule_task_diagnosis
 
 
+def test_cancelled_groups_do_not_produce_a_child_failure_diagnosis():
+    for kind in ("suite", "plan"):
+        result = build_rule_task_diagnosis(task_type=kind, run_id=44, status="cancelled")
+        assert result["status"] == "skipped" and not result["repair_suggestions"]
+        assert build_rule_task_diagnosis(task_type=kind, run_id=45, status="error")["status"] == "done"
+
+
 def test_android_diagnosis_prioritizes_anr_over_generic_incidents():
     result = build_rule_task_diagnosis(
         task_type="android",

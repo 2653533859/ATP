@@ -9,6 +9,13 @@ import {
 } from './dashboardView'
 
 describe('dashboard view helpers', () => {
+  it('keeps the daily range in UTC+8 across New Year regardless of the browser timezone', () => {
+    const data = [{ date: '2027-01-01', total: 1 }]
+    const makeZero = (date: string) => ({ date, total: 0 })
+    const today = new Date('2026-12-31T16:00:00Z')
+    expect(fillTrendGaps(data, 2, makeZero, { today })).toEqual([makeZero('2026-12-31'), data[0]])
+  })
+
   it('generates an inclusive daily date range', () => {
     expect(generateDateRange('2026-07-08', '2026-07-10')).toEqual(['2026-07-08', '2026-07-09', '2026-07-10'])
     expect(generateDateRange('2026-07-10', '2026-07-10')).toEqual(['2026-07-10'])

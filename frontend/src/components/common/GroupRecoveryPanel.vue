@@ -14,7 +14,7 @@
       <a-alert :type="state.requires_reconciliation ? 'warning' : 'info'" show-icon
         :message="reasonText" :description="state.requires_reconciliation ? t('executionRecovery.verify_hint') : undefined" />
       <a-descriptions size="small" :column="2" class="recovery-metadata">
-        <a-descriptions-item :label="t('executionRecovery.run_status')">{{ state.run_status }}</a-descriptions-item>
+        <a-descriptions-item :label="t('executionRecovery.run_status')">{{ t(`run.statuses.${state.run_status}`) }}</a-descriptions-item>
         <a-descriptions-item :label="t('executionRecovery.dispatch')">{{ state.dispatch?.status || t('executionRecovery.no_dispatch') }}</a-descriptions-item>
         <a-descriptions-item :label="t('executionRecovery.accepted')">{{ time(state.dispatch?.accepted_at) }}</a-descriptions-item>
         <a-descriptions-item :label="t('executionRecovery.cancel_time')">{{ time(state.cancel_requested_at) }}</a-descriptions-item>

@@ -688,6 +688,24 @@ describe('TaskCenterView G01-G04 workbench standards', () => {
     expect(vm.targetOptions).toEqual([{ id: 802, name: 'Suite-8 (#802)' }])
   })
 
+  it('keeps cancelled suites and plans out of failed counts and diagnosis without hiding real errors', async () => {
+    taskList.mockResolvedValueOnce({
+      items: [
+        task({ id: 'suite:44', task_type: 'suite', run_id: 44, status: 'cancelled', can_retry: true }),
+        task({ id: 'plan:28', task_type: 'plan', run_id: 28, status: 'cancelled', can_retry: true }),
+        task({ id: 'case:33', task_type: 'case', run_id: 33, status: 'cancelled', metadata: { suite_cancel_requested: true } }),
+        task({ id: 'suite:45', task_type: 'suite', run_id: 45, status: 'error' }),
+      ],
+      total: 4, has_more: false,
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    expect((wrapper.vm as any).pageFailedCount).toBe(1)
+    expect(wrapper.findAll('button').filter(button => button.text() === 'task_center.diagnose')).toHaveLength(1)
+    expect(wrapper.text()).toContain('task_center.statuses.cancelled')
+    wrapper.unmount()
+  })
+
   it('renders pagination summary when total > 0 and uses non-empty loading state in diagnosis modal', async () => {
     const pendingDiagnosis = deferred<Record<string, unknown>>()
     failureDiagnosis.mockReturnValueOnce(pendingDiagnosis.promise)

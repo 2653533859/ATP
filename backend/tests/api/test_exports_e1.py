@@ -49,9 +49,10 @@ def _isolate_report_rendering_from_access_checks(monkeypatch):
         return None
 
     monkeypatch.setattr(exports_mod, "_assert_test_run_access", allow)
+    monkeypatch.setattr(exports_mod, "assert_project_access", allow)
 
 
-from app.models.case import CaseType, RunStatus, StepResult, TestCase, TestRun
+from app.models.case import CaseType, RunStatus, StepResult, TestRun
 
 
 def _now():
@@ -211,41 +212,16 @@ def test_report_cache_object_name_changes_when_run_updated_at_changes():
 
 
 class _BatchDB:
-    """伪 db：按 run_id 返回 run，按 case_id 返回 case，steps 返回空列表。"""
+    """返回运行、用例和项目的联查结果，步骤及子运行均为空。"""
 
     def __init__(self, runs):
         self._runs = runs
 
-    async def get(self, model, pk):
-        name = getattr(model, "__name__", "")
-        if name == "TestRun":
-            return self._runs.get(pk)
-        if name == "TestCase":
-            case = TestCase(
-                id=pk,
-                name=f"case-{pk}",
-                case_code=f"ATP-X-API-{pk:04d}",
-                summary=f"case-{pk}",
-                case_type=CaseType.api,
-                module_id=1,
-                creator_id=1,
-                config={},
-            )
-            case.created_at = _now()
-            case.updated_at = _now()
-            return case
-        return None
-
-    async def execute(self, _stmt):
-        class _R:
-            def scalars(self_inner):
-                class _S:
-                    def all(s):
-                        return []
-
-                return _S()
-
-        return _R()
+    async def execute(self, stmt):
+        rows = []
+        if stmt.column_descriptions[0]["expr"] is TestRun:
+            rows = [(run, f"case-{run.case_id}", CaseType.api, 1) for run in reversed(self._runs.values())]
+        return types.SimpleNamespace(all=lambda: rows, scalars=lambda: types.SimpleNamespace(all=lambda: []))
 
 
 def test_export_runs_zip_packages_html_files_and_records_missing():

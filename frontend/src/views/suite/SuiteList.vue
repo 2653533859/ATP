@@ -518,7 +518,7 @@
         </template>
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'status'">
-            <a-badge :status="runStatusBadge(record.status)" :text="record.status" />
+            <a-badge :status="runStatusBadge(record.status)" :text="t(`run.statuses.${record.status}`)" />
           </template>
           <template v-if="column.key === 'summary'">
             <div v-if="record.result_summary">

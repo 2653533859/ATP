@@ -1,8 +1,9 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { resetClientInfoState, setClientInfoState } from '@/composables/useClientApp'
+import { dashboardDateKey } from '@/utils/dashboardView'
 import DashboardView from './DashboardView.vue'
 
 const {
@@ -158,6 +159,8 @@ function mountDashboard() {
   })
 }
 
+enableAutoUnmount(afterEach)
+
 beforeEach(async () => {
   vi.clearAllMocks()
   localStorage.clear()
@@ -226,7 +229,38 @@ describe('DashboardView mount', () => {
     expect(rows[1].find('.run-link').text()).toBe('#24')
     expect(rows[1].find('.run-status').text()).toBe('cancelled')
     await rows[1].find('button').trigger('click')
-    expect(routerPush).toHaveBeenCalledWith({ name: 'run-detail', params: { runId: '102' } })
+    expect(routerPush).toHaveBeenCalledWith({ name: 'run-detail', params: { runId: 102 } })
+  })
+
+  it('shares the daily trend with the counters, including after the chart becomes visible and refreshes', async () => {
+    const today = dashboardDateKey()
+    statisticsPassRateTrend.mockResolvedValue([{ date: today, total: 5, passed: 3, rate: 60 }])
+    const wrapper = mountDashboard()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    expect(statisticsPassRateTrend).toHaveBeenCalledTimes(1)
+    expect(vm.workbench).toMatchObject({ todayRuns: 5, todayFailed: 2 })
+    vm.onChartVisible('passRate')
+    await flushPromises()
+    expect(statisticsPassRateTrend).toHaveBeenCalledTimes(1)
+    statisticsPassRateTrend.mockResolvedValue([{ date: today, total: 8, passed: 8, rate: 100 }])
+    await vm.refreshDashboard()
+    expect(statisticsPassRateTrend).toHaveBeenCalledTimes(2)
+    expect(vm.workbench).toMatchObject({ todayRuns: 8, todayFailed: 0 })
+    wrapper.unmount()
+  })
+
+  it('keeps the daily counters independent of a weekly chart and keeps the same filters', async () => {
+    routeQuery.value = { days: '180', scope: 'project', project_id: '10', case_type: 'web' }
+    statisticsPassRateTrend.mockImplementation(async ({ aggregate }) => [
+      { date: dashboardDateKey(), total: aggregate === 'weekly' ? 30 : 4, passed: 3, rate: 75 },
+    ])
+    const wrapper = mountDashboard()
+    await flushPromises()
+    expect(statisticsPassRateTrend).toHaveBeenCalledTimes(2)
+    expect(statisticsPassRateTrend).toHaveBeenCalledWith({ days: 1, project_id: 10, case_type: 'web', aggregate: 'daily' })
+    expect((wrapper.vm as any).workbench).toMatchObject({ todayRuns: 4, todayFailed: 1 })
+    wrapper.unmount()
   })
 
   it('distinguishes a zero pass rate from unavailable data', async () => {
@@ -263,6 +297,33 @@ describe('DashboardView mount', () => {
 })
 
 describe('DashboardView workbench verdict', () => {
+  it('rolls today and the chart over at Beijing midnight while the dashboard stays open', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    vi.setSystemTime(new Date('2026-12-27T15:59:59.900Z'))
+    statisticsPassRateTrend.mockResolvedValue([
+      { date: '2026-12-27', total: 25, passed: 25, rate: 100 },
+      { date: '2026-12-28', total: 44, passed: 43, rate: 97.73 },
+    ])
+    const wrapper = mountDashboard()
+    try {
+      await flushPromises()
+      const vm = wrapper.vm as any
+      expect(vm.workbench).toMatchObject({ todayRuns: 25, todayFailed: 0 })
+      await vi.advanceTimersByTimeAsync(100)
+      await flushPromises()
+      expect(vm.workbench).toMatchObject({ todayRuns: 44, todayFailed: 1 })
+      expect(vm.passRateOption.xAxis.data.at(-1)).toBe('2026-12-28')
+      expect(vm.workbenchVerdict.tone).toBe('error')
+      wrapper.unmount()
+      const calls = statisticsPassRateTrend.mock.calls.length
+      await vi.advanceTimersByTimeAsync(86400000)
+      expect(statisticsPassRateTrend).toHaveBeenCalledTimes(calls)
+    } finally {
+      if (wrapper.exists()) wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('reports a healthy platform when nothing needs attention', async () => {
     const wrapper = mountDashboard()
     await flushPromises()
@@ -271,7 +332,7 @@ describe('DashboardView workbench verdict', () => {
   })
 
   it("leads with today's failures instead of the healthy verdict", async () => {
-    const today = new Date().toISOString().slice(0, 10)
+    const today = dashboardDateKey()
     statisticsPassRateTrend.mockResolvedValue([{ date: today, total: 5, passed: 3, rate: 60 }])
 
     const wrapper = mountDashboard()
@@ -284,7 +345,8 @@ describe('DashboardView workbench verdict', () => {
   })
 
   it('does not claim the platform is healthy when workbench data fails to load', async () => {
-    // resetWorkbench() 会把计数归零；若结论只看计数，加载失败会被读成「没有失败任务」。
+    // 最近执行不可用时，即使今日没有失败也不能给出正常结论。
+    statisticsPassRateTrend.mockResolvedValue([])
     runList.mockRejectedValue(new Error('boom'))
 
     const wrapper = mountDashboard()
@@ -294,6 +356,70 @@ describe('DashboardView workbench verdict', () => {
       tone: 'warning',
       text: 'dashboard.workbench.verdict_unavailable',
     })
+  })
+
+  it('keeps confirmed failures visible when the recent runs request fails', async () => {
+    statisticsPassRateTrend.mockResolvedValue([{ date: dashboardDateKey(), total: 44, passed: 43, rate: 97.73 }])
+    runList.mockRejectedValueOnce(new Error('runs unavailable'))
+    const wrapper = mountDashboard()
+    await flushPromises()
+    expect(wrapper.findAll('.workbench-card-value').slice(0, 2).map(item => item.text())).toEqual(['44', '1'])
+    expect(wrapper.find('.workbench-verdict').text()).toBe('dashboard.workbench.verdict_failed')
+    expect(wrapper.find('.runs-table').exists()).toBe(false)
+  })
+
+  it('retains recent runs and shows unavailable counters when the shared daily trend fails', async () => {
+    statisticsPassRateTrend.mockRejectedValueOnce(new Error('trend unavailable'))
+    const wrapper = mountDashboard()
+    await flushPromises()
+    expect(wrapper.findAll('.workbench-card-value').slice(0, 2).map(item => item.text())).toEqual(['—', '—'])
+    expect(wrapper.find('.workbench-verdict').text()).toBe('dashboard.workbench.verdict_unavailable')
+    expect(wrapper.find('.runs-table').text()).toContain('99')
+    expect(statisticsPassRateTrend).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows counts before slow runs and alerts arrive, without a premature verdict', async () => {
+    routeQuery.value = { scope: 'project', project_id: '10' }
+    statisticsPassRateTrend.mockResolvedValue([{ date: dashboardDateKey(), total: 7, passed: 7, rate: 100 }])
+    let finishAlerts!: (value: unknown[]) => void
+    let finishRuns!: (value: { items: unknown[] }) => void
+    dashboardAlertEvents.mockImplementationOnce(() => new Promise(resolve => { finishAlerts = resolve }))
+    runList.mockImplementationOnce(() => new Promise(resolve => { finishRuns = resolve }))
+    const wrapper = mountDashboard()
+    await flushPromises()
+    expect(wrapper.findAll('.workbench-card-value').map(item => item.text())).toEqual(['7', '0', '12', '75.0%'])
+    expect(wrapper.find('.workbench-verdict').exists()).toBe(false)
+    finishRuns({ items: [] })
+    await flushPromises()
+    expect(wrapper.find('.workbench-verdict').exists()).toBe(false)
+    finishAlerts([])
+    await flushPromises()
+    expect(wrapper.find('.workbench-verdict').text()).toBe('dashboard.workbench.verdict_ok')
+  })
+
+  it('ignores late results and clears the previous alerts as soon as the project changes', async () => {
+    routeQuery.value = { scope: 'project', project_id: '10' }
+    projectList.mockResolvedValue([{ id: 10, name: 'Core' }, { id: 20, name: 'Next' }])
+    dashboardAlertEvents.mockResolvedValueOnce([{ id: 17 }])
+    let finishTrend!: (value: unknown[]) => void
+    statisticsPassRateTrend.mockImplementationOnce(() => new Promise(resolve => { finishTrend = resolve }))
+    const wrapper = mountDashboard()
+    await flushPromises()
+    const vm = wrapper.vm as any
+    expect(vm.dashboardAlertEvents).toHaveLength(1)
+    let finishAlerts!: (value: unknown[]) => void
+    dashboardAlertEvents.mockImplementationOnce(() => new Promise(resolve => { finishAlerts = resolve }))
+    statisticsPassRateTrend.mockResolvedValue([{ date: dashboardDateKey(), total: 4, passed: 4, rate: 100 }])
+    routeQuery.value = { scope: 'project', project_id: '20' }
+    await flushPromises()
+    expect(vm.dashboardAlertEvents).toEqual([])
+    finishAlerts([])
+    await flushPromises()
+    finishTrend([{ date: dashboardDateKey(), total: 20, passed: 1, rate: 5 }])
+    await flushPromises()
+    expect(vm.workbench).toMatchObject({ todayRuns: 4, todayFailed: 0 })
+    expect(vm.workbenchVerdict.tone).toBe('ok')
+    expect(statisticsPassRateTrend).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -577,8 +703,8 @@ describe('DashboardView W01 improvements', () => {
   })
 
   it('maps zero-run dates to null instead of 0% pass rate while preserving real 0% failures', async () => {
-    const today = new Date().toISOString().slice(0, 10)
-    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10)
+    const today = dashboardDateKey()
+    const yesterday = dashboardDateKey(Date.now() - 86400000)
     statisticsPassRateTrend.mockResolvedValue([
       { date: yesterday, total: 0, passed: 0, rate: 0 },
       { date: today, total: 3, passed: 0, rate: 0 },
@@ -623,11 +749,11 @@ describe('DashboardView W01 improvements', () => {
 
     const rows = wrapper.findAll('.runs-table tbody tr')
     await rows[0].trigger('keydown.enter')
-    expect(routerPush).toHaveBeenCalledWith({ name: 'run-detail', params: { runId: '301' } })
+    expect(routerPush).toHaveBeenCalledWith({ name: 'run-detail', params: { runId: 301 }, query: { project_id: '10' } })
 
     routerPush.mockClear()
     await rows[1].trigger('keydown.space')
-    expect(routerPush).toHaveBeenCalledWith({ name: 'run-detail', params: { runId: '302' } })
+    expect(routerPush).toHaveBeenCalledWith({ name: 'run-detail', params: { runId: 302 }, query: { project_id: '10' } })
 
     vm.days = 90
     await flushPromises()
@@ -661,7 +787,7 @@ describe('DashboardView W01 improvements', () => {
     expect(routerPush).toHaveBeenCalledWith({ name: 'cases' })
 
     // Simulate a loaded chart so refreshDashboard also refreshes loaded charts
-    vm.loadedCharts.add('passRate')
+    vm.onChartVisible('duration')
     statisticsOverview.mockClear()
     statisticsPassRateTrend.mockClear()
     runList.mockClear()
@@ -672,7 +798,7 @@ describe('DashboardView W01 improvements', () => {
     await flushPromises()
 
     expect(statisticsOverview).toHaveBeenCalledTimes(1)
-    expect(statisticsPassRateTrend).toHaveBeenCalled()
+    expect(statisticsPassRateTrend).toHaveBeenCalledTimes(1)
     expect(runList).toHaveBeenCalledTimes(1)
   })
 
@@ -709,6 +835,8 @@ describe('DashboardView W01 improvements', () => {
     expect(row.find('.run-link').text()).toBe('Payment Flow')
     expect(row.find('.run-project-tag').text()).toBe('Core')
     expect(row.find('.run-code-sub').text()).toBe('PAY-041 · #41')
+    await row.find('button').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({ name: 'run-detail', params: { runId: 401 }, query: { project_id: '10' } })
   })
 
   it('enhances run volume bar contrast in dark mode and preserves filters across remount', async () => {

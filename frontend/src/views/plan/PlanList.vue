@@ -380,7 +380,7 @@
               >
                 <template #bodyCell="{ column, record: suiteRun }">
                   <template v-if="column.key === 'status'">
-                    <a-tag :color="String(suiteRun.status) === 'passed' ? 'green' : String(suiteRun.status) === 'failed' ? 'red' : String(suiteRun.status) === 'error' ? 'orange' : 'default'">{{ suiteRun.status }}</a-tag>
+                    <a-tag :color="String(suiteRun.status) === 'passed' ? 'green' : String(suiteRun.status) === 'failed' ? 'red' : String(suiteRun.status) === 'error' ? 'orange' : 'default'">{{ suiteRun.status === 'cancelled' ? t('run.statuses.cancelled') : suiteRun.status }}</a-tag>
                   </template>
                   <template v-if="column.key === 'suite_run_id'">
                     <span>{{ suiteRun.suite_run_id ?? '-' }}</span>
@@ -436,7 +436,7 @@
         </template>
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'status'">
-            <a-tag :color="runStatusColor(record.status)">{{ record.status }}</a-tag>
+            <a-tag :color="runStatusColor(record.status)">{{ t(`run.statuses.${record.status}`) }}</a-tag>
           </template>
           <template v-if="column.key === 'trigger_type'">
             <a-tag>{{ scheduleLabel(record.trigger_type) }}</a-tag>

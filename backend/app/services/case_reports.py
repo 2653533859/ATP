@@ -7,13 +7,17 @@ import base64
 import logging
 import re
 from datetime import datetime, timedelta, timezone
+from typing import NamedTuple
 from urllib.parse import urlparse
 
 from jinja2 import Environment, select_autoescape
+from sqlalchemy import case, func, select, tuple_
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.core.minio_client import read_bytes
 from app.core.object_refs import extract_object_name
-from app.models.case import StepResult, TestRun
+from app.models.case import RunStatus, StepResult, TestRun
 from app.services.group_reports import format_duration, normalize_status
 from app.services.sensitive_data_redactor import redact_sensitive_text, redact_url_credentials
 
@@ -42,7 +46,7 @@ h2{font-size:18px;margin:24px 0 12px}
 .badge{display:inline-block;padding:2px 10px;border-radius:4px;font-size:12px;font-weight:600;color:#fff}
 .badge-passed{background:#52c41a}.badge-failed{background:#ff4d4f}
 .badge-error{background:#fa8c16}.badge-running{background:#1890ff}
-.badge-pending{background:#d9d9d9;color:#666}.badge-skipped{background:#bfbfbf;color:#666}
+.badge-pending{background:#d9d9d9;color:#666}.badge-skipped,.badge-cancelled{background:#bfbfbf;color:#666}
 .error-box{background:#fff2f0;border:1px solid #ffccc7;border-radius:4px;padding:8px 12px;color:#cf1322;font-size:13px;white-space:pre-wrap;word-break:break-all}
 .screenshot{max-width:100%;border:1px solid #f0f0f0;border-radius:6px;margin-top:8px}
 .matrix-table{margin-bottom:20px}
@@ -85,6 +89,30 @@ h2{font-size:18px;margin:24px 0 12px}
 </tbody>
 </table>
 {% endif %}
+{% if iterations or iteration_total %}
+<h2>数据集迭代明细</h2>
+{% if iteration_summary and iteration_summary.missing %}
+<p>保留 {{ iterations|length }} 条迭代明细，缺失 {{ iteration_summary.missing }} 条。{% if iteration_summary.passed is not none %}父执行记录已通过 {{ iteration_summary.passed }} 条。{% endif %}</p>
+{% else %}
+<p>已创建 {{ iterations|length }}{% if iteration_total %} / {{ iteration_total }}{% endif %} 条，已通过 {{ iterations|selectattr('status', 'equalto', 'passed')|list|length }} 条</p>
+{% endif %}
+{% if iterations %}
+<table class="step-table">
+<thead><tr><th>迭代序号</th><th>子运行 ID</th><th>状态</th><th>耗时</th>{% if template_mode != 'summary' %}<th>错误信息</th>{% endif %}</tr></thead>
+<tbody>
+{% for item in iterations %}
+<tr>
+<td>{{ item.number }}</td><td>#{{ item.id }}</td>
+<td><span class="badge badge-{{ item.status }}">{{ item.status }}</span></td><td>{{ item.duration }}</td>
+{% if template_mode != 'summary' %}
+<td>{% if item.error %}<span class="error-box">{{ item.error }}</span>{% else %}<span class="muted">-</span>{% endif %}</td>
+{% endif %}
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% else %}
 <h2>步骤明细</h2>
 {% if steps %}
 <table class="step-table">
@@ -106,6 +134,7 @@ h2{font-size:18px;margin:24px 0 12px}
 </table>
 {% else %}
 <p class="muted">暂无步骤明细</p>
+{% endif %}
 {% endif %}
 <div class="footer">ATP 自动化测试平台 &mdash; 报告生成于 {{ now }}</div>
 </body>
@@ -215,6 +244,130 @@ def _build_device_matrix_report_view(summary: object) -> dict | None:
     }
 
 
+class ReportIteration(NamedTuple):
+    id: int
+    iteration_index: int
+    status: RunStatus
+    duration_ms: int | None
+    error_message: str | None
+
+
+class ReportDetails(NamedTuple):
+    steps: list[StepResult]
+    iterations: list[ReportIteration]
+
+
+class IterationSummary(NamedTuple):
+    total: int
+    passed: int | None
+    missing: int
+
+
+def iteration_summary(run: TestRun, available: int = 0) -> IterationSummary | None:
+    """按父运行已记录的结果判断明细缺失，未开始的迭代不计入。"""
+    summary = getattr(run, "result_summary", None)
+    if not isinstance(summary, dict) or getattr(run, "parent_run_id", None) is not None:
+        return None
+    total = summary.get("iteration_total")
+    if type(total) is not int or total <= 0:
+        return None
+
+    def count(key: str) -> int | None:
+        value = summary.get(key)
+        return value if type(value) is int and 0 <= value <= total else None
+
+    not_started = count("iteration_not_started")
+    if not_started is not None:
+        recorded = total - not_started
+    else:
+        keys = (
+            "iteration_passed",
+            "iteration_failed",
+            "iteration_error",
+            "iteration_skipped",
+            "iteration_cancelled_count",
+        )
+        recorded = min(total, sum(count(key) or 0 for key in keys))
+    return IterationSummary(total, count("iteration_passed"), max(0, recorded - available))
+
+
+def _can_have_iterations(run: TestRun) -> bool:
+    summary = getattr(run, "result_summary", None)
+    matrix = isinstance(summary, dict) and ("device_matrix_results" in summary or "device_matrix_variants" in summary)
+    return not matrix and getattr(run, "parent_run_id", None) is None and bool(getattr(run, "case_id", None))
+
+
+async def load_report_details(db: AsyncSession, run: TestRun) -> ReportDetails:
+    return (await load_report_details_batch(db, [run]))[run.id]
+
+
+async def load_report_details_batch(db: AsyncSession, runs: list[TestRun]) -> dict[int, ReportDetails]:
+    """批量读取已授权运行的报告明细，跳过步骤请求、响应和原始数据行。"""
+    details = {run.id: ReportDetails([], []) for run in runs}
+    if not details:
+        return details
+    result = await db.execute(
+        select(StepResult)
+        .options(
+            load_only(
+                StepResult.run_id,
+                StepResult.step_index,
+                StepResult.name,
+                StepResult.status,
+                StepResult.duration_ms,
+                StepResult.error_message,
+                StepResult.screenshot_url,
+            )
+        )
+        .where(StepResult.run_id.in_(details.keys()))
+        .order_by(StepResult.run_id, StepResult.step_index, StepResult.id)
+    )
+    for step in result.scalars().all():
+        details[step.run_id].steps.append(step)
+
+    parents = [(run.id, run.case_id) for run in runs if not details[run.id].steps and _can_have_iterations(run)]
+    if not parents:
+        return details
+
+    # 接口断言失败时，原因可能只写在步骤上。只取首个失败原因，不加载请求、响应或数据行。
+    failures = (RunStatus.failed, RunStatus.error)
+    step_error = (
+        select(StepResult.error_message)
+        .where(
+            StepResult.run_id == TestRun.id,
+            StepResult.status.in_(failures),
+            func.trim(StepResult.error_message) != "",
+        )
+        .order_by(StepResult.step_index, StepResult.id)
+        .limit(1)
+        .scalar_subquery()
+    )
+    error_message = func.coalesce(
+        func.nullif(func.trim(TestRun.error_message), ""),
+        case((TestRun.status.in_(failures), step_error)),
+    )
+    # 兼容早期没有 iteration_total 的记录。按实际子运行计数，不能用计划行数推测执行结果。
+    # 只取列，避免批量导出时后续 db.get 命中只加载了部分字段的子运行。
+    children = await db.execute(
+        select(
+            TestRun.parent_run_id,
+            TestRun.id,
+            TestRun.iteration_index,
+            TestRun.status,
+            TestRun.duration_ms,
+            error_message,
+        )
+        .where(
+            tuple_(TestRun.parent_run_id, TestRun.case_id).in_(parents),
+            TestRun.iteration_index.is_not(None),
+        )
+        .order_by(TestRun.parent_run_id, TestRun.iteration_index, TestRun.id)
+    )
+    for parent_id, *row in children.all():
+        details[parent_id].iterations.append(ReportIteration(*row))
+    return details
+
+
 async def build_report_html(
     run: TestRun,
     steps: list[StepResult],
@@ -224,6 +377,7 @@ async def build_report_html(
     cover_title: str | None = None,
     cover_logo_url: str | None = None,
     include_video: bool = True,
+    iterations: list[ReportIteration] | None = None,
 ) -> str:
     """构建 HTML 报告，截图内嵌为 base64。
 
@@ -260,7 +414,19 @@ async def build_report_html(
                     candidate = android_artifacts.get("screen_recording")
             video_url = redact_url_credentials(_sanitize_report_url(candidate)) if candidate else None
     safe_cover_logo_url = _sanitize_cover_logo_url(cover_logo_url)
-    device_matrix = _build_device_matrix_report_view(getattr(run, "result_summary", None))
+    summary = getattr(run, "result_summary", None)
+    device_matrix = _build_device_matrix_report_view(summary)
+    totals = None if steps or device_matrix else iteration_summary(run, len(iterations or []))
+    rendered_iterations = [
+        {
+            "number": child.iteration_index + 1,
+            "id": child.id,
+            "status": normalize_status(child.status),
+            "duration": format_duration(child.duration_ms),
+            "error": redact_sensitive_text(child.error_message) if template_mode != "summary" else None,
+        }
+        for child in iterations or []
+    ]
     run_error_message = redact_sensitive_text(getattr(run, "error_message", None))
     html = _REPORT_TEMPLATE.render(
         run=run,
@@ -275,6 +441,9 @@ async def build_report_html(
         cover_logo_url=safe_cover_logo_url,
         video_url=video_url,
         device_matrix=device_matrix,
+        iteration_summary=totals,
+        iteration_total=totals.total if totals else None,
+        iterations=rendered_iterations,
         now=datetime.now(tz_cst).strftime("%Y-%m-%d %H:%M:%S (UTC+8)"),
     )
     return html

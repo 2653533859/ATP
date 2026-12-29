@@ -340,7 +340,7 @@ async def test_cancellation_converges_immediately_without_deadlock():
 @pytest.mark.asyncio
 async def test_route_to_worker_exits_early_when_group_cancelled(monkeypatch):
     from unittest.mock import patch
-    from app.services import execution_routing, suite_orchestrator
+    from app.services import execution_routing, suite_orchestrator, web_run_control
 
     suite_run = SuiteRun(
         id=99,
@@ -365,6 +365,15 @@ async def test_route_to_worker_exits_early_when_group_cancelled(monkeypatch):
         def __init__(self):
             self.commits = 0
 
+        async def execute(self, stmt):
+            assert stmt.table.name == "test_runs"
+            assert "suite_cancel_requested" in str(stmt)
+            case_run.suite_cancel_requested = True
+            return types.SimpleNamespace(rowcount=1)
+
+        async def scalar(self, _stmt):
+            return case_run
+
         async def get(self, model, pk):
             if model is Module:
                 return types.SimpleNamespace(id=1, project_id=7)
@@ -380,10 +389,12 @@ async def test_route_to_worker_exits_early_when_group_cancelled(monkeypatch):
         async def commit(self):
             self.commits += 1
 
-        async def refresh(self, _obj):
+        async def refresh(self, _obj, **_kwargs):
             pass
 
     monkeypatch.setattr(suite_orchestrator, "is_group_cancelled", lambda *_a: True)
+    notified = []
+    monkeypatch.setattr(web_run_control, "request_cancel", notified.append)
     monkeypatch.setattr(
         execution_routing,
         "resolve_android_case_dispatch_target",
@@ -407,6 +418,7 @@ async def test_route_to_worker_exits_early_when_group_cancelled(monkeypatch):
         )
 
     assert result["status"] == "cancelled"
+    assert notified == [701]
     assert case_run.status == RunStatus.cancelled
     assert db.commits >= 1
 

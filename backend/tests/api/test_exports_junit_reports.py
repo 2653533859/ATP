@@ -79,8 +79,15 @@ class _FakeDB:
         return _FakeResult(rows)
 
 
-def _step(idx, status, name=None, error=None, duration=1500):
-    return _Obj(step_index=idx, name=name or f"步骤{idx}", status=status, error_message=error, duration_ms=duration)
+def _step(idx, status, name=None, error=None, duration=1500, run_id=1):
+    return _Obj(
+        run_id=run_id,
+        step_index=idx,
+        name=name or f"步骤{idx}",
+        status=status,
+        error_message=error,
+        duration_ms=duration,
+    )
 
 
 # ── run 级 JUnit ────────────────────────────────────────────
@@ -142,7 +149,9 @@ def test_export_run_junit_renders_android_matrix_children():
 
 def test_export_run_junit_sanitizes_control_chars_in_step_name_and_matrix_serial():
     step_run = _Obj(id=10, status=RunStatus.passed, duration_ms=100, error_message=None)
-    db_step = _FakeDB({("TestRun", 10): step_run}, step_rows=[_step(0, RunStatus.passed, name="登录\x07步骤\x1b")])
+    db_step = _FakeDB(
+        {("TestRun", 10): step_run}, step_rows=[_step(0, RunStatus.passed, name="登录\x07步骤\x1b", run_id=10)]
+    )
     step_xml = asyncio.run(exports_mod.export_run_junit(10, db=db_step)).body
     step_root = ET.fromstring(step_xml)
     assert step_root.find("testsuite/testcase").get("name") == "登录步骤"
@@ -293,6 +302,35 @@ def test_plan_junit_counts_rendered_cases_and_preserves_skip_reason():
             assert int(suite.get(key)) == len(suite.findall("testcase/" + tag))
     assert first.get("errors") == "1" and first.get("skipped") == "1"
     assert second.get("errors") == "0" and second.find("testcase/skipped").get("message") == "策略早停"
+
+
+def test_group_cancellation_exports_skips_without_synthetic_errors_or_double_counting():
+    suite = _Obj(
+        id=44,
+        status="cancelled",
+        duration_ms=24000,
+        error_message="用户取消了套件执行",
+        case_run_ids=[
+            {"case_id": 1, "status": "passed"},
+            {"case_id": 2, "status": "passed"},
+            {"case_id": 3, "status": "cancelled", "error": "套件已取消", "suite_cancel_requested": True},
+            {"case_id": 4, "status": "skipped", "error": "用户请求取消"},
+        ],
+    )
+    plan = _Obj(id=28, status="cancelled", suite_run_ids=[{"suite_id": 1, "suite_run_id": 44}])
+    db = _FakeDB({("PlanRun", 28): plan, ("SuiteRun", 44): suite})
+    for response in (
+        asyncio.run(exports_mod.export_suite_run_junit(44, db=db)),
+        asyncio.run(exports_mod.export_plan_run_junit(28, db=db)),
+    ):
+        root = ET.fromstring(response.body)
+        assert len(root.findall(".//testcase")) == 4
+        assert root.find("testsuite").get("skipped") == "2" and root.find("testsuite").get("errors") == "0"
+    html = asyncio.run(exports_mod._build_suite_run_report_html(db, suite))
+    assert '<div class="label">跳过</div><div class="value">2</div>' in html
+    suite.case_run_ids = []
+    empty = ET.fromstring(asyncio.run(exports_mod.export_suite_run_junit(44, db=db)).body)
+    assert empty.find("testsuite").get("skipped") == "1" and empty.find(".//error") is None
 
 
 def test_export_plan_run_junit_404():

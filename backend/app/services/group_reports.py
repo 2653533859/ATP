@@ -30,7 +30,7 @@ h3{font-size:15px;margin:0}
 .badge{display:inline-block;padding:2px 10px;border-radius:4px;font-size:12px;font-weight:600;color:#fff}
 .badge-passed{background:#52c41a}.badge-failed{background:#ff4d4f}
 .badge-error{background:#fa8c16}.badge-running{background:#1890ff}
-.badge-pending{background:#d9d9d9;color:#666}.badge-skipped{background:#bfbfbf;color:#666}
+.badge-pending{background:#d9d9d9;color:#666}.badge-skipped,.badge-cancelled{background:#bfbfbf;color:#666}
 .summary{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:20px}
 .summary-card{border:1px solid #e8e8e8;border-radius:8px;padding:12px 16px;min-width:120px;background:#fafafa}
 .summary-card .label{font-size:12px;color:#999;margin-bottom:4px}
@@ -77,7 +77,7 @@ h3{font-size:15px;margin:0}
   </div>
   <div class="section-body">
     {% if section.description %}<p style="margin-bottom:12px">{{ section.description }}</p>{% endif %}
-    {% if section.error_message %}<div class="error-box" style="margin-bottom:12px">{{ section.error_message }}</div>{% endif %}
+    {% if section.error_message %}<div class="{{ 'muted' if section.status == 'cancelled' else 'error-box' }}" style="margin-bottom:12px">{{ section.error_message }}</div>{% endif %}
     {% if section.rows %}
     <table class="data-table">
       <thead>
@@ -92,7 +92,7 @@ h3{font-size:15px;margin:0}
           <td>{{ row.status }}</td>
           <td>{{ row.duration }}</td>
           <td>{{ row.environment }}</td>
-          <td>{% if row.error_message %}<span class="error-box" style="display:block">{{ row.error_message }}</span>{% else %}<span class="muted">-</span>{% endif %}</td>
+          <td>{% if row.error_message %}<span class="{{ 'muted' if row.status in ('skipped', 'cancelled') else 'error-box' }}" style="display:block">{{ row.error_message }}</span>{% else %}<span class="muted">-</span>{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -158,8 +158,8 @@ def _suite_rows_and_summary(suite_run: SuiteRun | None, runs_by_id: dict) -> tup
     for item in getattr(suite_run, "case_run_ids", None) or []:
         actual_run = runs_by_id.get(item.get("run_id"))
         status = normalize_status(item.get("status") or getattr(actual_run, "status", None))
-        # 与套件执行器一致，取消计入错误，尚未完成的用例只计入总数。
-        category = "error" if status == "cancelled" else status
+        # 与编排器一致，主动停止套件导致的子用例取消计入跳过。
+        category = ("skipped" if item.get("suite_cancel_requested") else "error") if status == "cancelled" else status
         if category in counts:
             counts[category] += 1
         duration = item.get("duration_ms")

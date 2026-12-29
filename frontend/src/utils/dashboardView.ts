@@ -61,15 +61,21 @@ export function generateDateRange(startDate: string, endDate: string): string[] 
   const end = new Date(endDate)
   while (current <= end) {
     dates.push(current.toISOString().slice(0, 10))
-    current.setDate(current.getDate() + 1)
+    current.setUTCDate(current.getUTCDate() + 1)
   }
   return dates
 }
 
-function localDateKey(date: Date): string {
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${date.getFullYear()}-${month}-${day}`
+// 首页统计和服务器都按北京时间分日，客户端时区和夏令时不改变日期边界。
+const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000
+const DAY_MS = 24 * 60 * 60 * 1000
+
+export function dashboardDateKey(timestamp = Date.now()): string {
+  return new Date(timestamp + BEIJING_OFFSET_MS).toISOString().slice(0, 10)
+}
+
+export function msUntilDashboardMidnight(): number {
+  return DAY_MS - (Date.now() + BEIJING_OFFSET_MS) % DAY_MS
 }
 
 /**
@@ -86,11 +92,9 @@ export function fillTrendGaps<T extends { date: string }>(
   if (data.length === 0) return []
   if (options.weekly || options.aggregate === 'weekly' || options.aggregate === 'monthly') return data
 
-  const today = options.today ?? new Date()
-  const start = new Date(today)
-  start.setDate(start.getDate() - numDays + 1)
-
-  const allDates = generateDateRange(localDateKey(start), localDateKey(today))
+  const today = options.today?.getTime() ?? Date.now()
+  const start = today - (numDays - 1) * DAY_MS
+  const allDates = generateDateRange(dashboardDateKey(start), dashboardDateKey(today))
   const dataMap = new Map(data.map((item) => [item.date, item]))
 
   return allDates.map((date) => dataMap.get(date) ?? makeZero(date))

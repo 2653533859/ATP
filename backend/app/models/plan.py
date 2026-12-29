@@ -31,6 +31,7 @@ class PlanRunStatus(str, enum.Enum):
     passed = "passed"
     failed = "failed"
     error = "error"
+    cancelled = "cancelled"
 
 
 class TestPlan(Base, TimestampMixin):

@@ -494,7 +494,7 @@ const pagePassedCount = computed(() =>
   tasks.value.filter((item) => ['passed', 'success', 'completed'].includes(item.status)).length,
 )
 const pageFailedCount = computed(() =>
-  tasks.value.filter((item) => isFailureStatus(item.status)).length,
+  tasks.value.filter(isFailureTask).length,
 )
 
 const metricStripAriaLabel = computed(() => (isEn.value ? 'Task summary metrics' : '任务中心指标概览'))
@@ -607,13 +607,17 @@ function statusColor(status: string) {
   }[status] ?? 'default'
 }
 
-function isFailureStatus(status: string) {
-  return ['failed', 'error', 'cancelled', 'stopped'].includes(status)
+function isFailureTask(task: WorkbenchTaskItem) {
+  if (task.status === 'cancelled') {
+    if (task.task_type === 'case') return task.metadata?.suite_cancel_requested !== true
+    return task.task_type !== 'suite' && task.task_type !== 'plan'
+  }
+  return ['failed', 'error', 'stopped'].includes(task.status)
 }
 
 function canDiagnose(task: WorkbenchTaskItem) {
   // 用例诊断会写入运行记录，其他类型只读取已有证据。
-  return isFailureStatus(task.status) && (task.task_type !== 'case' || !isReadOnly(task))
+  return isFailureTask(task) && (task.task_type !== 'case' || !isReadOnly(task))
 }
 
 function diagnosisSourceLabel(source: FailureDiagnosisResult['source']) {

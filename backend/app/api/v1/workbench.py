@@ -75,9 +75,12 @@ router = APIRouter(tags=["工作台"])
 
 _TASK_TYPES = {"case", "suite", "plan", "android", "performance"}
 _ACTIVE_STATUSES = set().union(*(policy.active for policy in EXECUTION_STATE_POLICIES.values()))
-_FAILED_STATUSES = set().union(*(policy.failed for policy in EXECUTION_STATE_POLICIES.values()))
+# 同一个 cancelled 在不同执行类型中的待办语义不同，不能取并集后再按枚举筛选。
+_FAILED_STATUSES: dict[str, frozenset[str]] = {
+    domain: policy.failed for domain, policy in EXECUTION_STATE_POLICIES.items()
+}
 _STATUS_VALUES_BY_TYPE = {domain: policy.statuses for domain, policy in EXECUTION_STATE_POLICIES.items()}
-StatusFilter = str | set[str] | None
+StatusFilter = str | set[str] | dict[str, frozenset[str]] | None
 
 
 def _enum_value(value: Any) -> str:
@@ -98,6 +101,14 @@ def _apply_status_filter(stmt, status_column, status_filter: StatusFilter):
     return stmt.where(status_column == status_filter)
 
 
+def _apply_case_status_filter(stmt, status_filter: StatusFilter):
+    stmt = _apply_status_filter(stmt, TestRun.status, status_filter)
+    if status_filter == _FAILED_STATUSES["case"]:
+        # 仅排除套件主动停止连带取消的用例。按 cancelled 列表查询仍能找到它们。
+        stmt = stmt.where(or_(TestRun.status != RunStatus.cancelled, TestRun.suite_cancel_requested.is_(False)))
+    return stmt
+
+
 def _status_filter_for_type(status_filter: StatusFilter, task_type: str) -> StatusFilter:
     """Keep status literals valid for the enum used by a task domain.
 
@@ -109,6 +120,8 @@ def _status_filter_for_type(status_filter: StatusFilter, task_type: str) -> Stat
 
     if status_filter is None:
         return None
+    if isinstance(status_filter, dict):
+        return set(status_filter[task_type])
     allowed = _STATUS_VALUES_BY_TYPE[task_type]
     if isinstance(status_filter, (set, frozenset, list, tuple)):
         return {str(value) for value in status_filter if str(value) in allowed}
@@ -188,7 +201,7 @@ async def _collect_case_tasks(
         .join(Project, Module.project_id == Project.id)
     )
     stmt = _project_filter(stmt, Module.project_id, user, project_id)
-    stmt = _apply_status_filter(stmt, TestRun.status, status_filter)
+    stmt = _apply_case_status_filter(stmt, status_filter)
     stmt = _apply_archived_filter(stmt, TestRun.id, "case", archived_filter)
     if exclude_run_ids:
         stmt = stmt.where(TestRun.id.not_in(exclude_run_ids))
@@ -210,7 +223,10 @@ async def _collect_case_tasks(
             duration_ms=run.duration_ms,
             error_message=run.error_message,
             detail_path=f"/runs/{run.id}?project_id={case_project_id}",
-            metadata={"case_id": run.case_id},
+            metadata={
+                "case_id": run.case_id,
+                "suite_cancel_requested": bool(getattr(run, "suite_cancel_requested", False)),
+            },
         )
         for run, case_name, case_project_id, project_name, project_status in rows[:limit]
     ]
@@ -553,7 +569,7 @@ async def _count_tasks(
             .join(Module, TestCase.module_id == Module.id)
         )
         stmt = _project_filter(stmt, Module.project_id, user, project_id)
-        stmt = _apply_status_filter(stmt, TestRun.status, _status_filter_for_type(status_filter, "case"))
+        stmt = _apply_case_status_filter(stmt, _status_filter_for_type(status_filter, "case"))
         stmt = _apply_archived_filter(stmt, TestRun.id, "case", archived_filter)
         if exclude_run_ids and exclude_run_ids.get("case"):
             stmt = stmt.where(TestRun.id.not_in(exclude_run_ids["case"]))

@@ -103,7 +103,7 @@
             </a-space>
           </a-descriptions-item>
           <a-descriptions-item v-if="run.parent_run_id != null" :label="t('run.labels.parent_run')">
-            <router-link :to="{ name: 'run-detail', params: { runId: run.parent_run_id } }">#{{ run.parent_run_id }}</router-link>
+            <router-link :to="relatedRunLocation(run.parent_run_id)">#{{ run.parent_run_id }}</router-link>
           </a-descriptions-item>
           <a-descriptions-item v-if="run.iteration_index != null" :label="t('run.labels.iteration')">
             <a-tag color="blue">#{{ run.iteration_index }}</a-tag>
@@ -202,7 +202,7 @@
               <tbody>
                 <tr v-for="item in androidMatrixSummary.results" :key="`${item.run_id ?? item.index}-${item.serial}`">
                   <td>
-                    <router-link v-if="item.run_id" :to="{ name: 'run-detail', params: { runId: item.run_id } }">
+                    <router-link v-if="item.run_id" :to="relatedRunLocation(item.run_id)">
                       {{ item.serial || t('run.device_matrix.unknown_device') }}
                     </router-link>
                     <span v-else>{{ item.serial || t('run.device_matrix.unknown_device') }}</span>
@@ -1079,15 +1079,7 @@
               <div class="trace-group-title">{{ t('defect.evidence.run_type.case') }}</div>
               <a-space wrap>
                 <a-tag v-for="cr in traceDetail.case_runs" :key="`c-${cr.id}`" :color="cr.status === 'passed' ? 'green' : cr.status === 'failed' ? 'red' : 'blue'">
-                  <router-link
-                    :to="{
-                      name: 'run-detail',
-                      params: { runId: String(cr.id) },
-                      ...(run?.project_id || route.query?.project_id
-                        ? { query: { project_id: String(run?.project_id || route.query?.project_id) } }
-                        : {}),
-                    }"
-                  >
+                  <router-link :to="relatedRunLocation(Number(cr.id))">
                     #{{ cr.id }} (Case #{{ cr.case_id }}) · {{ cr.status }}
                   </router-link>
                 </a-tag>
@@ -1155,7 +1147,9 @@ import { useClientApp } from '@/composables/useClientApp'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { canEditProjectByRole, type ProjectRole } from '@/utils/permissions'
 import { extractApiError } from '@/utils/apiError'
+import { buildRunDetailLocation } from '@/utils/caseExecution'
 import { formatLocalDateTime } from '@/utils/dateTime'
+import { projectIdFromQuery } from '@/utils/projectContext'
 import { createRunWebSocket, type WsMessage } from '@/utils/websocket'
 import { downloadBlob } from '@/utils/download'
 import { renderMarkdown } from '@/utils/markdown'
@@ -1187,6 +1181,11 @@ const runId = computed(() => Number(route.params.runId))
 const run = ref<RunDetailItem | null>(null)
 const steps = ref<RunStepItem[]>([])
 const internalDefects = ref<DefectItem[]>([])
+
+function relatedRunLocation(targetId: number) {
+  const projectId = run.value?.project_id || projectIdFromQuery(route.query?.project_id)
+  return buildRunDetailLocation(targetId, projectId)
+}
 
 type AndroidMatrixResult = {
   run_id?: number
@@ -1529,12 +1528,7 @@ async function confirmApplyHealingPatch() {
         : t('run.healing.patch_applied'),
     )
     if (result.regression_run_id) {
-      const targetProjectId = run.value?.project_id || route.query?.project_id
-      router.push({
-        name: 'run-detail',
-        params: { runId: result.regression_run_id },
-        ...(targetProjectId ? { query: { project_id: String(targetProjectId) } } : {}),
-      })
+      router.push(relatedRunLocation(result.regression_run_id))
     }
   } catch {
     // axios 拦截器已弹出错误

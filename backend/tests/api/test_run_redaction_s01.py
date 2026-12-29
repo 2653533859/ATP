@@ -57,6 +57,7 @@ def _persisted_run_with_markers(markers: dict[str, str]):
     now = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
     step = SimpleNamespace(
         id=501,
+        run_id=101,
         step_index=0,
         name="POST /api/v1/auth/login",
         status=RunStatus.passed,
@@ -159,6 +160,9 @@ class _ExecRows:
 
     def scalars(self):
         return SimpleNamespace(all=lambda: self._rows)
+
+    def all(self):
+        return self._rows
 
     def scalar_one_or_none(self):
         return self._rows[0] if self._rows else None
@@ -302,6 +306,7 @@ def test_exports_html_pdf_zip_and_junit_redact_all_markers(monkeypatch):
         return None
 
     monkeypatch.setattr(exports_mod, "_assert_test_run_access", allow)
+    monkeypatch.setattr(exports_mod, "assert_project_access", allow)
     monkeypatch.setattr(exports_mod, "_assert_suite_run_access", allow)
     monkeypatch.setattr(exports_mod, "_assert_plan_run_access", allow)
     monkeypatch.setattr(exports_mod, "_try_read_cached_report", lambda _name: None)
@@ -352,6 +357,8 @@ def test_exports_html_pdf_zip_and_junit_redact_all_markers(monkeypatch):
             if where is not None and getattr(getattr(where, "operator", None), "__name__", "") == "in_op":
                 entity = query.column_descriptions[0]["entity"].__name__
                 if entity == "TestRun":
+                    if len(query.column_descriptions) > 1:
+                        return _ExecRows([(run, case.name, case.case_type, 1)])
                     return _ExecRows([run])
                 if entity == "SuiteRun":
                     sr = asyncio.get_event_loop().run_until_complete if False else None

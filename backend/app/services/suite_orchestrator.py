@@ -2,7 +2,7 @@ import asyncio
 import logging
 from app.core.case_readiness import execution_block_reason
 from app.core.config import settings
-from app.services.local_group_control import is_group_cancelled
+from app.services.local_group_control import group_completion_state, is_group_cancelled, record_suite_stop_request
 from app.services.api_hooks import ApiHookError, execute_api_hooks
 
 logger = logging.getLogger(__name__)
@@ -125,6 +125,100 @@ async def _extract_case_run_error(db, case_run) -> str | None:
     return None
 
 
+class _DispatchOwnershipLost(Exception):
+    """已派发的子运行或父级不再属于当前编排器。"""
+
+
+async def _wait_for_dispatched_case(db, suite_run, child, case, *, client_job_id: int | None) -> bool:
+    """等待桌面或专用 Worker 回写。只有当前编排器标记了 Worker 超时才返回 True。"""
+    from sqlalchemy import select
+    from app.models.case import CaseType, RunStatus, TestRun
+
+    active = {RunStatus.pending, RunStatus.running}
+    # 固定派发时的身份。按主键反复 refresh 会让旧编排器接管同编号的新运行。
+    owned = (
+        select(TestRun)
+        .where(TestRun.id == child.id, TestRun.identity_token == child.identity_token)
+        .execution_options(populate_existing=True)
+    )
+
+    async def refresh_child(*, lock: bool = False) -> None:
+        if await db.scalar(owned.with_for_update() if lock else owned) is None:
+            raise _DispatchOwnershipLost
+
+    async def cancel_client(job_id: int) -> bool:
+        from app.services.desktop_client_service import request_cancel_dispatch_job
+
+        try:
+            await request_cancel_dispatch_job(db, job_id)
+        except Exception:
+            # 通知可能在桌面端已提交结果后才失败。只允许本次仍在执行的子任务写入通知错误。
+            await refresh_child(lock=True)
+            if child.status in active:
+                raise
+            logger.warning("桌面端子任务 %s 已结束，未覆盖终态", child.id, exc_info=True)
+            await db.commit()
+            return False
+        return True
+
+    cancel_sent = False
+    deadline = asyncio.get_running_loop().time() + max(1, settings.SUITE_CHILD_TASK_TIMEOUT_SECONDS)
+    while asyncio.get_running_loop().time() < deadline:
+        if not cancel_sent and await asyncio.to_thread(
+            is_group_cancelled, "suite", suite_run.id, suite_run.identity_token
+        ):
+            # 停止信号还可能是父级已失效。只有数据库确认用户请求且子运行仍有效时才通知执行端。
+            confirmed = await record_suite_stop_request(db, suite_run, child)
+            await refresh_child()
+            if child.status not in active:
+                return False
+            if not confirmed:
+                raise _DispatchOwnershipLost
+            if client_job_id is not None:
+                if not await cancel_client(client_job_id):
+                    return False
+                cancel_sent = True
+            else:
+                from app.services.web_run_control import request_cancel as request_case_run_cancel
+
+                try:
+                    await asyncio.to_thread(request_case_run_cancel, child.id)
+                    cancel_sent = True
+                except Exception:
+                    logger.warning("套件取消通知子任务 %s 失败", child.id, exc_info=True)
+                # 低代码执行器会轮询停止信号，保留它提交真实断言失败或取消终态的机会。
+                await refresh_child(lock=True)
+                cooperative = case.case_type == CaseType.web or (
+                    case.case_type == CaseType.android and isinstance(case.config, dict) and "steps" in case.config
+                )
+                wait_for_worker = cancel_sent and cooperative and child.status == RunStatus.running
+                if not wait_for_worker and child.status in active:
+                    child.status = RunStatus.cancelled
+                    child.error_message = "套件已取消"
+                await db.commit()
+                if not wait_for_worker:
+                    return False
+        await asyncio.sleep(0.2)
+        await refresh_child()
+        if child.status not in active:
+            return False
+
+    if client_job_id is None:
+        from app.services.worker_child_control import timeout_worker_child
+
+        timed_out = await timeout_worker_child(db, child, "专用 Worker 执行超时")
+        await refresh_child()
+        return timed_out
+    if not cancel_sent and not await cancel_client(client_job_id):
+        return False
+    await refresh_child(lock=True)
+    if child.status in active or child.status == RunStatus.cancelled:
+        child.status = RunStatus.cancelled if cancel_sent else RunStatus.error
+        child.error_message = "套件已取消" if cancel_sent else "桌面端执行超时，已请求停止，请确认执行端已停止后再重试"
+    await db.commit()
+    return False
+
+
 async def execute_case_run(
     db,
     suite_run,
@@ -189,12 +283,10 @@ async def execute_case_run(
 
         timed_out = False
         if route_to_worker or is_client_dispatch:
+            client_job_id = None
             if is_client_dispatch:
                 from app.models.user import User
-                from app.services.desktop_client_service import (
-                    enqueue_client_case_dispatch,
-                    request_cancel_dispatch_job,
-                )
+                from app.services.desktop_client_service import enqueue_client_case_dispatch
 
                 actor = await db.get(User, getattr(suite_run, "triggered_by", None))
                 if actor is None:
@@ -210,34 +302,7 @@ async def execute_case_run(
                     platform=str(worker_meta.get("platform") or "android"),
                     extra_vars=dispatch_vars,
                 )
-                cancel_sent = False
-                deadline = asyncio.get_running_loop().time() + max(1, settings.SUITE_CHILD_TASK_TIMEOUT_SECONDS)
-                while asyncio.get_running_loop().time() < deadline:
-                    if not cancel_sent and await asyncio.to_thread(
-                        is_group_cancelled, "suite", suite_run.id, suite_run.identity_token
-                    ):
-                        cancel_sent = True
-                        await request_cancel_dispatch_job(db, job.id)
-                    await asyncio.sleep(0.2)
-                    await db.refresh(case_run)
-                    if case_run.status in {
-                        RunStatus.passed,
-                        RunStatus.failed,
-                        RunStatus.error,
-                        RunStatus.skipped,
-                        RunStatus.cancelled,
-                    }:
-                        break
-                else:
-                    if not cancel_sent:
-                        await request_cancel_dispatch_job(db, job.id)
-                    await db.refresh(case_run, with_for_update=True)
-                    if case_run.status in {RunStatus.pending, RunStatus.running, RunStatus.cancelled}:
-                        case_run.status = RunStatus.cancelled if cancel_sent else RunStatus.error
-                        case_run.error_message = (
-                            "套件已取消" if cancel_sent else "桌面端执行超时，已请求停止，请确认执行端已停止后再重试"
-                        )
-                    await db.commit()
+                client_job_id = job.id
             else:
                 if run_case_task is None:
                     from app.worker.tasks import run_test_case
@@ -257,38 +322,7 @@ async def execute_case_run(
                     )
                 else:
                     enqueue_case_run(run_case_task, case_run.id, dispatch_vars, suite_run.trace_id, case.case_type)
-                child_cancel_sent = False
-                deadline = asyncio.get_running_loop().time() + max(1, settings.SUITE_CHILD_TASK_TIMEOUT_SECONDS)
-                while asyncio.get_running_loop().time() < deadline:
-                    if await asyncio.to_thread(is_group_cancelled, "suite", suite_run.id, suite_run.identity_token):
-                        if not child_cancel_sent:
-                            from app.services.web_run_control import request_cancel as request_case_run_cancel
-
-                            try:
-                                await asyncio.to_thread(request_case_run_cancel, case_run.id)
-                            except Exception:
-                                logger.warning("套件取消通知子任务 %s 失败", case_run.id, exc_info=True)
-                            child_cancel_sent = True
-                        await db.refresh(case_run)
-                        if case_run.status in {RunStatus.pending, RunStatus.running}:
-                            case_run.status = RunStatus.cancelled
-                            case_run.error_message = "套件已取消"
-                            await db.commit()
-                        break
-                    await asyncio.sleep(0.2)
-                    await db.refresh(case_run)
-                    if case_run.status in {
-                        RunStatus.passed,
-                        RunStatus.failed,
-                        RunStatus.error,
-                        RunStatus.skipped,
-                        RunStatus.cancelled,
-                    }:
-                        break
-                else:
-                    from app.services.worker_child_control import timeout_worker_child
-
-                    timed_out = await timeout_worker_child(db, case_run, "专用 Worker 执行超时")
+            timed_out = await _wait_for_dispatched_case(db, suite_run, case_run, case, client_job_id=client_job_id)
         else:
             if dispatch_case_fn is None:
                 from app.worker.case_dispatch import dispatch_case
@@ -312,10 +346,18 @@ async def execute_case_run(
                 )
             else:
                 await dispatch_case_fn(db, case_run, case, extra_vars)
-        await db.refresh(case_run)
+            await db.refresh(case_run)
         # Celery 子任务在其 Worker 记录终态，父编排只记录本地、桌面或超时任务。
         if not route_to_worker or is_client_dispatch or timed_out:
             (record_outcome_fn or _record_run_outcome)("case", case_run.status)
+    except _DispatchOwnershipLost:
+        return {
+            "case_id": case.id,
+            "case_name": case.name,
+            "run_id": None,
+            "status": "error",
+            "error": "执行归属无法确认，已停止跟踪子任务",
+        }
     except Exception as e:
         logger.exception(f"Suite case {case.id} run failed: {e}")
         case_run.status = RunStatus.error
@@ -323,7 +365,6 @@ async def execute_case_run(
         await db.commit()
         (record_outcome_fn or _record_run_outcome)("case", case_run.status)
 
-    await db.refresh(case_run)
     error_text = await _extract_case_run_error(db, case_run)
     payload: dict = {
         "case_id": case.id,
@@ -333,6 +374,8 @@ async def execute_case_run(
     }
     if error_text:
         payload["error"] = error_text
+    if case_run.status == RunStatus.cancelled and getattr(case_run, "suite_cancel_requested", False):
+        payload["suite_cancel_requested"] = True
     return payload
 
 
@@ -376,7 +419,8 @@ async def execute_suite_cases(
     mark_flaky_fn=None,
     is_cancelled_fn=None,
     new_parallel_session_fn=None,
-):
+) -> bool:
+    """返回是否仍可提交本次套件的结果，已被其他执行者接管时返回 False。"""
     if execute_case_fn is None:
         execute_case_fn = execute_case_run
     if mark_flaky_fn is None:
@@ -397,7 +441,7 @@ async def execute_suite_cases(
         suite_run.error_message = "套件中没有用例"
         suite_run.case_run_ids = []
         suite_run.result_summary = {"total": 0, "passed": 0, "failed": 0, "error": 0, "skipped": 0, **suite_config}
-        return
+        return True
     case_run_results: list[dict] = []
     counts = {"total": 0, "passed": 0, "failed": 0, "error": 0, "skipped": 0}
     raw_config = suite.config if isinstance(suite.config, dict) else {}
@@ -525,12 +569,9 @@ async def execute_suite_cases(
         case_run_results.append(result)
         status_str = result.get("status", "error")
         counts["total"] += 1
-        if status_str in counts:
-            counts[status_str] += 1
-        elif status_str == "skipped":
-            counts["skipped"] += 1
-        elif status_str == "cancelled":
-            counts["error"] += 1
+        if status_str == "cancelled" and result.get("suite_cancel_requested"):
+            status_str = "skipped"
+        counts[status_str if status_str in {"passed", "failed", "skipped"} else "error"] += 1
         return suite_run_should_stop(
             counts,
             total_cases,
@@ -602,11 +643,24 @@ async def execute_suite_cases(
         fixture_error = f"Suite Fixture teardown 失败: {exc}"
         counts["error"] += 1
 
+    await mark_flaky_fn(db, case_run_results)
+    stopped = await asyncio.to_thread(is_cancelled_fn, "suite", suite_run.id, suite_run.identity_token)
+    completion = await group_completion_state(db, suite_run, stopped)
+    if completion == "superseded":
+        return False
+    if completion == "unverified":
+        for item in case_run_results:
+            if item.get("status") == "skipped" and item.get("error") == "用户请求取消":
+                item["error"] = "执行归属无法确认"
+
     all_passed = counts["failed"] == 0 and counts["error"] == 0
     suite_run.status = SuiteRunStatus.passed if all_passed else SuiteRunStatus.failed
-    if await asyncio.to_thread(is_cancelled_fn, "suite", suite_run.id, suite_run.identity_token):
+    if completion == "unverified":
         suite_run.status = SuiteRunStatus.error
-        suite_run.error_message = "套件已请求停止或执行归属无法确认；已启动子任务/批次已结束，后续用例未继续执行"
+        suite_run.error_message = "套件执行归属无法确认，后续用例未继续执行"
+    elif completion == "cancelled" and all_passed:
+        suite_run.status = SuiteRunStatus.cancelled
+        suite_run.error_message = "用户取消了套件执行"
     elif all_passed and not counts["passed"]:
         suite_run.status = SuiteRunStatus.error
         suite_run.error_message = "套件没有实际执行的用例"
@@ -615,7 +669,9 @@ async def execute_suite_cases(
             (
                 item
                 for item in case_run_results
-                if item.get("status") in {"failed", "error"} and (item.get("error") or item.get("error_message"))
+                if item.get("status") in {"failed", "error", "cancelled"}
+                and not item.get("suite_cancel_requested")
+                and (item.get("error") or item.get("error_message"))
             ),
             None,
         )
@@ -625,7 +681,6 @@ async def execute_suite_cases(
             err_msg = str(first_failure.get("error") or first_failure.get("error_message"))
             case_label = first_failure.get("case_name") or f"用例 #{first_failure.get('case_id')}"
             suite_run.error_message = f"{case_label}: {err_msg}"[:500]
-    await mark_flaky_fn(db, case_run_results)
     suite_run.case_run_ids = case_run_results
     suite_run.result_summary = {
         **counts,
@@ -637,6 +692,7 @@ async def execute_suite_cases(
             "error": fixture_error,
         },
     }
+    return True
 
 
 async def execute_suite_inline(
@@ -666,9 +722,17 @@ async def execute_suite_inline(
         record_outcome_fn = _record_run_outcome
     """内联执行套件（在 plan 上下文中直接调用，避免嵌套 Celery 任务）"""
 
-    if is_cancelled_fn("suite", suite_run.id, suite_run.identity_token):
-        suite_run.status = SuiteRunStatus.error
-        suite_run.error_message = "套件已请求停止或执行归属无法确认"
+    if await asyncio.to_thread(is_cancelled_fn, "suite", suite_run.id, suite_run.identity_token):
+        completion = await group_completion_state(db, suite_run, True)
+        if completion == "superseded":
+            await db.rollback()
+            return
+        if completion == "cancelled":
+            suite_run.status = SuiteRunStatus.cancelled
+            suite_run.error_message = "用户取消了套件执行"
+        else:
+            suite_run.status = SuiteRunStatus.error
+            suite_run.error_message = "套件执行归属无法确认"
         await db.commit()
         return
 
@@ -689,7 +753,7 @@ async def execute_suite_inline(
     await db.refresh(suite_run)
 
     total_start = time.monotonic()
-    await execute_suite_cases_fn(
+    completed = await execute_suite_cases_fn(
         db,
         suite_run,
         suite,
@@ -700,6 +764,9 @@ async def execute_suite_inline(
         mark_flaky_fn=mark_flaky_fn,
         is_cancelled_fn=is_cancelled_fn,
     )
+    if completed is False:
+        await db.rollback()
+        return
     suite_run.duration_ms = int((time.monotonic() - total_start) * 1000)
     await db.commit()
     record_outcome_fn("suite", suite_run.status)

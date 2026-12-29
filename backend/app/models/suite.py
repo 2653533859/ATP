@@ -43,6 +43,7 @@ class SuiteRunStatus(str, enum.Enum):
     passed = "passed"
     failed = "failed"
     error = "error"
+    cancelled = "cancelled"
 
 
 class SuiteRun(Base, TimestampMixin):

@@ -17,9 +17,9 @@ from app.models.mobile_special import MobileIncident, MobileRunEvent, MobileSpec
 from app.models.performance import PerformanceRun, PerformanceTest
 from app.models.plan import PlanRun, TestPlan
 from app.models.suite import SuiteRun, TestSuite
+from app.services.execution_state import EXECUTION_STATE_POLICIES, ExecutionDomain
 
 _MAX_TEXT = 320
-_FAILED_STATUSES = {"failed", "error", "cancelled", "stopped"}
 ModelT = TypeVar("ModelT")
 
 
@@ -147,7 +147,8 @@ def build_rule_task_diagnosis(
 
     if error:
         evidence.append(f"error={error}")
-    if status not in _FAILED_STATUSES:
+    policy = EXECUTION_STATE_POLICIES.get(cast(ExecutionDomain, task_type))
+    if not policy or status not in policy.failed:
         return {
             "status": "skipped",
             "source": "rule",

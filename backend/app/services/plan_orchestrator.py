@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import time
-from app.services.local_group_control import is_group_cancelled
+from app.services.local_group_control import group_completion_state, is_group_cancelled
 from app.services.suite_orchestrator import (
     execute_suite_inline,
     suite_run_should_stop,
@@ -108,6 +108,7 @@ async def execute_plan_suite(
                 "error": "套件不存在",
             }
 
+        suite_name = suite.name
         triggered_by = plan_meta.get("triggered_by")
         if triggered_by is None:
             triggered_by = plan_meta.get("creator_id")
@@ -123,6 +124,7 @@ async def execute_plan_suite(
         await record_child(db, kind="plan", parent=parent, child=suite_run)
         await db.commit()
         await db.refresh(suite_run)
+        suite_identity = suite_run.identity_token
 
         try:
             await execute_suite_inline_fn(
@@ -142,13 +144,15 @@ async def execute_plan_suite(
             _record_run_outcome("suite", suite_run.status)
 
         await db.refresh(suite_run)
+        if suite_run.identity_token != suite_identity:
+            return {"suite_id": suite_id, "suite_run_id": None, "status": "error", "error": "套件执行身份已变化"}
         result: dict = {
             "suite_id": suite_id,
-            "suite_name": suite.name,
+            "suite_name": suite_name,
             "suite_run_id": suite_run.id,
             "status": suite_run.status.value,
         }
-        if suite_run.status in {SuiteRunStatus.failed, SuiteRunStatus.error}:
+        if suite_run.status in {SuiteRunStatus.failed, SuiteRunStatus.error, SuiteRunStatus.cancelled}:
             error_text = _extract_suite_run_error(suite_run)
             if error_text:
                 result["error"] = error_text
@@ -165,7 +169,7 @@ async def execute_plan_suites(
     run_case_task=None,
     execute_plan_suite_fn=None,
     is_cancelled_fn=None,
-) -> dict:
+) -> dict | None:
     if is_cancelled_fn is None:
         is_cancelled_fn = is_group_cancelled
     if execute_plan_suite_fn is None:
@@ -192,7 +196,12 @@ async def execute_plan_suites(
         suite_run_results.append(result)
         status_str = result.get("status", "error")
         counts["total"] += 1
-        counts[status_str if status_str in {"passed", "failed", "skipped"} else "error"] += 1
+        if status_str == "cancelled":
+            counts["skipped"] += 1
+            if plan_config["fail_strategy"] == "fast-fail":
+                return True
+        else:
+            counts[status_str if status_str in {"passed", "failed", "skipped"} else "error"] += 1
         return plan_run_should_stop(
             counts,
             total_suites,
@@ -243,7 +252,16 @@ async def execute_plan_suites(
                 break
 
     # 早停或并发批次结束后剩余未执行的 suite 标记为 skipped
-    cancelled = is_cancelled_fn("plan", plan_run.id, plan_run.identity_token)
+    stopped = await asyncio.to_thread(is_cancelled_fn, "plan", plan_run.id, plan_run.identity_token)
+    completion = await group_completion_state(db, plan_run, stopped)
+    if completion == "superseded":
+        return None
+    child_cancelled = any(item.get("status") == "cancelled" for item in suite_run_results)
+    stop_reason = {
+        "cancelled": "用户请求取消",
+        "unverified": "计划执行归属无法确认",
+        "complete": "已根据计划失败策略提前停止",
+    }[completion]
     for item in valid_items[len(suite_run_results) :]:
         suite_id = item["suite_id"]
         counts["total"] += 1
@@ -253,16 +271,19 @@ async def execute_plan_suites(
                 "suite_id": suite_id,
                 "suite_run_id": None,
                 "status": "skipped",
-                "error": "计划已取消或归属无法确认" if cancelled else "已根据计划失败策略提前停止",
+                "error": stop_reason,
             }
         )
 
     total_ms = int((time.monotonic() - total_start) * 1000)
     all_passed = counts["failed"] == 0 and counts["error"] == 0
     plan_run.status = PlanRunStatus.passed if all_passed else PlanRunStatus.failed
-    if cancelled:
+    if completion == "unverified":
         plan_run.status = PlanRunStatus.error
-        plan_run.error_message = "计划已请求停止或执行归属无法确认；当前批次已结束，后续套件未继续执行"
+        plan_run.error_message = "计划执行归属无法确认，后续套件未继续执行"
+    elif all_passed and (completion == "cancelled" or child_cancelled):
+        plan_run.status = PlanRunStatus.cancelled
+        plan_run.error_message = "用户取消了计划执行" if completion == "cancelled" else "计划中的套件已取消"
     elif all_passed and not counts["passed"]:
         plan_run.status = PlanRunStatus.error
         plan_run.error_message = "计划没有实际执行的套件"

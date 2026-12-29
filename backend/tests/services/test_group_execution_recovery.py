@@ -391,7 +391,7 @@ def test_cancel_is_persistent_and_does_not_claim_running_work_stopped(store, kin
     with store.sessions() as db:
         run = db.get(model, source.id)
         assert run.cancel_requested_at is not None
-        assert run.status.value == ("running" if running else "error")
+        assert run.status.value == ("running" if running else "cancelled")
     if kind == "suite" and not running:
         dispatch.process_next_dispatch()
         assert intent(store).status == "skipped"

@@ -2,7 +2,7 @@ import enum
 from uuid import uuid4
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -142,6 +142,8 @@ class TestRun(Base, TimestampMixin):
     execution_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True, deferred=True)
     # 旧记录不回填，不能为历史消息推断执行身份。
     identity_token: Mapped[str | None] = mapped_column(String(32), default=lambda: uuid4().hex, nullable=True)
+    # 仅编排器在向活跃子运行转发已核实的套件取消时设置，避免依赖可变的错误文案。
+    suite_cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     __table_args__ = (
         Index("ix_test_runs_created_at", "created_at"),
         Index("ix_test_runs_case_id_status_created_at", "case_id", "status", "created_at"),

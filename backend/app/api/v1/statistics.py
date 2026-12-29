@@ -52,10 +52,13 @@ _FINISHED = [RunStatus.passed, RunStatus.failed, RunStatus.error]
 _PLAN_FINISHED = [PlanRunStatus.passed, PlanRunStatus.failed, PlanRunStatus.error]
 _SUITE_FINISHED = [SuiteRunStatus.passed, SuiteRunStatus.failed, SuiteRunStatus.error]
 _STATS_CACHE_TTL = 300
+_DASHBOARD_TZ = timezone(timedelta(hours=8))
 
 
 def _since(days: int) -> datetime:
-    return datetime.now(timezone.utc) - timedelta(days=days)
+    """近 N 天包含今天，从首个北京时间自然日的零点开始。保留 created_at 的索引查询。"""
+    today = datetime.now(_DASHBOARD_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    return (today - timedelta(days=days - 1)).astimezone(timezone.utc)
 
 
 def _cache_key(name: str, **kwargs) -> str:
@@ -68,6 +71,8 @@ def _build_stats_cache_key(name: str, *fields: str):
         values = {field: kwargs.get(field) for field in fields}
         user = kwargs.get("user") or kwargs.get("_")
         values["user_id"] = getattr(user, "id", None)
+        # 总览、排行和趋势使用相同的自然日窗口，统一在北京零点切换缓存。
+        values["calendar"] = datetime.now(_DASHBOARD_TZ).strftime("utc8-days-%Y%m%d")
         return _cache_key(name, **values)
 
     return builder
@@ -128,10 +133,10 @@ async def invalidate_stats_cache() -> None:
 
 
 def _resolve_date_col(created_at_col, aggregate: str):
-    """按当前数据库方言生成日、周或自然月分组列。"""
+    """首页趋势统一按北京时间的日、周或自然月分组。"""
     from app.services.date_bucket import date_bucket
 
-    return date_bucket(created_at_col, aggregate).label("date")
+    return date_bucket(created_at_col, aggregate, beijing_time=True).label("date")
 
 
 def _apply_project_filter(stmt, project_id: int | None, user: User):
