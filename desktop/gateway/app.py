@@ -22,7 +22,7 @@ from atp_device_engine import AdbDriver, LocalWebRecorderManager, ScrcpyStreamMa
 from desktop.gateway.config import GatewayConfig, save_config, validate_server_url
 from desktop.gateway.device_routes import register_device_routes
 from desktop.gateway.dispatcher import DesktopDispatchWorker, run_worker_thread
-from desktop.gateway.proxy import apply_upstream_response_headers, build_upstream_headers
+from desktop.gateway.proxy import apply_upstream_response_headers, is_event_stream, send_upstream
 from desktop.gateway.recording_routes import register_recording_routes
 from desktop.gateway.scheduler import DesktopTaskScheduler
 from desktop.gateway.scrcpy_routes import register_scrcpy_routes
@@ -267,38 +267,14 @@ def create_gateway_app(
             )
         if not config.local_token or _has_valid_local_token(request.headers.get("x-local-token"), config.local_token):
             _capture_client_auth_from_request(sync_service, request)
-        body = await request.body()
-        query = request.url.query
-        url = f"{upstream_path}?{query}" if query else upstream_path
-        headers = build_upstream_headers(request)
-        accept_header = (request.headers.get("accept") or "").lower()
-        is_sse_request = "text/event-stream" in accept_header or upstream_path.endswith("/stream")
-        req_timeout: float | httpx.Timeout = (
-            httpx.Timeout(connect=15.0, read=300.0, write=60.0, pool=15.0) if is_sse_request else 60.0
-        )
-
         async with AsyncExitStack() as exit_stack:
-            client = await exit_stack.enter_async_context(sync_service.acquire_remote_client())
-            try:
-                upstream_req = client.build_request(
-                    method=request.method,
-                    url=url,
-                    headers=headers,
-                    content=body if body else None,
-                    timeout=req_timeout,
-                )
-                upstream_resp = await client.send(upstream_req, stream=True)
-            except httpx.HTTPError as exc:
-                raise HTTPException(status_code=502, detail=f"upstream_unreachable: 无法连接服务端 ({exc})") from exc
-            exit_stack.push_async_callback(upstream_resp.aclose)
-
+            upstream_resp = await send_upstream(sync_service, request, upstream_path, exit_stack)
             set_cookies = upstream_resp.headers.get_list("set-cookie")
             if set_cookies:
                 sync_service.capture_set_cookie_headers(set_cookies)
                 sync_service.authenticated = True
 
-            content_type = (upstream_resp.headers.get("content-type") or "").lower()
-            if "text/event-stream" in content_type:
+            if is_event_stream(upstream_resp):
                 # Hold both the upstream response stream and pooled client lease until Starlette finishes streaming.
                 stream_stack = exit_stack.pop_all()
 
@@ -310,18 +286,11 @@ def create_gateway_app(
                     finally:
                         await stream_stack.aclose()
 
-                sse_resp = StreamingResponse(
-                    _iter_sse(),
-                    status_code=upstream_resp.status_code,
-                    media_type=upstream_resp.headers.get("content-type"),
-                )
+                sse_resp = StreamingResponse(_iter_sse(), status_code=upstream_resp.status_code)
                 apply_upstream_response_headers(sse_resp, upstream_resp.headers.raw)
                 return sse_resp
 
-            try:
-                content = await upstream_resp.aread()
-            except httpx.HTTPError as exc:
-                raise HTTPException(status_code=502, detail=f"upstream_unreachable: 无法连接服务端 ({exc})") from exc
+            content = upstream_resp.content
 
         if upstream_path == "/api/v1/auth/logout" and upstream_resp.status_code < 400:
             await sync_service.logout_cleanly()
@@ -341,11 +310,7 @@ def create_gateway_app(
             except Exception:
                 pass
 
-        resp = Response(
-            content=content,
-            status_code=upstream_resp.status_code,
-            media_type=upstream_resp.headers.get("content-type"),
-        )
+        resp = Response(content=content, status_code=upstream_resp.status_code)
         apply_upstream_response_headers(resp, upstream_resp.headers.raw)
         return resp
 

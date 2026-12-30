@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  ATP Linux 服务端自动化发布脚本（发布至 172.16.102.195:22）。
+  ATP Linux 服务端自动化发布脚本（发布至 172.16.101.170:22）。
 
 .DESCRIPTION
   完成以下自动化闭环：
@@ -16,7 +16,7 @@
   10. 自动清理本地临时构建包。
 
 .PARAMETER ServerHost
-  目标 Linux 主机地址（默认 172.16.102.195）。
+  目标 Linux 主机地址（默认 172.16.101.170）。
 
 .PARAMETER ServerPort
   目标 SSH 端口（默认 22）。
@@ -38,7 +38,7 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$ServerHost = '172.16.102.195',
+  [string]$ServerHost = '172.16.101.170',
   [int]$ServerPort = 22,
   [string]$ServerUser = 'root',
   [string]$AdbScanMode = '',

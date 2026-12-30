@@ -1418,6 +1418,7 @@ def test_desktop_gateway_local_image_preview_and_click_step(tmp_path: Path) -> N
             json={"project_id": 1, "image_object_name": "projects/1/tpl.png"},
         )
         assert preview_resp.status_code == 200
+        assert preview_resp.headers.get_list("content-type") == ["application/json"]
         assert preview_resp.json()["status"] == "matched"
         assert str(match_requests[0]["screenshot_base64"]).startswith("data:image/png;base64,")
 

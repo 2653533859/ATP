@@ -612,10 +612,6 @@ def register_device_routes(
         if not isinstance(payload, dict):
             raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
         upstream_resp = await _post_local_match_image_preview(request, device_id, local_serial, payload)
-        resp = Response(
-            content=upstream_resp.content,
-            status_code=upstream_resp.status_code,
-            media_type=upstream_resp.headers.get("content-type"),
-        )
+        resp = Response(content=upstream_resp.content, status_code=upstream_resp.status_code)
         apply_upstream_response_headers(resp, upstream_resp.headers.raw)
         return resp

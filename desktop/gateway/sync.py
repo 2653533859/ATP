@@ -174,10 +174,13 @@ class DesktopDeviceSyncService:
                 except Exception:
                     pass
 
-    async def close_remote_client(self) -> None:
+    async def close_remote_client(self, *, if_current: httpx.AsyncClient | None = None) -> None:
+        """只淘汰发生断连的那一代连接池，正在使用的租约归还后再关闭。"""
         client_to_close: httpx.AsyncClient | None = None
         async with self._client_lock:
             client = self._shared_client
+            if if_current is not None and client is not if_current:
+                return
             self._shared_client = None
             self._shared_client_base_url = ""
             self._shared_client_loop = None
