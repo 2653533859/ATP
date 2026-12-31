@@ -399,6 +399,18 @@ class DesktopDispatchWorker:
         project_id = int(job["project_id"])
         run_id = job.get("target_run_id") or payload.get("run_id")
 
+        progress_stop = threading.Event()
+        watcher: threading.Thread | None = None
+
+        def _stop_progress() -> None:
+            # Runners publish their finish *before* returning. Drain any in-flight
+            # progress POST before the WAL, fallback or exception path can finish the job.
+            progress_stop.set()
+            if watcher is not None and watcher.is_alive():
+                watcher.join(timeout=10.0)
+                if watcher.is_alive():
+                    logger.warning("Progress heartbeat thread for job %s did not exit within 10s", job_id)
+
         is_special = job_type in {"mobile_special", "startup", "fluency", "stability"}
         sink = LocalWalHttpSink(
             self.sync_service.outbox,
@@ -407,6 +419,7 @@ class DesktopDispatchWorker:
             lease_token=lease_token or None,
             sink_mode="special" if is_special else "case",
             scope=scope,
+            before_finish=_stop_progress,
         )
 
         if not run_id:
@@ -442,42 +455,32 @@ class DesktopDispatchWorker:
             if self._shutdown.is_set():
                 cancel_event.set()
 
-        progress_stop = threading.Event()
         heartbeat_proto = self._build_protocol_client(scope, default_timeout=3.0)
 
-        def _progress_heartbeat() -> None:
+        def _report_progress() -> None:
             try:
-                while not progress_stop.is_set():
-                    try:
-                        res = heartbeat_proto.report_progress(
-                            job_id,
-                            lease_token=lease_token,
-                            progress={"stage": "running", "run_id": run_id},
-                            extend_lease_seconds=DEFAULT_LEASE_TTL_SECONDS,
-                        )
-                        if res.get("cancel_requested"):
-                            cancel_event.set()
-                    except Exception:
-                        pass
-                    progress_stop.wait(timeout=self.progress_interval_sec)
-            finally:
-                self._close_thread_local_sync_client()
-
-        watcher = threading.Thread(target=_progress_heartbeat, daemon=True, name=f"DesktopJobWatch-{job_id}")
-        watcher.start()
-
-        try:
-            try:
-                init_progress = proto.report_progress(
+                res = heartbeat_proto.report_progress(
                     job_id,
                     lease_token=lease_token,
                     progress={"stage": "running", "run_id": run_id},
                     extend_lease_seconds=DEFAULT_LEASE_TTL_SECONDS,
                 )
-                if init_progress.get("cancel_requested"):
+                if res.get("cancel_requested"):
                     cancel_event.set()
             except Exception:
-                pass
+                logger.debug("Progress heartbeat failed for desktop job %s", job_id, exc_info=True)
+
+        def _progress_heartbeat() -> None:
+            try:
+                while not progress_stop.wait(timeout=self.progress_interval_sec):
+                    _report_progress()
+            finally:
+                self._close_thread_local_sync_client()
+
+        try:
+            _report_progress()
+            watcher = threading.Thread(target=_progress_heartbeat, daemon=True, name=f"DesktopJobWatch-{job_id}")
+            watcher.start()
 
             if job_type == "web_case_run":
                 try:
@@ -499,6 +502,7 @@ class DesktopDispatchWorker:
                         run_id,
                         exc,
                     )
+                    _stop_progress()
                     fallback = proto.fallback_job_to_server(job_id, lease_token=lease_token, reason=str(exc))
                     status = "cancelled" if fallback.get("fallback_status") == "cancelled" else "fallback_to_server"
                     return {"claimed": True, "job_id": job_id, "run_id": run_id, "status": status}
@@ -608,8 +612,7 @@ class DesktopDispatchWorker:
                 logger.warning("Failed to record finish fallback for job %s (run %s)", job_id, run_id, exc_info=True)
             return {"claimed": True, "job_id": job_id, "run_id": run_id, "status": "failed", "error": err_msg}
         finally:
-            progress_stop.set()
-            watcher.join(timeout=2.0)
+            _stop_progress()
             with self._lock:
                 self.active_job_id = None
                 self.active_device_serial = None

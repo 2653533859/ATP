@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Callable, Protocol, runtime_checkable
 from uuid import uuid4
 
 from atp_device_engine.models import ArtifactRef, RoundResult, RunSummary, StepEvent
@@ -454,6 +454,7 @@ class LocalWalHttpSink:
         lease_token: str | None = None,
         sink_mode: str = "case",
         scope: str | None = None,
+        before_finish: Callable[[], None] | None = None,
         chunk_threshold_bytes: int = 4 * 1024 * 1024,
         chunk_size_bytes: int = 2 * 1024 * 1024,
     ) -> None:
@@ -463,6 +464,7 @@ class LocalWalHttpSink:
         self.lease_token = lease_token
         self.sink_mode = sink_mode
         self.scope = scope
+        self._before_finish = before_finish
         self.chunk_threshold_bytes = max(1024, int(chunk_threshold_bytes))
         self.chunk_size_bytes = max(1024, int(chunk_size_bytes))
 
@@ -760,6 +762,9 @@ class LocalWalHttpSink:
             self._record_delivery_error(key, exc)
 
     def on_finish(self, run_id: int, summary: RunSummary) -> None:
+        # A separate outbox flusher can deliver a finish as soon as it is enqueued.
+        if self._before_finish is not None:
+            self._before_finish()
         is_special = self.sink_mode == "special"
         kind = "special_finish" if is_special else "finish"
         key = summary.idempotency_key or f"{kind}:{run_id}:{summary.status}"

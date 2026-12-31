@@ -5,13 +5,13 @@
 .DESCRIPTION
   完成以下自动化闭环：
   1. 连通性检查与分支检测（在 HookMode 下非 main 或无法连接时安全跳过，不阻塞 push）；
-  2. 幂等检测：比对本地 commit 与远端实际运行镜像 tag，相同则跳过；
+  2. 幂等检测：比对服务器后端及网页实际版本，两者相同且入口健康才跳过；
   3. 前端生产构建（npm run build / vue-tsc + vite build）；
   4. 归档打包源码（backend + deploy）与前端构建产物（dist）；
   5. 远端数据库自动备份（pg_dump -F c 到 release 目录）；
   6. 上传归档并在远端基于当前基础镜像构建 overlay 镜像（backend、worker、frontend）；
   7. 导入镜像至 K3s containerd；
-  8. 执行 Helm upgrade 与 cloud-web 容器重启；
+  8. 启动备用后端，平滑切换 cloud-web 并执行 Helm upgrade；
   9. 服务健康探针检测（/health、/runtime、Web 8080 端口）；
   10. 自动清理本地临时构建包。
 
@@ -107,20 +107,30 @@ if ([string]::IsNullOrWhiteSpace($currentCommit)) {
   exit 1
 }
 
-$dateStr = Get-Date -Format 'yyyyMMdd'
+$dateStr = Get-Date -Format 'yyyyMMdd-HHmmss'
 $releaseDir = "/opt/atp-release-$currentCommit-$dateStr"
 
 Log-Info "准备部署 commit '$currentCommit' 至 $ServerHost`:$ServerPort ..."
 
-# 3. 幂等比对：检查远端当前运行的后端镜像 Tag
+# 3. 不以常驻 Nginx 的基础镜像判断网页版本，避免部分发布后重试被误跳过。
 if (-not $Force) {
   try {
     $remoteImage = (& ssh @sshOpts $sshTarget "kubectl get deployment atp-single-node-atp-backend -n atp-single-node -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null").Trim()
     if ($remoteImage -match ':([^:]+)$') {
       $remoteTag = $Matches[1]
       if ($remoteTag -eq $currentCommit) {
-        Log-Ok "服务端当前运行版本正是 '$currentCommit'，线上已是最新状态，跳过重复构建与割接。"
-        exit 0
+        $webVersion = & ssh @sshOpts $sshTarget "docker exec atp-cloud-web head -n 1 /etc/nginx/conf.d/default.conf"
+        if ($LASTEXITCODE -eq 0 -and $webVersion -notlike '# ATP *') {
+          # 升级前的老入口没有版本注释，仅此时回退到容器镜像标签。
+          $webVersion = & ssh @sshOpts $sshTarget "docker inspect atp-cloud-web -f '{{.Config.Image}}'"
+        }
+        if ($LASTEXITCODE -eq 0 -and $webVersion -in @("# ATP release $currentCommit", "registry.local/atp/frontend:$currentCommit")) {
+          & ssh @sshOpts $sshTarget "curl -fsS --max-time 5 http://${ServerHost}:8080/ -o /dev/null && curl -fsS --max-time 5 http://${ServerHost}:8080/api/v1/runtime -o /dev/null"
+          if ($LASTEXITCODE -eq 0) {
+            Log-Ok "后端和网页均为 '$currentCommit' 且入口健康，跳过重复构建与割接。"
+            exit 0
+          }
+        }
       }
     }
   } catch {
@@ -177,7 +187,7 @@ try {
 
   # 6. 远端目录创建与数据库安全备份
   Log-Info "远端创建发布目录并备份线上数据库..."
-  $preflightCmd = "set -e; mkdir -p $releaseDir; docker exec atp-q19-acceptance-20260824-postgres-1 pg_dump -U atp_runtime -d atp_acceptance -F c -b > $releaseDir/pre-release-atp.dump; ls -lh $releaseDir/pre-release-atp.dump"
+  $preflightCmd = "set -e; umask 077; mkdir $releaseDir; docker exec atp-q19-acceptance-20260824-postgres-1 pg_dump -U atp_runtime -d atp_acceptance -F c -b > $releaseDir/pre-release-atp.dump; ls -lh $releaseDir/pre-release-atp.dump"
   & ssh @sshOpts $sshTarget $preflightCmd
   if ($LASTEXITCODE -ne 0) {
     throw "远端前置安全备份执行失败"
@@ -196,7 +206,7 @@ try {
   }
 
   # 8. 远端解包、构建镜像、导入 K3s 并割接 Helm
-  # 等待 K3s 各核心 Deployment 滚动完成后再启动 cloud-web，避开并发网络规则竞争。
+  # 备用实例和常驻 Nginx 保护 8080 入口，Helm 失败时回滚。
   Log-Info "远端解包、构建镜像并割接 K3s / Cloud-Web..."
   $helmConfigLines = ""
   if (-not [string]::IsNullOrWhiteSpace($AdbScanMode) -or -not [string]::IsNullOrWhiteSpace($AdbServerSocket)) {
@@ -213,6 +223,7 @@ try {
     "cd $releaseDir",
     "tar -xf source-$currentCommit.tar",
     "tar -xzf frontend-dist-$currentCommit.tar.gz",
+    "printf 'pre-release-atp.dump\ncloud-web/.env\n*.tar\n*.tar.gz\n' > .dockerignore",
     "printf 'ARG BASE_IMAGE=registry.local/atp/backend:42b8558f
 FROM `${BASE_IMAGE}
 RUN cp /app/requirements.txt /tmp/base-requirements.txt 2>/dev/null || touch /tmp/base-requirements.txt
@@ -226,19 +237,20 @@ FROM `${BASE_IMAGE}
 RUN rm -rf /usr/share/nginx/html/*
 COPY deploy/cloud-web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY dist/ /usr/share/nginx/html/
+RUN chmod -R a+rX /usr/share/nginx/html
 LABEL org.opencontainers.image.revision=$currentCommit
 ' > Dockerfile.frontend",
     "printf 'image:
   backend:
-    tag: $currentCommit
+    tag: `"$currentCommit`"
     pullPolicy: Never
   worker:
-    tag: $currentCommit
+    tag: `"$currentCommit`"
     pullPolicy: Never
 worker:
-  imageTag: $currentCommit
+  imageTag: `"$currentCommit`"
 performanceWorker:
-  imageTag: $currentCommit
+  imageTag: `"$currentCommit`"
 $helmConfigLines' > site-image-overrides.yaml",
     "mkdir -p cloud-web",
     "printf 'services:
@@ -280,22 +292,12 @@ BASE_FRONTEND=$(docker images --format '{{.Repository}}:{{.Tag}}' registry.local
     "docker build -f Dockerfile.frontend --build-arg BASE_IMAGE=`$BASE_FRONTEND -t registry.local/atp/frontend:$currentCommit .",
     "docker save registry.local/atp/backend:$currentCommit | k3s ctr images import -",
     "docker save registry.local/atp/worker:$currentCommit | k3s ctr images import -",
-    "helm upgrade atp-single-node deploy/helm/atp -n atp-single-node --reuse-values -f site-image-overrides.yaml | tee helm-upgrade.log",
-    "kubectl -n atp-single-node rollout status deployment/atp-single-node-atp-backend --timeout=120s",
-    "kubectl -n atp-single-node rollout status deployment/atp-single-node-atp-worker --timeout=120s",
-    "kubectl -n atp-single-node rollout status deployment/atp-single-node-atp-beat --timeout=120s",
-    "docker rm -f atp-cloud-web 2>/dev/null || true",
-    "(cd cloud-web && docker compose up -d)",
-    "{ iptables -C DOCKER-USER -p tcp --dport 80 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp --dport 80 -j ACCEPT; }",
-    "{ iptables -t nat -C PREROUTING -p tcp -d ${ServerHost} --dport 26379 -j DNAT --to-destination 172.18.0.2:6379 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d ${ServerHost} --dport 26379 -j DNAT --to-destination 172.18.0.2:6379; }",
-    "{ iptables -C DOCKER-USER -p tcp -d 172.18.0.2 --dport 6379 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -d 172.18.0.2 --dport 6379 -j ACCEPT; }",
-    "{ iptables -t nat -C PREROUTING -p tcp -d ${ServerHost} --dport 25432 -j DNAT --to-destination 172.18.0.4:5432 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d ${ServerHost} --dport 25432 -j DNAT --to-destination 172.18.0.4:5432; }",
-    "{ iptables -C DOCKER-USER -p tcp -d 172.18.0.4 --dport 5432 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -d 172.18.0.4 --dport 5432 -j ACCEPT; }",
-    "{ iptables -t nat -C PREROUTING -p tcp -d ${ServerHost} --dport 29000 -j DNAT --to-destination 172.18.0.5:9000 2>/dev/null || iptables -t nat -I PREROUTING 1 -p tcp -d ${ServerHost} --dport 29000 -j DNAT --to-destination 172.18.0.5:9000; }",
-    "{ iptables -C DOCKER-USER -p tcp -d 172.18.0.5 --dport 9000 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -d 172.18.0.5 --dport 9000 -j ACCEPT; }"
+    "python3 -u deploy/cloud-web/rollout.py --host $ServerHost --tag $currentCommit"
   ) -join "`n") -replace "`r`n", "`n"
 
-  & ssh @sshOpts $sshTarget $remoteCommands
+  # Windows PowerShell 的原生命令参数转义会丢失脚本中的双引号。
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($remoteCommands))
+  & ssh @sshOpts $sshTarget "printf '%s' '$encoded' | base64 -d | bash -e -o pipefail"
   if ($LASTEXITCODE -ne 0) {
     throw "远端构建与割接执行失败"
   }
@@ -311,7 +313,7 @@ BASE_FRONTEND=$(docker images --format '{{.Repository}}:{{.Tag}}' registry.local
   }
 
   Log-Ok "服务端已成功发布并验证通过！版本: $currentCommit"
-  Log-Ok "Web 入口: http://${ServerHost}:8080/ | 后端: http://${ServerHost}:8000/api/v1"
+  Log-Ok "Web 与 API 入口: http://${ServerHost}:8080/"
 } finally {
   # 10. 清理本地临时归档
   if (Test-Path -LiteralPath $sourceTar) {
