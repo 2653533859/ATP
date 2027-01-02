@@ -1,149 +1,35 @@
-"""Web UI 交互录制 API。
+"""Web 录制包 - Playwright 录制会话生命周期、前缀回放与产物持久化。
 
-录制会话运行在后端所在机器上，并通过 Playwright 启动可见 Chromium。
-页面内的交互事件由初始化脚本采集后回传，最终转换成低代码步骤。
+可被测试 monkeypatch 的符号通过 ``app.api.v1.web_recordings`` 模块访问。
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import json
-import logging
 import os
-import re
 import shutil
-import sys
 import tempfile
-import time
-import uuid
-import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, Field, field_validator
-from playwright.async_api import Browser, BrowserContext, Frame, Page, Playwright, async_playwright
+from playwright.async_api import Browser, BrowserContext, Frame, Page, Playwright
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 
+import app.api.v1.web_recordings as _wr
+from app.core.minio_client import read_bytes, upload_bytes
+from app.core.url_security import validate_http_url_syntax
 from app.services.web_locators import locator_action, web_locator
-from app.api.deps import assert_project_access, get_current_user
-from app.core.config import settings
-from app.core.database import get_db
-from app.core.minio_client import presigned_url, read_bytes, upload_bytes, upload_file
-from app.core.url_security import validate_http_url_syntax, validate_public_http_url
-from app.models.project import Project
-from app.models.user import User
-from app.models.user_project import ProjectRole
-from app.models.web_assets import WebElementAsset
-from app.services.recording_records import get_recording_record_by_session, upsert_web_recording_record
 from app.services.web_network_guard import guard_browser_request, sanitize_network_url
-from app.services.web_recording_transport import (
-    RemoteWebRecordingManager,
-    WebRecordingTransportError,
-    list_recording_workers,
+
+from .sanitize import (
+    _PAGE_ASSERTION_SCRIPT,
+    _RECORDING_SCRIPT,
+    _safe_text,
+    _sanitize_har,
 )
-
-logger = logging.getLogger(__name__)
-
-router = APIRouter(prefix="/web-recordings", tags=["Web 用例录制"])
-
-# 断点续录回放的请求体完全由调用方可控，必须限制单步等待/超时与回放总时长，
-# 否则一个超大的 wait 或超时会话会长期卡在 starting 状态，占用浏览器与 worker 槽位。
-_REPLAY_MAX_WAIT_MS = 60_000
-_REPLAY_MAX_STEP_TIMEOUT_MS = 60_000
-_REPLAY_TOTAL_BUDGET_S = 25.0
-
-
-_SENSITIVE_TEXT_RE = re.compile(
-    r"(?i)(?P<key>[\"']?(?:token|secret|password|passwd|api[_-]?key|authorization|cookie|credential)[\"']?)"
-    r"(?P<sep>\s*[:=]\s*)[\"']?[^,;\s}\]\\\"']+[\"']?"
-)
-_SENSITIVE_HEADER_RE = re.compile(r"(?i)^(authorization|cookie|set-cookie|proxy-authorization|x-api-key|x-auth-token)$")
-_URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
-
-
-def _safe_text(value: Any, max_length: int = 800) -> str:
-    text = str(value or "").replace("\r", " ").replace("\n", " ").replace("\x00", " ").strip()
-    text = _URL_RE.sub(lambda match: sanitize_network_url(match.group(0)), text)
-    text = _SENSITIVE_TEXT_RE.sub(lambda match: f"{match.group('key')}{match.group('sep')}<redacted>", text)
-    return text[:max_length]
-
-
-def _safe_headers(headers: Any) -> list[dict[str, str]]:
-    if not isinstance(headers, list):
-        return []
-    result: list[dict[str, str]] = []
-    for item in headers:
-        if not isinstance(item, dict):
-            continue
-        name = _safe_text(item.get("name"), 128)
-        if not name:
-            continue
-        value = "<redacted>" if _SENSITIVE_HEADER_RE.match(name) else _safe_text(item.get("value"), 512)
-        result.append({"name": name, "value": value})
-    return result[:100]
-
-
-def _sanitize_har(data: bytes) -> bytes:
-    """Remove credentials, cookies and request bodies before HAR persistence."""
-    payload = json.loads(data.decode("utf-8"))
-    log = payload.get("log") if isinstance(payload, dict) else None
-    entries = log.get("entries") if isinstance(log, dict) else None
-    if not isinstance(entries, list):
-        raise ValueError("HAR 文件缺少 entries")
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        request = entry.get("request")
-        if isinstance(request, dict):
-            request["url"] = sanitize_network_url(str(request.get("url") or ""))
-            request["headers"] = _safe_headers(request.get("headers"))
-            request["cookies"] = []
-            request.pop("postData", None)
-        response = entry.get("response")
-        if isinstance(response, dict):
-            response["headers"] = _safe_headers(response.get("headers"))
-            response["cookies"] = []
-            response.pop("content", None)
-    return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-
-
-_RECORDING_SCRIPT = (Path(__file__).resolve().parent / "web_recording_injected.js").read_text(encoding="utf-8").strip()
-
-
-_PAGE_ASSERTION_SCRIPT = (
-    (Path(__file__).resolve().parent / "web_recording_assertion.js").read_text(encoding="utf-8").strip()
-)
-
-
-WebRecordingBrowser = Literal["chromium", "firefox", "webkit"]
-WebRecordingSource = Literal["workbench", "case_drawer", "resume", "assets"]
-
-
-class WebRecordingStart(BaseModel):
-    start_url: str = Field(min_length=1, max_length=2048)
-    project_id: int = Field(ge=1)
-    browser: WebRecordingBrowser = "chromium"
-    viewport_width: int = Field(default=1280, ge=320, le=3840)
-    viewport_height: int = Field(default=720, ge=240, le=2160)
-    replay_steps: list[dict[str, Any]] = Field(default_factory=list)
-    auto_assert: bool = True
-    source: WebRecordingSource = "workbench"
-    trial_only: bool = False
-    worker_id: str | None = None
-    use_storage_state: str | None = Field(default=None, max_length=128)
-    save_storage_state: str | None = Field(default=None, max_length=128)
-
-    @field_validator("start_url")
-    @classmethod
-    def validate_start_url(cls, value: str) -> str:
-        return validate_http_url_syntax(value)
 
 
 @dataclass
@@ -218,9 +104,9 @@ class WebRecordingSession:
             self.auto_assert = False
             self.save_storage_state = None
         try:
-            self.playwright = await async_playwright().start()
-            display = settings.WEB_RECORDER_DISPLAY.strip() or os.environ.get("DISPLAY", "").strip()
-            if sys.platform.startswith("linux") and not display:
+            self.playwright = await _wr.async_playwright().start()
+            display = _wr.settings.WEB_RECORDER_DISPLAY.strip() or os.environ.get("DISPLAY", "").strip()
+            if _wr.sys.platform.startswith("linux") and not display:
                 raise RuntimeError(
                     "Linux Web 录制需要可见的 X display；请在后端配置 WEB_RECORDER_DISPLAY，"
                     "或在本地带桌面环境启动后端"
@@ -236,8 +122,8 @@ class WebRecordingSession:
             # while using the supported headless path only in Linux Worker mode.
             headless = (
                 self.browser_name == "webkit"
-                and sys.platform.startswith("linux")
-                and settings.WEB_RECORDER_MODE.strip().lower() == "worker"
+                and _wr.sys.platform.startswith("linux")
+                and _wr.settings.WEB_RECORDER_MODE.strip().lower() == "worker"
             )
             self.browser = await browser_launcher.launch(headless=headless, env=launch_env)
             if not self.trial_only:
@@ -252,7 +138,7 @@ class WebRecordingSession:
             context_kwargs: dict[str, Any] = {
                 "viewport": {"width": self.viewport_width, "height": self.viewport_height},
                 "user_agent": user_agent,
-                **({"ignore_https_errors": True} if settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS else {}),
+                **({"ignore_https_errors": True} if _wr.settings.OUTBOUND_ALLOW_PRIVATE_NETWORKS else {}),
             }
             if not self.trial_only:
                 context_kwargs.update(
@@ -322,25 +208,25 @@ class WebRecordingSession:
             self.status = "recording"
             self._renew_trial_timeout()
         except asyncio.CancelledError:
-            self.finished_at = time.monotonic()
+            self.finished_at = _wr.time.monotonic()
             await self.close()
             raise
         except Exception as exc:
             self.status = "error"
             self.error = _safe_text(exc, 500)
-            self.finished_at = time.monotonic()
+            self.finished_at = _wr.time.monotonic()
             await self.close()
             raise
 
     async def _replay_recorded_prefix(self) -> None:
-        deadline = time.monotonic() + _REPLAY_TOTAL_BUDGET_S
+        deadline = _wr.time.monotonic() + _wr._REPLAY_TOTAL_BUDGET_S
         for index, step in enumerate(self.replay_steps, start=1):
             action = str(step.get("action") or "").strip()
             try:
-                remaining = deadline - time.monotonic()
+                remaining = deadline - _wr.time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError
-                async with asyncio.timeout(remaining):
+                async with _wr.asyncio.timeout(remaining):
                     await self._replay_single_step(action, dict(step.get("params") or {}))
             except TimeoutError as exc:
                 raise RuntimeError(f"续录第 {index} 步（{action}）超出回放时间预算") from exc
@@ -352,7 +238,7 @@ class WebRecordingSession:
         page = self.page
         if page is None:
             raise RuntimeError("续录浏览器尚未打开")
-        timeout_ms = min(max(int(params.get("timeout_ms") or 15_000), 1_000), _REPLAY_MAX_STEP_TIMEOUT_MS)
+        timeout_ms = min(max(int(params.get("timeout_ms") or 15_000), 1_000), _wr._REPLAY_MAX_STEP_TIMEOUT_MS)
         selector = str(params.get("selector") or "").strip()
 
         if action == "goto" and (url := str(params.get("url") or "").strip()):
@@ -366,8 +252,8 @@ class WebRecordingSession:
                 page, params, "select_option", value=str(params.get("value") or ""), timeout=timeout_ms
             )
         elif action == "wait":
-            ms = min(max(int(params.get("ms", 1000)), 0), _REPLAY_MAX_WAIT_MS)
-            await asyncio.sleep(ms / 1000)
+            ms = min(max(int(params.get("ms", 1000)), 0), _wr._REPLAY_MAX_WAIT_MS)
+            await _wr.asyncio.sleep(ms / 1000)
         elif action == "hover" and selector:
             await locator_action(page, params, "hover", timeout=timeout_ms)
         elif action == "press" and (key := str(params.get("key") or "").strip()):
@@ -394,7 +280,7 @@ class WebRecordingSession:
                     await self._capture_and_save_storage_state()
                 await self._close_unlocked()
                 self.status = "stopped"
-                self.finished_at = time.monotonic()
+                self.finished_at = _wr.time.monotonic()
 
     async def _capture_and_save_storage_state(self) -> None:
         if not self.save_storage_state or not self.project_id or self.context is None:
@@ -409,7 +295,7 @@ class WebRecordingSession:
             await asyncio.to_thread(upload_bytes, obj_name, encoded, "application/json")
             self.saved_storage_state = safe_name
         except Exception as exc:
-            logger.warning("保存录制登录态 '%s' 失败: %s", self.save_storage_state, exc)
+            _wr.logger.warning("保存录制登录态 '%s' 失败: %s", self.save_storage_state, exc)
 
     async def _close_unlocked(self) -> None:
         if self._trial_timer:
@@ -533,7 +419,7 @@ class WebRecordingSession:
             else:
                 return {"ok": False, "error": f"不支持的交互动作: {action}"}
         except Exception as exc:
-            logger.warning("页面交互动作执行失败 (action=%s): %s", action, exc)
+            _wr.logger.warning("页面交互动作执行失败 (action=%s): %s", action, exc)
             return {"ok": False, "error": str(exc)[:200]}
 
         return {"ok": True}
@@ -555,7 +441,7 @@ class WebRecordingSession:
 
     def _handle_page_close(self, _page: Any = None) -> None:
         if self.status in {"starting", "recording"}:
-            logger.info("录制页面被外部或用户关闭，自动收敛状态: session_id=%s", self.session_id)
+            _wr.logger.info("录制页面被外部或用户关闭，自动收敛状态: session_id=%s", self.session_id)
             try:
                 loop = asyncio.get_running_loop()
                 loop.create_task(self.stop())
@@ -564,7 +450,7 @@ class WebRecordingSession:
 
     def _handle_context_close(self, _context: Any = None) -> None:
         if self.status in {"starting", "recording"}:
-            logger.info("录制上下文被外部或用户关闭，自动收敛状态: session_id=%s", self.session_id)
+            _wr.logger.info("录制上下文被外部或用户关闭，自动收敛状态: session_id=%s", self.session_id)
             try:
                 loop = asyncio.get_running_loop()
                 loop.create_task(self.stop())
@@ -573,7 +459,7 @@ class WebRecordingSession:
 
     def _handle_browser_disconnect(self, _browser: Any = None) -> None:
         if self.status in {"starting", "recording"}:
-            logger.info("录制浏览器连接断开，自动收敛状态: session_id=%s", self.session_id)
+            _wr.logger.info("录制浏览器连接断开，自动收敛状态: session_id=%s", self.session_id)
             try:
                 loop = asyncio.get_running_loop()
                 loop.create_task(self.stop())
@@ -720,8 +606,8 @@ class WebRecordingSession:
             if path is None or not path.exists():
                 continue
             try:
-                await asyncio.to_thread(upload_file, object_name, path, content_type)
-                url = await asyncio.to_thread(presigned_url, object_name)
+                await asyncio.to_thread(_wr.upload_file, object_name, path, content_type)
+                url = await asyncio.to_thread(_wr.presigned_url, object_name)
                 self.artifacts[kind] = {
                     "kind": kind,
                     "filename": path.name,
@@ -739,8 +625,8 @@ class WebRecordingSession:
                     encoding="utf-8",
                 )
                 object_name = f"reports/recordings/{self.project_id}/{self.session_id}/report.json"
-                await asyncio.to_thread(upload_file, object_name, self.report_path, "application/json")
-                url = await asyncio.to_thread(presigned_url, object_name)
+                await asyncio.to_thread(_wr.upload_file, object_name, self.report_path, "application/json")
+                url = await asyncio.to_thread(_wr.presigned_url, object_name)
                 self.artifacts["report"] = {
                     "kind": "report",
                     "filename": self.report_path.name,
@@ -953,540 +839,3 @@ class WebRecordingSession:
 
     def _append_step(self, action: str, name: str, params: dict[str, Any]) -> None:
         self.steps.append({"action": action, "name": name, "params": params})
-
-
-class WebRecordingManager:
-    retention_seconds = 300.0
-
-    def __init__(self) -> None:
-        self.sessions: dict[str, WebRecordingSession] = {}
-        self.lock = asyncio.Lock()
-
-    def _prune_finished(self) -> None:
-        cutoff = time.monotonic() - self.retention_seconds
-        expired = [
-            session_id
-            for session_id, session in self.sessions.items()
-            if session.finished_at is not None and session.finished_at < cutoff
-        ]
-        for session_id in expired:
-            self.sessions.pop(session_id, None)
-
-    async def start(self, payload: WebRecordingStart, owner_id: int) -> WebRecordingSession:
-        async with self.lock:
-            self._prune_finished()
-            if any(
-                session.owner_id == owner_id and session.status in {"starting", "recording", "stopping"}
-                for session in self.sessions.values()
-            ):
-                raise HTTPException(status_code=409, detail="当前用户已有一个正在进行的录制会话")
-            session = WebRecordingSession(
-                session_id=uuid.uuid4().hex,
-                owner_id=owner_id,
-                start_url=payload.start_url,
-                viewport_width=payload.viewport_width,
-                viewport_height=payload.viewport_height,
-                project_id=payload.project_id,
-                browser_name=payload.browser,
-                replay_steps=payload.replay_steps,
-                auto_assert=payload.auto_assert,
-                source=payload.source,
-                trial_only=payload.trial_only,
-                use_storage_state=payload.use_storage_state,
-                save_storage_state=payload.save_storage_state,
-            )
-            self.sessions[session.session_id] = session
-        try:
-            await session.start()
-        except asyncio.CancelledError:
-            self.sessions.pop(session.session_id, None)
-            raise
-        except Exception as exc:
-            self.sessions.pop(session.session_id, None)
-            raise HTTPException(status_code=400, detail=f"无法启动录制浏览器: {_safe_text(exc, 500)}") from exc
-        return session
-
-    def get(self, session_id: str, owner_id: int) -> WebRecordingSession:
-        self._prune_finished()
-        session = self.sessions.get(session_id)
-        if not session or session.owner_id != owner_id:
-            raise HTTPException(status_code=404, detail="录制会话不存在")
-        return session
-
-    async def delete(self, session_id: str, owner_id: int) -> None:
-        session = self.get(session_id, owner_id)
-        await session.stop()
-        self.sessions.pop(session_id, None)
-
-    async def close_all(self) -> None:
-        sessions = list(self.sessions.values())
-        await asyncio.gather(*(session.stop() for session in sessions), return_exceptions=True)
-        self.sessions.clear()
-
-
-manager = WebRecordingManager()
-remote_manager = RemoteWebRecordingManager()
-
-
-def _recording_http_error(exc: WebRecordingTransportError) -> HTTPException:
-    return HTTPException(status_code=exc.status_code, detail=exc.detail)
-
-
-def _session_from_snapshot(snapshot: dict[str, Any], owner_id: int) -> WebRecordingSession:
-    """Rebuild the persistence-only part of a remote session on the API side."""
-    return WebRecordingSession(
-        session_id=str(snapshot.get("id") or ""),
-        trial_only=bool(snapshot.get("trial_only")),
-        owner_id=owner_id,
-        start_url=str(snapshot.get("start_url") or ""),
-        viewport_width=int(snapshot.get("viewport_width") or 1280),
-        viewport_height=int(snapshot.get("viewport_height") or 720),
-        project_id=int(snapshot["project_id"]) if snapshot.get("project_id") is not None else None,
-        browser_name=str(snapshot.get("browser") or "chromium"),
-        status=str(snapshot.get("status") or "stopped"),
-        error=str(snapshot["error"]) if snapshot.get("error") else None,
-        steps=list(snapshot.get("steps") or []),
-        blocked_requests=list(snapshot.get("blocked_requests") or []),
-        console_messages=list(snapshot.get("console_messages") or []),
-        page_errors=list(snapshot.get("page_errors") or []),
-        network_events=list(snapshot.get("network_events") or []),
-        failed_requests=list(snapshot.get("failed_requests") or []),
-        error_responses=list(snapshot.get("error_responses") or []),
-        asset_ids=[int(value) for value in snapshot.get("asset_ids") or [] if str(value).isdigit()],
-        artifacts=dict(snapshot.get("artifacts") or {}),
-        artifact_error=str(snapshot["artifact_error"]) if snapshot.get("artifact_error") else None,
-        replayed_step_count=int(snapshot.get("replayed_step_count") or 0),
-        is_resuming=bool(snapshot.get("is_resuming")),
-        auto_assert=bool(snapshot.get("auto_assert", True)),
-        source=str(snapshot.get("source") or "workbench"),
-        use_storage_state=str(snapshot["use_storage_state"]) if snapshot.get("use_storage_state") else None,
-        save_storage_state=str(snapshot["save_storage_state"]) if snapshot.get("save_storage_state") else None,
-        saved_storage_state=str(snapshot["saved_storage_state"]) if snapshot.get("saved_storage_state") else None,
-        recording_record_id=(
-            int(snapshot["recording_record_id"]) if snapshot.get("recording_record_id") is not None else None
-        ),
-        assets_persisted=bool(snapshot.get("assets_persisted")),
-        last_page_title=str(snapshot.get("page_title") or "")[:120],
-        last_dom_summary=str(snapshot.get("dom_summary") or "")[:1200],
-    )
-
-
-async def _persist_recorded_assets(db: AsyncSession, session: WebRecordingSession) -> None:
-    """Persist unique recorded selectors and link the returned steps to them."""
-    if session.project_id is None or session.assets_persisted:
-        return
-    selectors = []
-    seen: set[str] = set()
-    for step in session.steps:
-        params = step.get("params") if isinstance(step.get("params"), dict) else {}
-        selector = str(params.get("selector") or "").strip()
-        if (
-            selector
-            and selector not in seen
-            and step.get("action") in {"click", "fill", "select", "press", "assert_visible"}
-        ):
-            seen.add(selector)
-            selectors.append(selector)
-    if not selectors:
-        session.assets_persisted = True
-        return
-
-    existing_result = await db.execute(
-        select(WebElementAsset.name).where(WebElementAsset.project_id == session.project_id)
-    )
-    used_names = {str(name) for name in existing_result.scalars().all()}
-    selector_to_asset: dict[str, WebElementAsset] = {}
-    for index, selector in enumerate(selectors, start=1):
-        base_name = f"录制元素_{index}"
-        name = base_name
-        suffix = 2
-        while name in used_names:
-            name = f"{base_name}_{suffix}"
-            suffix += 1
-        used_names.add(name)
-        asset = WebElementAsset(
-            project_id=session.project_id,
-            owner_id=session.owner_id,
-            name=name,
-            page_url=session.start_url,
-            locator={"strategy": "css", "value": selector},
-            fallback_locators=[],
-            description="Web 录制自动生成，可在元素库中继续维护",
-        )
-        db.add(asset)
-        selector_to_asset[selector] = asset
-    try:
-        await db.flush()
-    except IntegrityError:
-        await db.rollback()
-        session.error = "录制步骤已生成，但元素资产名称发生冲突，请稍后重试"
-        return
-
-    for step in session.steps:
-        params = step.get("params") if isinstance(step.get("params"), dict) else {}
-        selector = str(params.get("selector") or "").strip()
-        asset = selector_to_asset.get(selector)
-        if asset is not None:
-            params["element_asset_id"] = asset.id
-    await db.commit()
-    session.asset_ids = [asset.id for asset in selector_to_asset.values() if asset.id is not None]
-    session.assets_persisted = True
-
-
-def _recording_worker_status(worker: dict[str, Any]) -> dict[str, Any] | None:
-    worker_id = str(worker.get("worker_id") or "").strip()
-    if not worker_id:
-        return None
-    try:
-        active_sessions = max(0, int(worker.get("active_sessions", 0)))
-        capacity = max(1, int(worker.get("capacity", 1)))
-    except (TypeError, ValueError):
-        active_sessions = 0
-        capacity = 1
-    updated_at = worker.get("updated_at")
-    try:
-        updated_at = float(updated_at) if updated_at is not None else None
-    except (TypeError, ValueError):
-        updated_at = None
-    return {
-        "worker_id": f"worker-{hashlib.sha256(worker_id.encode('utf-8')).hexdigest()[:12]}",
-        "active_sessions": active_sessions,
-        "capacity": capacity,
-        "available": active_sessions < capacity,
-        "updated_at": updated_at,
-    }
-
-
-@router.get("/workers")
-async def get_recording_workers(user: User = Depends(get_current_user)):
-    """Return a safe health summary so the UI can preflight Web recording."""
-    del user  # Authentication is required; worker metadata is intentionally not user-specific.
-    configured_mode = settings.WEB_RECORDER_MODE.strip().lower()
-    mode = "worker" if configured_mode == "worker" else "local"
-    if mode != "worker":
-        return {
-            "mode": mode,
-            "ready": True,
-            "workers": [],
-            "registered_count": 0,
-            "available_count": 0,
-        }
-    try:
-        workers = [
-            status for item in await list_recording_workers() if (status := _recording_worker_status(item)) is not None
-        ]
-    except WebRecordingTransportError as exc:
-        raise _recording_http_error(exc) from exc
-    available_count = sum(1 for worker in workers if worker["available"])
-    return {
-        "mode": "worker",
-        "ready": available_count > 0,
-        "workers": workers,
-        "registered_count": len(workers),
-        "available_count": available_count,
-    }
-
-
-@router.post("")
-async def start_recording(
-    payload: WebRecordingStart,
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    try:
-        payload.start_url = await asyncio.to_thread(validate_public_http_url, payload.start_url)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    await assert_project_access(db, user, payload.project_id, ProjectRole.editor)
-    if await db.get(Project, payload.project_id) is None:
-        raise HTTPException(status_code=404, detail="项目不存在")
-    from app.worker.executors.web_lowcode_executor import _sanitize_storage_state_name
-
-    if payload.use_storage_state:
-        try:
-            safe_use = _sanitize_storage_state_name(payload.use_storage_state)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        payload.use_storage_state = safe_use
-        obj_name = f"storage-states/projects/{payload.project_id}/{safe_use}.json"
-        try:
-            raw_state = await asyncio.to_thread(read_bytes, obj_name)
-        except Exception as exc:
-            raise HTTPException(status_code=404, detail=f"未找到可用登录态 '{safe_use}'") from exc
-        if not raw_state:
-            raise HTTPException(status_code=404, detail=f"未找到可用登录态 '{safe_use}'")
-    if payload.save_storage_state:
-        try:
-            payload.save_storage_state = _sanitize_storage_state_name(payload.save_storage_state)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if settings.WEB_RECORDER_MODE.strip().lower() == "worker":
-        try:
-            return await remote_manager.start(payload.model_dump(), user.id)
-        except WebRecordingTransportError as exc:
-            raise _recording_http_error(exc) from exc
-    session = await manager.start(payload, user.id)
-    return session.snapshot()
-
-
-_PERSIST_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
-_RELEASE_REDIS_LOCK_LUA = (
-    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
-)
-
-
-def _get_persist_lock(session_id: str) -> asyncio.Lock:
-    """Serialize concurrent GET poll and POST /stop finalization for the same session."""
-    lock = _PERSIST_LOCKS.get(session_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        _PERSIST_LOCKS[session_id] = lock
-    return lock
-
-
-@contextlib.asynccontextmanager
-async def _acquire_persist_lock(session_id: str, *, ttl_seconds: int = 30, wait_seconds: float = 5.0):
-    """Serialize terminal persistence across both in-process tasks and multi-replica workers via Redis."""
-    local_lock = _get_persist_lock(session_id)
-    async with local_lock:
-        redis_client_obj = None
-        lock_key = f"atp:web_recording:persist_lock:{session_id}"
-        token = uuid.uuid4().hex
-        acquired_remote = False
-        try:
-            from app.core.redis_client import close_async_redis, get_async_redis
-
-            redis_client_obj = get_async_redis(socket_timeout=0.5)
-            deadline = time.monotonic() + wait_seconds
-            while True:
-                if await redis_client_obj.set(lock_key, token, nx=True, ex=ttl_seconds):
-                    acquired_remote = True
-                    break
-                if time.monotonic() >= deadline:
-                    break
-                await asyncio.sleep(0.05)
-        except Exception:
-            redis_client_obj = None
-            acquired_remote = False
-        try:
-            yield
-        finally:
-            if redis_client_obj is not None:
-                try:
-                    if acquired_remote:
-                        await redis_client_obj.eval(_RELEASE_REDIS_LOCK_LUA, 1, lock_key, token)
-                except Exception:
-                    pass
-                try:
-                    from app.core.redis_client import close_async_redis
-
-                    await close_async_redis(redis_client_obj)
-                except Exception:
-                    pass
-
-
-def _is_async_db_session(db: Any) -> bool:
-    """Ignore FastAPI Depends placeholders or minimal mock DBs used in unit tests."""
-    return all(callable(getattr(db, attr, None)) for attr in ("execute", "add", "commit"))
-
-
-async def _persist_terminal_recording(
-    db: AsyncSession,
-    session: WebRecordingSession,
-    owner_id: int,
-    *,
-    force_record_upsert: bool = False,
-) -> dict[str, Any]:
-    """Persist assets + durable RecordingRecord idempotently once a session reaches a terminal state."""
-    if session.trial_only:
-        return session.snapshot()
-    async with _acquire_persist_lock(session.session_id):
-        if session.status not in {"stopped", "error"}:
-            return session.snapshot()
-        if session.recording_record_id is not None and session.assets_persisted and not force_record_upsert:
-            return session.snapshot()
-        if _is_async_db_session(db):
-            existing = await get_recording_record_by_session(
-                db, "web", session.session_id, project_id=session.project_id
-            )
-            if existing is not None:
-                session.recording_record_id = existing.id
-                if existing.asset_ids and not session.asset_ids:
-                    session.asset_ids = list(existing.asset_ids)
-                if isinstance(existing.steps, list) and len(existing.steps) == len(session.steps):
-                    for cur_step, prev_step in zip(session.steps, existing.steps):
-                        cur_params = cur_step.get("params") if isinstance(cur_step.get("params"), dict) else None
-                        prev_params = prev_step.get("params") if isinstance(prev_step.get("params"), dict) else None
-                        if (
-                            cur_params is not None
-                            and prev_params is not None
-                            and "element_asset_id" in prev_params
-                            and "element_asset_id" not in cur_params
-                        ):
-                            cur_params["element_asset_id"] = prev_params["element_asset_id"]
-                if existing.asset_ids or not any(
-                    isinstance(step.get("params"), dict) and str(step["params"].get("selector") or "").strip()
-                    for step in session.steps
-                ):
-                    session.assets_persisted = True
-                if not force_record_upsert:
-                    return session.snapshot()
-        if not session.assets_persisted:
-            await _persist_recorded_assets(db, session)
-        snapshot = session.snapshot()
-        if _is_async_db_session(db):
-            try:
-                record = await upsert_web_recording_record(db, snapshot, owner_id=owner_id)
-                if record is not None:
-                    session.recording_record_id = record.id
-                    snapshot = {**snapshot, "recording_record_id": record.id}
-            except Exception as exc:
-                logger.warning("持久化 Web 录制记录失败 (session=%s): %s", session.session_id, exc)
-        return snapshot
-
-
-@router.post("/import-local")
-async def import_local_recording(
-    payload: dict[str, Any],
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    """Persist a finished local ATP-Desktop Web recording session's steps, assets, and record."""
-    raw_pid = payload.get("project_id")
-    if not isinstance(raw_pid, int) or raw_pid < 1:
-        raise HTTPException(status_code=400, detail="缺少有效的 project_id")
-    await assert_project_access(db, user, raw_pid, ProjectRole.editor)
-    if await db.get(Project, raw_pid) is None:
-        raise HTTPException(status_code=404, detail="项目不存在")
-    start_url = str(payload.get("start_url") or "").strip()
-    if start_url:
-        try:
-            validate_http_url_syntax(start_url)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    normalized = {
-        **payload,
-        "id": str(payload.get("id") or f"local-{uuid.uuid4().hex}"),
-        "status": "stopped" if payload.get("status") not in {"stopped", "error"} else payload["status"],
-    }
-    captured_state = payload.get("captured_storage_state")
-    save_state_name = payload.get("save_storage_state")
-    if save_state_name and isinstance(captured_state, dict):
-        from app.worker.executors.web_lowcode_executor import _sanitize_storage_state_name
-
-        try:
-            safe_name = _sanitize_storage_state_name(save_state_name)
-            encoded = json.dumps(captured_state, ensure_ascii=False).encode("utf-8")
-            if len(encoded) <= 2 * 1024 * 1024:
-                obj_name = f"storage-states/projects/{raw_pid}/{safe_name}.json"
-                await asyncio.to_thread(upload_bytes, obj_name, encoded, "application/json")
-                normalized["saved_storage_state"] = safe_name
-        except Exception as exc:
-            logger.warning("保存桌面端录制登录态失败: %s", exc)
-    session = _session_from_snapshot(normalized, user.id)
-    if _is_async_db_session(db):
-        return await _persist_terminal_recording(db, session, user.id, force_record_upsert=True)
-    return session.snapshot()
-
-
-@router.get("/{session_id}")
-async def get_recording(
-    session_id: str,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    if settings.WEB_RECORDER_MODE.strip().lower() == "worker":
-        try:
-            snapshot = await remote_manager.get(session_id, user.id)
-        except WebRecordingTransportError as exc:
-            raise _recording_http_error(exc) from exc
-        if snapshot.get("status") in {"stopped", "error"} and _is_async_db_session(db):
-            session = _session_from_snapshot(snapshot, user.id)
-            return await _persist_terminal_recording(db, session, user.id)
-        return snapshot
-    session = manager.get(session_id, user.id)
-    if session.status in {"stopped", "error"} and session.recording_record_id is None and _is_async_db_session(db):
-        return await _persist_terminal_recording(db, session, user.id)
-    return session.snapshot()
-
-
-@router.post("/{session_id}/screenshot", response_class=Response)
-async def capture_recording_screenshot(session_id: str, user: User = Depends(get_current_user)):
-    if settings.WEB_RECORDER_MODE.strip().lower() == "worker":
-        try:
-            data = await remote_manager.screenshot(session_id, user.id)
-        except WebRecordingTransportError as exc:
-            raise _recording_http_error(exc) from exc
-        return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
-    session = manager.get(session_id, user.id)
-    try:
-        data = await session.screenshot()
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
-
-
-class WebRecordingInteractIn(BaseModel):
-    action: str = Field(min_length=1, max_length=64)
-    params: dict[str, Any] = Field(default_factory=dict)
-
-
-@router.post("/{session_id}/interact")
-async def interact_recording_page(
-    session_id: str,
-    body: WebRecordingInteractIn,
-    user: User = Depends(get_current_user),
-):
-    """向云端录制页面下发用户交互动作（点击坐标、输入文字、按键、滚动、导航等）。"""
-    if settings.WEB_RECORDER_MODE.strip().lower() == "worker":
-        try:
-            return await remote_manager.interact(session_id, user.id, body.action, body.params)
-        except WebRecordingTransportError as exc:
-            raise _recording_http_error(exc) from exc
-    session = manager.get(session_id, user.id)
-    try:
-        res = await session.interact(body.action, body.params)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if isinstance(res, dict) and res.get("ok") is False:
-        raise HTTPException(status_code=400, detail=str(res.get("error") or "交互动作执行失败"))
-    return {"ok": True, "result": res, "snapshot": session.snapshot()}
-
-
-@router.post("/{session_id}/stop")
-async def stop_recording(
-    session_id: str,
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    if settings.WEB_RECORDER_MODE.strip().lower() == "worker":
-        try:
-            snapshot = await remote_manager.stop(session_id, user.id)
-        except WebRecordingTransportError as exc:
-            raise _recording_http_error(exc) from exc
-        session = _session_from_snapshot(snapshot, user.id)
-        return await _persist_terminal_recording(db, session, user.id, force_record_upsert=True)
-    session = manager.get(session_id, user.id)
-    await session.stop()
-    return await _persist_terminal_recording(db, session, user.id, force_record_upsert=True)
-
-
-@router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_recording(
-    session_id: str,
-    user: User = Depends(get_current_user),
-) -> None:
-    """终止并清理当前用户的实时 Web 录制会话。"""
-    if settings.WEB_RECORDER_MODE.strip().lower() == "worker":
-        try:
-            await remote_manager.delete(session_id, user.id)
-        except WebRecordingTransportError as exc:
-            raise _recording_http_error(exc) from exc
-        return None
-    await manager.delete(session_id, user.id)
-    return None
-
-
-async def close_all_recordings() -> None:
-    await manager.close_all()
