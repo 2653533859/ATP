@@ -2,6 +2,8 @@
 
 > 本文件按时间追加，是历史记录。2026-12-04 之前的条目可能引用已退役并删除的脚本与模块（`windows-standalone.ps1`、`windows-android-worker.ps1`、`local_schema`、`cloud_sync` 等），命令不可再执行；退场范围见 [`docs/legacy-tunnel-decommission.md`](docs/legacy-tunnel-decommission.md)。
 
+- 2026-12-31 部署服务器地址变更与首次平滑发布：`172.16.102.195` → **`172.16.101.170`**（`scripts/deploy-linux.ps1` 默认 `-ServerHost` 已切换为 `172.16.101.170`，统一入口 `http://172.16.101.170:8080/`）。首次使用 `deploy/cloud-web/rollout.py` 将 `ccb9a75f` 平滑发布至 `172.16.101.170`（主机 `parado`，Helm `atp-single-node` Revision `219`，`atp-cloud-web` 未重建，配置首行 `# ATP release ccb9a75f`，`228` 个静态文件以 `nginx` 用户校验通过，`/api/v1/runtime` 与 `/` 均 HTTP `200`）。
+
 - 2026-08-31 计划状态统一：以 `docs/development-plan-2026-08-25.md` 2.4.0 总表和 2.4.22 受控真实验收为当前口径。P0/P1/P2/P3 为 `[E]`，P4 因缺少 Kubernetes、发布级 Prometheus 和独立 MinIO 为 `[-]`，P5/P6/P7/P8 为 `[x]`，P9 为 `[~]`；N2 Karing 单设备闭环已完成，多设备矩阵仍是独立边界。`Task.md`、导航路线图和发布状态已同步；更早条目中的“待真实模型、viewer 或目标治理验收”均为历史快照，不覆盖 2.4.22 结论。
 
 - 2026-08-25 P7 N7 智能中枢角色矩阵 token 契约本地交付已完成：普通 viewer 支持短期 `ATP_VIEWER_TOKEN`，令牌优先并兼容用户名/密码，认证值只从环境变量读取且不写入证据；新增运行时令牌路径回归。N7 定向 `12 passed`、后端非集成全量 `2389 passed`，Ruff/格式和 diff-check 通过；真实 viewer/admin、模型与目标部署治理证据仍待环境复核。
