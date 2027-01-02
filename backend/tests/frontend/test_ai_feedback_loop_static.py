@@ -3,7 +3,7 @@ from tests._paths import repo_path
 
 def test_run_detail_allows_adopt_reject_feedback():
     run_detail = repo_path("frontend/src/views/run/RunDetail.vue").read_text(encoding="utf-8")
-    api = repo_path("frontend/src/api/index.ts").read_text(encoding="utf-8")
+    api = repo_path("frontend/src/api/execution.ts").read_text(encoding="utf-8")
     backend = repo_path("backend/app/api/v1/cases/runs.py").read_text(encoding="utf-8")
 
     assert "onHealingFeedback(step, 'adopted')" in run_detail

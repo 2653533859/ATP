@@ -11,7 +11,7 @@ def test_dashboard_alert_route_and_menu_registered():
 
 
 def test_dashboard_alert_api_client_registered():
-    api = repo_path("frontend/src/api/index.ts").read_text(encoding="utf-8")
+    api = repo_path("frontend/src/api/execution.ts").read_text(encoding="utf-8")
 
     assert "export const dashboardAlertApi" in api
     assert "/dashboard-alert-rules" in api

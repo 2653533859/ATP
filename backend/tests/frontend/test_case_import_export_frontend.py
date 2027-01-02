@@ -2,7 +2,7 @@ from tests._paths import repo_path
 
 
 def test_case_api_exposes_import_template_and_preview():
-    content = repo_path("frontend/src/api/index.ts").read_text(encoding="utf-8")
+    content = repo_path("frontend/src/api/cases.ts").read_text(encoding="utf-8")
 
     assert "downloadImportTemplate" in content
     assert "/cases/batch/import-template" in content

@@ -26,7 +26,7 @@ def test_dashboard_project_alerts_only_load_in_project_scope():
 
 def test_dashboard_supports_png_and_csv_exports():
     content = repo_path("frontend/src/views/dashboard/DashboardView.vue").read_text(encoding="utf-8")
-    api = repo_path("frontend/src/api/index.ts").read_text(encoding="utf-8")
+    api = repo_path("frontend/src/api/execution.ts").read_text(encoding="utf-8")
     card = repo_path("frontend/src/components/dashboard/LazyChartCard.vue").read_text(encoding="utf-8")
 
     assert "handleExportMenu(chart.exportKey" in content
