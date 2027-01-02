@@ -1,4 +1,4 @@
-from tests._paths import repo_path
+from tests._paths import read_locale_bundle, repo_path
 
 
 def test_case_list_shows_active_filter_tags():
@@ -32,8 +32,8 @@ def test_case_list_batch_move_no_longer_requires_current_module():
 def test_web_and_android_use_specialized_case_drawers_without_generic_placeholder():
     case_list = repo_path("frontend/src/views/case/CaseList.vue").read_text(encoding="utf-8")
     generic_drawer = repo_path("frontend/src/components/common/CaseFormDrawer.vue").read_text(encoding="utf-8")
-    zh_locale = repo_path("frontend/src/locales/zh-CN.ts").read_text(encoding="utf-8")
-    en_locale = repo_path("frontend/src/locales/en-US.ts").read_text(encoding="utf-8")
+    zh_locale = read_locale_bundle("zh-CN")
+    en_locale = read_locale_bundle("en-US")
 
     assert "<WebCaseDrawer" in case_list
     assert "<AndroidCaseDrawer" in case_list

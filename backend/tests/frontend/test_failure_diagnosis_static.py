@@ -1,4 +1,4 @@
-from tests._paths import repo_path
+from tests._paths import read_locale_bundle, repo_path
 
 
 def test_failure_diagnosis_service_uses_llm_with_rule_fallback():
@@ -44,8 +44,8 @@ def test_run_detail_frontend_exposes_failure_diagnosis_action():
     api = repo_path("frontend/src/api/execution.ts").read_text(encoding="utf-8")
     api_types_index = repo_path("frontend/src/types/api.ts").read_text(encoding="utf-8")
     api_types = repo_path("frontend/src/types/api/execution.ts").read_text(encoding="utf-8")
-    zh = repo_path("frontend/src/locales/zh-CN.ts").read_text(encoding="utf-8")
-    en = repo_path("frontend/src/locales/en-US.ts").read_text(encoding="utf-8")
+    zh = read_locale_bundle("zh-CN")
+    en = read_locale_bundle("en-US")
 
     assert "export * from '@/types/api'" in index_api
     assert "export * from './api/execution'" in api_types_index

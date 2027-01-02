@@ -1,4 +1,4 @@
-from tests._paths import repo_path
+from tests._paths import read_locale_bundle, repo_path
 
 
 def test_android_report_can_create_and_open_internal_defects_from_failed_runs():
@@ -23,8 +23,8 @@ def test_performance_detail_can_create_and_open_internal_defects_from_failed_run
 
 
 def test_failed_run_defect_copy_is_localized():
-    zh = repo_path("frontend/src/locales/zh-CN.ts").read_text(encoding="utf-8")
-    en = repo_path("frontend/src/locales/en-US.ts").read_text(encoding="utf-8")
+    zh = read_locale_bundle("zh-CN")
+    en = read_locale_bundle("en-US")
 
     for content in (zh, en):
         assert "create_internal_defect" in content

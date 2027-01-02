@@ -1,4 +1,4 @@
-from tests._paths import repo_path
+from tests._paths import read_locale_bundle, repo_path
 
 
 def test_case_list_shows_flaky_stability_column():
@@ -21,8 +21,8 @@ def test_suite_report_marks_flaky_case_results():
 
 
 def test_flaky_i18n_keys_exist():
-    zh = repo_path("frontend/src/locales/zh-CN.ts").read_text(encoding="utf-8")
-    en = repo_path("frontend/src/locales/en-US.ts").read_text(encoding="utf-8")
+    zh = read_locale_bundle("zh-CN")
+    en = read_locale_bundle("en-US")
 
     for content in (zh, en):
         assert "flaky_cases" in content

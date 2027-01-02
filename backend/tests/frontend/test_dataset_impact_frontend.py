@@ -1,4 +1,4 @@
-from tests._paths import repo_path
+from tests._paths import read_locale_bundle, repo_path
 
 
 def test_dataset_impact_modal_shows_reference_summary_and_actions():
@@ -23,8 +23,8 @@ def test_dataset_impact_targets_link_to_case_suite_and_plan_pages():
 
 
 def test_dataset_impact_i18n_covers_reason_labels():
-    zh = repo_path("frontend/src/locales/zh-CN.ts").read_text(encoding="utf-8")
-    en = repo_path("frontend/src/locales/en-US.ts").read_text(encoding="utf-8")
+    zh = read_locale_bundle("zh-CN")
+    en = read_locale_bundle("en-US")
 
     for content in (zh, en):
         assert "impact_reasons" in content

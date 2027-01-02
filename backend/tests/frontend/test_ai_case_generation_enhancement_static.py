@@ -1,4 +1,4 @@
-from tests._paths import repo_path
+from tests._paths import read_locale_bundle, repo_path
 
 
 def test_ai_case_schema_supports_openapi_samples_and_natural_language():
@@ -20,8 +20,8 @@ def test_ai_case_schema_supports_openapi_samples_and_natural_language():
 def test_ai_case_drawer_exposes_sample_and_natural_language_modes():
     drawer = repo_path("frontend/src/views/case/AIGenerateDrawer.vue").read_text(encoding="utf-8")
     api = repo_path("frontend/src/api/ai.ts").read_text(encoding="utf-8")
-    zh = repo_path("frontend/src/locales/zh-CN.ts").read_text(encoding="utf-8")
-    en = repo_path("frontend/src/locales/en-US.ts").read_text(encoding="utf-8")
+    zh = read_locale_bundle("zh-CN")
+    en = read_locale_bundle("en-US")
 
     assert "export type SchemaSourceType = 'openapi' | 'postman' | 'curl' | 'sample'" in api
     assert "type GenerationSourceType = SchemaSourceType | 'natural'" in drawer

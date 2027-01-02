@@ -25,3 +25,14 @@ def repo_root() -> Path:
 def repo_path(*parts: str) -> Path:
     """以仓库根为起点拼接路径。"""
     return repo_root().joinpath(*parts)
+
+
+def read_locale_bundle(locale: str) -> str:
+    """读取拆解后的前端语言包全文（汇总入口 + 领域子模块）。"""
+    locales_dir = repo_path("frontend", "src", "locales")
+    parts = [(locales_dir / f"{locale}.ts").read_text(encoding="utf-8")]
+    sub_dir = locales_dir / locale
+    if sub_dir.is_dir():
+        for path in sorted(sub_dir.glob("*.ts")):
+            parts.append(path.read_text(encoding="utf-8"))
+    return "\n".join(parts)

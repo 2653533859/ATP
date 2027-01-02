@@ -1,4 +1,4 @@
-from tests._paths import repo_path
+from tests._paths import read_locale_bundle, repo_path
 
 
 def test_run_detail_gates_create_bug_action_by_role():
@@ -11,8 +11,8 @@ def test_run_detail_gates_create_bug_action_by_role():
 
 def test_run_detail_has_investigation_workspace():
     content = repo_path("frontend/src/views/run/RunDetail.vue").read_text(encoding="utf-8")
-    zh = repo_path("frontend/src/locales/zh-CN.ts").read_text(encoding="utf-8")
-    en = repo_path("frontend/src/locales/en-US.ts").read_text(encoding="utf-8")
+    zh = read_locale_bundle("zh-CN")
+    en = read_locale_bundle("en-US")
 
     assert "investigation-panel" in content
     assert "failedOrErrorSteps" in content
