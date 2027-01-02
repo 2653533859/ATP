@@ -1269,13 +1269,11 @@ import {
   type EnvVariableItem,
   type EnvironmentItem,
   type AIAssertionSuggestResult,
-  type WorkflowDebugSnapshot,
 } from '@/api'
 import { extractApiError } from '@/utils/apiError'
 import TemplatePickerPopover from '@/components/common/TemplatePickerPopover.vue'
 import ApiReferencePickerModal, {
   type RefPickPayload,
-  type UpstreamFieldItem,
   type UpstreamStepSource,
 } from '@/components/common/ApiReferencePickerModal.vue'
 import {
@@ -1299,6 +1297,19 @@ import {
 
 import { useScenarioDraft } from './useScenarioDraft'
 import { useScenarioRequestEditor } from './useScenarioRequestEditor'
+import {
+  assertionItemFingerprint,
+  collectDownstreamReferencedPaths as collectDownstreamPaths,
+  evaluateStepAssertions,
+  extractStepVariables,
+  flattenDebugJsonFields as flattenDebugJsonFieldsRaw,
+  interpolateString,
+  isAuthCandidatePath,
+  isDynamicAssertionItem,
+  normalizeScenarioNodeBody,
+  normalizeScenarioNodeUrl,
+} from './orchestratorEval'
+import { useScenarioDebugAndDag } from './useScenarioDebugAndDag'
 
 export type { OrchestratorStep } from './orchestratorStep'
 
@@ -1912,12 +1923,7 @@ function removeExtractionRow(idx: number) {
   markDirty()
 }
 
-function interpolateString(input: string, vars: Record<string, string>): string {
-  return input.replace(/\{\{([a-zA-Z0-9_\-\.]+)\}\}/g, (_match, key) => {
-    if (key in vars) return vars[key]
-    return _match
-  })
-}
+
 
 function buildEffectiveVarMap(runtime = runtimeVariables.value): Record<string, string> {
   const map: Record<string, string> = {}
@@ -1935,104 +1941,6 @@ const previewInterpolatedBody = computed(() => {
   const vars = buildEffectiveVarMap()
   return interpolateString(jsonBodyText.value, vars)
 })
-
-function resolveJsonPathValue(obj: unknown, expr: string): unknown {
-  if (!obj || typeof obj !== 'object') return undefined
-  const clean = expr.replace(/^\$\.?/, '')
-  if (!clean) return obj
-  const parts = clean.split('.')
-  let cur: any = obj
-  for (const p of parts) {
-    if (cur == null) return undefined
-    const arrMatch = p.match(/^([^\[]+)\[(\d+)\]$/)
-    const rootArrMatch = p.match(/^\[(\d+)\]$/)
-    if (arrMatch) {
-      cur = cur[arrMatch[1]]?.[Number(arrMatch[2])]
-    } else if (rootArrMatch) {
-      cur = cur[Number(rootArrMatch[1])]
-    } else {
-      cur = cur[p]
-    }
-  }
-  return cur
-}
-
-function evaluateStepAssertions(
-  step: OrchestratorStep,
-  res: { status_code: number; body: string; body_json: unknown; headers: Record<string, string>; duration_ms?: number },
-) {
-  const details: Array<{ label: string; passed: boolean; actual: string }> = []
-  let allPassed = true
-  for (const a of step.assertions || []) {
-    let actualVal = ''
-    let passed = false
-    const expected = String(a.expected ?? '')
-    if (a.target === 'status_code') {
-      actualVal = String(res.status_code)
-    } else if (a.target === 'duration') {
-      actualVal = String(res.duration_ms)
-    } else if (a.target === 'jsonpath') {
-      const v = resolveJsonPathValue(res.body_json, a.expression || '')
-      actualVal = v === undefined ? 'undefined' : typeof v === 'object' ? JSON.stringify(v) : String(v)
-    } else if (a.target === 'response_header') {
-      const hk = (a.expression || '').toLowerCase()
-      const found = Object.entries(res.headers || {}).find(([k]) => k.toLowerCase() === hk)
-      actualVal = found ? String(found[1]) : ''
-    } else {
-      actualVal = res.body || ''
-    }
-
-    if (a.operator === 'eq') passed = actualVal === expected
-    else if (a.operator === 'ne' || a.operator === 'neq') passed = actualVal !== expected
-    else if (a.operator === 'gt') passed = Number(actualVal) > Number(expected)
-    else if (a.operator === 'lt') passed = Number(actualVal) < Number(expected)
-    else if (a.operator === 'not_exists') passed = actualVal === 'undefined' || actualVal === 'null' || actualVal === ''
-    else if (a.operator === 'contains') passed = actualVal.includes(expected)
-    else if (a.operator === 'not_empty') passed = actualVal !== '' && actualVal !== 'undefined' && actualVal !== 'null'
-    else passed = actualVal === expected
-
-    if (!passed) allPassed = false
-    details.push({
-      label: `${a.target}${a.expression ? ` (${a.expression})` : ''} ${a.operator} ${expected}`,
-      passed,
-      actual: a.target === 'body_contains' ? actualVal.slice(0, 120) : actualVal,
-    })
-  }
-  return { allPassed, details }
-}
-
-function extractStepVariables(
-  runtime: Record<string, string>,
-  step: OrchestratorStep,
-  res: { body: string; body_json: unknown; headers: Record<string, string> },
-) {
-  for (const ext of step.extractions || []) {
-    const varName = ext.variable?.trim()
-    const expr = ext.expression?.trim()
-    if (!varName || !expr) continue
-    if (ext.type === 'header') {
-      const hk = expr.toLowerCase()
-      const found = Object.entries(res.headers || {}).find(([k]) => k.toLowerCase() === hk)
-      if (found) runtime[varName] = String(found[1])
-    } else if (ext.type === 'regex') {
-      try {
-        const reg = new RegExp(expr)
-        const textSource = res.body || (res.body_json ? JSON.stringify(res.body_json) : '')
-        const matched = reg.exec(textSource)
-        if (matched) {
-          runtime[varName] = matched[1] !== undefined ? String(matched[1]) : String(matched[0])
-        }
-      } catch {
-        // 无效正则忽略
-      }
-    } else {
-      const val = resolveJsonPathValue(res.body_json, expr)
-      if (val !== undefined && val !== null) {
-        runtime[varName] = typeof val === 'object' ? JSON.stringify(val) : String(val)
-      }
-    }
-  }
-}
 
 function captureExecution(projectId: number, single = false) {
   // 编排步骤中有嵌套的请求体、断言和提取规则，不能与可编辑的响应式对象共享引用。
@@ -2235,65 +2143,8 @@ async function debugCurrentStep(mode: 'single' | 'through') {
   }
 }
 
-function detectFieldValueType(val: unknown): UpstreamFieldItem['valueType'] {
-  if (val === null) return 'null'
-  if (Array.isArray(val)) return 'array'
-  if (typeof val === 'object') return 'object'
-  if (typeof val === 'number') return 'number'
-  if (typeof val === 'boolean') return 'boolean'
-  return 'string'
-}
-
-function flattenDebugJsonFields(json: unknown): Array<UpstreamFieldItem & { rawValue: unknown }> {
-  if (!json || typeof json !== 'object') return []
-  const result: Array<UpstreamFieldItem & { rawValue: unknown }> = []
-
-  function walk(node: unknown, prefix: string, depth: number) {
-    if (depth > 4 || result.length >= 60) return
-    if (node === null || typeof node !== 'object') {
-      result.push({
-        path: prefix,
-        rawValue: node,
-        valueType: detectFieldValueType(node),
-        displayValue: JSON.stringify(node),
-      })
-      return
-    }
-    if (Array.isArray(node)) {
-      result.push({
-        path: prefix,
-        rawValue: node.length,
-        valueType: 'array',
-        displayValue: `Array(${node.length})`,
-      })
-      if (node.length > 0) {
-        walk(node[0], `${prefix}[0]`, depth + 1)
-      }
-      return
-    }
-    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-      const nextPath = prefix ? `${prefix}.${k}` : `$.${k}`
-      if (v !== null && typeof v === 'object') {
-        result.push({
-          path: nextPath,
-          rawValue: v,
-          valueType: Array.isArray(v) ? 'array' : 'object',
-          displayValue: Array.isArray(v) ? `Array(${v.length})` : t('api_scenario.ui_object_value'),
-        })
-        walk(v, nextPath, depth + 1)
-      } else {
-        result.push({
-          path: nextPath,
-          rawValue: v,
-          valueType: detectFieldValueType(v),
-          displayValue: typeof v === 'string' ? `"${v}"` : String(v),
-        })
-      }
-    }
-  }
-
-  walk(json, '$', 0)
-  return result.filter((item) => item.path !== '$')
+function flattenDebugJsonFields(json: unknown) {
+  return flattenDebugJsonFieldsRaw(json, t('api_scenario.ui_object_value'))
 }
 
 const flattenedResponseFields = computed(() => {
@@ -2391,9 +2242,7 @@ const applyAuthHeaderName = ref('X-Auth-Token')
 const applyAuthTargetUids = ref<string[]>([])
 const applyAuthConflicts = ref<Record<string, 'keep' | 'replace'>>({})
 
-function isAuthCandidatePath(path: string): boolean {
-  return /(token|jwt|auth|ticket|session|access_token|secret)/i.test(path)
-}
+
 
 const downstreamAuthCandidates = computed(() => {
   const idx = currentStepIndex.value
@@ -2555,9 +2404,7 @@ async function requestSuggestions() {
   }
 }
 
-function assertionItemFingerprint(a: { target: string; expression?: string; operator: string; expected?: unknown }): string {
-  return JSON.stringify([a.target, a.expression || '', a.operator, String(a.expected ?? '')])
-}
+
 
 async function applySuggestions() {
   const step = currentStep.value
@@ -2832,130 +2679,36 @@ function handleMoreMenu({ key }: { key: string | number }) {
   }
 }
 
-const dagDrawerOpen = ref(false)
-const validatingDag = ref(false)
-const dagValidationError = ref('')
-const dagResult = ref<{ valid: boolean; total_nodes: number; execution_order: string[] } | null>(null)
-const dataflowResult = ref<{
-  valid: boolean
-  total_variables: number
-  missing_variable_count: number
-  reverse_reference_count: number
-  unused_variable_count: number
-  missing_variables: Array<Record<string, unknown>>
-  reverse_references: Array<Record<string, unknown>>
-  unused_variables: Array<Record<string, unknown>>
-} | null>(null)
-
-const debugDrawerOpen = ref(false)
-const debugBusy = ref(false)
-const debugSession = ref<WorkflowDebugSnapshot | null>(null)
-const debugBreakpoints = ref<string[]>([])
-const debugWatchersText = ref('')
-
-const debugNodeOptions = computed(() =>
-  steps.value.map((step, idx) => ({
-    label: `${idx + 1}. ${step.name || t('api_scenario.ui_step_n', { index: idx + 1 })}`,
-    value: `step_${idx + 1}`,
-  })),
-)
-
-function normalizeScenarioNodeUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim()
-  if (!trimmed) return ''
-  if (/^https?:\/\//i.test(trimmed) || trimmed.includes('{{base_url}}')) {
-    return trimmed
-  }
-  const base = selectedEnvBaseUrl.value.trim().replace(/\/+$/, '')
-  if (base && trimmed.startsWith('/')) {
-    return `${base}${trimmed}`
-  }
-  return trimmed
-}
-
-function normalizeScenarioNodeBody(step: OrchestratorStep): unknown {
-  if (step.body === undefined || step.body === null) return null
-  if (step.body_type === 'json' && typeof step.body === 'string') {
-    const trimmed = step.body.trim()
-    if (!trimmed) return null
-    try {
-      return JSON.parse(trimmed)
-    } catch {
-      return step.body
-    }
-  }
-  return step.body
-}
-
-function buildScenarioDagNodes() {
-  if (!hasValidDependencies(steps.value)) throw new Error(t('api_scenario.ui_invalid_dependencies'))
-  return steps.value.map((step, idx) => {
-    const id = `step_${idx + 1}`
-    const dependsOn = (step.depends_on ?? []).map(d => 'step_' + (d + 1))
-    const extractions: Record<string, string> = {}
-    for (const ex of step.extractions || []) {
-      const varName = ex.variable?.trim()
-      if (varName) {
-        extractions[varName] = ex.expression?.trim() || '$'
-      }
-    }
-    return {
-      id,
-      name: step.name || t('api_scenario.ui_step_n', { index: idx + 1 }),
-      type: 'http',
-      depends_on: dependsOn,
-      config: {
-        method: step.method || 'GET',
-        url: normalizeScenarioNodeUrl(step.url || ''),
-        headers: step.headers || {},
-        params: step.params || {},
-        body: normalizeScenarioNodeBody(step),
-        extractions,
-        assertions: step.assertions || [],
-      },
-    }
-  })
-}
-
-function buildInitialScenarioContext() {
-  const ctx: Record<string, unknown> = {}
-  for (const ev of nonSecretEnvVariables.value) {
-    if (ev.key) ctx[ev.key] = ev.value
-  }
-  if (!ctx.base_url && selectedEnvBaseUrl.value) {
-    ctx.base_url = selectedEnvBaseUrl.value
-  }
-  Object.assign(ctx, runtimeVariables.value)
-  return ctx
-}
-
-async function releaseActiveDebugSession(silent = true) {
-  const sid = debugSession.value?.session_id
-  debugSession.value = null
-  if (!sid) return
-  try {
-    await apiScenarioApi.stopDebug(sid)
-  } catch (err: unknown) {
-    if (!silent) {
-      message.error(extractApiError(err, t('api_scenario.ui_stop_debug_failed')))
-    }
-  }
-}
-
-watch(debugDrawerOpen, (open) => {
-  if (!open && debugSession.value) {
-    void releaseActiveDebugSession(true)
-  }
+const {
+  dagDrawerOpen,
+  validatingDag,
+  dagValidationError,
+  dagResult,
+  dataflowResult,
+  debugDrawerOpen,
+  debugBusy,
+  debugSession,
+  debugBreakpoints,
+  debugWatchersText,
+  debugNodeOptions,
+  buildScenarioDagNodes,
+  buildInitialScenarioContext,
+  releaseActiveDebugSession,
+  handleValidateDagAndDataflow,
+  openDebugSessionDrawer,
+  handleStartDebug,
+  handleStepDebug,
+  handleResumeDebug,
+  handleStopDebug,
+} = useScenarioDebugAndDag({
+  steps,
+  selectedEnvBaseUrl,
+  nonSecretEnvVariables,
+  runtimeVariables,
+  projectId: () => props.projectId,
+  scenarioCount: () => props.scenarios?.length ?? 0,
+  t,
 })
-
-watch(
-  () => [props.projectId, props.scenarios?.length ?? 0] as const,
-  ([nextProjectId], [prevProjectId]) => {
-    if (nextProjectId !== prevProjectId && debugSession.value) {
-      void releaseActiveDebugSession(true)
-    }
-  },
-)
 
 const precheckingScenario = ref(false)
 const recheckingAssertions = ref(false)
@@ -3089,14 +2842,7 @@ function locatePrecheckIssue(issue: {
     }
   }
 }
-const DYNAMIC_FIELD_WARN_RE = /(?:^|[._-])(?:id|uuid|guid|token|jwt|nonce|timestamp|ts|created.?at|updated.?at|expire|trace.?id|request.?id|order.?no|trade.?no)$|(?:Id|ID|Token|Timestamp)$/
 
-function isDynamicAssertionItem(item: ApiAssertionItem): boolean {
-  if (item.target !== 'jsonpath' || (item.operator !== 'eq' && item.operator !== 'contains')) return false
-  const expr = String(item.expression || '').replace(/\[\d+\]$/, '')
-  const leaf = expr.split('.').pop()?.replace(/^\$/, '') || ''
-  return Boolean(leaf && DYNAMIC_FIELD_WARN_RE.test(leaf))
-}
 
 function convertAssertionToNotEmpty(item: ApiAssertionItem) {
   item.operator = 'not_empty'
@@ -3105,11 +2851,7 @@ function convertAssertionToNotEmpty(item: ApiAssertionItem) {
 }
 
 function collectDownstreamReferencedPaths(step: OrchestratorStep, stepIdx: number): string[] {
-  if (stepIdx < 0) return []
-  const laterBlob = JSON.stringify(steps.value.slice(stepIdx + 1))
-  return (step.extractions || [])
-    .filter((ex) => ex.variable && ex.expression && laterBlob.includes(`{{${ex.variable}}}`))
-    .map((ex) => ex.expression)
+  return collectDownstreamPaths(steps.value, step, stepIdx)
 }
 
 function buildScenarioDebugStepsPayload(): Array<Record<string, unknown>> {
@@ -3120,7 +2862,7 @@ function buildScenarioDebugStepsPayload(): Array<Record<string, unknown>> {
     uid: step.uid,
     name: step.name || t('api_scenario.ui_step_n', { index: idx + 1 }),
     method: step.method || 'GET',
-    url: normalizeScenarioNodeUrl(step.url || ''),
+    url: normalizeScenarioNodeUrl(step.url || '', selectedEnvBaseUrl.value),
     headers: step.headers || {},
     params: step.params || {},
     cookies: step.cookies || {},
@@ -3453,952 +3195,12 @@ onBeforeUnmount(() => {
   }
 })
 
-async function handleValidateDagAndDataflow() {
-  if (!steps.value.length) return
-  dagDrawerOpen.value = true
-  validatingDag.value = true
-  dagValidationError.value = ''
-  dagResult.value = null
-  dataflowResult.value = null
-  try {
-    const nodes = buildScenarioDagNodes()
-    const [dagRes, dfRes] = await Promise.all([
-      apiScenarioApi.validateDag(nodes),
-      apiScenarioApi.validateDataflow({ nodes, initial_context: buildInitialScenarioContext(), strict: false }),
-    ])
-    dagResult.value = dagRes
-    dataflowResult.value = dfRes
-  } catch (err: unknown) {
-    dagValidationError.value = extractApiError(err, t('api_scenario.ui_topology_failed'))
-  } finally {
-    validatingDag.value = false
-  }
-}
-
-function openDebugSessionDrawer() {
-  debugDrawerOpen.value = true
-}
-
-async function handleStartDebug() {
-  if (!steps.value.length) return
-  debugBusy.value = true
-  try {
-    if (debugSession.value) {
-      await releaseActiveDebugSession(true)
-    }
-    const watchers = debugWatchersText.value
-      .split(',')
-      .map((w) => w.trim())
-      .filter(Boolean)
-    debugSession.value = await apiScenarioApi.startDebug({
-      nodes: buildScenarioDagNodes(),
-      breakpoints: debugBreakpoints.value,
-      initial_context: buildInitialScenarioContext(),
-      watchers,
-    })
-  } catch (err: unknown) {
-    message.error(extractApiError(err, t('api_scenario.ui_start_debug_failed')))
-  } finally {
-    debugBusy.value = false
-  }
-}
-
-async function handleStepDebug() {
-  if (!debugSession.value) return
-  debugBusy.value = true
-  try {
-    debugSession.value = await apiScenarioApi.stepDebug(debugSession.value.session_id)
-  } catch (err: unknown) {
-    message.error(extractApiError(err, t('api_scenario.ui_step_over_failed')))
-  } finally {
-    debugBusy.value = false
-  }
-}
-
-async function handleResumeDebug() {
-  if (!debugSession.value) return
-  debugBusy.value = true
-  try {
-    debugSession.value = await apiScenarioApi.resumeDebug(debugSession.value.session_id)
-  } catch (err: unknown) {
-    message.error(extractApiError(err, t('api_scenario.ui_resume_failed')))
-  } finally {
-    debugBusy.value = false
-  }
-}
-
-async function handleStopDebug() {
-  if (!debugSession.value) return
-  debugBusy.value = true
-  try {
-    await releaseActiveDebugSession(false)
-    message.info(t('api_scenario.ui_debug_stopped'))
-  } finally {
-    debugBusy.value = false
-  }
-}
-
 defineExpose({
   availableUpstreamVars,
+  buildScenarioDagNodes,
   setJsonFieldVar,
   insertVariableIntoUrl,
 })
 </script>
 
-<style scoped>
-.dag-block {
-  margin-top: 14px;
-}
-.dag-block-title {
-  font-weight: 600;
-  margin-bottom: 8px;
-}
-.dag-meta {
-  color: var(--c-text-secondary);
-  font-size: 12px;
-  margin-bottom: 8px;
-}
-.dag-pre {
-  margin: 0;
-  max-height: 220px;
-  overflow: auto;
-  padding: 10px;
-  border: 1px solid var(--c-border);
-  border-radius: 6px;
-  background: var(--c-bg-subtle);
-  font-size: 12px;
-  white-space: pre-wrap;
-}
-.scenario-orchestrator {
-  container: scenario / inline-size;
-  display: flex;
-  flex-direction: column;
-  background: var(--c-bg-elevated);
-  min-width: 0;
-  min-height: 580px;
-}
-
-/* 顶部场景控制栏 */
-.scenario-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 16px;
-  background: var(--c-bg-elevated);
-  border-bottom: 1px solid var(--c-border);
-  flex-wrap: wrap;
-}
-
-.scenario-header-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  flex: 1;
-  min-width: 0;
-}
-
-.back-btn {
-  color: var(--c-text-secondary);
-  font-weight: 500;
-}
-
-.scenario-name-input {
-  width: 240px;
-  font-weight: 600;
-}
-
-.save-state-badge {
-  font-size: 12px;
-  color: var(--c-text-tertiary);
-  white-space: nowrap;
-}
-.save-state-badge.is-dirty {
-  color: var(--c-warning);
-  font-weight: 600;
-}
-
-.env-select {
-  width: 150px;
-}
-
-.env-var-btn {
-  padding: 0 4px;
-  font-size: 12px;
-}
-
-.scenario-header-right {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-/* 场景说明栏 */
-.scenario-note-bar {
-  padding: 6px 16px;
-  background: var(--c-bg-subtle);
-  border-bottom: 1px solid var(--c-border);
-}
-
-.scenario-note-input {
-  width: 100%;
-  border: none;
-  background: transparent;
-  color: var(--c-text-secondary);
-  font-size: 12px;
-  outline: none;
-}
-.scenario-note-input::placeholder {
-  color: var(--c-text-tertiary);
-  font-style: italic;
-}
-
-/* 三栏工作区 */
-.scenario-workspace {
-  display: grid;
-  grid-template-columns: 230px minmax(0, 1fr) 390px;
-  flex: 1;
-  min-height: 620px;
-}
-
-/* 第一栏：步骤流 */
-.steps-flow-pane {
-  padding: 12px;
-  background: var(--c-bg-subtle);
-  border-right: 1px solid var(--c-border);
-  overflow-y: auto;
-}
-
-.flow-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-
-.flow-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--c-text);
-}
-
-.add-step-btn {
-  padding: 0;
-  font-size: 12px;
-}
-
-.steps-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.step-card {
-  padding: 9px 10px;
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-.step-card:hover {
-  border-color: var(--c-primary);
-}
-.step-card.is-selected {
-  border-color: var(--c-primary);
-  background: var(--c-primary-soft);
-}
-
-.step-card-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.step-drag-handle {
-  cursor: grab;
-  color: var(--c-text-tertiary);
-  font-size: 12px;
-  user-select: none;
-}
-
-.step-card-title {
-  flex: 1;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--c-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.step-card.is-selected .step-card-title {
-  color: var(--c-primary);
-}
-
-.step-more-btn {
-  border: none;
-  background: transparent;
-  color: var(--c-text-tertiary);
-  cursor: pointer;
-  padding: 0 4px;
-  font-weight: 600;
-}
-
-.step-card-meta {
-  margin-top: 4px;
-  padding-left: 16px;
-  font-size: 11px;
-  color: var(--c-text-tertiary);
-}
-
-.step-card-status {
-  margin-top: 6px;
-  padding-left: 16px;
-}
-
-.steps-empty {
-  margin-top: 32px;
-  text-align: center;
-  color: var(--c-text-tertiary);
-  font-size: 12px;
-}
-
-/* 第二栏：配置器 */
-.step-inspector-pane {
-  padding: var(--space-4) 18px;
-  border-right: 1px solid var(--c-border);
-  overflow-y: auto;
-  min-width: 0;
-}
-
-.step-title-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.step-name-input {
-  flex: 1 1 220px;
-  max-width: 340px;
-  font-weight: 600;
-}
-
-.step-origin-tag {
-  font-size: 12px;
-  color: var(--c-text-tertiary);
-}
-
-.request-address-bar {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  margin-bottom: 14px;
-}
-
-.request-address-label-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.field-label {
-  display: block;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--c-text-secondary);
-  margin-bottom: 0;
-}
-
-.request-address-primary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-}
-
-.method-select {
-  flex: 0 0 108px;
-  width: 108px;
-}
-
-.url-input {
-  flex: 1 1 320px;
-  min-width: 280px;
-}
-
-.url-input-group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.url-input-group > :first-child {
-  flex: 1 1 200px;
-  min-width: 0;
-}
-
-.request-action-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: 6px 10px;
-  background: var(--c-bg-subtle);
-  border: 1px solid var(--c-border-subtle);
-  border-radius: var(--radius-md);
-}
-
-.request-action-left,
-.request-action-right {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.timeout-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--c-text-secondary);
-}
-
-.timeout-inline-label {
-  white-space: nowrap;
-}
-
-.timeout-inline-input {
-  width: 68px;
-}
-
-.var-menu-sub {
-  margin-left: 6px;
-  font-size: 11px;
-  color: var(--c-text-tertiary);
-}
-
-.body-type-bar {
-  margin-bottom: 12px;
-}
-
-.json-sub-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-.json-mode-pills {
-  display: inline-flex;
-  gap: 4px;
-  background: var(--c-bg-subtle);
-  padding: 2px;
-  border-radius: 6px;
-  border: 1px solid var(--c-border);
-}
-
-.sub-pill {
-  border: none;
-  background: transparent;
-  padding: 3px 10px;
-  font-size: 12px;
-  border-radius: 4px;
-  cursor: pointer;
-  color: var(--c-text-secondary);
-}
-.sub-pill.active {
-  background: var(--c-primary);
-  color: #fff;
-  font-weight: 600;
-}
-
-.json-textarea {
-  font-family: 'Fira Code', 'JetBrains Mono', monospace;
-  font-size: 12.5px;
-}
-
-.json-error-tip {
-  margin-top: 6px;
-  color: var(--c-error);
-  font-size: 12px;
-}
-
-.json-helper-note {
-  margin-top: 8px;
-  color: var(--c-text-tertiary);
-  font-size: 12px;
-}
-
-.json-preview-box {
-  padding: 12px;
-  background: var(--c-bg-subtle);
-  border: 1px solid var(--c-border);
-  border-radius: 6px;
-  font-family: 'Fira Code', monospace;
-  font-size: 12px;
-  max-height: 280px;
-  overflow: auto;
-}
-
-.kv-section,
-.assertions-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.kv-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--c-text-secondary);
-}
-
-.kv-row,
-.assertion-row,
-.json-field-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.kv-empty {
-  padding: 24px 12px;
-  text-align: center;
-  color: var(--c-text-tertiary);
-  font-size: 12px;
-  background: var(--c-bg-subtle);
-  border-radius: 6px;
-}
-
-.inspector-footer-meta {
-  margin-top: 20px;
-  padding-top: 12px;
-  border-top: 1px solid var(--c-border-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--c-text-tertiary);
-}
-
-.step-inspector-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 48px 24px;
-  border-right: 1px solid var(--c-border);
-  text-align: center;
-}
-
-/* 第三栏：实时响应与字段点选 */
-.step-response-pane {
-  padding: 14px;
-  background: var(--c-bg-elevated);
-  overflow-y: auto;
-  min-width: 0;
-}
-
-.step-response-pane.is-collapsed {
-  padding: 8px 16px;
-  overflow: visible;
-}
-
-.response-pane-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding-bottom: 8px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid var(--c-border-subtle);
-}
-
-.step-response-pane.is-collapsed .response-pane-bar {
-  padding-bottom: 0;
-  margin-bottom: 0;
-  border-bottom: 0;
-}
-
-.response-pane-bar-left {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
-}
-
-.response-pane-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--c-text);
-}
-
-.response-empty-hint {
-  padding: 24px 8px;
-  color: var(--c-text-tertiary);
-  font-size: 12.5px;
-}
-
-.response-status-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.elapsed-tag {
-  font-size: 12px;
-  color: var(--c-text-tertiary);
-  margin-right: 6px;
-}
-
-.response-fields-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 520px;
-  overflow-y: auto;
-}
-
-.response-field-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
-  border: 1px solid var(--c-border-subtle);
-  border-radius: 6px;
-  background: var(--c-bg-subtle);
-}
-
-.field-main {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-}
-
-.field-path {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--c-primary);
-}
-
-.field-val {
-  font-size: 11.5px;
-  color: var(--c-text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.field-actions {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.response-raw-pre {
-  padding: 10px;
-  background: var(--c-bg-subtle);
-  border: 1px solid var(--c-border);
-  border-radius: 6px;
-  font-family: 'Fira Code', monospace;
-  font-size: 12px;
-  max-height: 520px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.assertion-result-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  margin-bottom: 6px;
-  font-size: 12px;
-}
-.assertion-result-item.is-pass {
-  background: var(--c-success-soft);
-}
-.assertion-result-item.is-fail {
-  background: var(--c-error-soft);
-}
-.ar-badge {
-  font-weight: 600;
-  font-size: 11px;
-}
-
-.add-step-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.drawer-footer-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.scenario-load-row,
-.env-var-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--c-border-subtle);
-  cursor: pointer;
-}
-.scenario-load-row:hover {
-  background: var(--c-bg-subtle);
-}
-
-.precheck-issues-banner {
-  padding: 8px 16px;
-  background: var(--c-error-soft);
-  border-bottom: 1px solid var(--c-border);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.precheck-issues-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--c-error);
-}
-.precheck-issues-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 96px;
-  overflow-y: auto;
-}
-.precheck-issue-link {
-  border: 0;
-  background: transparent;
-  padding: 2px 4px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  text-align: left;
-  font-size: 12px;
-  color: var(--c-text);
-  cursor: pointer;
-  border-radius: var(--radius-xs);
-}
-.precheck-issue-link:hover {
-  background: var(--c-bg-elevated);
-}
-.issue-locate-arrow {
-  color: var(--c-primary);
-  font-weight: 600;
-  flex-shrink: 0;
-}
-
-.step-card-sync {
-  margin-top: 4px;
-  padding-left: 16px;
-}
-.sync-stale-tag {
-  cursor: pointer;
-}
-
-.apply-auth-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.apply-auth-source {
-  font-size: 13px;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--c-bg-subtle);
-  border: 1px solid var(--c-border);
-}
-.apply-auth-mode {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.apply-auth-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--c-text-secondary);
-  margin-bottom: 6px;
-}
-.auth-target-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--c-border-subtle);
-}
-
-.sync-diff-block {
-  margin-bottom: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-sm);
-  background: var(--c-bg-subtle);
-}
-.sync-diff-block.is-conflict {
-  border-color: var(--c-warning);
-}
-.sync-diff-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12.5px;
-  font-weight: 600;
-  margin-bottom: 8px;
-}
-.sync-diff-cols {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-.sync-diff-cols pre {
-  margin: 4px 0 0;
-  padding: 8px;
-  max-height: 150px;
-  overflow: auto;
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-xs);
-  font-size: 11.5px;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.diff-col-label {
-  font-size: 11px;
-  color: var(--c-text-tertiary);
-}
-
-.single-ai-actions-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.ai-check-section {
-  margin-top: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ai-check-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--c-text-secondary);
-}
-.ai-check-item {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 6px 8px;
-  border: 1px solid var(--c-border-subtle);
-  border-radius: var(--radius-xs);
-  background: var(--c-bg-subtle);
-  font-size: 12px;
-  cursor: pointer;
-}
-.ai-check-item small {
-  color: var(--c-text-tertiary);
-}
-
-.batch-ai-loading {
-  min-height: 140px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.batch-step-block {
-  padding: 10px 0;
-  border-bottom: 1px solid var(--c-border);
-}
-.batch-step-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-.batch-step-note,
-.batch-step-empty {
-  font-size: 12px;
-  color: var(--c-text-tertiary);
-}
-
-@container scenario (min-width: 1140px) {
-  .scenario-workspace {
-    max-height: max(580px, 66dvh);
-    grid-template-columns: 216px minmax(480px, 1.35fr) minmax(300px, 0.9fr);
-    min-height: 0;
-    overflow: hidden;
-  }
-  .scenario-workspace.is-response-collapsed {
-    grid-template-columns: 216px minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) auto;
-  }
-  .scenario-workspace.is-response-collapsed .step-inspector-pane {
-    border-right: 0;
-  }
-  .scenario-workspace.is-response-collapsed .step-response-pane {
-    grid-column: 1 / -1;
-    height: auto;
-    border-top: 1px solid var(--c-border);
-  }
-  .steps-flow-pane,
-  .step-inspector-pane,
-  .step-response-pane {
-    height: 100%;
-    min-height: 0;
-    overflow-y: auto;
-  }
-}
-
-@container scenario (max-width: 1139px) {
-  .scenario-workspace {
-    grid-template-columns: 205px minmax(0, 1fr);
-  }
-  .step-inspector-pane {
-    border-right: 0;
-  }
-  .step-response-pane {
-    grid-column: 1 / -1;
-    border-top: 1px solid var(--c-border);
-  }
-}
-@container scenario (max-width: 720px) {
-  .scenario-workspace { grid-template-columns: minmax(0, 1fr); }
-  .steps-flow-pane { border-right: 0; border-bottom: 1px solid var(--c-border); }
-  .scenario-header-left { flex-basis: 100%; }
-  .url-input { flex: 1 1 200px; min-width: 0; }
-  .steps-flow-pane, .step-inspector-pane, .step-response-pane { overflow: auto; }
-}
-</style>
+<style scoped src="./ApiScenarioOrchestrator.css"></style>
