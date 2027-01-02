@@ -4,9 +4,11 @@ from tests._paths import repo_path
 def test_bug_tracker_api_supports_linking_existing_bugs_and_gitlab():
     index_content = repo_path("frontend/src/api/index.ts").read_text(encoding="utf-8")
     content = repo_path("frontend/src/api/projects.ts").read_text(encoding="utf-8")
-    api_types = repo_path("frontend/src/types/api.ts").read_text(encoding="utf-8")
+    api_types_index = repo_path("frontend/src/types/api.ts").read_text(encoding="utf-8")
+    api_types = repo_path("frontend/src/types/api/projects.ts").read_text(encoding="utf-8")
 
     assert "export * from '@/types/api'" in index_content
+    assert "export * from './api/projects'" in api_types_index
     assert "export type BugTrackerType = 'jira' | 'zentao' | 'github' | 'gitlab'" in api_types
     assert "linkBug" in content
     assert "/runs/${runId}/link-bug" in content

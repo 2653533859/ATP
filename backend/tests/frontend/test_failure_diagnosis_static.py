@@ -42,11 +42,13 @@ def test_run_detail_frontend_exposes_failure_diagnosis_action():
     content = repo_path("frontend/src/views/run/RunDetail.vue").read_text(encoding="utf-8")
     index_api = repo_path("frontend/src/api/index.ts").read_text(encoding="utf-8")
     api = repo_path("frontend/src/api/execution.ts").read_text(encoding="utf-8")
-    api_types = repo_path("frontend/src/types/api.ts").read_text(encoding="utf-8")
+    api_types_index = repo_path("frontend/src/types/api.ts").read_text(encoding="utf-8")
+    api_types = repo_path("frontend/src/types/api/execution.ts").read_text(encoding="utf-8")
     zh = repo_path("frontend/src/locales/zh-CN.ts").read_text(encoding="utf-8")
     en = repo_path("frontend/src/locales/en-US.ts").read_text(encoding="utf-8")
 
     assert "export * from '@/types/api'" in index_api
+    assert "export * from './api/execution'" in api_types_index
     assert "generateFailureDiagnosis" in api
     assert "FailureDiagnosisResult" in api
     assert "failureDiagnosisLoading" in content
