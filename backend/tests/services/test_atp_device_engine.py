@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import ast
-import runpy
-import sys
 import tomllib
 from pathlib import Path
 
@@ -399,24 +397,48 @@ def test_wal_outbox_mark_failed_rolls_back_on_error_so_next_local_run_id_succeed
 
 
 @pytest.mark.parametrize(
-    "module",
+    ("module", "symbols"),
     [
-        "api/v1/web_recordings.py",
-        "worker/executors/android_lowcode_executor.py",
-        "worker/executors/ios_executor.py",
-        "worker/executors/web_lowcode_executor.py",
+        ("step_variables", ("render_step_params", "render_step_text")),
+        ("web_locators", ("web_locator", "locator_action")),
     ],
 )
-def test_backend_ui_modules_load_without_desktop_engine(repo_root: Path, monkeypatch, module: str):
-    # Docker 的构建上下文只有 backend/。即使其他测试提前加载过桌面包，也要模拟缺包。
-    for name in list(sys.modules):
-        if name == "atp_device_engine" or name.startswith("atp_device_engine."):
-            monkeypatch.setitem(sys.modules, name, None)
-    runpy.run_path(str(repo_root / "backend" / "app" / module))
+def test_backend_ui_helpers_reexport_atp_device_engine(repo_root: Path, module: str, symbols: tuple[str, ...]):
+    import importlib
+
+    desktop_mod = importlib.import_module(f"atp_device_engine.{module}")
+    server_mod = importlib.import_module(f"app.services.{module}")
+    for name in symbols:
+        assert getattr(server_mod, name) is getattr(desktop_mod, name)
+
+    server_source = (repo_root / "backend" / "app" / "services" / f"{module}.py").read_text(encoding="utf-8")
+    assert "\ndef " not in server_source
+    assert not server_source.startswith("def ")
 
 
-@pytest.mark.parametrize("module", ["step_variables.py", "web_locators.py"])
-def test_standalone_ui_helpers_stay_in_sync(repo_root: Path, module: str):
-    desktop = repo_root / "atp_device_engine" / module
-    server = repo_root / "backend" / "app" / "services" / module
-    assert server.read_text(encoding="utf-8") == desktop.read_text(encoding="utf-8")
+def test_backend_dockerfiles_and_compose_bundle_atp_device_engine(repo_root: Path):
+    import yaml
+
+    for dockerfile_name in ("Dockerfile", "Dockerfile.worker"):
+        content = (repo_root / "backend" / dockerfile_name).read_text(encoding="utf-8")
+        assert "COPY backend/requirements.txt ." in content
+        assert "COPY atp_device_engine ./atp_device_engine" in content
+        assert "COPY backend/ ." in content
+
+    root_dockerignore = (repo_root / ".dockerignore").read_text(encoding="utf-8")
+    for pattern in ("frontend/", "desktop/", ".venv*/", "backend/tests/"):
+        assert pattern in root_dockerignore
+
+    for compose_name in (
+        "docker-compose.yml",
+        "docker-compose.app.yml",
+        "docker-compose.performance-acceptance.yml",
+    ):
+        compose = yaml.safe_load((repo_root / compose_name).read_text(encoding="utf-8"))
+        for service_name, service in compose.get("services", {}).items():
+            build = service.get("build")
+            if not isinstance(build, dict):
+                continue
+            dockerfile = str(build.get("dockerfile", ""))
+            if dockerfile in {"backend/Dockerfile", "backend/Dockerfile.worker"}:
+                assert build.get("context") == ".", f"{compose_name}:{service_name} must use repo root context"

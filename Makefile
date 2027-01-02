@@ -36,6 +36,7 @@ setup:
 		$(PYTHON) -m pip install -r backend/requirements.txt; \
 	fi
 	$(PYTHON) -m pip install -r backend/requirements-dev.txt
+	$(PYTHON) -m pip install --no-deps --no-build-isolation -e ./atp_device_engine
 	cd frontend && npm ci
 	@# 放在最后且不致命：钩子环境构建失败（例如 gitleaks 需要 Go 工具链而本机没有）
 	@# 不应该连带让依赖安装半途中断。失败时明确告知，而不是静默跳过。

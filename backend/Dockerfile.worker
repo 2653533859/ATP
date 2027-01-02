@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
+COPY backend/requirements.txt .
 RUN pip wheel --no-cache-dir --wheel-dir /wheels -r requirements.txt
 
 FROM ${GO_IMAGE} AS k6-build
@@ -96,7 +96,7 @@ RUN curl -fsSL "https://archive.apache.org/dist/jmeter/binaries/apache-jmeter-${
 COPY --from=python-deps /wheels /wheels
 COPY --from=k6-build /k6 /usr/local/bin/k6
 RUN chmod 0755 /usr/local/bin/k6
-COPY requirements.txt .
+COPY backend/requirements.txt .
 # GHSA-rr9w-vmjp-9cg9: apply the same optional-module exclusion as the API image.
 RUN pip install --no-cache-dir --no-index --find-links=/wheels -r requirements.txt \
     && pil_dir="$(python -c 'import PIL; print(PIL.__path__[0])')" \
@@ -110,7 +110,8 @@ RUN pip install --no-cache-dir --no-index --find-links=/wheels -r requirements.t
     && jmeter --version \
     && rm -rf /var/lib/apt/lists/*
 
-COPY . .
+COPY atp_device_engine ./atp_device_engine
+COPY backend/ .
 
 # Compose preserves ENTRYPOINT; Kubernetes command overrides it, so the Helm
 # worker templates also launch Tini explicitly.

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-# 两端分别打包。修改时请同步 backend/app/services 和 atp_device_engine 下的同名文件。
+# 单一数据源：桌面端与后端（经 app.services.web_locators 转发）共用此实现。
 
 from typing import Any, Literal
 

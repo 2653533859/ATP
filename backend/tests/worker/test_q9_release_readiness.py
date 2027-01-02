@@ -122,8 +122,8 @@ def test_release_readiness_workflow_builds_images_and_verifies_k6(repo_file):
         if step.get("uses", "").startswith("docker/build-push-action@")
     }
     expected_builds = {
-        "atp-backend:release-readiness": ("backend", "backend/Dockerfile", "atp-backend"),
-        "atp-worker:release-readiness": ("backend", "backend/Dockerfile.worker", "atp-worker"),
+        "atp-backend:release-readiness": (".", "backend/Dockerfile", "atp-backend"),
+        "atp-worker:release-readiness": (".", "backend/Dockerfile.worker", "atp-worker"),
         "atp-frontend:release-readiness": ("frontend", "frontend/Dockerfile", "atp-frontend"),
     }
     assert builds.keys() == expected_builds.keys()

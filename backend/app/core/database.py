@@ -10,6 +10,10 @@ engine = create_async_engine(
     settings.DATABASE_URL,
     echo=settings.APP_ENV == "development",
     pool_pre_ping=True,
+    pool_size=settings.POSTGRES_POOL_SIZE,
+    max_overflow=settings.POSTGRES_MAX_OVERFLOW,
+    pool_timeout=settings.POSTGRES_POOL_TIMEOUT_SECONDS,
+    pool_recycle=settings.POSTGRES_POOL_RECYCLE_SECONDS,
     connect_args={"timeout": settings.POSTGRES_CONNECT_TIMEOUT_SECONDS},
 )
 
@@ -22,6 +26,10 @@ sync_engine = create_engine(
     _sync_url,
     echo=settings.APP_ENV == "development",
     pool_pre_ping=True,
+    pool_size=settings.POSTGRES_SYNC_POOL_SIZE,
+    max_overflow=settings.POSTGRES_SYNC_MAX_OVERFLOW,
+    pool_timeout=settings.POSTGRES_POOL_TIMEOUT_SECONDS,
+    pool_recycle=settings.POSTGRES_POOL_RECYCLE_SECONDS,
     connect_args={"connect_timeout": settings.POSTGRES_CONNECT_TIMEOUT_SECONDS},
 )
 

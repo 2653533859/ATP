@@ -43,8 +43,8 @@ services:
 
   migrate:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     env_file: .env.performance-acceptance
     depends_on:
       postgres:
@@ -57,8 +57,8 @@ services:
 
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     env_file: .env.performance-acceptance
     environment:
       WEB_RECORDER_MODE: worker
@@ -101,8 +101,8 @@ services:
   # performance node so Web/API work cannot consume performance capacity.
   worker:
     build:
-      context: ./backend
-      dockerfile: Dockerfile.worker
+      context: .
+      dockerfile: backend/Dockerfile.worker
     env_file: .env.performance-acceptance
     environment:
       CELERY_QUEUES: default,maintenance
@@ -129,8 +129,8 @@ services:
   web-recorder:
     init: true
     build:
-      context: ./backend
-      dockerfile: Dockerfile.worker
+      context: .
+      dockerfile: backend/Dockerfile.worker
     env_file: .env.performance-acceptance
     environment:
       APP_ENV: production
@@ -233,8 +233,8 @@ services:
 
   performance-worker:
     build:
-      context: ./backend
-      dockerfile: Dockerfile.worker
+      context: .
+      dockerfile: backend/Dockerfile.worker
     env_file: .env.performance-acceptance
     environment:
       CELERY_QUEUES: performance.worker-a
@@ -276,8 +276,8 @@ services:
 
   beat:
     build:
-      context: ./backend
-      dockerfile: Dockerfile.worker
+      context: .
+      dockerfile: backend/Dockerfile.worker
     env_file: .env.performance-acceptance
     environment:
       CELERY_QUEUES: maintenance

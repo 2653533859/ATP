@@ -24,7 +24,7 @@ jobs:
       - name: Build backend image
         uses: docker/build-push-action@v7
         with:
-          context: backend
+          context: .
           file: backend/Dockerfile
           tags: atp-backend:release-readiness
           load: true
@@ -34,7 +34,7 @@ jobs:
       - name: Build worker image
         uses: docker/build-push-action@v7
         with:
-          context: backend
+          context: .
           file: backend/Dockerfile.worker
           tags: atp-worker:release-readiness
           load: true

@@ -14,8 +14,8 @@ services:
   # ── 后端 API ─────────────────────────────────────
   migrate:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     command: ["migrate"]
     env_file: .env
     environment:
@@ -26,8 +26,8 @@ services:
 
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     env_file: .env
     environment:
       - APP_ENV=production
@@ -58,8 +58,8 @@ services:
   mock-standalone:
     profiles: ["mock-standalone"]
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     command:
       - uvicorn
       - app.mock_main:app
@@ -87,8 +87,8 @@ services:
   # ── Celery Worker ────────────────────────────────
   worker:
     build:
-      context: ./backend
-      dockerfile: Dockerfile.worker
+      context: .
+      dockerfile: backend/Dockerfile.worker
     env_file: .env
     environment:
       - CELERY_QUEUES=${CELERY_QUEUES:-default,android,mobile_special,ios,ai,maintenance,performance}
@@ -115,8 +115,8 @@ services:
     profiles: ["web-recorder"]
     init: true
     build:
-      context: ./backend
-      dockerfile: Dockerfile.worker
+      context: .
+      dockerfile: backend/Dockerfile.worker
     env_file: .env
     environment:
       - APP_ENV=production
@@ -145,8 +145,8 @@ services:
   # ── Celery Beat（定时任务）────────────────────────
   beat:
     build:
-      context: ./backend
-      dockerfile: Dockerfile.worker
+      context: .
+      dockerfile: backend/Dockerfile.worker
     command: celery -A app.worker.celery_app beat --loglevel=info
     env_file: .env
     depends_on:
@@ -159,8 +159,8 @@ services:
   # ── Celery Flower（任务监控）─────────────────────
   flower:
     build:
-      context: ./backend
-      dockerfile: Dockerfile.worker
+      context: .
+      dockerfile: backend/Dockerfile.worker
     command: celery -A app.worker.celery_app flower --port=5555
     env_file: .env
     ports:
@@ -226,8 +226,8 @@ services:
   minio-lifecycle:
     profiles: ["storage-lifecycle"]
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     command: python -m app.ops_minio_lifecycle
     env_file: .env
     environment:
