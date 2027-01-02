@@ -85,8 +85,7 @@ describe('orchestratorEval', () => {
 
   it('flattens json fields and classifies auth, dynamic assertions, and node payloads', () => {
     const fields = flattenDebugJsonFields({ token: 'abc', items: [{ id: 1 }], nested: { ok: true } }, 'Object')
-    // Existing behavior records the array entry twice before descending into [0].
-    expect(fields.map((f) => f.path)).toEqual(['$.token', '$.items', '$.items', '$.items[0].id', '$.nested', '$.nested.ok'])
+    expect(fields.map((f) => f.path)).toEqual(['$.token', '$.items', '$.items[0]', '$.items[0].id', '$.nested', '$.nested.ok'])
     expect(isAuthCandidatePath('$.data.access_token')).toBe(true)
     expect(isAuthCandidatePath('$.data.title')).toBe(false)
     expect(isDynamicAssertionItem({ target: 'jsonpath', expression: '$.data.requestId', operator: 'eq', expected: 'x' })).toBe(true)
@@ -100,5 +99,31 @@ describe('orchestratorEval', () => {
     const s1 = makeStep({ extractions: [{ variable: 'tok', type: 'jsonpath', expression: '$.token' }] }, 's1')
     const s2 = makeStep({ headers: { Authorization: 'Bearer {{tok}}' } }, 's2')
     expect(collectDownstreamReferencedPaths([s1, s2], s1, 0)).toEqual(['$.token'])
+  })
+
+  it('records array paths once across object, root, primitive, nested, empty, and capped payloads', () => {
+    const items = [{ id: 1 }]
+    const objFields = flattenDebugJsonFields({ items }, 'Object')
+    expect(objFields.map((f) => f.path)).toEqual(['$.items', '$.items[0]', '$.items[0].id'])
+    expect(objFields[0].rawValue).toBe(items)
+    expect(objFields[0].displayValue).toBe('Array(1)')
+
+    const rootFields = flattenDebugJsonFields([{ id: 1, name: 'a' }], 'Object')
+    expect(rootFields.map((f) => f.path)).toEqual(['$[0]', '$[0].id', '$[0].name'])
+
+    const primFields = flattenDebugJsonFields({ tags: ['alpha', 'beta'] }, 'Object')
+    expect(primFields.map((f) => f.path)).toEqual(['$.tags', '$.tags[0]'])
+    expect(primFields[1].displayValue).toBe('"alpha"')
+
+    const nestedFields = flattenDebugJsonFields({ matrix: [[10, 20]] }, 'Object')
+    expect(nestedFields.map((f) => f.path)).toEqual(['$.matrix', '$.matrix[0]', '$.matrix[0][0]'])
+
+    const emptyFields = flattenDebugJsonFields({ empty: [] }, 'Object')
+    expect(emptyFields.map((f) => f.path)).toEqual(['$.empty'])
+
+    const largeObj = Object.fromEntries(Array.from({ length: 80 }, (_, idx) => [`k${idx}`, idx]))
+    const capped = flattenDebugJsonFields(largeObj, 'Object')
+    expect(capped).toHaveLength(60)
+    expect(new Set(capped.map((f) => f.path)).size).toBe(60)
   })
 })

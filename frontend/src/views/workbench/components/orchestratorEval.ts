@@ -126,49 +126,46 @@ export function flattenDebugJsonFields(
   function walk(node: unknown, prefix: string, depth: number) {
     if (depth > 4 || result.length >= 60) return
     if (node === null || typeof node !== 'object') {
-      result.push({
-        path: prefix,
-        rawValue: node,
-        valueType: detectFieldValueType(node),
-        displayValue: JSON.stringify(node),
-      })
+      if (prefix !== '$') {
+        result.push({
+          path: prefix,
+          rawValue: node,
+          valueType: detectFieldValueType(node),
+          displayValue: typeof node === 'string' ? `"${node}"` : String(node),
+        })
+      }
       return
     }
     if (Array.isArray(node)) {
-      result.push({
-        path: prefix,
-        rawValue: node.length,
-        valueType: 'array',
-        displayValue: `Array(${node.length})`,
-      })
+      if (prefix !== '$') {
+        result.push({
+          path: prefix,
+          rawValue: node,
+          valueType: 'array',
+          displayValue: `Array(${node.length})`,
+        })
+      }
       if (node.length > 0) {
         walk(node[0], `${prefix}[0]`, depth + 1)
       }
       return
     }
+    if (prefix !== '$') {
+      result.push({
+        path: prefix,
+        rawValue: node,
+        valueType: 'object',
+        displayValue: objectValueLabel,
+      })
+    }
     for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
       const nextPath = prefix ? `${prefix}.${k}` : `$.${k}`
-      if (v !== null && typeof v === 'object') {
-        result.push({
-          path: nextPath,
-          rawValue: v,
-          valueType: Array.isArray(v) ? 'array' : 'object',
-          displayValue: Array.isArray(v) ? `Array(${v.length})` : objectValueLabel,
-        })
-        walk(v, nextPath, depth + 1)
-      } else {
-        result.push({
-          path: nextPath,
-          rawValue: v,
-          valueType: detectFieldValueType(v),
-          displayValue: typeof v === 'string' ? `"${v}"` : String(v),
-        })
-      }
+      walk(v, nextPath, depth + 1)
     }
   }
 
   walk(json, '$', 0)
-  return result.filter((item) => item.path !== '$')
+  return result
 }
 
 export function isAuthCandidatePath(path: string): boolean {
