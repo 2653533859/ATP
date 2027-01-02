@@ -107,7 +107,7 @@ export function extractStepVariables(
   }
 }
 
-export function detectFieldValueType(val: unknown): UpstreamFieldItem['valueType'] {
+function detectFieldValueType(val: unknown): UpstreamFieldItem['valueType'] {
   if (val === null) return 'null'
   if (Array.isArray(val)) return 'array'
   if (typeof val === 'object') return 'object'

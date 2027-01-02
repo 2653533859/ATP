@@ -322,7 +322,7 @@ Locust 定义上传 [`locust_smoke.py`](../deploy/performance-acceptance/locust_
 
 ```bash
 IMAGE=registry.example.test/atp/worker:2026-08-07-q17
-docker build -f backend/Dockerfile.worker -t "$IMAGE" backend
+docker build -f backend/Dockerfile.worker -t "$IMAGE" .
 docker push "$IMAGE"
 ```
 

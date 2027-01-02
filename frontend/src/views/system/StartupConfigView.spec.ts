@@ -90,7 +90,9 @@ describe('StartupConfigView', () => {
     const wrapper = mountPage()
     const vm = wrapper.vm as any
 
-    expect(vm.fieldCount).toBe(138)
+    expect(vm.fieldCount).toBe(144)
+    expect(vm.envContent).toContain('POSTGRES_POOL_SIZE=5')
+    expect(vm.envContent).toContain('POSTGRES_SYNC_POOL_SIZE=3')
     expect(vm.envContent).toContain('PERFORMANCE_K8S_ENABLED=false')
     expect(vm.envContent).toContain('PERFORMANCE_K8S_NAMESPACE=atp-single-node')
     expect(vm.envContent).toContain('PERFORMANCE_K8S_IMAGE=')

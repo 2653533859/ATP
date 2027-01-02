@@ -24,3 +24,5 @@ coverage.xml
 htmlcov/
 *.log
 celerybeat-schedule*
+*.egg-info/
+**/*.egg-info/

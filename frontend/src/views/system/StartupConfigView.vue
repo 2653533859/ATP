@@ -239,6 +239,12 @@ interface StartupConfig {
   POSTGRES_MIGRATION_USER: string
   POSTGRES_MIGRATION_PASSWORD: string
   POSTGRES_CONNECT_TIMEOUT_SECONDS: number
+  POSTGRES_POOL_SIZE: number
+  POSTGRES_MAX_OVERFLOW: number
+  POSTGRES_SYNC_POOL_SIZE: number
+  POSTGRES_SYNC_MAX_OVERFLOW: number
+  POSTGRES_POOL_TIMEOUT_SECONDS: number
+  POSTGRES_POOL_RECYCLE_SECONDS: number
   REDIS_HOST: string
   REDIS_PORT: number
   REDIS_USERNAME: string
@@ -433,6 +439,7 @@ const PLACEHOLDER_VALUES: Partial<Record<FieldKey, string>> = {
 
 const defaultConfig: StartupConfig = {
   POSTGRES_HOST: 'postgres', POSTGRES_PORT: 5432, POSTGRES_DB: 'atp', POSTGRES_USER: 'atp', POSTGRES_PASSWORD: 'atp_password_change_me', POSTGRES_MIGRATION_USER: '', POSTGRES_MIGRATION_PASSWORD: '', POSTGRES_CONNECT_TIMEOUT_SECONDS: 5,
+  POSTGRES_POOL_SIZE: 5, POSTGRES_MAX_OVERFLOW: 10, POSTGRES_SYNC_POOL_SIZE: 3, POSTGRES_SYNC_MAX_OVERFLOW: 5, POSTGRES_POOL_TIMEOUT_SECONDS: 30, POSTGRES_POOL_RECYCLE_SECONDS: 1800,
   REDIS_HOST: 'redis', REDIS_PORT: 6379, REDIS_USERNAME: '', REDIS_PASSWORD: '', REDIS_CONNECT_TIMEOUT_SECONDS: 5,
   MINIO_HOST: 'minio', MINIO_PORT: 9000, MINIO_ROOT_USER: 'minioadmin', MINIO_ROOT_PASSWORD: 'minio_password_change_me', MINIO_ACCESS_KEY: '', MINIO_SECRET_KEY: '', MINIO_BUCKET: 'atp', MINIO_CONNECT_TIMEOUT_SECONDS: 5, MINIO_READ_TIMEOUT_SECONDS: 60, MINIO_LIFECYCLE_ABORT_INCOMPLETE_DAYS: 1, MINIO_LIFECYCLE_EXPIRATION_RULES_JSON: '[]',
   APP_ENV: 'development', APP_SECRET_KEY: 'change_this_to_a_random_secret_key_at_least_32_chars', APP_ACCESS_TOKEN_EXPIRE_MINUTES: 480,
@@ -484,6 +491,7 @@ const sections: ConfigSection[] = [
     key: 'infrastructure', titleKey: 'system_pages.startup_config.sections.infrastructure.title', subtitleKey: 'system_pages.startup_config.sections.infrastructure.subtitle', icon: CloudServerOutlined,
     fields: [
       text('POSTGRES_HOST', { required: true }), number('POSTGRES_PORT', { max: 65535 }), text('POSTGRES_DB', { required: true }), text('POSTGRES_USER', { required: true }), password('POSTGRES_PASSWORD', { required: true }), text('POSTGRES_MIGRATION_USER'), password('POSTGRES_MIGRATION_PASSWORD'), number('POSTGRES_CONNECT_TIMEOUT_SECONDS', { min: 1, max: 120 }),
+      number('POSTGRES_POOL_SIZE', { min: 1, max: 200 }), number('POSTGRES_MAX_OVERFLOW', { min: 0, max: 200 }), number('POSTGRES_SYNC_POOL_SIZE', { min: 1, max: 100 }), number('POSTGRES_SYNC_MAX_OVERFLOW', { min: 0, max: 100 }), number('POSTGRES_POOL_TIMEOUT_SECONDS', { min: 1, max: 300 }), number('POSTGRES_POOL_RECYCLE_SECONDS', { min: 60, max: 86400 }),
       text('REDIS_HOST', { required: true }), number('REDIS_PORT', { max: 65535 }), text('REDIS_USERNAME'), password('REDIS_PASSWORD'), number('REDIS_CONNECT_TIMEOUT_SECONDS', { min: 1, max: 120 }),
       text('MINIO_HOST', { required: true }), number('MINIO_PORT', { max: 65535 }), text('MINIO_ROOT_USER', { required: true }), password('MINIO_ROOT_PASSWORD', { required: true }), text('MINIO_ACCESS_KEY'), password('MINIO_SECRET_KEY'), text('MINIO_BUCKET', { required: true }), number('MINIO_CONNECT_TIMEOUT_SECONDS', { min: 1, max: 120 }), number('MINIO_READ_TIMEOUT_SECONDS', { min: 1, max: 3600 }), number('MINIO_LIFECYCLE_ABORT_INCOMPLETE_DAYS', { min: 1, max: 3650 }), textarea('MINIO_LIFECYCLE_EXPIRATION_RULES_JSON', { rows: 3 }),
     ],

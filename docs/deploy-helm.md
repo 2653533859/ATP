@@ -53,9 +53,9 @@ deploy/helm/atp/
 
 ```bash
 # 后端
-docker build -t registry.local/atp/backend:1.0.0 backend/
+docker build -t registry.local/atp/backend:1.0.0 -f backend/Dockerfile .
 # Worker（含 Playwright Chromium + ADB + k6）
-docker build -t registry.local/atp/worker:1.0.0 -f backend/Dockerfile.worker backend/
+docker build -t registry.local/atp/worker:1.0.0 -f backend/Dockerfile.worker .
 # 前端
 docker build -t registry.local/atp/frontend:1.0.0 frontend/
 

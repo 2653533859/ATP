@@ -126,8 +126,8 @@ docker pull registry.local/atp/frontend@sha256:<digest>
 If a rebuild is mandatory, build from the isolated `GOOD_REF` worktree and assign new rollback-candidate tags:
 
 ```bash
-docker build -t registry.local/atp/backend:rollback-<GOOD_REF> backend/
-docker build -t registry.local/atp/worker:rollback-<GOOD_REF> -f backend/Dockerfile.worker backend/
+docker build -t registry.local/atp/backend:rollback-<GOOD_REF> -f backend/Dockerfile .
+docker build -t registry.local/atp/worker:rollback-<GOOD_REF> -f backend/Dockerfile.worker .
 docker run --rm --entrypoint k6 registry.local/atp/worker:rollback-<GOOD_REF> version
 docker build -t registry.local/atp/frontend:rollback-<GOOD_REF> frontend/
 ```

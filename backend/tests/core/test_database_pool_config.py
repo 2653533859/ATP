@@ -10,10 +10,10 @@ from app.core.config import Settings
 
 def test_database_pool_settings_defaults_and_bounds() -> None:
     cfg = Settings(_env_file=None)
-    assert cfg.POSTGRES_POOL_SIZE == 10
-    assert cfg.POSTGRES_MAX_OVERFLOW == 20
-    assert cfg.POSTGRES_SYNC_POOL_SIZE == 5
-    assert cfg.POSTGRES_SYNC_MAX_OVERFLOW == 10
+    assert cfg.POSTGRES_POOL_SIZE == 5
+    assert cfg.POSTGRES_MAX_OVERFLOW == 10
+    assert cfg.POSTGRES_SYNC_POOL_SIZE == 3
+    assert cfg.POSTGRES_SYNC_MAX_OVERFLOW == 5
     assert cfg.POSTGRES_POOL_TIMEOUT_SECONDS == 30
     assert cfg.POSTGRES_POOL_RECYCLE_SECONDS == 1800
 

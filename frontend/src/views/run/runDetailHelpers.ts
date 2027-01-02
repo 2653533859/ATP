@@ -3,7 +3,7 @@ import type { DistributedSpanItem, RunDetailItem, RunStepItem } from '@/api'
 import { formatLocalDateTime } from '@/utils/dateTime'
 import { formatRedactedJson, redactSensitiveText } from '@/utils/runDetail'
 
-export interface FlattenedSpanRow {
+interface FlattenedSpanRow {
   span: DistributedSpanItem
   depth: number
 }

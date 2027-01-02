@@ -55,10 +55,10 @@ class Settings(BaseSettings):
     POSTGRES_MIGRATION_USER: str = ""
     POSTGRES_MIGRATION_PASSWORD: str = ""
     POSTGRES_CONNECT_TIMEOUT_SECONDS: int = Field(default=5, ge=1, le=120)
-    POSTGRES_POOL_SIZE: int = Field(default=10, ge=1, le=200)
-    POSTGRES_MAX_OVERFLOW: int = Field(default=20, ge=0, le=200)
-    POSTGRES_SYNC_POOL_SIZE: int = Field(default=5, ge=1, le=100)
-    POSTGRES_SYNC_MAX_OVERFLOW: int = Field(default=10, ge=0, le=100)
+    POSTGRES_POOL_SIZE: int = Field(default=5, ge=1, le=200)
+    POSTGRES_MAX_OVERFLOW: int = Field(default=10, ge=0, le=200)
+    POSTGRES_SYNC_POOL_SIZE: int = Field(default=3, ge=1, le=100)
+    POSTGRES_SYNC_MAX_OVERFLOW: int = Field(default=5, ge=0, le=100)
     POSTGRES_POOL_TIMEOUT_SECONDS: int = Field(default=30, ge=1, le=300)
     POSTGRES_POOL_RECYCLE_SECONDS: int = Field(default=1800, ge=60, le=86400)
 

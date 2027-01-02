@@ -27,8 +27,10 @@ def test_worker_dockerfile_uses_multistage_runtime_without_build_deps():
 
 
 def test_backend_dockerignore_excludes_local_virtualenvs():
-    content = repo_path("backend/.dockerignore").read_text(encoding="utf-8")
+    content = repo_path(".dockerignore").read_text(encoding="utf-8")
 
     assert "venv/" in content
     assert ".venv*/" in content
+    assert "backend/.venv*/" in content
     assert ".local-data/" in content
+    assert "*.egg-info/" in content

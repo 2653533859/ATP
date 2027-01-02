@@ -238,13 +238,10 @@ export function useAppDeviceLease({
     deletingDeviceId,
     purgingOffline,
     scanDevices,
-    waitForScan,
     deleteOfflineDevice,
     purgeOfflineDevices,
     acquireLease,
-    startLeaseHeartbeat,
     stopLeaseHeartbeat,
-    heartbeatLease,
     releaseLease,
     releaseLeaseOnPageHide,
   }

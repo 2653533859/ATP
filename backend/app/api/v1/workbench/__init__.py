@@ -98,9 +98,8 @@ from .todos import (
 )
 
 router = APIRouter(tags=["工作台"])
-router.include_router(queries.router)
-router.include_router(actions.router)
-router.include_router(todos.router)
+for _sub in (queries, actions, todos):
+    router.routes.extend(_sub.router.routes)
 
 __all__ = [
     "router",

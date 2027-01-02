@@ -88,7 +88,7 @@ job 和其他 job 一样只是通知性的 —— 它变红不会阻止任何一
   - `Release checklist contract`：运行 `backend/tests/worker/test_q9_release_readiness.py`（契约字符串的唯一定义处），验证 `docs/q9-release-checklist.md` 仍覆盖迁移、Helm、lint、mypy、覆盖率、安全扫描、integration、E2E 和 SLO JSON 校验项。
 - **依赖服务**：无外部服务；依赖 Docker build 上下文和 Dockerfile。
 - **常见排查**：
-  - 镜像构建失败：先本地执行 `docker build -t atp-backend:local backend/` 或对应 frontend / worker build。
+  - 镜像构建失败：先本地执行 `docker build -t atp-backend:local -f backend/Dockerfile .` 或对应 frontend / worker build。
   - worker k6 检查失败：确认 `backend/Dockerfile.worker` 中仍安装并暴露 k6。
   - checklist contract 失败：运行 `python -m pytest backend/tests/worker/test_q9_release_readiness.py -q` 复现，确认发布清单没有误删迁移、Helm 或质量门禁相关步骤。
 
@@ -198,6 +198,6 @@ CI 侧的密钥扫描走 `security.yml` 的 gitleaks-action，不受本机环境
 | 前端类型检查 + build | `make test-frontend-build` |
 | 前端 E2E | `make test-frontend-e2e` |
 | 集成测试 | `make test-integration` |
-| Docker 发布构建抽查 | `docker build -t atp-backend:local backend/` |
+| Docker 发布构建抽查 | `docker build -t atp-backend:local -f backend/Dockerfile .` |
 
 本地 `make` 默认使用 `python3`；如虚拟环境命令不同，可使用 `make PYTHON=/path/to/python test-backend`。
