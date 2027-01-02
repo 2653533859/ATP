@@ -1140,7 +1140,24 @@ import { useRouter, useRoute } from 'vue-router'
 import { Empty, message } from 'ant-design-vue'
 import { ArrowLeftOutlined, AuditOutlined, VideoCameraOutlined, CameraOutlined, FileTextOutlined, FilePdfOutlined, BugOutlined, LinkOutlined, BulbOutlined, LoadingOutlined, PlayCircleOutlined, StopOutlined, PictureOutlined, CopyOutlined, FullscreenOutlined, DownloadOutlined, DownOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { runApi, caseApi, projectApi, bugTrackerApi, defectApi, tracingApi, aiHealingExampleApi, aiHealingPatchApi, type BugLinkInfo, type BugTrackerItem, type CaseSummaryItem, type DefectItem, type DistributedSpanItem, type FailureDiagnosisResult, type HealingPatchPreviewResult, type RunDetailItem, type RunStepItem, type RunTriageCategory, type RunTriageInfo, type TraceDetailItem } from '@/api'
+import { runApi, caseApi, projectApi, bugTrackerApi, defectApi, tracingApi, aiHealingExampleApi, aiHealingPatchApi, type BugLinkInfo, type BugTrackerItem, type CaseSummaryItem, type DefectItem, type FailureDiagnosisResult, type HealingPatchPreviewResult, type RunDetailItem, type RunStepItem, type RunTriageCategory, type RunTriageInfo } from '@/api'
+import {
+  compareRunSteps,
+  copyRedactedTextToClipboard,
+  errorMessage,
+  formatInlineJson,
+  formatJson,
+  formatTime,
+  orderedRunDetail,
+  spanBarStyle,
+  stepImageMatchMeta,
+  stepOutcomeMeta,
+  stepRetryMeta,
+  stepVerificationStatus,
+  trackerTypeLabel,
+  triageColor,
+} from './runDetailHelpers'
+import { useRunExportsAndTrace } from './useRunExportsAndTrace'
 import WebCaseDrawer from '@/views/case/WebCaseDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useClientApp } from '@/composables/useClientApp'
@@ -1148,17 +1165,14 @@ import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { canEditProjectByRole, type ProjectRole } from '@/utils/permissions'
 import { extractApiError } from '@/utils/apiError'
 import { buildRunDetailLocation } from '@/utils/caseExecution'
-import { formatLocalDateTime } from '@/utils/dateTime'
 import { projectIdFromQuery } from '@/utils/projectContext'
 import { createRunWebSocket, type WsMessage } from '@/utils/websocket'
-import { downloadBlob } from '@/utils/download'
 import { renderMarkdown } from '@/utils/markdown'
 import {
   buildRedactedStepClipboardText,
   computeExpandedKeys as computeExpandedStepKeys,
   countScreenshotSteps,
   failedOrErrorSteps as pickFailedOrErrorSteps,
-  formatRedactedJson,
   healingTagColor as computeHealingTagColor,
   isParameterizedParent as computeIsParameterizedParent,
   normalizeFailureDiagnosis,
@@ -1198,7 +1212,6 @@ type AndroidMatrixResult = {
 const loading = ref(false)
 const loadError = ref<string | null>(null)
 const expandedKeys = ref<number[]>([])
-const exportingHtml = ref(false)
 const jaegerUiUrl = ref('')
 const failureDiagnosisLoading = ref(false)
 
@@ -1209,9 +1222,6 @@ const jaegerSearchUrl = computed(() => {
   const tags = encodeURIComponent(JSON.stringify({ 'app.trace_id': tid }))
   return safeExternalHttpUrl(`${base.replace(/\/$/, '')}/search?tags=${tags}`)
 })
-const exportingPdf = ref(false)
-const exportingJunit = ref(false)
-const isExporting = computed(() => exportingHtml.value || exportingPdf.value || exportingJunit.value)
 const investigationExpanded = ref(false)
 const bugModalOpen = ref(false)
 const bugMode = ref<'create' | 'link'>('create')
@@ -1547,51 +1557,8 @@ function safeStepHealingSuggestion(step: RunStepItem | null | undefined): string
   return redactSensitiveText(step?.healing_suggestion)
 }
 
-function formatJson(data: unknown) {
-  return formatRedactedJson(data, true)
-}
-
-function formatInlineJson(data: unknown) {
-  return formatRedactedJson(data, false)
-}
-
-function fallbackCopyToClipboard(text: string): boolean {
-  if (typeof document === 'undefined' || !document.body) return false
-  const textarea = document.createElement('textarea')
-  textarea.value = text
-  textarea.setAttribute('readonly', '')
-  textarea.style.position = 'fixed'
-  textarea.style.top = '-9999px'
-  textarea.style.left = '-9999px'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  try {
-    textarea.focus()
-    textarea.select()
-    return typeof document.execCommand === 'function' && document.execCommand('copy')
-  } catch {
-    return false
-  } finally {
-    document.body.removeChild(textarea)
-  }
-}
-
 async function copyTextToClipboard(text: string, successMessage: string) {
-  const safeText = redactSensitiveText(text)
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(safeText)
-      message.success(successMessage)
-      return
-    } catch {
-      // Fall back to execCommand on non-HTTPS or restricted clipboard contexts
-    }
-  }
-  if (fallbackCopyToClipboard(safeText)) {
-    message.success(successMessage)
-    return
-  }
-  message.error(t('common.action_failed'))
+  await copyRedactedTextToClipboard(text, successMessage, t('common.action_failed'))
 }
 
 async function copyStepPayload(step: RunStepItem, section: 'request' | 'response' | 'all') {
@@ -1603,15 +1570,7 @@ function computeExpandedKeys(stepList: RunStepItem[]) {
   return computeExpandedStepKeys(stepList)
 }
 
-function errorMessage(error: unknown, fallback = '') {
-  if (typeof error === 'string') return error
-  if (error instanceof Error) return error.message
-  return fallback
-}
 
-function formatTime(value?: string | null) {
-  return formatLocalDateTime(value)
-}
 
 function openInternalDefect() {
   if (!run.value) return
@@ -1647,17 +1606,7 @@ const triageInfo = computed<RunTriageInfo | null>(() => {
   return null
 })
 
-function triageColor(cat?: string) {
-  switch (cat) {
-    case 'biz_bug': return 'red'
-    case 'env_issue': return 'orange'
-    case 'script_bug': return 'purple'
-    case 'data_issue': return 'gold'
-    case 'false_positive': return 'default'
-    case 'unconfirmed': return 'blue'
-    default: return 'blue'
-  }
-}
+
 
 function openTriageModal() {
   if (triageInfo.value) {
@@ -1796,45 +1745,7 @@ async function handleStopRun() {
   }
 }
 
-async function handleExportHtml() {
-  const targetId = runId.value
-  exportingHtml.value = true
-  try {
-    const blob = await runApi.exportHtml(targetId)
-    downloadBlob(blob, `run-${targetId}-report.html`)
-  } catch (e: unknown) {
-    const messageText = e instanceof Error ? e.message : ''
-    message.error(messageText || t('run.msg.export_html_failed'))
-  } finally {
-    exportingHtml.value = false
-  }
-}
 
-async function handleExportPdf() {
-  const targetId = runId.value
-  exportingPdf.value = true
-  try {
-    const blob = await runApi.exportPdf(targetId)
-    downloadBlob(blob, `run-${targetId}-report.pdf`)
-  } catch (e: unknown) {
-    message.error(errorMessage(e, t('run.msg.export_pdf_failed')))
-  } finally {
-    exportingPdf.value = false
-  }
-}
-
-async function handleExportJunit() {
-  const targetId = runId.value
-  exportingJunit.value = true
-  try {
-    const blob = await runApi.exportJunit(targetId)
-    downloadBlob(blob, `run-${targetId}-junit.xml`)
-  } catch (e: unknown) {
-    message.error(errorMessage(e, t('run.msg.export_junit_failed')))
-  } finally {
-    exportingJunit.value = false
-  }
-}
 
 // ── 创建缺陷 ───────────────────────────────────────────
 const failedSteps = computed(() =>
@@ -1906,25 +1817,29 @@ watch([videoUrl, gifUrl], ([hasVideo, hasGif]) => {
   }
 }, { immediate: true })
 
-const generatingGif = ref(false)
-async function handleGenerateGif() {
-  if (!run.value?.id) return
-  generatingGif.value = true
-  try {
-    const updated = await runApi.generateGif(run.value.id)
-    run.value = updated
-    message.success(t('run.labels.gif_generate_success'))
-  } catch (err: any) {
-    message.error(err?.response?.data?.detail || err?.message || t('run.labels.gif_generate_failed'))
-  } finally {
-    generatingGif.value = false
-  }
-}
-
-function copyGifUrl() {
-  if (!gifUrl.value) return
-  void copyTextToClipboard(gifUrl.value, t('run.labels.gif_copied'))
-}
+const {
+  exportingHtml,
+  exportingPdf,
+  exportingJunit,
+  isExporting,
+  handleExportHtml,
+  handleExportPdf,
+  handleExportJunit,
+  generatingGif,
+  handleGenerateGif,
+  copyGifUrl,
+  traceDrawerOpen,
+  traceLoading,
+  traceDetail,
+  openTraceDrawer,
+  flattenedTraceSpans,
+} = useRunExportsAndTrace({
+  runId,
+  run,
+  gifUrl,
+  t,
+  copyTextToClipboard,
+})
 
 const runHealing = computed<RunHealingPayload | null>(() =>
   normalizeRunHealing(run.value?.result_summary?.healing),
@@ -2069,9 +1984,7 @@ async function confirmCreateBug() {
   }
 }
 
-function trackerTypeLabel(type: string) {
-  return { jira: 'Jira', github: 'GitHub Issues', gitlab: 'GitLab Issues', zentao: 'Zentao' }[type] ?? type
-}
+
 
 async function confirmLinkBug() {
   const bugId = linkedBugId.value.trim()
@@ -2134,13 +2047,7 @@ async function refreshBugStatus() {
   }
 }
 
-function compareRunSteps(a: RunStepItem, b: RunStepItem) {
-  return a.step_index - b.step_index || (a.id ?? 0) - (b.id ?? 0)
-}
 
-function orderedRunDetail(data: RunDetailItem) {
-  return { ...data, steps: [...(data.steps ?? [])].sort(compareRunSteps) }
-}
 
 async function refreshRunDetail() {
   const targetId = runId.value
@@ -2317,679 +2224,6 @@ onUnmounted(() => {
   wsHandle = null
 })
 
-const traceDrawerOpen = ref(false)
-const traceLoading = ref(false)
-const traceDetail = ref<TraceDetailItem | null>(null)
-
-async function openTraceDrawer() {
-  const tid = run.value?.trace_id
-  if (!tid) return
-  traceDrawerOpen.value = true
-  traceLoading.value = true
-  traceDetail.value = null
-  try {
-    traceDetail.value = await tracingApi.getTrace(tid)
-  } catch (error: unknown) {
-    message.error(errorMessage(error, t('run.trace_drawer.load_failed')))
-  } finally {
-    traceLoading.value = false
-  }
-}
-
-interface FlattenedSpanRow {
-  span: DistributedSpanItem
-  depth: number
-}
-
-function flattenDistributedSpans(spans: DistributedSpanItem[] | undefined, depth = 0): FlattenedSpanRow[] {
-  if (!Array.isArray(spans) || !spans.length) return []
-  const rows: FlattenedSpanRow[] = []
-  for (const span of spans) {
-    rows.push({ span, depth })
-    if (Array.isArray(span.children) && span.children.length) {
-      rows.push(...flattenDistributedSpans(span.children, depth + 1))
-    }
-  }
-  return rows
-}
-
-const flattenedTraceSpans = computed(() => flattenDistributedSpans(traceDetail.value?.distributed_trace?.spans))
-
-function stepOutcomeMeta(step: RunStepItem): {
-  strategy?: string
-  ignored_failure?: boolean
-  synthetic_skip?: boolean
-  skip_reason?: string
-  error_code?: string
-  suggestion?: string
-} | null {
-  const rd = step.response_data as Record<string, unknown> | null | undefined
-  const outcome = rd?.outcome
-  if (outcome && typeof outcome === 'object') {
-    return outcome as {
-      strategy?: string
-      ignored_failure?: boolean
-      synthetic_skip?: boolean
-      skip_reason?: string
-      error_code?: string
-      suggestion?: string
-    }
-  }
-  return null
-}
-
-function stepRetryMeta(step: RunStepItem): { attempts: number; retried: boolean; history?: Array<Record<string, unknown>> } | null {
-  const rd = step.response_data as Record<string, unknown> | null | undefined
-  const retry = rd?.retry
-  if (retry && typeof retry === 'object') {
-    return retry as { attempts: number; retried: boolean; history?: Array<Record<string, unknown>> }
-  }
-  return null
-}
-
-function stepImageMatchMeta(step: RunStepItem): { status?: string; assertion_passed?: boolean; error_code?: string } | null {
-  const rd = step.response_data as Record<string, unknown> | null | undefined
-  const im = rd?.image_match
-  if (im && typeof im === 'object') {
-    return im as { status?: string; assertion_passed?: boolean; error_code?: string }
-  }
-  return null
-}
-
-function stepVerificationStatus(step: RunStepItem): string | null {
-  const rd = step.response_data as Record<string, unknown> | null | undefined
-  return typeof rd?.verification_status === 'string' ? rd.verification_status : null
-}
-
-function spanBarStyle(span: DistributedSpanItem, totalDurationMs: number) {
-  const total = totalDurationMs > 0 ? totalDurationMs : 1
-  const left = Math.max(0, Math.min(98, (span.start_time_offset_ms / total) * 100))
-  const width = Math.max(2, Math.min(100 - left, (span.duration_ms / total) * 100))
-  return { left: `${left}%`, width: `${width}%` }
-}
 </script>
 
-<style scoped>
-.run-overview {
-  padding: 18px 0 10px;
-  border-block: 1px solid var(--c-border);
-  margin-bottom: 20px;
-}
-.run-overview :deep(.ant-descriptions-item-label) { color: var(--c-text-secondary); }
-.run-overview :deep(.ant-descriptions-item-content) { overflow-wrap: anywhere; flex-wrap: wrap; }
-.run-overview code { font: 12px var(--font-mono); }
-.trace-section {
-  margin-bottom: 18px;
-}
-.trace-section h4 {
-  margin: 0 0 10px;
-  font-size: 14px;
-  font-weight: 600;
-}
-.trace-group {
-  margin-bottom: 10px;
-}
-.trace-group-title {
-  margin-bottom: 4px;
-  font-size: 12px;
-  color: var(--c-text-secondary);
-}
-.trace-waterfall-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.trace-span-row {
-  padding: 8px 10px;
-  border: 1px solid var(--c-border);
-  border-radius: 6px;
-  background: var(--c-bg-subtle);
-}
-.trace-span-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-  font-size: 12px;
-}
-.trace-span-op {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.trace-span-dur {
-  color: var(--c-text-secondary);
-  font-family: var(--font-mono);
-}
-.trace-span-track {
-  position: relative;
-  height: 8px;
-  border-radius: 4px;
-  background: var(--c-border-subtle);
-  overflow: hidden;
-}
-.trace-span-bar {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  border-radius: 4px;
-  background: var(--c-primary);
-}
-.trace-span-bar.is-error {
-  background: var(--c-error);
-}
-.investigation-compact-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-bottom: var(--space-4);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
-  background: var(--c-bg-subtle);
-}
-.investigation-compact-main {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.investigation-compact-meta {
-  color: var(--c-text-secondary);
-  font-size: 12px;
-}
-.compact-link-btn {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--c-primary);
-  font-size: 12px;
-  cursor: pointer;
-}
-.compact-link-btn:hover {
-  text-decoration: underline;
-}
-.investigation-panel { margin-bottom: 24px; }
-.investigation-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.section-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--c-text);
-}
-.section-subtitle {
-  margin-top: 2px;
-  color: var(--c-text-secondary);
-  font-size: 12px;
-}
-.investigation-metrics { margin-bottom: 16px; }
-.investigation-card {
-  width: 100%;
-  padding: 10px 0;
-  text-align: left;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--c-border);
-  cursor: pointer;
-}
-.investigation-card:hover { border-color: var(--c-primary); }
-.investigation-card.is-disabled { cursor: default; opacity: 0.65; pointer-events: none; }
-.investigation-card-body { display: flex; flex-direction: column-reverse; gap: 4px; }
-.investigation-value {
-  color: var(--c-text);
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-.investigation-card:hover .investigation-value { color: var(--c-primary); }
-.investigation-label { color: var(--c-text-secondary); font-size: 12px; }
-.investigation-block {
-  height: 100%;
-  min-height: 140px;
-  padding: 12px;
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  background: var(--c-bg-subtle);
-}
-.block-title {
-  margin-bottom: 8px;
-  color: var(--c-text);
-  font-weight: 600;
-}
-.error-snippet {
-  max-height: 160px;
-  margin: 0;
-  overflow: auto;
-  color: var(--c-text-secondary);
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.failure-diagnosis-card {
-  margin-top: 12px;
-  padding: 12px;
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  background: var(--c-bg-subtle);
-}
-.failure-diagnosis-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-.failure-diagnosis-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  color: var(--c-text-secondary);
-  font-size: 12px;
-}
-.failure-diagnosis-text {
-  margin: 10px 0 0;
-  color: var(--c-text);
-  font-size: 13px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.repair-suggestion-list {
-  margin-top: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.repair-suggestion-title {
-  color: var(--c-text);
-  font-weight: 600;
-}
-.repair-suggestion-item {
-  padding: 10px;
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  background: var(--c-bg-elevated);
-}
-.repair-suggestion-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--c-text);
-  font-weight: 600;
-}
-.repair-suggestion-body {
-  margin-top: 6px;
-  color: var(--c-text);
-  line-height: 1.6;
-}
-.repair-suggestion-meta {
-  margin-top: 6px;
-  color: var(--c-text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.problem-step-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.problem-step-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  background: var(--c-bg-elevated);
-  cursor: pointer;
-  text-align: left;
-}
-.problem-step-item:hover {
-  border-color: var(--c-primary);
-}
-.problem-step-title {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--c-text);
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.device-matrix-summary {
-  margin-bottom: 24px;
-  padding: 16px;
-  border: 1px solid var(--c-border);
-  border-radius: 10px;
-  background: var(--c-bg-elevated);
-}
-.device-matrix-summary-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 12px;
-}
-.device-matrix-table-wrap {
-  overflow-x: auto;
-}
-.device-matrix-table {
-  width: 100%;
-  border-collapse: collapse;
-  color: var(--c-text);
-  font-size: 13px;
-}
-.device-matrix-table th,
-.device-matrix-table td {
-  padding: 9px 10px;
-  border-top: 1px solid var(--c-border);
-  text-align: left;
-  vertical-align: top;
-}
-.device-matrix-table th {
-  color: var(--c-text-secondary);
-  font-weight: 600;
-}
-.device-matrix-error {
-  max-width: 420px;
-  color: var(--c-text-secondary);
-  word-break: break-word;
-}
-.steps-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-bottom: 12px;
-}
-.steps-header-main {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.steps-summary {
-  color: var(--c-text-tertiary);
-  font-size: 13px;
-  margin-left: var(--space-3);
-  display: flex;
-  gap: var(--space-3);
-}
-.stat-passed { color: var(--c-success); font-weight: 500; }
-.stat-failed { color: var(--c-error); font-weight: 500; }
-.stat-error { color: var(--c-warning); font-weight: 500; }
-.stat-skipped { color: var(--c-text-tertiary); font-weight: 500; }
-
-/* 步骤进度条 */
-.steps-progress {
-  display: flex;
-  height: 8px;
-  border-radius: var(--radius-xs);
-  overflow: hidden;
-  margin-bottom: var(--space-4);
-  gap: 2px;
-}
-.progress-segment {
-  min-width: 4px;
-  border-radius: 2px;
-  transition: opacity 0.15s var(--ease-spring);
-}
-.progress-segment:hover {
-  opacity: 0.75;
-}
-.segment-passed { background: var(--c-success); }
-.segment-failed { background: var(--c-error); }
-.segment-error { background: var(--c-warning); }
-.segment-running { background: var(--c-primary); }
-.segment-pending { background: var(--c-bg-muted); }
-.segment-skipped { background: var(--c-border-strong); }
-
-/* 失败/异常步骤高亮 */
-.step-failed :deep(.ant-collapse-header) {
-  background: var(--c-error-soft);
-  border-left: 3px solid var(--c-error);
-}
-.step-error :deep(.ant-collapse-header) {
-  background: var(--c-warning-soft);
-  border-left: 3px solid var(--c-warning);
-}
-
-.step-panel-header {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.step-number {
-  font-weight: 600;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--c-text-tertiary);
-  min-width: 28px;
-}
-.step-name {
-  font-weight: 500;
-}
-.step-duration {
-  color: var(--c-text-tertiary);
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-}
-
-/* 截图区域 */
-.screenshot-section {
-  margin-bottom: var(--space-3);
-}
-.step-screenshot {
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--c-border);
-  cursor: pointer;
-}
-
-/* 录像播放 */
-.video-section {
-  margin-bottom: var(--space-4);
-}
-.video-player {
-  width: 100%;
-  max-width: 800px;
-  border-radius: var(--radius-md);
-  background: var(--c-bezel);
-}
-.video-error {
-  max-width: 800px;
-  padding: 10px 12px;
-  color: var(--c-warning);
-  background: var(--c-warning-soft);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-sm);
-}
-
-.panel-label-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  margin-bottom: 6px;
-}
-.panel-label {
-  font-weight: 600;
-  color: var(--c-text-secondary);
-}
-.code-block {
-  background: var(--c-bg-subtle);
-  padding: 10px 12px;
-  border-radius: 6px;
-  overflow-x: auto;
-  font-size: 12px;
-  font-family: var(--font-mono);
-  max-height: 320px;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-  margin: 0;
-}
-
-/* 缺陷预览 */
-.bug-preview-label {
-  font-weight: 600;
-  color: var(--c-text-secondary);
-  font-size: 13px;
-  margin-bottom: 4px;
-}
-.bug-preview-value {
-  background: var(--c-bg-subtle);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-xs);
-  padding: 8px 12px;
-  font-size: 13px;
-  color: var(--c-text);
-}
-.bug-preview-desc {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 200px;
-  overflow-y: auto;
-  margin: 0;
-}
-
-.healing-panel :deep(.ant-collapse-header) {
-  padding: 6px 0 !important;
-  font-size: 13px;
-}
-
-.healing-title {
-  display: inline-flex;
-  align-items: center;
-  color: var(--c-primary);
-  font-weight: 500;
-}
-
-.healing-pending {
-  color: var(--c-primary);
-  font-size: 13px;
-}
-
-.healing-text {
-  margin: 0;
-  padding: 10px 14px;
-  background: var(--c-bg-subtle);
-  border-left: 3px solid var(--c-primary);
-  border-radius: 0 6px 6px 0;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--c-text);
-  word-break: break-word;
-}
-.healing-text :deep(p) {
-  margin: 0 0 8px 0;
-}
-.healing-text :deep(p:last-child) {
-  margin-bottom: 0;
-}
-.healing-text :deep(code) {
-  background: var(--c-bg-muted);
-  padding: 2px 5px;
-  border-radius: 4px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-.healing-text :deep(strong) {
-  font-weight: 600;
-  color: var(--c-text);
-}
-
-.healing-feedback-row {
-  margin-top: 8px;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.feedback-thanks {
-  color: var(--c-text-tertiary);
-  font-size: 12px;
-}
-
-.run-healing-card {
-  margin: 12px 0;
-}
-
-.healing-patch-section {
-  margin-top: 12px;
-}
-
-.healing-patch-reasons {
-  margin: 0;
-  padding: 8px 12px 8px 28px;
-  background: var(--c-bg-subtle);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-xs);
-  font-size: 13px;
-  color: var(--c-text);
-}
-@media (max-width: 768px) {
-  .investigation-header {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-}
-
-.gif-player-card {
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-md, 8px);
-  background: var(--c-bg-elevated);
-  padding: 12px;
-  overflow: hidden;
-}
-.gif-actions-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-.gif-badge {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--c-text-secondary);
-}
-.gif-image-container {
-  display: flex;
-  justify-content: center;
-  background: var(--c-bezel);
-  border-radius: var(--radius-sm, 4px);
-  overflow: hidden;
-  max-height: 520px;
-}
-.gif-player-img {
-  max-width: 100%;
-  max-height: 520px;
-  object-fit: contain;
-}
-.gif-placeholder {
-  padding: 12px;
-  background: var(--c-bg-subtle);
-  border: 1px solid var(--c-border-subtle);
-  border-radius: var(--radius-md, 8px);
-  font-size: 12px;
-  color: var(--c-text-secondary);
-  text-align: center;
-}
-</style>
+<style scoped src="./RunDetail.css"></style>
