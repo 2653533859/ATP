@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import logging
 from typing import Any
 
-from croniter import croniter
+from croniter import croniter  # type: ignore[import-untyped]
 
 from desktop.gateway.dispatcher import DesktopDispatchWorker, run_worker_thread
 

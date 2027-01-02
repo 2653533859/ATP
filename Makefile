@@ -84,6 +84,7 @@ format-check:
 
 mypy:
 	$(PYTHON) -m mypy
+	$(PYTHON) -m mypy atp_device_engine desktop/gateway
 
 security-bandit:
 	$(PYTHON) -m bandit -c pyproject.toml -r backend/app -ll

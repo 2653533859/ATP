@@ -71,6 +71,8 @@ follow_imports = "silent"
 warn_unused_configs = true
 show_error_codes = true
 check_untyped_defs = true
+# atp_device_engine 与 desktop/gateway 在独立 mypy 步骤中检查（避免 desktop/gateway/agent.py
+# 的 backend.app.* 延迟导入与后端自身 app.* 命名空间在单进程内冲突）。
 files = [
     "backend/app/core",
     "backend/app/schemas",

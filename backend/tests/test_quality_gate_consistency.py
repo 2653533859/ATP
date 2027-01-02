@@ -206,3 +206,19 @@ def test_setup_installs_dev_tooling_and_the_git_hook(repo_file):
     assert "pre_commit install" in setup_body or "pre-commit install" in setup_body
     assert "--hook-type pre-commit" in setup_body
     assert "--hook-type pre-push" in setup_body, "make setup 必须安装 push 阶段钩子，避免只能靠人工自查"
+
+
+def test_mypy_covers_shared_engine_and_desktop_gateway(repo_file):
+    import tomllib
+
+    mypy_files = tomllib.loads(repo_file("pyproject.toml"))["tool"]["mypy"]["files"]
+    for target in (
+        "backend/app/core",
+        "backend/app/schemas",
+        "backend/app/services",
+    ):
+        assert target in mypy_files, f"pyproject.toml [tool.mypy].files 缺少 {target}"
+
+    expected_cmd = "mypy atp_device_engine desktop/gateway"
+    for name in ("Makefile", ".github/workflows/ci.yml", ".pre-commit-config.yaml"):
+        assert expected_cmd in repo_file(name), f"{name} 缺少 {expected_cmd}"

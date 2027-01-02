@@ -46,7 +46,9 @@ jobs:
         run: python -m ruff format --check .
 
       - name: Run mypy
-        run: python -m mypy
+        run: |
+          python -m mypy
+          python -m mypy atp_device_engine desktop/gateway
 
       - name: Run Bandit SAST
         run: python -m bandit -c pyproject.toml -r backend/app -ll

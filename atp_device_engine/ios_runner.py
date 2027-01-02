@@ -327,6 +327,7 @@ def execute_ios_lowcode_case(
         client.delete_session()
 
     total_ms = max(0, int((time.monotonic() - started) * 1000))
+    final_error: str | None
     if cancelled_at is not None:
         final_status = "cancelled"
         final_error = f"用户取消执行（共 {len(steps)} 步，停止于第 {cancelled_at + 1} 步）"

@@ -60,6 +60,16 @@ repos:
           - pydantic-settings==2.6.1
         pass_filenames: false
 
+      - id: desktop-mypy
+        name: desktop mypy
+        entry: mypy atp_device_engine desktop/gateway
+        language: python
+        additional_dependencies:
+          - mypy==1.14.1
+          - fastapi==0.139.0
+        pass_filenames: false
+        files: ^(atp_device_engine|desktop/gateway)/.*\.py$
+
       - id: frontend-vitest
         name: frontend vitest
         entry: npm --prefix frontend run test

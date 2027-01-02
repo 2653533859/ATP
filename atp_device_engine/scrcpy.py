@@ -510,9 +510,10 @@ class ScrcpyStreamManager:
 
             dev_info.running = True
             dev_info.ready = True
-            if proc.stderr is not None:
+            if proc is not None and proc.stderr is not None:
+                stderr_pipe = proc.stderr
 
-                def _drain_stderr(pipe=proc.stderr) -> None:
+                def _drain_stderr(pipe=stderr_pipe) -> None:
                     try:
                         while pipe.read(4096):
                             pass
@@ -669,6 +670,7 @@ class ScrcpyStreamManager:
         *,
         expected_dev_info: Optional[ScrcpyDeviceStreamState] = None,
     ) -> None:
+        dev_info: Optional[ScrcpyDeviceStreamState]
         with self._lock:
             current = self._devices.get(serial)
             if expected_dev_info is not None:
